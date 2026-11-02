@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# .NET / C#
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# CAD / SAP2000 temp files
+*.bak
+*.dwl
+*.dwl2
+*.dxf.tmp
+*.sdb.tmp
+*.$*
+
+# Logs and scratch
+*.log
+scratch/
+
+# Operating System & IDEs
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
