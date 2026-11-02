@@ -1,0 +1,19 @@
+[package]
+name = "cemp-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Project identity, simple revision tracking, and artifact manifest verification for CEMP"
+
+[dependencies]
+cemp-units = { path = "../cemp-units" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cemp-units",
+    "crates/cemp-project",
+    "crates/cemp-adapter-api",
+    "apps/cemp-mcp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["CEMP Architecture Team"]
+license = "MIT"
+repository = "https://github.com/berkaycari/civil-engineering-mcp-platform"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+sha2 = "0.10"
+hex = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.15", features = ["v4", "serde"] }
+rmcp = { version = "0.3", features = ["server", "transport-io"] }
+

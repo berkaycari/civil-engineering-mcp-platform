@@ -1,0 +1,25 @@
+[package]
+name = "cemp-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Official Model Context Protocol (MCP) stdio server for CEMP"
+
+[dependencies]
+cemp-units = { path = "../../crates/cemp-units" }
+cemp-project = { path = "../../crates/cemp-project" }
+cemp-adapter-api = { path = "../../crates/cemp-adapter-api" }
+
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+rmcp = { workspace = true }
+schemars = "1.0"
+
+[dev-dependencies]
+
