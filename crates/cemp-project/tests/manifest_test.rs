@@ -13,8 +13,9 @@ fn test_manifest_canonical_hash_ignores_created_at() {
 }
 
 #[test]
-fn test_manifest_disk_verification_and_tampering() {
-    let temp_dir = std::env::temp_dir().join(format!("cemp_test_{}", uuid::Uuid::new_v4()));
+fn test_manifest_disk_verification_integrity_and_freshness() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("cemp_manifest_test_{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&temp_dir).unwrap();
 
     let file_rel = "drawings/beam.dxf";
@@ -27,54 +28,162 @@ fn test_manifest_disk_verification_and_tampering() {
         .add_artifact_from_file(&temp_dir, file_rel, ArtifactType::DrawingDxf)
         .unwrap();
 
-    // 1. Initial verification should pass
+    // 1. Initial verification: both integrity and freshness are valid -> is_all_valid: true
     let report1 = manifest.verify_on_disk(&temp_dir);
     assert!(report1.is_all_valid);
-    assert_eq!(report1.items.len(), 1);
-    assert_eq!(report1.items[0].status, VerificationStatus::Valid);
+    assert_eq!(report1.total_artifacts, 1);
+    assert_eq!(report1.valid_count, 1);
+    assert_eq!(report1.items[0].integrity, ArtifactIntegrity::Valid);
+    assert_eq!(report1.items[0].freshness, ArtifactFreshness::Current);
+    assert!(report1.items[0].is_deliverable);
 
-    // 2. Tampering / modifying file content should trigger Modified status
-    fs::write(&full_path, "MODIFIED SECTION CONTENT").unwrap();
+    // 2. Tampering / modifying file content triggers Modified integrity
+    fs::write(&full_path, "MODIFIED CONTENT - TAMPERED").unwrap();
     let report2 = manifest.verify_on_disk(&temp_dir);
     assert!(!report2.is_all_valid);
-    match &report2.items[0].status {
-        VerificationStatus::Modified { .. } => {}
-        _ => panic!("Expected status to be Modified"),
-    }
+    assert_eq!(report2.modified_count, 1);
+    assert_eq!(report2.items[0].integrity, ArtifactIntegrity::Modified);
+    assert_eq!(report2.items[0].freshness, ArtifactFreshness::Current);
+    assert!(!report2.items[0].is_deliverable);
 
-    // 3. Deleting file should trigger Missing status
-    fs::remove_file(&full_path).unwrap();
+    // 3. Stale AND Modified: project revision bumped while file is also modified
+    manifest.project_revision = 2;
+    manifest.update_stale_flags();
     let report3 = manifest.verify_on_disk(&temp_dir);
     assert!(!report3.is_all_valid);
-    assert_eq!(report3.items[0].status, VerificationStatus::Missing);
+    assert_eq!(report3.items[0].integrity, ArtifactIntegrity::Modified);
+    assert_eq!(report3.items[0].freshness, ArtifactFreshness::Stale);
+    assert_eq!(report3.stale_count, 1);
+    assert_eq!(report3.modified_count, 1);
+    assert!(!report3.items[0].is_deliverable);
+
+    // 4. Hash is correct on disk, BUT artifact is marked stale: MUST NOT be deliverable/valid
+    fs::write(&full_path, "SECTION HEADER 0 0 ENDSEC").unwrap(); // restore correct content
+    let report4 = manifest.verify_on_disk(&temp_dir);
+    assert!(
+        !report4.is_all_valid,
+        "Stale artifact must not pass is_all_valid"
+    );
+    assert_eq!(report4.items[0].integrity, ArtifactIntegrity::Valid);
+    assert_eq!(report4.items[0].freshness, ArtifactFreshness::Stale);
+    assert_eq!(report4.stale_count, 1);
+    assert_eq!(
+        report4.valid_count, 0,
+        "Stale artifact cannot count as valid delivery"
+    );
+    assert!(!report4.items[0].is_deliverable);
+
+    // 5. Deleting file triggers Missing integrity
+    fs::remove_file(&full_path).unwrap();
+    let report5 = manifest.verify_on_disk(&temp_dir);
+    assert!(!report5.is_all_valid);
+    assert_eq!(report5.missing_count, 1);
+    assert_eq!(report5.items[0].integrity, ArtifactIntegrity::Missing);
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
-fn test_path_traversal_is_blocked() {
+fn test_path_traversal_and_escapes_blocked() {
     let mut manifest = ArtifactManifest::new("CEMP-TEST", 1);
     let base_dir = std::env::temp_dir();
 
-    let res = manifest.add_artifact_from_file(&base_dir, "../secret.txt", ArtifactType::Other);
-    assert!(res.is_err());
+    // Parent directory traversal
+    assert!(manifest
+        .add_artifact_from_file(&base_dir, "../secret.txt", ArtifactType::Other)
+        .is_err());
+
+    // Absolute Unix path
+    assert!(manifest
+        .add_artifact_from_file(&base_dir, "/etc/passwd", ArtifactType::Other)
+        .is_err());
+
+    // Windows drive prefix path
+    assert!(manifest
+        .add_artifact_from_file(&base_dir, "C:\\Windows\\system.ini", ArtifactType::Other)
+        .is_err());
+    assert!(manifest
+        .add_artifact_from_file(
+            &base_dir,
+            "\\\\server\\share\\secret.txt",
+            ArtifactType::Other
+        )
+        .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_symlink_escape_rejected_for_existing_and_missing_leaf() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("cemp_symlink_test_{}", uuid::Uuid::new_v4()));
+    let workspace = root.join("workspace");
+    let outside = root.join("outside");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "secret").unwrap();
+    symlink(&outside, workspace.join("escape")).unwrap();
+
+    assert!(resolve_safe_workspace_path(&workspace, "escape/secret.txt").is_err());
+    assert!(resolve_safe_workspace_path(&workspace, "escape/not-created.txt").is_err());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(windows)]
+#[test]
+fn test_junction_escape_rejected() {
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("cemp_junction_test_{}", uuid::Uuid::new_v4()));
+    let workspace = root.join("workspace");
+    let outside = root.join("outside");
+    let junction = workspace.join("escape");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "secret").unwrap();
+
+    let link_arg = junction.to_string_lossy().replace('\'', "''");
+    let target_arg = outside.to_string_lossy().replace('\'', "''");
+    let script = format!("New-Item -ItemType Junction -Path '{link_arg}' -Target '{target_arg}' -ErrorAction Stop | Out-Null");
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "Could not execute PowerShell for junction setup: {error}; link={}, target={}",
+                junction.display(),
+                outside.display()
+            )
+        });
+    assert!(output.status.success(), "Windows junction creation failed: exit={:?}, stdout={}, stderr={}, os_error={:?}, link={}, target={}", output.status.code(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr), output.status.code(), junction.display(), outside.display());
+
+    let resolved_junction = junction.canonicalize().expect("junction should resolve");
+    let resolved_outside = outside.canonicalize().expect("target should resolve");
+    assert_eq!(
+        resolved_junction, resolved_outside,
+        "setup must create a real directory junction to the outside target"
+    );
+
+    assert!(resolve_safe_workspace_path(&workspace, "escape/secret.txt").is_err());
+    assert!(resolve_safe_workspace_path(&workspace, "escape/not-created.txt").is_err());
+    let _ = fs::remove_dir(junction);
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
-fn test_stale_detection_on_revision_bump() {
+fn test_directory_rejected_as_file_artifact() {
+    let temp_dir = std::env::temp_dir().join(format!("cemp_dir_test_{}", uuid::Uuid::new_v4()));
+    let sub_dir = temp_dir.join("subfolder");
+    fs::create_dir_all(&sub_dir).unwrap();
+
     let mut manifest = ArtifactManifest::new("CEMP-TEST", 1);
-    manifest.artifacts.push(ArtifactEntry {
-        path: "beam.dxf".into(),
-        artifact_type: ArtifactType::DrawingDxf,
-        sha256: "dummy".into(),
-        size_bytes: 100,
-        stale: false,
-        source_revision: 1,
-    });
+    let res = manifest.add_artifact_from_file(&temp_dir, "subfolder", ArtifactType::Other);
+    assert!(res.is_err());
+    match res.unwrap_err() {
+        ManifestError::IsADirectory(_) => {}
+        other => panic!("Expected IsADirectory error, got {other:?}"),
+    }
 
-    // When manifest project_revision is bumped to 2
-    manifest.project_revision = 2;
-    manifest.update_stale_flags();
-
-    assert!(manifest.artifacts[0].stale);
+    let _ = fs::remove_dir_all(&temp_dir);
 }

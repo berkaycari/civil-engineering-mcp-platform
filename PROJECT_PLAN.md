@@ -148,6 +148,99 @@ Optional/compatibility paths:
 - If the installed SAP2000 release or CSI API references cannot be used from the planned .NET 8 worker, evaluate a narrowly scoped Python 3.10+ / `comtypes` worker based on the `Skills_SAP` patterns. Keep it behind the same versioned adapter contract.
 - Never expose both the CEMP adapter and the external reference server as competing write authorities over the same SAP2000 model without explicit session coordination.
 
+## 5A. Multi-language worker architecture
+
+CEMP is **not** a Rust-only platform. Rust is the authoritative core, but the platform formally supports multiple worker runtimes as first-class participants.
+
+```text
+AI Agents / MCP Clients
+          |
+          v
+     CEMP MCP Server
+          |
+          v
+      Rust Core
+          |
+          v
+  Versioned Worker Contract
+          |
+     +----+----+
+     |    |    |
+     v    v    v
+   Rust Python C#
+  Worker Worker Worker
+```
+
+### Language roles
+
+| Language | Role | Rationale |
+|---|---|---|
+| **Rust** | Core platform (authoritative) | Determinism, safety, performance, cross-platform |
+| **Python** | First-class worker runtime | Scientific ecosystems, engineering algorithms, prototype velocity |
+| **C# / .NET** | Windows integration workers | SAP2000 CSI OAPI, AutoCAD .NET API, Windows-native COM |
+| **TypeScript** | Future application layer | Web panel, project UI, visualization |
+
+### Rust core responsibilities
+
+- Shared project model, revision tracking, artifact manifests.
+- Engineering units, physical dimensions, dimension-safe quantity types.
+- Geometry, coordinate systems, deterministic calculations.
+- Validation, error normalization, permission policy.
+- MCP server, tool discovery, lean profiles.
+- Worker supervision: launch, IPC, lifecycle, timeout/cancellation.
+- Versioned adapter contract definitions (JSON schema).
+
+### Python — first-class worker runtime
+
+Python is a **formal first-class citizen**, not a fallback or emergency option.
+
+Use Python workers for:
+
+- Scientific computing with NumPy, SciPy, pandas, and Shapely.
+- Parametric engineering modeling and algorithm prototyping.
+- Engineering libraries with a Python-first API surface.
+- SAP2000 `comtypes` compatibility (when the installed API version requires it).
+
+**Security rule:** Python being first-class does **not** mean AI agents may execute arbitrary Python code. The MCP tool surface exposes only allowlisted, typed, bounded operations. No `exec`, `eval`, shell invocation, or general-purpose code execution through MCP. Any developer-only scripting mode must be isolated at the OS process boundary with explicit opt-in, filesystem/network restrictions, and full call logging.
+
+### C# / .NET — Windows integration workers
+
+Use C# workers for:
+
+- SAP2000 CSI OAPI (preferred after compatibility spike confirms .NET 8 support).
+- AutoCAD .NET API for live COM automation.
+- Other Windows-native COM or application-SDK integrations.
+
+Worker rules: run on the Windows machine with the installed application; communicate with the Rust MCP server through a versioned IPC protocol (stdio first; named pipes only when justified).
+
+### TypeScript — future application layer
+
+Planned for: web project management panel, result visualization, and user-facing reporting. Not required in M1–M4 milestones.
+
+### Worker contract requirements
+
+Every worker (regardless of language) must implement the CEMP adapter contract:
+
+| Field | Requirement |
+|---|---|
+| `contract_version` | Semver string of the adapter contract schema |
+| `worker_name` / `worker_version` | Worker identity and build version |
+| `platform` / `runtime` | OS and language runtime (e.g. `windows/dotnet8`, `any/python3.11`) |
+| `capability_discovery` | Self-reported list of supported typed operations |
+| `typed_input` / `typed_output` | JSON schemas; no opaque blobs |
+| `engineering_units` | Explicit units on every physical quantity |
+| `operation_id` / `correlation_id` | Stable identifier for tracing and idempotency |
+| `permission_scope` | `read`, `write`, `destructive`, `analysis`, `export` |
+| `revision_preconditions` | Source revision required; reject if stale |
+| `timeout` / `cancellation` | Declared timeout; unknown-outcome semantics on expiry |
+| `uncertain_outcome` | Flag for operations whose side effects cannot be confirmed |
+| `normalized_error_schema` | Structured error with code, message, details, advice |
+| `evidence` / `verification_metadata` | Readback result, artifact hash, verification level |
+
+Workers must **not** leak application-specific objects (COM pointers, Python objects, .NET references) into the Rust domain model. All cross-boundary communication is JSON over the versioned contract. Adding a new Python or C# worker in a future milestone must not require redesigning the Rust core.
+
+The MCP server writes only inside the selected workspace. Set `CEMP_WORKSPACE` or pass `--workspace <directory>`; without either, CEMP uses the OS user's application-data location (`%LOCALAPPDATA%\CEMP\workspace` on Windows, `$XDG_DATA_HOME/cemp/workspace` or `~/.local/share/cemp/workspace` elsewhere). The server creates that directory and reports its canonical path to stderr at startup. It never treats the process working directory as an implicit project workspace.
+
 ## 6. Core architectural boundaries
 
 ### Rust core

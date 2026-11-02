@@ -3,6 +3,9 @@
 //! Strongly typed, deterministic engineering quantities and units for civil and
 //! structural engineering automation. Prevents raw dimensionless numbers across
 //! adapter and domain boundaries.
+//!
+//! Physical dimensions are verified at **compile-time** using associated types and
+//! trait bounds, preventing invalid conversions even in release builds.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -20,14 +23,7 @@ pub enum UnitError {
     DivisionByZero,
 }
 
-/// Marker trait for an engineering unit.
-pub trait Unit: Copy + Clone + PartialEq + fmt::Debug + 'static {
-    fn symbol() -> &'static str;
-    fn dimension() -> Dimension;
-    /// Multiplier to convert to base SI unit (m, N, Pa, etc.)
-    fn to_base_factor() -> f64;
-}
-
+/// Runtime representation of physical dimension for serialization and reflection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dimension {
     Length,
@@ -38,6 +34,90 @@ pub enum Dimension {
     Stress,
 }
 
+/// Marker trait representing a physical dimension at compile time.
+pub trait PhysicalDimension: Copy + Clone + PartialEq + Eq + fmt::Debug + 'static {
+    fn dimension_type() -> Dimension;
+    fn dimension_name() -> &'static str;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LengthDimension;
+impl PhysicalDimension for LengthDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Length
+    }
+    fn dimension_name() -> &'static str {
+        "Length"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AreaDimension;
+impl PhysicalDimension for AreaDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Area
+    }
+    fn dimension_name() -> &'static str {
+        "Area"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VolumeDimension;
+impl PhysicalDimension for VolumeDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Volume
+    }
+    fn dimension_name() -> &'static str {
+        "Volume"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ForceDimension;
+impl PhysicalDimension for ForceDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Force
+    }
+    fn dimension_name() -> &'static str {
+        "Force"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MomentDimension;
+impl PhysicalDimension for MomentDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Moment
+    }
+    fn dimension_name() -> &'static str {
+        "Moment"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StressDimension;
+impl PhysicalDimension for StressDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Stress
+    }
+    fn dimension_name() -> &'static str {
+        "Stress"
+    }
+}
+
+/// Marker trait for an engineering unit bound to a specific compile-time PhysicalDimension.
+pub trait Unit: Copy + Clone + PartialEq + fmt::Debug + 'static {
+    type Dimension: PhysicalDimension;
+
+    fn symbol() -> &'static str;
+    /// Multiplier to convert 1 unit into the base SI unit (m, N, Pa, etc.)
+    fn to_base_factor() -> f64;
+    fn dimension() -> Dimension {
+        Self::Dimension::dimension_type()
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Length Units
 // -----------------------------------------------------------------------------
@@ -45,11 +125,9 @@ pub enum Dimension {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Meter;
 impl Unit for Meter {
+    type Dimension = LengthDimension;
     fn symbol() -> &'static str {
         "m"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Length
     }
     fn to_base_factor() -> f64 {
         1.0
@@ -59,11 +137,9 @@ impl Unit for Meter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Millimeter;
 impl Unit for Millimeter {
+    type Dimension = LengthDimension;
     fn symbol() -> &'static str {
         "mm"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Length
     }
     fn to_base_factor() -> f64 {
         0.001
@@ -77,11 +153,9 @@ impl Unit for Millimeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SquareMeter;
 impl Unit for SquareMeter {
+    type Dimension = AreaDimension;
     fn symbol() -> &'static str {
         "m²"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Area
     }
     fn to_base_factor() -> f64 {
         1.0
@@ -91,11 +165,9 @@ impl Unit for SquareMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SquareMillimeter;
 impl Unit for SquareMillimeter {
+    type Dimension = AreaDimension;
     fn symbol() -> &'static str {
         "mm²"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Area
     }
     fn to_base_factor() -> f64 {
         1e-6
@@ -109,11 +181,9 @@ impl Unit for SquareMillimeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CubicMeter;
 impl Unit for CubicMeter {
+    type Dimension = VolumeDimension;
     fn symbol() -> &'static str {
         "m³"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Volume
     }
     fn to_base_factor() -> f64 {
         1.0
@@ -123,11 +193,9 @@ impl Unit for CubicMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CubicMillimeter;
 impl Unit for CubicMillimeter {
+    type Dimension = VolumeDimension;
     fn symbol() -> &'static str {
         "mm³"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Volume
     }
     fn to_base_factor() -> f64 {
         1e-9
@@ -141,11 +209,9 @@ impl Unit for CubicMillimeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Newton;
 impl Unit for Newton {
+    type Dimension = ForceDimension;
     fn symbol() -> &'static str {
         "N"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Force
     }
     fn to_base_factor() -> f64 {
         1.0
@@ -155,11 +221,9 @@ impl Unit for Newton {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Kilonewton;
 impl Unit for Kilonewton {
+    type Dimension = ForceDimension;
     fn symbol() -> &'static str {
         "kN"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Force
     }
     fn to_base_factor() -> f64 {
         1000.0
@@ -173,11 +237,9 @@ impl Unit for Kilonewton {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NewtonMeter;
 impl Unit for NewtonMeter {
+    type Dimension = MomentDimension;
     fn symbol() -> &'static str {
         "N·m"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Moment
     }
     fn to_base_factor() -> f64 {
         1.0
@@ -187,11 +249,9 @@ impl Unit for NewtonMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KilonewtonMeter;
 impl Unit for KilonewtonMeter {
+    type Dimension = MomentDimension;
     fn symbol() -> &'static str {
         "kN·m"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Moment
     }
     fn to_base_factor() -> f64 {
         1000.0
@@ -201,11 +261,9 @@ impl Unit for KilonewtonMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NewtonMillimeter;
 impl Unit for NewtonMillimeter {
+    type Dimension = MomentDimension;
     fn symbol() -> &'static str {
         "N·mm"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Moment
     }
     fn to_base_factor() -> f64 {
         0.001
@@ -219,11 +277,9 @@ impl Unit for NewtonMillimeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pascal;
 impl Unit for Pascal {
+    type Dimension = StressDimension;
     fn symbol() -> &'static str {
         "Pa"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Stress
     }
     fn to_base_factor() -> f64 {
         1.0
@@ -233,11 +289,9 @@ impl Unit for Pascal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KiloPascal;
 impl Unit for KiloPascal {
+    type Dimension = StressDimension;
     fn symbol() -> &'static str {
         "kPa"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Stress
     }
     fn to_base_factor() -> f64 {
         1000.0
@@ -247,11 +301,9 @@ impl Unit for KiloPascal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MegaPascal;
 impl Unit for MegaPascal {
+    type Dimension = StressDimension;
     fn symbol() -> &'static str {
         "MPa"
-    }
-    fn dimension() -> Dimension {
-        Dimension::Stress
     }
     fn to_base_factor() -> f64 {
         1_000_000.0
@@ -289,13 +341,23 @@ impl<U: Unit> Quantity<U> {
         U::dimension()
     }
 
+    pub fn dimension_name(&self) -> &'static str {
+        U::Dimension::dimension_name()
+    }
+
     /// Converts to another unit of the same physical dimension.
-    pub fn to<Target: Unit>(&self) -> Quantity<Target> {
-        debug_assert_eq!(
-            U::dimension(),
-            Target::dimension(),
-            "Cannot convert between different physical dimensions"
-        );
+    ///
+    /// Compile-time safety: Attempting to convert to an incompatible dimension fails at compile time.
+    ///
+    /// ```compile_fail
+    /// use cemp_units::{Length, ForceN};
+    /// let l = Length::meters(5.0);
+    /// let f: ForceN = l.to(); // Fails at compile-time: Length != Force
+    /// ```
+    pub fn to<Target>(&self) -> Quantity<Target>
+    where
+        Target: Unit<Dimension = U::Dimension>,
+    {
         let base_value = self.value * U::to_base_factor();
         let target_value = base_value / Target::to_base_factor();
         Quantity::new(target_value)
@@ -386,9 +448,23 @@ impl Mul<Quantity<Meter>> for Quantity<SquareMeter> {
     }
 }
 
+impl Mul<Quantity<SquareMeter>> for Quantity<Meter> {
+    type Output = Quantity<CubicMeter>;
+    fn mul(self, rhs: Quantity<SquareMeter>) -> Self::Output {
+        Quantity::new(self.value * rhs.value)
+    }
+}
+
 impl Mul<Quantity<Millimeter>> for Quantity<SquareMillimeter> {
     type Output = Quantity<CubicMillimeter>;
     fn mul(self, rhs: Quantity<Millimeter>) -> Self::Output {
+        Quantity::new(self.value * rhs.value)
+    }
+}
+
+impl Mul<Quantity<SquareMillimeter>> for Quantity<Millimeter> {
+    type Output = Quantity<CubicMillimeter>;
+    fn mul(self, rhs: Quantity<SquareMillimeter>) -> Self::Output {
         Quantity::new(self.value * rhs.value)
     }
 }
@@ -570,5 +646,15 @@ impl Area {
     }
     pub const fn square_millimeters(v: f64) -> AreaMm2 {
         AreaMm2::new(v)
+    }
+}
+
+pub struct Volume;
+impl Volume {
+    pub const fn cubic_meters(v: f64) -> VolumeM3 {
+        VolumeM3::new(v)
+    }
+    pub const fn cubic_millimeters(v: f64) -> VolumeMm3 {
+        VolumeMm3::new(v)
     }
 }

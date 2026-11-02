@@ -1,0 +1,213 @@
+pub mod tools;
+
+use rmcp::{
+    handler::server::{router::tool::ToolRouter, tool::Parameters},
+    model::{CallToolResult, Content, ServerCapabilities, ServerInfo},
+    tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::future::Future;
+use std::path::PathBuf;
+
+#[derive(Clone)]
+pub struct CempServer {
+    pub workspace: PathBuf,
+    pub tool_router: ToolRouter<Self>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProjectInitParams {
+    /// Engineering project name (e.g., 'Portal Frame Warehouse')
+    pub project_name: String,
+    /// Preferred unit system: 'SI_MM_N' (default) or 'SI_M_KN'
+    pub unit_preset: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ManifestVerifyParams {
+    /// Relative path to manifest file (defaults to 'manifest.json')
+    pub manifest_file: Option<String>,
+}
+
+#[tool_router(router = tool_router)]
+impl CempServer {
+    pub fn new(workspace: PathBuf) -> Self {
+        Self {
+            workspace,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        name = "cemp_system_info",
+        description = "Inspect host environment, toolchain, installed engineering software (AutoCAD, SAP2000), and CEMP capabilities."
+    )]
+    pub async fn cemp_system_info(&self) -> Result<CallToolResult, McpError> {
+        let report = tools::handle_system_info(&self.workspace);
+        let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+        Ok(CallToolResult::success(vec![Content::text(text)]))
+    }
+
+    #[tool(
+        name = "cemp_project_init",
+        description = "Initialize a new civil/structural project definition with deterministic canonical ID, revision 1, and initial manifest."
+    )]
+    pub async fn cemp_project_init(
+        &self,
+        params: Parameters<ProjectInitParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let p = params.0;
+        match tools::handle_project_init(&self.workspace, &p.project_name, p.unit_preset.as_deref())
+        {
+            Ok(res) => {
+                let text = serde_json::to_string_pretty(&res).unwrap_or_default();
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Project init failed: {err}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_manifest_verify",
+        description = "Verify SHA-256 integrity and stale status of all generated project artifacts (DXF, XLSX, SDB) against manifest."
+    )]
+    pub async fn cemp_manifest_verify(
+        &self,
+        params: Parameters<ManifestVerifyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let p = params.0;
+        match tools::handle_manifest_verify(&self.workspace, p.manifest_file.as_deref()) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Manifest verification failed: {err}"
+            ))])),
+        }
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for CempServer {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo {
+            instructions: Some(
+                "CEMP (Civil Engineering MCP Platform) - Deterministic civil & structural automation server."
+                    .into(),
+            ),
+            capabilities: ServerCapabilities::builder().enable_tools().build(),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn resolve_workspace_dir(args: &[String]) -> Result<PathBuf, String> {
+    let mut explicit_workspace = None;
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--workspace" || arg == "-w" {
+            let value = args
+                .get(i + 1)
+                .filter(|value| !value.starts_with('-'))
+                .ok_or_else(|| format!("{arg} requires a workspace directory"))?;
+            explicit_workspace = Some(PathBuf::from(value));
+            break;
+        }
+    }
+
+    let configured_workspace = explicit_workspace.or_else(|| {
+        env::var_os("CEMP_WORKSPACE")
+            .filter(|value| !value.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+    });
+
+    let workspace = match configured_workspace {
+        Some(path) => path,
+        None => default_workspace_dir()?,
+    };
+    std::fs::create_dir_all(&workspace).map_err(|err| {
+        format!(
+            "Could not create configured CEMP workspace '{}': {err}",
+            workspace.display()
+        )
+    })?;
+    let canonical = workspace.canonicalize().map_err(|err| {
+        format!(
+            "Could not resolve CEMP workspace '{}': {err}",
+            workspace.display()
+        )
+    })?;
+    if !canonical.is_dir() {
+        return Err(format!(
+            "CEMP workspace is not a directory: {}",
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+fn default_workspace_dir() -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
+            return Ok(PathBuf::from(local_app_data).join("CEMP").join("workspace"));
+        }
+    } else {
+        if let Some(xdg_data_home) = env::var_os("XDG_DATA_HOME") {
+            return Ok(PathBuf::from(xdg_data_home).join("cemp").join("workspace"));
+        }
+        if let Some(home) = env::var_os("HOME") {
+            return Ok(PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("cemp")
+                .join("workspace"));
+        }
+    }
+    Err("No workspace configured. Set CEMP_WORKSPACE or pass --workspace <directory>.".into())
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::resolve_workspace_dir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn explicit_workspace_is_created_and_canonicalized() {
+        let requested =
+            std::env::temp_dir().join(format!("cemp_workspace_{}", uuid::Uuid::new_v4()));
+        let args = vec![
+            "cemp-mcp".to_string(),
+            "--workspace".to_string(),
+            requested.to_string_lossy().to_string(),
+        ];
+
+        let resolved = resolve_workspace_dir(&args).unwrap();
+        assert_eq!(resolved, requested.canonicalize().unwrap());
+        assert!(resolved.is_dir());
+        let _ = std::fs::remove_dir_all(resolved);
+    }
+
+    #[test]
+    fn missing_workspace_argument_is_rejected() {
+        let args = vec!["cemp-mcp".to_string(), "--workspace".to_string()];
+        assert!(resolve_workspace_dir(&args).is_err());
+    }
+
+    #[test]
+    fn resolver_returns_absolute_path() {
+        let requested =
+            std::env::temp_dir().join(format!("cemp_workspace_{}", uuid::Uuid::new_v4()));
+        let args = vec![
+            "cemp-mcp".to_string(),
+            "-w".to_string(),
+            requested.to_string_lossy().to_string(),
+        ];
+        let resolved: PathBuf = resolve_workspace_dir(&args).unwrap();
+        assert!(resolved.is_absolute());
+        let _ = std::fs::remove_dir_all(resolved);
+    }
+}
