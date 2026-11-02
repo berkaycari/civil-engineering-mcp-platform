@@ -1,7 +1,7 @@
 //! # CEMP Adapter API
 //!
-//! Formal contracts, capability definitions, permission scopes, and the 7-level
-//! evidence-based verification model for CEMP adapters and workers.
+//! Formal contracts, capability definitions, permission scopes, worker IPC protocol,
+//! and the 7-level evidence-based verification model for CEMP multi-language workers.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -59,6 +59,19 @@ pub enum PermissionScope {
     DeliverableExport,
 }
 
+/// Multi-language worker runtime environment
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkerRuntime {
+    /// Native Rust worker
+    Rust,
+    /// Python 3.10+ worker (Scientific computing, NumPy, SciPy, comtypes)
+    Python,
+    /// .NET 8 / C# worker (Windows CSI OAPI, AutoCAD .NET)
+    DotNet,
+    /// External standalone executable
+    ExternalProcess,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApplicationTarget {
     AutoCad { version_hint: Option<String> },
@@ -81,9 +94,36 @@ pub struct Capability {
 pub struct AdapterContract {
     pub name: String,
     pub version: String,
+    pub runtime: WorkerRuntime,
     pub target: ApplicationTarget,
     pub supported_platforms: Vec<String>,
     pub capabilities: Vec<Capability>,
+}
+
+// -----------------------------------------------------------------------------
+// Language-Agnostic Worker IPC Protocol
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerRequest {
+    pub correlation_id: String,
+    pub capability: String,
+    pub permission: PermissionScope,
+    pub revision_precondition: Option<u64>,
+    pub timeout_ms: u64,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerResponse {
+    pub correlation_id: String,
+    pub status: OperationStatus,
+    pub data: Option<serde_json::Value>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub warnings: Vec<String>,
+    pub verification_level: VerificationLevel,
+    pub evidence_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

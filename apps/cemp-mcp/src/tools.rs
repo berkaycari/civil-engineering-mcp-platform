@@ -1,13 +1,55 @@
 //! Implementation of real, deterministic CEMP MCP tools.
+//!
+//! Provides platform-abstracted environment detection, atomic project initialization
+//! with overwrite protection, and secure manifest verification.
 
 use cemp_project::manifest::{ArtifactManifest, ManifestVerificationReport};
 use cemp_project::{Project, UnitSystemPreset};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Serialize, Deserialize)]
+// -----------------------------------------------------------------------------
+// Environment & Software Detection Abstraction
+// -----------------------------------------------------------------------------
+
+pub trait EnvironmentDetector {
+    fn os(&self) -> &str;
+    fn arch(&self) -> &str;
+    fn check_file_exists(&self, path: &Path) -> bool;
+    fn check_dir_exists(&self, path: &Path) -> bool;
+    fn read_dir_entries(&self, path: &Path) -> Vec<String>;
+}
+
+pub struct SystemEnvironment;
+
+impl EnvironmentDetector for SystemEnvironment {
+    fn os(&self) -> &str {
+        env::consts::OS
+    }
+    fn arch(&self) -> &str {
+        env::consts::ARCH
+    }
+    fn check_file_exists(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+    fn check_dir_exists(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+    fn read_dir_entries(&self, path: &Path) -> Vec<String> {
+        if let Ok(entries) = fs::read_dir(path) {
+            entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemInfoReport {
     pub os: String,
     pub arch: String,
@@ -16,44 +58,144 @@ pub struct SystemInfoReport {
     pub autocad_details: Option<String>,
     pub sap2000_installed: bool,
     pub sap2000_details: Option<String>,
-    pub dotnet_runtimes_detected: bool,
+    pub dotnet_runtime_installed: bool,
+    pub dotnet_sdk_installed: bool,
     pub cemp_version: String,
     pub active_profiles: Vec<String>,
 }
 
-pub fn handle_system_info(workspace: &Path) -> SystemInfoReport {
-    let autocad_path = Path::new(r"C:\Program Files\Autodesk\AutoCAD 2025\acad.exe");
-    let autocad_installed = autocad_path.exists();
-    let autocad_details = if autocad_installed {
-        Some("AutoCAD 2025 detected at C:\\Program Files\\Autodesk\\AutoCAD 2025".to_string())
+pub fn detect_system_info(env: &dyn EnvironmentDetector, workspace: &Path) -> SystemInfoReport {
+    let os = env.os();
+    let arch = env.arch();
+
+    let (autocad_installed, autocad_details) = if os != "windows" {
+        (
+            false,
+            Some(
+                "Live AutoCAD integration is Windows-only. Headless DXF engine available."
+                    .to_string(),
+            ),
+        )
     } else {
-        None
+        detect_autocad_windows(env)
     };
 
-    let sap_path = Path::new(r"C:\Program Files\Computers and Structures");
-    let sap2000_installed = sap_path.exists();
-    let sap2000_details = if sap2000_installed {
-        Some("CSI software detected in Program Files".to_string())
+    let (sap2000_installed, sap2000_details) = if os != "windows" {
+        (
+            false,
+            Some("SAP2000 CSI OAPI worker is Windows-only.".to_string()),
+        )
     } else {
-        Some("SAP2000 not detected on this machine. Mock/contract mode active.".to_string())
+        detect_sap2000_windows(env)
     };
 
-    let dotnet_dir = Path::new(r"C:\Program Files\dotnet\shared\Microsoft.NETCore.App");
-    let dotnet_runtimes_detected = dotnet_dir.exists();
+    let (dotnet_runtime_installed, dotnet_sdk_installed) = detect_dotnet(env);
 
     SystemInfoReport {
-        os: env::consts::OS.to_string(),
-        arch: env::consts::ARCH.to_string(),
+        os: os.to_string(),
+        arch: arch.to_string(),
         workspace_path: workspace.to_string_lossy().to_string(),
         autocad_installed,
         autocad_details,
         sap2000_installed,
         sap2000_details,
-        dotnet_runtimes_detected,
+        dotnet_runtime_installed,
+        dotnet_sdk_installed,
         cemp_version: "0.1.0".to_string(),
         active_profiles: vec!["core".into(), "project".into(), "units".into()],
     }
 }
+
+fn detect_autocad_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
+    let autodesk_dir = Path::new(r"C:\Program Files\Autodesk");
+    if !env.check_dir_exists(autodesk_dir) {
+        return (
+            false,
+            Some("Autodesk installation directory not found".into()),
+        );
+    }
+
+    // Inspect only the Autodesk vendor directory and confirm each candidate by its executable.
+    for version in env.read_dir_entries(autodesk_dir) {
+        if !version.starts_with("AutoCAD") {
+            continue;
+        }
+        let acad_exe = autodesk_dir.join(&version).join("acad.exe");
+        if env.check_file_exists(&acad_exe) {
+            return (
+                true,
+                Some(format!("{version} verified at {}", acad_exe.display())),
+            );
+        }
+    }
+
+    (
+        false,
+        Some("Autodesk directory present, but no verified acad.exe found".into()),
+    )
+}
+
+fn detect_sap2000_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
+    // Crucial: Computers and Structures folder presence ALONE is NOT proof of SAP2000!
+    // We search specifically for the actual SAP2000.exe binary.
+    let csi_dirs = [
+        Path::new(r"C:\Program Files\Computers and Structures"),
+        Path::new(r"C:\Program Files (x86)\Computers and Structures"),
+    ];
+
+    for csi_dir in csi_dirs {
+        if env.check_dir_exists(csi_dir) {
+            let entries = env.read_dir_entries(csi_dir);
+            for entry in entries {
+                if entry.starts_with("SAP2000") {
+                    let exe_path = csi_dir.join(&entry).join("SAP2000.exe");
+                    if env.check_file_exists(&exe_path) {
+                        return (
+                            true,
+                            Some(format!(
+                                "SAP2000 executable verified at {}; CSI API/OAPI availability was not verified",
+                                exe_path.display()
+                            )),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    (
+        false,
+        Some("SAP2000 executable not detected. Mock/contract mode active.".into()),
+    )
+}
+
+fn detect_dotnet(env: &dyn EnvironmentDetector) -> (bool, bool) {
+    let dotnet_root = if env.os() == "windows" {
+        PathBuf::from(r"C:\Program Files\dotnet")
+    } else {
+        PathBuf::from("/usr/share/dotnet")
+    };
+
+    let runtime_dir = dotnet_root.join("shared").join("Microsoft.NETCore.App");
+    let has_runtime = env.check_dir_exists(&runtime_dir);
+
+    let sdk_dir = dotnet_root.join("sdk");
+    let has_sdk = if env.check_dir_exists(&sdk_dir) {
+        !env.read_dir_entries(&sdk_dir).is_empty()
+    } else {
+        false
+    };
+
+    (has_runtime, has_sdk)
+}
+
+pub fn handle_system_info(workspace: &Path) -> SystemInfoReport {
+    detect_system_info(&SystemEnvironment, workspace)
+}
+
+// -----------------------------------------------------------------------------
+// Project Initialization & Manifest Verification Tools
+// -----------------------------------------------------------------------------
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProjectInitResult {
@@ -70,26 +212,19 @@ pub struct ProjectInitResult {
 
 pub fn handle_project_init(
     workspace: &Path,
-    project_name: &str,
-    unit_preset: Option<&str>,
+    raw_name: &str,
+    unit_preset_str: Option<&str>,
 ) -> Result<ProjectInitResult, String> {
-    let preset = match unit_preset.unwrap_or("SI_MM_N") {
-        "SI_M_KN" => UnitSystemPreset::SiMKn,
-        _ => UnitSystemPreset::SiMmN,
+    // 1. Validate unit preset explicitly - reject unknown presets
+    let preset = match unit_preset_str {
+        Some(str_val) => UnitSystemPreset::parse(str_val)
+            .map_err(|e| format!("Unit preset validation failed: {e}"))?,
+        None => UnitSystemPreset::SiMmN, // default when omitted
     };
 
-    let project = Project::new(project_name, preset);
-    let project_file_path = workspace.join("cemp_project.json");
-    project
-        .save_to_file(&project_file_path)
-        .map_err(|e| format!("Failed to write project file: {e}"))?;
-
-    let manifest = ArtifactManifest::new(&project.id, project.revision);
-    let manifest_file_path = workspace.join("manifest.json");
-    let manifest_json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
-    fs::write(&manifest_file_path, manifest_json)
-        .map_err(|e| format!("Failed to write manifest file: {e}"))?;
+    // 2. Atomic project creation with overwrite protection
+    let (project, manifest) = Project::create_new_in_workspace(workspace, raw_name, preset)
+        .map_err(|e| format!("Project creation failed: {e}"))?;
 
     let canonical_project_hash = project.canonical_hash();
     let canonical_manifest_hash = manifest.canonical_hash();
@@ -99,7 +234,7 @@ pub fn handle_project_init(
         project_id: project.id,
         project_name: project.name,
         revision: project.revision,
-        unit_system: format!("{:?}", project.unit_system),
+        unit_system: project.unit_system.as_str().to_string(),
         project_file: "cemp_project.json".to_string(),
         manifest_file: "manifest.json".to_string(),
         canonical_project_hash,
@@ -112,19 +247,18 @@ pub fn handle_manifest_verify(
     manifest_file: Option<&str>,
 ) -> Result<ManifestVerificationReport, String> {
     let rel_file = manifest_file.unwrap_or("manifest.json");
-    let safe_rel = cemp_project::manifest::sanitize_relative_path(rel_file)
+    let safe_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, rel_file)
         .map_err(|e| format!("Invalid manifest path: {e}"))?;
 
-    let full_manifest_path = workspace.join(safe_rel);
-    if !full_manifest_path.exists() {
+    if !safe_path.exists() {
         return Err(format!(
             "Manifest file '{}' does not exist in workspace",
-            full_manifest_path.display()
+            safe_path.display()
         ));
     }
 
-    let content = fs::read_to_string(&full_manifest_path)
-        .map_err(|e| format!("Could not read manifest file: {e}"))?;
+    let content =
+        fs::read_to_string(&safe_path).map_err(|e| format!("Could not read manifest file: {e}"))?;
     let manifest: ArtifactManifest =
         serde_json::from_str(&content).map_err(|e| format!("Manifest parse error: {e}"))?;
 
