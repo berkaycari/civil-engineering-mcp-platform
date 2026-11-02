@@ -132,7 +132,7 @@ fn test_symlink_escape_rejected_for_existing_and_missing_leaf() {
 
 #[cfg(windows)]
 #[test]
-fn test_junction_escape_rejected_when_junction_creation_is_available() {
+fn test_junction_escape_rejected() {
     use std::process::Command;
 
     let root = std::env::temp_dir().join(format!("cemp_junction_test_{}", uuid::Uuid::new_v4()));
@@ -143,17 +143,27 @@ fn test_junction_escape_rejected_when_junction_creation_is_available() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("secret.txt"), "secret").unwrap();
 
-    let status = Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(&junction)
-        .arg(&outside)
-        .status()
-        .unwrap();
-    if !status.success() {
-        eprintln!("Windows junction creation unavailable; junction containment was not exercised");
-        let _ = fs::remove_dir_all(root);
-        return;
-    }
+    let link_arg = junction.to_string_lossy().replace('\'', "''");
+    let target_arg = outside.to_string_lossy().replace('\'', "''");
+    let script = format!("New-Item -ItemType Junction -Path '{link_arg}' -Target '{target_arg}' -ErrorAction Stop | Out-Null");
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "Could not execute PowerShell for junction setup: {error}; link={}, target={}",
+                junction.display(),
+                outside.display()
+            )
+        });
+    assert!(output.status.success(), "Windows junction creation failed: exit={:?}, stdout={}, stderr={}, os_error={:?}, link={}, target={}", output.status.code(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr), output.status.code(), junction.display(), outside.display());
+
+    let resolved_junction = junction.canonicalize().expect("junction should resolve");
+    let resolved_outside = outside.canonicalize().expect("target should resolve");
+    assert_eq!(
+        resolved_junction, resolved_outside,
+        "setup must create a real directory junction to the outside target"
+    );
 
     assert!(resolve_safe_workspace_path(&workspace, "escape/secret.txt").is_err());
     assert!(resolve_safe_workspace_path(&workspace, "escape/not-created.txt").is_err());

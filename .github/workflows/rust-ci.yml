@@ -25,6 +25,9 @@ jobs:
         run: cargo fmt --check
       - name: Check workspace
         run: cargo check --workspace --all-targets
+      - name: Verify Windows junction containment
+        if: runner.os == 'Windows'
+        run: cargo test -p cemp-project --test manifest_test test_junction_escape_rejected -- --exact --nocapture
       - name: Test workspace
         run: cargo test --workspace --all-targets
       - name: Clippy
