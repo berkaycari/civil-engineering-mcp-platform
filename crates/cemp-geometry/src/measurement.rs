@@ -21,18 +21,21 @@ pub fn area(primitive: &GeometryPrimitive) -> Result<AreaM2, GeometryError> {
 }
 
 pub fn closed_polyline_area(polyline: &Polyline2) -> Result<AreaM2, GeometryError> {
+    closed_polyline_area_with_tolerance(polyline, &GeometricTolerance::default())
+}
+
+pub fn closed_polyline_area_with_tolerance(
+    polyline: &Polyline2,
+    tolerance: &GeometricTolerance,
+) -> Result<AreaM2, GeometryError> {
     if !polyline.is_closed() {
         return Err(GeometryError::InvalidMeasurement(
             "open polyline has no enclosed area".into(),
         ));
     }
     let segments: Vec<_> = polyline.segments().collect();
-    let tolerance = GeometricTolerance::default();
     for first in 0..segments.len() {
         for second in (first + 1)..segments.len() {
-            if first + 1 == second || (first == 0 && second + 1 == segments.len()) {
-                continue;
-            }
             let result = match (&segments[first], &segments[second]) {
                 (
                     PolylineSegment2::Line { start: a, end: b },
@@ -40,21 +43,43 @@ pub fn closed_polyline_area(polyline: &Polyline2) -> Result<AreaM2, GeometryErro
                 ) => line_line(
                     &crate::line::LineSegment2 { start: *a, end: *b },
                     &crate::line::LineSegment2 { start: *c, end: *d },
-                    &tolerance,
+                    tolerance,
                 ),
                 (PolylineSegment2::Line { start: a, end: b }, PolylineSegment2::Arc(arc))
                 | (PolylineSegment2::Arc(arc), PolylineSegment2::Line { start: a, end: b }) => {
                     line_arc(
                         &crate::line::LineSegment2 { start: *a, end: *b },
                         arc,
-                        &tolerance,
+                        tolerance,
                     )
                 }
                 (PolylineSegment2::Arc(first), PolylineSegment2::Arc(second)) => {
-                    arc_arc(first, second, &tolerance)
+                    arc_arc(first, second, tolerance)
                 }
             };
-            if !matches!(result, IntersectionResult::None) {
+            let adjacent = first + 1 == second || (first == 0 && second + 1 == segments.len());
+            let expected = if first + 1 == second {
+                segment_end(&segments[first])
+            } else if first == 0 && second + 1 == segments.len() {
+                segment_start(&segments[first])
+            } else {
+                None
+            };
+            let valid_adjacent_contact = adjacent
+                && matches!(
+                    result,
+                    IntersectionResult::Point(_) | IntersectionResult::Tangent(_)
+                )
+                && expected.is_some_and(|point| {
+                    let actual = match result {
+                        IntersectionResult::Point(point) | IntersectionResult::Tangent(point) => {
+                            point
+                        }
+                        _ => unreachable!(),
+                    };
+                    actual.approx_eq(&point, tolerance)
+                });
+            if !matches!(result, IntersectionResult::None) && !valid_adjacent_contact {
                 return Err(GeometryError::InvalidMeasurement(
                     "self-intersecting or overlapping closed polyline".into(),
                 ));
@@ -85,4 +110,18 @@ pub fn closed_polyline_area(polyline: &Polyline2) -> Result<AreaM2, GeometryErro
         ));
     }
     Ok(AreaM2::new(signed_area.abs()))
+}
+
+fn segment_start(segment: &PolylineSegment2) -> Option<crate::point::Point2> {
+    Some(match segment {
+        PolylineSegment2::Line { start, .. } => *start,
+        PolylineSegment2::Arc(arc) => arc.start_point(),
+    })
+}
+
+fn segment_end(segment: &PolylineSegment2) -> Option<crate::point::Point2> {
+    Some(match segment {
+        PolylineSegment2::Line { end, .. } => *end,
+        PolylineSegment2::Arc(arc) => arc.end_point(),
+    })
 }

@@ -31,10 +31,11 @@ pub use circle::Circle2;
 pub use entity::{EntityMetadata, GeometryEntity, GeometryModel, GeometryPrimitive};
 pub use error::GeometryError;
 pub use intersection::{
-    arc_arc, circle_circle, line_arc, line_arc2, line_circle, line_line, IntersectionResult,
+    arc_arc, circle_arc, circle_circle, line_arc, line_arc2, line_circle, line_line,
+    IntersectionResult,
 };
 pub use line::LineSegment2;
-pub use measurement::{area, closed_polyline_area, length};
+pub use measurement::{area, closed_polyline_area, closed_polyline_area_with_tolerance, length};
 pub use point::Point2;
 pub use polyline::{DirectedArc2, Polyline2, PolylineSegment2, PolylineVertex2};
 pub use tolerance::{normalize_angle, GeometricTolerance};

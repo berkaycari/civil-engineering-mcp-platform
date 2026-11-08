@@ -40,16 +40,16 @@ authority.
 
 ## Current status
 
-**M2 is In Progress.** M2.1, M2.2, and M2.3 are completed and verified. The
-next recommended task is:
+**M2 is In Progress.** M2.1 and M2.2 are completed. M2.3 is in correctness
+hardening and must not be treated as accepted yet. The next recommended task is:
 
-> **Implement M2.4: add DXF workflow integration and evidence with typed
-> inspection, preview/apply, revision preconditions, and readback verification.**
+> **Complete M2.3.1: harden geometry validation correctness and expand regression
+> coverage before starting M2.4.**
 
 Latest completed implementation commit:
 
-`581801ad600642d918a2baf84f8e4ef0da6b7b2a`
-`feat(geometry): add headless geometry and DXF vertical slice`
+`de498659e1ea57c31965b4b9a41940fd34af5c52`
+`feat(geometry): add tolerance-aware intersections and validation`
 
 Verification status for that commit:
 
@@ -221,7 +221,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.3 — Geometry validation and measurement
 
-**Status:** Completed
+**Status:** In Progress
 
 **Objectives and deliverables**
 
@@ -231,6 +231,26 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Produce deterministic, typed validation reports tied to entity metadata.
 
 **Evidence:** [M2.3 acceptance record](docs/milestones/M2.3-acceptance-record.md).
+
+### M2.3.1 — Geometry validation correctness and test hardening
+
+**Status:** In Progress
+
+**Objectives and deliverables**
+
+- Keep determinant, cross-product, and distance comparisons dimensionally valid.
+- Preserve tangent classifications and filter coincident-circle arc intervals.
+- Validate polyline and mixed primitive combinations explicitly.
+- Accept only the expected shared endpoint between adjacent contour segments.
+- Expand regression coverage for scale, topology, arc intervals, and measurements.
+
+**Acceptance criteria**
+
+- Unsupported combinations are reported explicitly and are never represented as
+  an intersection `None`.
+- Disjoint arcs on one circle return `None`; partial and exact overlaps are distinct.
+- Custom measurement tolerances are available for closed polyline area.
+- Geometry and workspace quality gates pass with deterministic results.
 
 **Acceptance criteria**
 
@@ -452,10 +472,12 @@ Python must use the same adapter contract without changing the Rust domain model
 
 ## Completed versus pending task summary
 
-**Completed:** M0, M1, M1.1, M1.1.1, M1.2, and M2.1 implementation and verification.
-**Pending:** M2.2 through M9, including advanced DXF entities, validation, MCP
-workflow integration, Excel, worker infrastructure, AutoCAD, SAP2000, Python,
-cross-application workflows, and production hardening.
+**Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, and M2.2 implementation and
+verification.
+**In progress:** M2.3 and M2.3.1 correctness hardening.
+**Pending:** M2.4 through M9, including MCP workflow integration, Excel, worker
+infrastructure, AutoCAD, SAP2000, Python, cross-application workflows, and
+production hardening.
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation
@@ -471,7 +493,8 @@ cross-application workflows, and production hardening.
 
 ## Known limitations and unresolved risks
 
-- M2.1 supports planar XY LINE/CIRCLE/ARC only; LWPOLYLINE and bulges are pending.
+- M2.1 supports planar XY primitives; M2.2 adds planar LWPOLYLINE, legacy
+  POLYLINE, and bulge support. OCS/UCS transformations remain deferred.
 - Arbitrary OCS/UCS transformations, 3D geometry, blocks, styles, and custom DXF
   data are not yet modeled losslessly.
 - Advanced DXF entities, drawing validation, preview/diff/apply, MCP geometry tools,

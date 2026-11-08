@@ -25,6 +25,112 @@ fn test_point_creation_and_finite_validation() {
 }
 
 #[test]
+fn test_line_line_tolerance_uses_area_dimension() {
+    let first = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        Point2::from_xy_meters(0.0001, 0.0).unwrap(),
+    )
+    .unwrap();
+    let second = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.00005).unwrap(),
+        Point2::from_xy_meters(0.0001, 0.00005).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        line_line(&first, &second, &GeometricTolerance::default()),
+        IntersectionResult::None
+    ));
+}
+
+#[test]
+fn test_arc_arc_filters_disjoint_and_partial_intervals() {
+    let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let radius = LengthMeter::new(10.0);
+    let first = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: 0.0,
+        signed_sweep_rad: PI / 2.0,
+    };
+    let disjoint = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: PI,
+        signed_sweep_rad: PI / 2.0,
+    };
+    let partial = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: PI / 4.0,
+        signed_sweep_rad: PI / 2.0,
+    };
+    assert!(matches!(
+        arc_arc(&first, &disjoint, &GeometricTolerance::default()),
+        IntersectionResult::None
+    ));
+    assert!(matches!(
+        arc_arc(&first, &first, &GeometricTolerance::default()),
+        IntersectionResult::Coincident
+    ));
+    assert!(matches!(
+        arc_arc(&first, &partial, &GeometricTolerance::default()),
+        IntersectionResult::Overlap
+    ));
+}
+
+#[test]
+fn test_tangent_classification_survives_line_arc_filtering() {
+    let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let arc = DirectedArc2 {
+        center,
+        radius: LengthMeter::new(1.0),
+        start_angle_rad: 0.0,
+        signed_sweep_rad: PI,
+    };
+    let line = LineSegment2::new(
+        Point2::from_xy_meters(-2.0, 1.0).unwrap(),
+        Point2::from_xy_meters(2.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        line_arc(&line, &arc, &GeometricTolerance::default()),
+        IntersectionResult::Tangent(_)
+    ));
+}
+
+#[test]
+fn test_circle_circle_tangent_and_intersection() {
+    let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let second_center = Point2::from_xy_meters(2.0, 0.0).unwrap();
+    let first = Circle2::new(center, LengthMeter::new(1.0)).unwrap();
+    let second = Circle2::new(second_center, LengthMeter::new(1.0)).unwrap();
+    assert!(matches!(
+        circle_circle(&first, &second, &GeometricTolerance::default()),
+        IntersectionResult::Tangent(_)
+    ));
+}
+
+#[test]
+fn test_bulge_area_accepts_custom_tolerance_and_orientation() {
+    let vertices = vec![
+        PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.0).unwrap(),
+    ];
+    let clockwise = Polyline2::new(vertices.into_iter().rev().collect(), true).unwrap();
+    let tolerance = GeometricTolerance::new(LengthMeter::new(1e-8), 1e-7);
+    assert!(
+        (closed_polyline_area_with_tolerance(&clockwise, &tolerance)
+            .unwrap()
+            .value()
+            - 4.0)
+            .abs()
+            < 1e-9
+    );
+}
+
+#[test]
 fn test_point_from_quantities() {
     let p = Point2::from_quantities(Length::millimeters(1500.0), Length::centimeters(200.0))
         .expect("Valid point");

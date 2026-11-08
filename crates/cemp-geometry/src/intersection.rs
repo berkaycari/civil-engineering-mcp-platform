@@ -9,6 +9,7 @@ use std::f64::consts::PI;
 #[derive(Debug, Clone, PartialEq)]
 pub enum IntersectionResult {
     None,
+    Unsupported { combination: &'static str },
     Point(Point2),
     TwoPoints([Point2; 2]),
     Tangent(Point2),
@@ -35,13 +36,17 @@ pub fn line_line(
     let s_y = dy - cy;
     let denominator = r_x * s_y - r_y * s_x;
     let cross = (cx - ax) * r_y - (cy - ay) * r_x;
-    let eps = tol.comparison_epsilon(r_x.abs().max(r_y.abs()).max(s_x.abs()).max(s_y.abs()));
+    let characteristic = r_x
+        .hypot(r_y)
+        .max(s_x.hypot(s_y))
+        .max((cx - ax).hypot(cy - ay));
+    let eps = tol.squared_epsilon(characteristic);
     if denominator.abs() <= eps {
         if cross.abs() > eps {
             return IntersectionResult::None;
         }
         let length_sq = r_x * r_x + r_y * r_y;
-        if length_sq <= tol.comparison_epsilon(length_sq).powi(2) {
+        if length_sq <= tol.squared_epsilon(length_sq.sqrt()) {
             return if first.start.approx_eq(&second.start, tol) {
                 IntersectionResult::Point(first.start)
             } else {
@@ -54,7 +59,7 @@ pub fn line_line(
         let max_t = t0.max(t1).min(1.0);
         if max_t < min_t - tol.relative {
             IntersectionResult::None
-        } else if (max_t - min_t).abs() <= tol.relative {
+        } else if (max_t - min_t).abs() <= tol.parameter_epsilon(length_sq.sqrt()) {
             point_on_line(first, min_t).map_or(IntersectionResult::None, IntersectionResult::Point)
         } else {
             IntersectionResult::Overlap
@@ -62,10 +67,11 @@ pub fn line_line(
     } else {
         let t = ((cx - ax) * s_y - (cy - ay) * s_x) / denominator;
         let u = ((cx - ax) * r_y - (cy - ay) * r_x) / denominator;
-        if t < -tol.relative
-            || t > 1.0 + tol.relative
-            || u < -tol.relative
-            || u > 1.0 + tol.relative
+        let parameter_epsilon = tol.parameter_epsilon(characteristic);
+        if t < -parameter_epsilon
+            || t > 1.0 + parameter_epsilon
+            || u < -parameter_epsilon
+            || u > 1.0 + parameter_epsilon
         {
             IntersectionResult::None
         } else {
@@ -83,35 +89,42 @@ pub fn line_circle(
     let dy = line.end.y.value() - line.start.y.value();
     let fx = line.start.x.value() - circle.center.x.value();
     let fy = line.start.y.value() - circle.center.y.value();
-    let a = dx * dx + dy * dy;
-    let b = 2.0 * (fx * dx + fy * dy);
-    let c = fx * fx + fy * fy - circle.radius.value().powi(2);
-    if a <= tol.comparison_epsilon(a).powi(2) {
-        return if c.abs() <= tol.comparison_epsilon(circle.radius.value()) {
+    let length = dx.hypot(dy);
+    if length <= tol.linear.value() {
+        let distance = fx.hypot(fy);
+        let radial_error = (distance - circle.radius.value()).abs();
+        return if radial_error <= tol.comparison_epsilon(circle.radius.value()) {
             IntersectionResult::Point(line.start)
         } else {
             IntersectionResult::None
         };
     }
-    let discriminant = b * b - 4.0 * a * c;
-    let eps = tol.comparison_epsilon(circle.radius.value());
-    if discriminant < -eps {
+    let projection = -(fx * dx + fy * dy) / (length * length);
+    let closest_x = fx + projection * dx;
+    let closest_y = fy + projection * dy;
+    let distance = closest_x.hypot(closest_y);
+    let radial_error = (distance - circle.radius.value()).abs();
+    let parameter_epsilon = tol.parameter_epsilon(length);
+    if projection < -parameter_epsilon || projection > 1.0 + parameter_epsilon {
         return IntersectionResult::None;
     }
-    if discriminant.abs() <= eps {
-        let t = -b / (2.0 * a);
-        return if (-tol.relative..=1.0 + tol.relative).contains(&t) {
-            point_on_line(line, t).map_or(IntersectionResult::None, IntersectionResult::Tangent)
-        } else {
-            IntersectionResult::None
-        };
+    if radial_error <= tol.comparison_epsilon(circle.radius.value()) {
+        return point_on_line(line, projection)
+            .map_or(IntersectionResult::None, IntersectionResult::Tangent);
     }
-    let root = discriminant.sqrt();
-    let t1 = (-b - root) / (2.0 * a);
-    let t2 = (-b + root) / (2.0 * a);
+    if distance > circle.radius.value() + tol.comparison_epsilon(circle.radius.value()) {
+        return IntersectionResult::None;
+    }
+    let half_chord = (circle.radius.value().powi(2) - distance.powi(2)).sqrt();
+    let unit_x = dx / length;
+    let unit_y = dy / length;
+    let center_projection = (circle.center.x.value() - line.start.x.value()) * unit_x
+        + (circle.center.y.value() - line.start.y.value()) * unit_y;
+    let t1 = (center_projection - half_chord) / length;
+    let t2 = (center_projection + half_chord) / length;
     let mut points = Vec::new();
     for t in [t1, t2] {
-        if (-tol.relative..=1.0 + tol.relative).contains(&t) {
+        if (-parameter_epsilon..=1.0 + parameter_epsilon).contains(&t) {
             if let Some(point) = point_on_line(line, t) {
                 points.push(point);
             }
@@ -146,7 +159,7 @@ pub fn circle_circle(
     let height_sq = r1 * r1 - along * along;
     let base_x = first.center.x.value() + along * dx / distance;
     let base_y = first.center.y.value() + along * dy / distance;
-    if height_sq.abs() <= eps {
+    if height_sq.abs() <= tol.squared_epsilon(r1.max(r2)) {
         return Point2::from_xy_meters(base_x, base_y)
             .map_or(IntersectionResult::None, IntersectionResult::Tangent);
     }
@@ -178,6 +191,25 @@ pub fn line_arc(
     })
 }
 
+pub fn circle_arc(
+    circle: &Circle2,
+    arc: &DirectedArc2,
+    tol: &GeometricTolerance,
+) -> IntersectionResult {
+    let result = circle_circle(
+        circle,
+        &Circle2 {
+            center: arc.center,
+            radius: arc.radius,
+        },
+        tol,
+    );
+    if matches!(result, IntersectionResult::Coincident) {
+        return IntersectionResult::Overlap;
+    }
+    filter_result(result, |point| point_on_arc(arc, point, tol))
+}
+
 pub fn arc_arc(
     first: &DirectedArc2,
     second: &DirectedArc2,
@@ -195,7 +227,20 @@ pub fn arc_arc(
         tol,
     );
     if matches!(circles, IntersectionResult::Coincident) {
-        return IntersectionResult::Coincident;
+        let same_interval = tol.angles_equal(first.start_angle_rad, second.start_angle_rad)
+            && (first.signed_sweep_rad - second.signed_sweep_rad).abs() <= tol.angular_rad;
+        if same_interval {
+            return IntersectionResult::Coincident;
+        }
+        let endpoints_overlap = point_on_arc(second, first.start_point(), tol)
+            || point_on_arc(second, first.end_point(), tol)
+            || point_on_arc(first, second.start_point(), tol)
+            || point_on_arc(first, second.end_point(), tol);
+        return if endpoints_overlap {
+            IntersectionResult::Overlap
+        } else {
+            IntersectionResult::None
+        };
     }
     filter_result(circles, |point| {
         point_on_arc(first, point, tol) && point_on_arc(second, point, tol)
@@ -216,16 +261,18 @@ fn filter_result(
     result: IntersectionResult,
     predicate: impl Fn(Point2) -> bool,
 ) -> IntersectionResult {
+    let was_tangent = matches!(result, IntersectionResult::Tangent(_));
     let points: Vec<_> = match result {
         IntersectionResult::Point(point) | IntersectionResult::Tangent(point) => vec![point],
         IntersectionResult::TwoPoints(points) => points.to_vec(),
-        _ => Vec::new(),
+        other => return other,
     }
     .into_iter()
     .filter(|point| predicate(*point))
     .collect();
     match points.as_slice() {
         [] => IntersectionResult::None,
+        [point] if was_tangent => IntersectionResult::Tangent(*point),
         [point] => IntersectionResult::Point(*point),
         [first, second] => IntersectionResult::TwoPoints([*first, *second]),
         _ => IntersectionResult::None,

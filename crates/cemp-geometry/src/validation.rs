@@ -1,6 +1,6 @@
 use crate::entity::{GeometryModel, GeometryPrimitive};
 use crate::intersection::{
-    arc_arc, circle_circle, line_arc, line_circle, line_line, IntersectionResult,
+    arc_arc, circle_arc, circle_circle, line_arc, line_circle, line_line, IntersectionResult,
 };
 use crate::polyline::PolylineSegment2;
 use crate::tolerance::GeometricTolerance;
@@ -45,13 +45,30 @@ pub fn validate_model(model: &GeometryModel, tolerance: &GeometricTolerance) -> 
             let segments: Vec<_> = polyline.segments().collect();
             for first in 0..segments.len() {
                 for second in (first + 1)..segments.len() {
-                    if first + 1 == second
-                        || (polyline.is_closed() && first == 0 && second + 1 == segments.len())
-                    {
-                        continue;
-                    }
                     let result = intersect_segments(&segments[first], &segments[second], tolerance);
-                    if !matches!(result, IntersectionResult::None) {
+                    let adjacent = first + 1 == second
+                        || (polyline.is_closed() && first == 0 && second + 1 == segments.len());
+                    let expected = if first + 1 == second {
+                        segment_end(&segments[first])
+                    } else if polyline.is_closed() && first == 0 && second + 1 == segments.len() {
+                        segment_start(&segments[first])
+                    } else {
+                        None
+                    };
+                    let valid_adjacent_contact = adjacent
+                        && matches!(
+                            result,
+                            IntersectionResult::Point(_) | IntersectionResult::Tangent(_)
+                        )
+                        && expected.is_some_and(|point| {
+                            let actual = match result {
+                                IntersectionResult::Point(point)
+                                | IntersectionResult::Tangent(point) => point,
+                                _ => unreachable!(),
+                            };
+                            actual.approx_eq(&point, tolerance)
+                        });
+                    if !matches!(result, IntersectionResult::None) && !valid_adjacent_contact {
                         add_diagnostic(
                             &mut diagnostics,
                             "POLYLINE_SELF_INTERSECTION",
@@ -184,39 +201,24 @@ fn detect_entity_pair(
     tolerance: &GeometricTolerance,
     diagnostics: &mut Vec<ValidationDiagnostic>,
 ) {
-    let result = match (
+    let result = primitive_intersection(
         &model.entities()[first].primitive,
         &model.entities()[second].primitive,
-    ) {
-        (GeometryPrimitive::Line(a), GeometryPrimitive::Line(b)) => line_line(a, b, tolerance),
-        (GeometryPrimitive::Line(line), GeometryPrimitive::Circle(circle))
-        | (GeometryPrimitive::Circle(circle), GeometryPrimitive::Line(line)) => {
-            line_circle(line, circle, tolerance)
-        }
-        (GeometryPrimitive::Line(line), GeometryPrimitive::Arc(arc))
-        | (GeometryPrimitive::Arc(arc), GeometryPrimitive::Line(line)) => {
-            crate::intersection::line_arc2(line, arc, tolerance)
-        }
-        (GeometryPrimitive::Arc(first), GeometryPrimitive::Arc(second)) => {
-            let first = crate::polyline::DirectedArc2 {
-                center: first.center,
-                radius: first.radius,
-                start_angle_rad: first.start_angle_rad,
-                signed_sweep_rad: first.sweep_angle_rad(),
-            };
-            let second = crate::polyline::DirectedArc2 {
-                center: second.center,
-                radius: second.radius,
-                start_angle_rad: second.start_angle_rad,
-                signed_sweep_rad: second.sweep_angle_rad(),
-            };
-            arc_arc(&first, &second, tolerance)
-        }
-        (GeometryPrimitive::Circle(first), GeometryPrimitive::Circle(second)) => {
-            circle_circle(first, second, tolerance)
-        }
-        _ => IntersectionResult::None,
-    };
+        tolerance,
+    );
+    if let IntersectionResult::Unsupported { combination } = result {
+        add_diagnostic(
+            diagnostics,
+            "UNSUPPORTED_INTERSECTION",
+            DiagnosticSeverity::Info,
+            format!("intersection combination is unsupported: {combination}"),
+            &[first, second],
+            model,
+            tolerance,
+            None,
+        );
+        return;
+    }
     if matches!(
         result,
         IntersectionResult::Overlap | IntersectionResult::Coincident
@@ -236,6 +238,133 @@ fn detect_entity_pair(
             None,
         );
     }
+
+    fn primitive_intersection(
+        first: &GeometryPrimitive,
+        second: &GeometryPrimitive,
+        tolerance: &GeometricTolerance,
+    ) -> IntersectionResult {
+        match (first, second) {
+            (GeometryPrimitive::Circle(first), GeometryPrimitive::Circle(second)) => {
+                circle_circle(first, second, tolerance)
+            }
+            (GeometryPrimitive::Circle(circle), GeometryPrimitive::Arc(arc))
+            | (GeometryPrimitive::Arc(arc), GeometryPrimitive::Circle(circle)) => {
+                let directed = crate::polyline::DirectedArc2 {
+                    center: arc.center,
+                    radius: arc.radius,
+                    start_angle_rad: arc.start_angle_rad,
+                    signed_sweep_rad: arc.sweep_angle_rad(),
+                };
+                circle_arc(circle, &directed, tolerance)
+            }
+            (GeometryPrimitive::Circle(circle), GeometryPrimitive::Polyline(polyline))
+            | (GeometryPrimitive::Polyline(polyline), GeometryPrimitive::Circle(circle)) => {
+                let mut saw_point = None;
+                let mut saw_tangent = None;
+                for segment in polyline.segments() {
+                    let result = intersect_circle_segment(circle, &segment, tolerance);
+                    match result {
+                        IntersectionResult::Overlap | IntersectionResult::Coincident => {
+                            return result
+                        }
+                        IntersectionResult::Tangent(point) => saw_tangent = Some(point),
+                        IntersectionResult::Point(point) => saw_point = Some(point),
+                        IntersectionResult::TwoPoints(points) => {
+                            return IntersectionResult::TwoPoints(points)
+                        }
+                        IntersectionResult::None | IntersectionResult::Unsupported { .. } => {}
+                    }
+                }
+                saw_tangent
+                    .map(IntersectionResult::Tangent)
+                    .or_else(|| saw_point.map(IntersectionResult::Point))
+                    .unwrap_or(IntersectionResult::None)
+            }
+            _ => {
+                let first_segments = primitive_segments(first);
+                let second_segments = primitive_segments(second);
+                if first_segments.is_empty() || second_segments.is_empty() {
+                    return IntersectionResult::Unsupported {
+                        combination: "circle with circle/arc/polyline only",
+                    };
+                }
+
+                let mut saw_point = None;
+                let mut saw_tangent = None;
+                for first_segment in &first_segments {
+                    for second_segment in &second_segments {
+                        let result = intersect_segments(first_segment, second_segment, tolerance);
+                        match result {
+                            IntersectionResult::Coincident => return result,
+                            IntersectionResult::Overlap => return result,
+                            IntersectionResult::Tangent(point) => saw_tangent = Some(point),
+                            IntersectionResult::Point(point) => saw_point = Some(point),
+                            IntersectionResult::TwoPoints(points) => {
+                                return IntersectionResult::TwoPoints(points)
+                            }
+                            IntersectionResult::None | IntersectionResult::Unsupported { .. } => {}
+                        }
+                    }
+                }
+                saw_tangent
+                    .map(IntersectionResult::Tangent)
+                    .or_else(|| saw_point.map(IntersectionResult::Point))
+                    .unwrap_or(IntersectionResult::None)
+            }
+        }
+    }
+
+    fn primitive_segments(primitive: &GeometryPrimitive) -> Vec<PolylineSegment2> {
+        match primitive {
+            GeometryPrimitive::Line(line) => vec![PolylineSegment2::Line {
+                start: line.start,
+                end: line.end,
+            }],
+            GeometryPrimitive::Arc(arc) => {
+                vec![PolylineSegment2::Arc(crate::polyline::DirectedArc2 {
+                    center: arc.center,
+                    radius: arc.radius,
+                    start_angle_rad: arc.start_angle_rad,
+                    signed_sweep_rad: arc.sweep_angle_rad(),
+                })]
+            }
+            GeometryPrimitive::Polyline(polyline) => polyline.segments().collect(),
+            GeometryPrimitive::Circle(_) => Vec::new(),
+        }
+    }
+}
+
+fn intersect_circle_segment(
+    circle: &crate::circle::Circle2,
+    segment: &PolylineSegment2,
+    tolerance: &GeometricTolerance,
+) -> IntersectionResult {
+    match segment {
+        PolylineSegment2::Line { start, end } => line_circle(
+            &crate::line::LineSegment2 {
+                start: *start,
+                end: *end,
+            },
+            circle,
+            tolerance,
+        ),
+        PolylineSegment2::Arc(arc) => circle_arc(circle, arc, tolerance),
+    }
+}
+
+fn segment_start(segment: &PolylineSegment2) -> Option<crate::point::Point2> {
+    Some(match segment {
+        PolylineSegment2::Line { start, .. } => *start,
+        PolylineSegment2::Arc(arc) => arc.start_point(),
+    })
+}
+
+fn segment_end(segment: &PolylineSegment2) -> Option<crate::point::Point2> {
+    Some(match segment {
+        PolylineSegment2::Line { end, .. } => *end,
+        PolylineSegment2::Arc(arc) => arc.end_point(),
+    })
 }
 
 fn intersect_segments(

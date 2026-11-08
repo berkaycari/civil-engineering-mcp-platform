@@ -75,6 +75,20 @@ impl GeometricTolerance {
         self.linear.value() + self.relative * magnitude.abs().max(1.0)
     }
 
+    /// Tolerance for a cross product or squared length, whose unit is m².
+    pub fn squared_epsilon(&self, characteristic_length: f64) -> f64 {
+        self.linear.value() * characteristic_length.abs()
+            + self.relative * characteristic_length.abs().powi(2)
+    }
+
+    pub fn parameter_epsilon(&self, characteristic_length: f64) -> f64 {
+        if characteristic_length.abs() <= self.linear.value() {
+            1.0
+        } else {
+            self.linear.value() / characteristic_length.abs() + self.relative
+        }
+    }
+
     /// Checks if a linear length is effectively zero within the linear tolerance.
     pub fn is_zero_length(&self, len: LengthMeter) -> bool {
         len.value().abs() <= self.linear.value()
