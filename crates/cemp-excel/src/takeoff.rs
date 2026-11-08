@@ -10,6 +10,7 @@ use cemp_units::{
     TableProvenance, TableRow, UnitError,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
@@ -335,6 +336,19 @@ impl QuantityReport {
         Ok(totals)
     }
 
+    /// Reconciles calculated report totals across all seven quantity kinds against independent totals.
+    ///
+    /// # Missing Independent Total Semantics
+    /// - If an independent total for a `QuantityKind` is not present in `independent`:
+    ///   - When the calculated total for that kind is non-zero, it produces a `MissingIndependentTotal`
+    ///     diagnostic ("missing (interpreted as zero)") and sets `is_consistent = false`.
+    ///   - When the calculated total for that kind is zero (i.e. no items of this kind exist in the report),
+    ///     the missing entry is interpreted as expected zero, producing no diagnostic and maintaining consistency.
+    /// - If an independent total is present:
+    ///   - It must have finite value (`!is_finite()` produces `InvalidIndependentTotal`).
+    ///   - It must have matching physical unit (`unit() != kind.unit()` produces `IncompatibleUnit`).
+    ///   - Its difference must be within `RECONCILIATION_ABSOLUTE_TOLERANCE + RECONCILIATION_RELATIVE_TOLERANCE * scale`
+    ///     (otherwise producing `Mismatch`).
     pub fn reconcile(
         &self,
         independent: &BTreeMap<QuantityKind, QuantityValue>,
@@ -498,16 +512,16 @@ fn calculate_input(
             thickness,
             source,
         } => {
-            if !area.value().is_finite() || area.value() < 0.0 {
+            if !area.value().is_finite() || area.value() <= 0.0 {
                 return Err(QuantityDiagnostic::InvalidInput {
                     element_id: element_id.clone(),
-                    message: "area must be finite and non-negative".into(),
+                    message: "area must be finite and strictly positive".into(),
                 });
             }
-            if !thickness.value().is_finite() || thickness.value() < 0.0 {
+            if !thickness.value().is_finite() || thickness.value() <= 0.0 {
                 return Err(QuantityDiagnostic::InvalidInput {
                     element_id: element_id.clone(),
-                    message: "thickness must be finite and non-negative".into(),
+                    message: "thickness must be finite and strictly positive".into(),
                 });
             }
             let source = validate_source(source, element_id, project_id, project_revision)?;
@@ -533,6 +547,21 @@ fn calculate_input(
             value,
             source,
         } => {
+            match quantity_type {
+                QuantityKind::GeometricLength
+                | QuantityKind::GeometricArea
+                | QuantityKind::PerimeterLength
+                | QuantityKind::CircumferenceLength => {}
+                _ => {
+                    return Err(QuantityDiagnostic::InvalidInput {
+                        element_id: element_id.clone(),
+                        message: format!(
+                            "direct geometry input only supports GeometricLength, GeometricArea, PerimeterLength, or CircumferenceLength; cannot bypass dedicated calculation paths for '{:?}'",
+                            quantity_type
+                        ),
+                    });
+                }
+            }
             if !value.value().is_finite() || value.value() < 0.0 {
                 return Err(QuantityDiagnostic::InvalidInput {
                     element_id: element_id.clone(),
@@ -663,6 +692,53 @@ fn arithmetic(element_id: &str, error: UnitError) -> QuantityDiagnostic {
     }
 }
 
+/// Deterministically computes a collision-resistant, unambiguous element ID for a source geometry entity.
+///
+/// Uses length-prefixed canonical encoding across all identity fields (project ID, project revision,
+/// artifact path, artifact SHA-256, layer, handle, and source entity type) hashed with SHA-256.
+pub fn compute_source_entity_id(
+    project_id: &str,
+    project_revision: u64,
+    artifact_context: Option<&SourceArtifactContext>,
+    layer: &str,
+    handle: &str,
+    source_type: Option<&str>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"CEMP_SOURCE_ENTITY_V1\n");
+    feed_len_prefixed(&mut hasher, project_id.as_bytes());
+    hasher.update(project_revision.to_le_bytes());
+
+    let artifact_path = artifact_context.and_then(|c| c.artifact_path.as_deref());
+    let artifact_sha256 = artifact_context.and_then(|c| c.artifact_sha256.as_deref());
+    feed_opt_len_prefixed(&mut hasher, artifact_path.map(str::as_bytes));
+    feed_opt_len_prefixed(&mut hasher, artifact_sha256.map(str::as_bytes));
+
+    feed_len_prefixed(&mut hasher, layer.as_bytes());
+    feed_len_prefixed(&mut hasher, handle.as_bytes());
+    feed_opt_len_prefixed(&mut hasher, source_type.map(str::as_bytes));
+
+    let digest = hex::encode(hasher.finalize());
+    format!("entity:{}", digest)
+}
+
+fn feed_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn feed_opt_len_prefixed(hasher: &mut Sha256, bytes: Option<&[u8]>) {
+    match bytes {
+        Some(b) => {
+            hasher.update([1u8]);
+            feed_len_prefixed(hasher, b);
+        }
+        None => {
+            hasher.update([0u8]);
+        }
+    }
+}
+
 pub fn extract_geometry_measurements_with_policy(
     model: &GeometryModel,
     project: &Project,
@@ -680,15 +756,14 @@ pub fn extract_geometry_measurements_with_policy(
             continue;
         };
 
-        let element_id = if let Some(ctx) = artifact_context {
-            if let Some(ref path) = ctx.artifact_path {
-                format!("{}:{}:{}", path, entity.layer(), handle)
-            } else {
-                handle.to_string()
-            }
-        } else {
-            handle.to_string()
-        };
+        let element_id = compute_source_entity_id(
+            &project.id,
+            project.revision,
+            artifact_context,
+            entity.layer(),
+            handle,
+            entity.source_type(),
+        );
 
         let source_label = artifact_context
             .as_ref()

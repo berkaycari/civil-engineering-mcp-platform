@@ -512,6 +512,16 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), unit and integration tests in `cemp-dxf` and `cemp-excel`, and workspace quality gates.
 
+##### M3.5.1.1 — Geometry takeoff correctness & provenance hardening
+**Status:** Completed
+- Implement collision-resistant, delimiter-safe source entity identity (`compute_source_entity_id`) using length-prefixed canonical encoding and SHA-256 (`entity:<sha256_hex>`), discriminating across paths with separators, differing SHA-256 digests without paths, identical handles across drawings, and source entity types while independently preserving human-readable provenance in `QuantitySource`.
+- Restrict `QuantityInput::DirectGeometry` strictly to geometric kinds (`GeometricLength`, `GeometricArea`, `PerimeterLength`, `CircumferenceLength`) and reject bypass of dedicated concrete, reinforcement, or formwork calculation paths.
+- Enforce strictly positive and finite validation on `ConcreteAreaThickness` (`area > 0.0` and `thickness > 0.0`), rejecting zero, negative, NaN, and infinity values with typed diagnostics.
+- Document and verify reconciliation semantics for missing independent totals: zero calculated totals are consistent without entries, non-zero calculated totals fail with `MissingIndependentTotal`, and all 7 quantity kinds are verified simultaneously.
+- Clarify public struct-literal source-level compatibility boundaries and exact declared unit types in documentation.
+
+**Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), regression tests in `crates/cemp-excel/tests/quantity_tests.rs`, and workspace quality gates.
+
 ##### M3.5.2 — Application workflow orchestration (DXF → Geometry → Quantity → EngineeringTable)
 **Status:** Planned
 - Implement `apps/cemp-mcp/src/workflows/dxf_quantity.rs` orchestrating DXF ingestion, layer filtering, permissive measurement extraction, recipe evaluation, and `EngineeringTable` generation.

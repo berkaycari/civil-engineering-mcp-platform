@@ -1,9 +1,10 @@
 use cemp_excel::{
-    create_workbook, extract_geometry_measurements, extract_geometry_measurements_with_policy,
-    quantity_report_table, read_quantity_report, table_to_worksheet_spec, write_quantity_report,
-    CellValue, GeometryDiagnostic, GeometryMeasurementKind, GeometryMeasurementReport,
-    MeasurementCompleteness, MeasurementPolicy, QuantityDiagnostic, QuantityInput, QuantityKind,
-    QuantityReport, QuantitySource, SourceArtifactContext, ValidationStatus, WorkbookSpec,
+    compute_source_entity_id, create_workbook, extract_geometry_measurements,
+    extract_geometry_measurements_with_policy, quantity_report_table, read_quantity_report,
+    table_to_worksheet_spec, write_quantity_report, CellValue, GeometryDiagnostic,
+    GeometryMeasurementKind, GeometryMeasurementReport, MeasurementCompleteness, MeasurementPolicy,
+    QuantityDiagnostic, QuantityInput, QuantityKind, QuantityReport, QuantitySource,
+    ReconciliationIssue, SourceArtifactContext, ValidationStatus, WorkbookSpec,
 };
 use cemp_geometry::{
     Arc2, Circle2, GeometryEntity, GeometryModel, LineSegment2, Point2, Polyline2, PolylineVertex2,
@@ -476,11 +477,20 @@ fn test_geometry_measurement_policy_permissive_strict_and_completeness() {
     assert_eq!(rep.diagnostics.len(), 2); // 1 missing source + 1 bowtie area error
 
     // Verify composite element IDs and provenance
+    let expected_l1_id = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&artifact_context),
+        "BEAMS",
+        "L1",
+        Some("LINE"),
+    );
     let l1_m = rep
         .measurements
         .iter()
-        .find(|m| m.element_id == "drawings/test.dxf:BEAMS:L1")
+        .find(|m| m.source.entity_handle.as_deref() == Some("L1"))
         .unwrap();
+    assert_eq!(l1_m.element_id, expected_l1_id);
     assert_eq!(l1_m.kind, GeometryMeasurementKind::Length);
     assert_eq!(l1_m.value.value(), 5.0);
     assert_eq!(l1_m.source.entity_handle.as_deref(), Some("L1"));
@@ -500,7 +510,7 @@ fn test_geometry_measurement_policy_permissive_strict_and_completeness() {
         .measurements
         .iter()
         .find(|m| {
-            m.element_id == "drawings/test.dxf:COLUMNS:C1"
+            m.source.entity_handle.as_deref() == Some("C1")
                 && m.kind == GeometryMeasurementKind::Area
         })
         .unwrap();
@@ -510,7 +520,7 @@ fn test_geometry_measurement_policy_permissive_strict_and_completeness() {
         .measurements
         .iter()
         .find(|m| {
-            m.element_id == "drawings/test.dxf:COLUMNS:C1"
+            m.source.entity_handle.as_deref() == Some("C1")
                 && m.kind == GeometryMeasurementKind::Circumference
         })
         .unwrap();
@@ -520,7 +530,7 @@ fn test_geometry_measurement_policy_permissive_strict_and_completeness() {
         .measurements
         .iter()
         .find(|m| {
-            m.element_id == "drawings/test.dxf:SLABS:P_CLOSED"
+            m.source.entity_handle.as_deref() == Some("P_CLOSED")
                 && m.kind == GeometryMeasurementKind::Perimeter
         })
         .unwrap();
@@ -530,7 +540,7 @@ fn test_geometry_measurement_policy_permissive_strict_and_completeness() {
         .measurements
         .iter()
         .find(|m| {
-            m.element_id == "drawings/test.dxf:SLABS:P_CLOSED"
+            m.source.entity_handle.as_deref() == Some("P_CLOSED")
                 && m.kind == GeometryMeasurementKind::Area
         })
         .unwrap();
@@ -792,4 +802,588 @@ fn test_structured_provenance_backward_compatibility_and_round_trip() {
     let path = directory.path().join("full_quantities.xlsx");
     let readback = write_quantity_report(&path, &report).unwrap();
     assert_eq!(readback, report);
+}
+
+#[test]
+fn test_direct_geometry_forbidden_categories_and_allowed_kinds() {
+    let project = project();
+
+    // 1. Negative tests: DirectGeometry must reject forbidden categories
+    let forbidden_cases = [
+        (
+            QuantityKind::ConcreteVolume,
+            QuantityValue::new(5.0, EngineeringUnit::M3).unwrap(),
+        ),
+        (
+            QuantityKind::ReinforcementMass,
+            QuantityValue::new(100.0, EngineeringUnit::Kg).unwrap(),
+        ),
+        (
+            QuantityKind::FormworkArea,
+            QuantityValue::new(20.0, EngineeringUnit::M2).unwrap(),
+        ),
+    ];
+
+    for (kind, val) in forbidden_cases {
+        let res = QuantityReport::from_project(
+            &project,
+            &[QuantityInput::DirectGeometry {
+                element_id: "ERR".into(),
+                quantity_type: kind,
+                value: val.clone(),
+                source: source(&project, "ERR"),
+            }],
+        );
+        match res {
+            Err(QuantityDiagnostic::InvalidInput { message, .. }) => {
+                assert!(
+                    message.contains("direct geometry input only supports"),
+                    "Expected forbidden message, got: {message}"
+                );
+            }
+            other => panic!("Expected InvalidInput for kind {kind:?}, got: {other:?}"),
+        }
+    }
+
+    // 2. Positive tests: DirectGeometry must accept all four supported geometry kinds
+    let allowed_cases = [
+        (
+            "LINE-01",
+            QuantityKind::GeometricLength,
+            QuantityValue::new(15.0, EngineeringUnit::M).unwrap(),
+        ),
+        (
+            "AREA-01",
+            QuantityKind::GeometricArea,
+            QuantityValue::new(45.0, EngineeringUnit::M2).unwrap(),
+        ),
+        (
+            "PERIM-01",
+            QuantityKind::PerimeterLength,
+            QuantityValue::new(30.0, EngineeringUnit::M).unwrap(),
+        ),
+        (
+            "CIRC-01",
+            QuantityKind::CircumferenceLength,
+            QuantityValue::new(12.56, EngineeringUnit::M).unwrap(),
+        ),
+    ];
+
+    for (id, kind, val) in allowed_cases {
+        let rep = QuantityReport::from_project(
+            &project,
+            &[QuantityInput::DirectGeometry {
+                element_id: id.into(),
+                quantity_type: kind,
+                value: val.clone(),
+                source: source(&project, id),
+            }],
+        )
+        .unwrap();
+        assert_eq!(rep.rows.len(), 1);
+        assert_eq!(rep.rows[0].element_id, id);
+        assert_eq!(rep.rows[0].quantity_type, kind);
+        assert_eq!(rep.rows[0].quantity, val);
+        assert_eq!(rep.rows[0].formula, format!("direct_{}", kind.label()));
+    }
+}
+
+#[test]
+fn test_concrete_area_thickness_strict_boundary_validation() {
+    let project = project();
+
+    // 1. Zero area: must be strictly positive
+    let zero_area = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(0.0),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        zero_area,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 2. Negative area
+    let neg_area = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(-1.0),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        neg_area,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 3. NaN area
+    let nan_area = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(f64::NAN),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        nan_area,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 4. Infinity area
+    let inf_area = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(f64::INFINITY),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        inf_area,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 5. Zero thickness: must be strictly positive
+    let zero_thickness = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(10.0),
+            thickness: LengthMeter::new(0.0),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        zero_thickness,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 6. Negative thickness
+    let neg_thickness = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(10.0),
+            thickness: LengthMeter::new(-0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        neg_thickness,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 7. NaN thickness
+    let nan_thickness = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(10.0),
+            thickness: LengthMeter::new(f64::NAN),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        nan_thickness,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 8. Infinity thickness
+    let inf_thickness = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(10.0),
+            thickness: LengthMeter::new(f64::INFINITY),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        inf_thickness,
+        Err(QuantityDiagnostic::InvalidInput { ref message, .. }) if message.contains("strictly positive")
+    ));
+
+    // 9. Overflow arithmetic
+    let overflow = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(f64::MAX),
+            thickness: LengthMeter::new(2.0),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        overflow,
+        Err(QuantityDiagnostic::Arithmetic { .. })
+    ));
+
+    // 10. Valid positive calculation
+    let valid = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "OK".into(),
+            area: AreaM2::new(12.5),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "OK"),
+        }],
+    )
+    .unwrap();
+    assert_eq!(valid.rows[0].quantity.value(), 2.5);
+    assert_eq!(valid.rows[0].quantity.unit(), EngineeringUnit::M3);
+}
+
+#[test]
+fn test_collision_resistant_source_entity_identity() {
+    let project = project();
+
+    // 1. Paths/layers containing colons and other separators do not collide
+    let ctx1 = SourceArtifactContext {
+        artifact_path: Some("path:part1".into()),
+        artifact_sha256: Some("sha_sample".into()),
+        source_format: Some("DXF".into()),
+        declared_units: None,
+        effective_units: None,
+        unit_override: None,
+    };
+    let ctx2 = SourceArtifactContext {
+        artifact_path: Some("path".into()),
+        artifact_sha256: Some("sha_sample".into()),
+        source_format: Some("DXF".into()),
+        declared_units: None,
+        effective_units: None,
+        unit_override: None,
+    };
+
+    let id1 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx1),
+        "part2:layer",
+        "h1",
+        Some("LINE"),
+    );
+    let id2 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx2),
+        "part1:part2:layer",
+        "h1",
+        Some("LINE"),
+    );
+    assert_ne!(
+        id1, id2,
+        "Separators across path/layer boundaries must not cause ID collision"
+    );
+
+    // 2. Missing artifact paths with different artifact SHA-256 values
+    let ctx_sha1 = SourceArtifactContext {
+        artifact_path: None,
+        artifact_sha256: Some("sha_draw_1".into()),
+        source_format: Some("DXF".into()),
+        declared_units: None,
+        effective_units: None,
+        unit_override: None,
+    };
+    let ctx_sha2 = SourceArtifactContext {
+        artifact_path: None,
+        artifact_sha256: Some("sha_draw_2".into()),
+        source_format: Some("DXF".into()),
+        declared_units: None,
+        effective_units: None,
+        unit_override: None,
+    };
+
+    let id_sha1 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_sha1),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    let id_sha2 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_sha2),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    assert_ne!(
+        id_sha1, id_sha2,
+        "Different drawings without paths must not collide when handles match"
+    );
+
+    // 3. Identical handles in different source artifacts
+    let ctx_art1 = SourceArtifactContext {
+        artifact_path: Some("plan_A.dxf".into()),
+        artifact_sha256: Some("sha1".into()),
+        source_format: Some("DXF".into()),
+        declared_units: None,
+        effective_units: None,
+        unit_override: None,
+    };
+    let ctx_art2 = SourceArtifactContext {
+        artifact_path: Some("plan_B.dxf".into()),
+        artifact_sha256: Some("sha2".into()),
+        source_format: Some("DXF".into()),
+        declared_units: None,
+        effective_units: None,
+        unit_override: None,
+    };
+
+    let id_art1 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_art1),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    let id_art2 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_art2),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    assert_ne!(
+        id_art1, id_art2,
+        "Identical handles in different files must have distinct IDs"
+    );
+
+    // 4. Deterministic output across repeated calls
+    let run1 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_art1),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    let run2 = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_art1),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    assert_eq!(
+        run1, run2,
+        "IDs must be strictly deterministic across calls"
+    );
+    assert!(run1.starts_with("entity:"));
+    assert_eq!(run1.len(), "entity:".len() + 64); // "entity:" prefix + 64 hex chars
+
+    // 5. Source entity type discrimination
+    let id_line = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_art1),
+        "WALLS",
+        "10",
+        Some("LINE"),
+    );
+    let id_arc = compute_source_entity_id(
+        &project.id,
+        project.revision,
+        Some(&ctx_art1),
+        "WALLS",
+        "10",
+        Some("ARC"),
+    );
+    assert_ne!(
+        id_line, id_arc,
+        "Entities differing only by source type must have distinct IDs"
+    );
+
+    // 6. Project revision discrimination
+    let id_rev4 =
+        compute_source_entity_id(&project.id, 4, Some(&ctx_art1), "WALLS", "10", Some("LINE"));
+    let id_rev5 =
+        compute_source_entity_id(&project.id, 5, Some(&ctx_art1), "WALLS", "10", Some("LINE"));
+    assert_ne!(
+        id_rev4, id_rev5,
+        "Entities in different project revisions must have distinct IDs"
+    );
+}
+
+#[test]
+fn test_reconciliation_semantics_missing_independent_totals_and_all_kinds() {
+    let project = project();
+
+    // 1. When calculated total is zero and independent total is missing:
+    // Report only has ConcreteVolume (5.0 m³).
+    // The other 6 kinds have 0.0 calculated total.
+    let report = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "C1".into(),
+            area: AreaM2::new(25.0),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "C1"),
+        }],
+    )
+    .unwrap();
+
+    // Provide independent total ONLY for ConcreteVolume.
+    // The other 6 kinds are missing from `independent`.
+    let mut independent = BTreeMap::new();
+    independent.insert(
+        QuantityKind::ConcreteVolume,
+        QuantityValue::new(5.0, EngineeringUnit::M3).unwrap(),
+    );
+
+    let recon = report.reconcile(&independent);
+    assert!(
+        recon.is_consistent,
+        "Missing independent totals for zero calculated quantities must be consistent"
+    );
+    assert!(recon.diagnostics.is_empty());
+
+    // 2. When calculated total is non-zero and independent total is missing:
+    // Clear `independent` so that ConcreteVolume (5.0 m³) has no independent entry.
+    independent.clear();
+    let recon_missing = report.reconcile(&independent);
+    assert!(
+        !recon_missing.is_consistent,
+        "Missing independent total for non-zero calculated quantity must fail consistency"
+    );
+    assert_eq!(recon_missing.diagnostics.len(), 1);
+    assert_eq!(
+        recon_missing.diagnostics[0].issue,
+        ReconciliationIssue::MissingIndependentTotal
+    );
+    assert_eq!(
+        recon_missing.diagnostics[0].quantity_type,
+        QuantityKind::ConcreteVolume
+    );
+    assert_eq!(
+        recon_missing.diagnostics[0].expected,
+        "missing (interpreted as zero)"
+    );
+    assert_eq!(recon_missing.diagnostics[0].actual, "5");
+
+    // 3. When independent total has incompatible unit:
+    let mut bad_unit_map = BTreeMap::new();
+    bad_unit_map.insert(
+        QuantityKind::ConcreteVolume,
+        QuantityValue::new(5.0, EngineeringUnit::M2).unwrap(), // M2 instead of M3
+    );
+    let recon_bad_unit = report.reconcile(&bad_unit_map);
+    assert!(!recon_bad_unit.is_consistent);
+    assert_eq!(
+        recon_bad_unit.diagnostics[0].issue,
+        ReconciliationIssue::IncompatibleUnit
+    );
+
+    // 4. When independent total has value mismatch:
+    let mut mismatch_map = BTreeMap::new();
+    mismatch_map.insert(
+        QuantityKind::ConcreteVolume,
+        QuantityValue::new(10.0, EngineeringUnit::M3).unwrap(),
+    );
+    let recon_mismatch = report.reconcile(&mismatch_map);
+    assert!(!recon_mismatch.is_consistent);
+    assert_eq!(
+        recon_mismatch.diagnostics[0].issue,
+        ReconciliationIssue::Mismatch
+    );
+
+    // 5. Verify all seven quantity kinds can be reconciled simultaneously
+    let all_kinds_report = QuantityReport::from_project(
+        &project,
+        &[
+            QuantityInput::ConcreteAreaThickness {
+                element_id: "K1".into(),
+                area: AreaM2::new(10.0),
+                thickness: LengthMeter::new(0.5),
+                source: source(&project, "K1"),
+            },
+            QuantityInput::Reinforcement {
+                element_id: "K2".into(),
+                bar_length: LengthMeter::new(2.0),
+                bar_count: 5,
+                mass_per_length_kg: 2.0,
+                source: source(&project, "K2"),
+            },
+            QuantityInput::Formwork {
+                element_id: "K3".into(),
+                length: LengthMeter::new(3.0),
+                width: LengthMeter::new(4.0),
+                source: source(&project, "K3"),
+            },
+            QuantityInput::DirectGeometry {
+                element_id: "K4".into(),
+                quantity_type: QuantityKind::GeometricLength,
+                value: QuantityValue::new(7.0, EngineeringUnit::M).unwrap(),
+                source: source(&project, "K4"),
+            },
+            QuantityInput::DirectGeometry {
+                element_id: "K5".into(),
+                quantity_type: QuantityKind::GeometricArea,
+                value: QuantityValue::new(8.0, EngineeringUnit::M2).unwrap(),
+                source: source(&project, "K5"),
+            },
+            QuantityInput::DirectGeometry {
+                element_id: "K6".into(),
+                quantity_type: QuantityKind::PerimeterLength,
+                value: QuantityValue::new(9.0, EngineeringUnit::M).unwrap(),
+                source: source(&project, "K6"),
+            },
+            QuantityInput::DirectGeometry {
+                element_id: "K7".into(),
+                quantity_type: QuantityKind::CircumferenceLength,
+                value: QuantityValue::new(10.0, EngineeringUnit::M).unwrap(),
+                source: source(&project, "K7"),
+            },
+        ],
+    )
+    .unwrap();
+
+    let mut full_expected = BTreeMap::new();
+    full_expected.insert(
+        QuantityKind::ConcreteVolume,
+        QuantityValue::new(5.0, EngineeringUnit::M3).unwrap(),
+    );
+    full_expected.insert(
+        QuantityKind::ReinforcementMass,
+        QuantityValue::new(20.0, EngineeringUnit::Kg).unwrap(),
+    );
+    full_expected.insert(
+        QuantityKind::FormworkArea,
+        QuantityValue::new(12.0, EngineeringUnit::M2).unwrap(),
+    );
+    full_expected.insert(
+        QuantityKind::GeometricLength,
+        QuantityValue::new(7.0, EngineeringUnit::M).unwrap(),
+    );
+    full_expected.insert(
+        QuantityKind::GeometricArea,
+        QuantityValue::new(8.0, EngineeringUnit::M2).unwrap(),
+    );
+    full_expected.insert(
+        QuantityKind::PerimeterLength,
+        QuantityValue::new(9.0, EngineeringUnit::M).unwrap(),
+    );
+    full_expected.insert(
+        QuantityKind::CircumferenceLength,
+        QuantityValue::new(10.0, EngineeringUnit::M).unwrap(),
+    );
+
+    let full_recon = all_kinds_report.reconcile(&full_expected);
+    assert!(full_recon.is_consistent);
+    assert!(full_recon.diagnostics.is_empty());
 }
