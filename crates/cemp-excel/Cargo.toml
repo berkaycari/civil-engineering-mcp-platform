@@ -1,0 +1,17 @@
+[package]
+name = "cemp-excel"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Typed, deterministic XLSX inspection and creation for CEMP"
+
+[dependencies]
+calamine.workspace = true
+rust_xlsxwriter.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

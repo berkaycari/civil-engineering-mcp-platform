@@ -40,10 +40,11 @@ authority.
 
 ## Current status
 
-**M2 is In Progress.** M2.1, M2.2, M2.3, M2.4, and M2.4.1 are implemented and
+**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, and M2.4.2 are implemented and
 locally verified. M2.4 is complete for the bounded headless DXF workflow;
-advanced DXF editing and preview/apply remain future work. Manifest registration
-is atomic and reported by the workflow when a project manifest is present.
+advanced DXF editing and preview/apply remain future work. M3.1 establishes the
+isolated XLSX foundation; engineering quantities and Excel mutations remain
+future work.
 
 Latest completed implementation commit:
 
@@ -345,25 +346,34 @@ and the workspace quality gates.
 
 ### M3 — Excel and engineering quantity system
 
-**Status:** Planned
+**Status:** In Progress
 
 **Objective:** Generate reliable Excel tables, quantities, and reports from the
-shared engineering project model.
+shared engineering project model while keeping formulas, units, provenance, and
+artifact verification explicit.
 
 #### M3.1 — XLSX engine selection and basic I/O
 
-**Status:** Planned
+**Status:** Completed
 
-- Select and document a Rust XLSX library.
-- Read workbooks, worksheets, cell values, and data types.
-- Create and write XLSX files.
-- Define formula and style preservation/recalculation boundaries.
+- Select and document the Rust XLSX read/write boundary in
+  [ADR-002](docs/adr/ADR-002-excel-engine.md).
+- Add the isolated `cemp-excel` crate with typed workbook inspection and
+  deterministic basic workbook creation.
+- Read worksheet names, dimensions, and typed non-empty cells.
+- Write text, numeric, boolean, and error cells.
+- Define formula, style, macro, and recalculation boundaries without claiming
+  formula evaluation.
 
 **Acceptance criteria**
 
-- The selected library and license are recorded in an ADR or equivalent decision.
-- Basic read/write fixtures pass on supported platforms.
-- Formula, style, and recalculation limitations are explicit.
+- The selected libraries and licenses are recorded in an ADR.
+- Basic read/write and invalid-input tests pass on supported platforms.
+- Third-party workbook types do not cross the `cemp-excel` API boundary.
+- Formula, style, macro, and recalculation limitations are explicit.
+
+**Evidence:** [M3.1 acceptance record](docs/milestones/M3.1-acceptance-record.md),
+[ADR-002](docs/adr/ADR-002-excel-engine.md), and workspace quality gates.
 
 #### M3.2 — Engineering tables and quantity model
 
@@ -372,6 +382,7 @@ shared engineering project model.
 - Implement typed engineering tables and length, area, volume, and weight models.
 - Enforce unit and precision rules.
 - Import project data from Excel and generate quantities from the shared model.
+- Preserve source cell coordinates and project revision provenance.
 
 **Acceptance criteria**
 
@@ -408,6 +419,22 @@ shared engineering project model.
 - Excel mutations require preview, approval, and revision preconditions.
 - Outputs are reopened/read back and linked to artifact evidence.
 - No arbitrary spreadsheet code or unbounded application execution is exposed.
+
+#### M3.5 — Geometry/DXF quantity integration
+
+**Status:** Planned
+
+- Extract bounded length, area, and volume inputs from supported geometry.
+- Link quantity rows to source entity metadata and project revisions.
+- Generate verified Excel quantity reports without silently dropping unsupported
+  geometry.
+
+**Acceptance criteria**
+
+- Takeoff inputs and exclusions are explicit and deterministic.
+- Imported DXF geometry and generated quantity rows are traceable.
+- Report artifacts are reopened, semantically checked, and registered when a
+  project manifest exists.
 
 ### M4 — Worker runtime and process infrastructure
 
@@ -538,10 +565,9 @@ Python must use the same adapter contract without changing the Rust domain model
 
 ## Completed versus pending task summary
 
-**Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, and M2.2 implementation and
-verification.
-**Completed:** M2.3, M2.3.1, and M2.3.2 implementation and verification.
-**Pending:** M3 through M9, including Excel, worker
+**Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
+M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, and M3.1 implementation and verification.
+**Pending:** M3.2 through M3.5 and M4 through M9, including Excel quantities, worker
 infrastructure, AutoCAD, SAP2000, Python, cross-application workflows, and
 production hardening.
 **Blocked:** None currently recorded.
@@ -550,6 +576,8 @@ production hardening.
 
 - [ADR-001: Headless DXF and Geometry Engine](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
   selects the MIT `dxf` 0.6.2 crate and defines the geometry/adapter boundary.
+- [ADR-002: Rust XLSX engine boundary](docs/adr/ADR-002-excel-engine.md)
+  selects `calamine` for inspection and `rust_xlsxwriter` for creation.
 - [System architecture audit](docs/architecture/system-audit.md) records the
   baseline architecture, risks, and integration status.
 - [M1 acceptance record](docs/milestones/M1-acceptance-record.md) records M1 through
@@ -567,7 +595,7 @@ production hardening.
   implemented.
 - SAP2000 compatibility is version- and Windows-dependent and requires a future
   installed-version spike.
-- Excel formula recalculation, live AutoCAD/SAP2000 bridges, worker runtime
+- Excel formula evaluation/recalculation, workbook mutation, live AutoCAD/SAP2000 bridges, worker runtime
   infrastructure, and cross-application orchestration are future capabilities.
 - Engineering outputs require independent professional review; CEMP is not a
   certification authority.

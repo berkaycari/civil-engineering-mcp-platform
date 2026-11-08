@@ -10,14 +10,15 @@ CEMP equips AI agents with bounded, strongly-typed, auditable engineering operat
 
 ---
 
-## Current Status: M2.3 Completed
+## Current Status: M3.1 Completed
 
 Milestones **M1 (Foundation)**, **M1.1 (Hardening)**, **M1.1.1 (Resilience & Seam Hardening)**, and **M1.2 (Architecture Audit & Baseline)** are complete and verified on the `main` branch.
 M2.1 is implemented as a tested headless geometry and DXF vertical slice.
 M2.2 adds validated planar polylines, signed bulges, and LWPOLYLINE/legacy
 POLYLINE adapter support. M2.3 adds deterministic geometry validation,
-intersection, gap, and measurement APIs; the broader M2 milestone remains in
-progress.
+intersection, gap, and measurement APIs. M3.1 adds typed XLSX inspection and
+basic workbook creation; quantities, workbook mutation, and formula evaluation
+remain future work.
 
 ### Core Principle
 $$\text{Implemented} \neq \text{Planned} \neq \text{Partially Implemented} \neq \text{Verified}$$
@@ -37,6 +38,7 @@ civil-engineering-mcp-platform/
 │   ├── cemp-units/            # Compile-time dimension-safe physical quantities
 │   ├── cemp-geometry/         # Canonical meter-based 2D geometry domain
 │   ├── cemp-dxf/              # Headless DXF import/export adapter
+│   ├── cemp-excel/            # Typed XLSX inspection and creation adapter
 │   ├── cemp-project/          # Project identity, atomic storage & artifact manifests
 │   └── cemp-adapter-api/      # Multi-language worker contracts & 7-level verification
 └── docs/
@@ -52,10 +54,12 @@ civil-engineering-mcp-platform/
 ```
 
 ### Implemented MCP Tools
-The `cemp-mcp` binary currently provides three verified tools over stdio JSON-RPC:
+The `cemp-mcp` binary currently provides five verified tools over stdio JSON-RPC:
 1. `cemp_system_info`: Inspects host OS, architecture, workspace directory, verified software executables (`acad.exe`, `SAP2000.exe`), and .NET runtime/SDK status.
 2. `cemp_project_init`: Atomically initializes a new civil/structural project with deterministic canonical ID, revision 1, `cemp_project.json`, and initial `manifest.json`.
 3. `cemp_manifest_verify`: Performs disk-level SHA-256 integrity verification and revision freshness checks on all registered artifacts in `manifest.json`.
+4. `cemp_dxf_inspect`: Inspects supported DXF entities and explicit unsupported-entity diagnostics.
+5. `cemp_dxf_workflow`: Imports, validates, exports, and reopens supported DXF geometry.
 
 ---
 
@@ -94,7 +98,9 @@ cargo run -p cemp-mcp -- --system-info
 - [M2.1 Acceptance Record](docs/milestones/M2.1-acceptance-record.md)
 - [M2.2 Acceptance Record](docs/milestones/M2.2-acceptance-record.md)
 - [M2.3 Acceptance Record](docs/milestones/M2.3-acceptance-record.md)
+- [M3.1 Acceptance Record](docs/milestones/M3.1-acceptance-record.md)
 - [ADR-001: Headless DXF Geometry Engine](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
+- [ADR-002: Rust XLSX engine boundary](docs/adr/ADR-002-excel-engine.md)
 
 ---
 

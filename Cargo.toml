@@ -4,6 +4,7 @@ members = [
     "crates/cemp-units",
     "crates/cemp-geometry",
     "crates/cemp-dxf",
+    "crates/cemp-excel",
     "crates/cemp-project",
     "crates/cemp-adapter-api",
     "apps/cemp-mcp",
@@ -27,4 +28,5 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.15", features = ["v4", "serde"] }
 rmcp = { version = "0.3", features = ["server", "client", "transport-io"] }
 dxf = "0.6.2"
-
+calamine = "0.38"
+rust_xlsxwriter = "0.102"
