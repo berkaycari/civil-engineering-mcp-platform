@@ -48,8 +48,8 @@ future work.
 
 Latest completed implementation commit:
 
-`4637952b38b3e8a75f18794aab28ccd706007876`
-`fix(dxf): harden workflow file and manifest reliability`
+`6f363b9`
+`feat(excel): add typed XLSX foundation`
 
 Verification status for that commit:
 
@@ -373,7 +373,7 @@ artifact verification explicit.
 - Formula, style, macro, and recalculation limitations are explicit.
 
 **Evidence:** [M3.1 acceptance record](docs/milestones/M3.1-acceptance-record.md),
-[ADR-002](docs/adr/ADR-002-excel-engine.md), and workspace quality gates.
+[ADR-002](docs/adr/ADR-002-excel-engine.md), and commit `6f363b9`.
 
 #### M3.2 — Engineering tables and quantity model
 
