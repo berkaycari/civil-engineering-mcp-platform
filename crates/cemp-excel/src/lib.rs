@@ -16,8 +16,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
+pub mod preservation;
 pub mod takeoff;
 
+pub use preservation::{assess_workbook_preservation, WorkbookPreservationReport};
 pub use takeoff::{
     extract_geometry_measurements, quantity_report_table, read_quantity_report,
     write_quantity_report, CalculationInput, GeometryDiagnostic, GeometryMeasurement,
@@ -421,9 +423,7 @@ pub fn inspect_workbook(path: impl AsRef<Path>) -> Result<WorkbookInspection, Ex
     })
 }
 
-pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<(), ExcelError> {
-    let path = path.as_ref();
-    let path_text = path.display().to_string();
+pub fn workbook_to_buffer(spec: &WorkbookSpec) -> Result<Vec<u8>, ExcelError> {
     let mut workbook = Workbook::new();
     for worksheet_spec in &spec.worksheets {
         let worksheet = workbook.add_worksheet();
@@ -444,7 +444,7 @@ pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<()
                         worksheet
                             .write_string(row, column, value)
                             .map_err(|source| ExcelError::Write {
-                                path: path_text.clone(),
+                                path: "in-memory buffer".into(),
                                 source,
                             })?;
                     }
@@ -452,7 +452,7 @@ pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<()
                         worksheet
                             .write_number(row, column, *value)
                             .map_err(|source| ExcelError::Write {
-                                path: path_text.clone(),
+                                path: "in-memory buffer".into(),
                                 source,
                             })?;
                     }
@@ -460,7 +460,7 @@ pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<()
                         worksheet
                             .write_boolean(row, column, *value)
                             .map_err(|source| ExcelError::Write {
-                                path: path_text.clone(),
+                                path: "in-memory buffer".into(),
                                 source,
                             })?;
                     }
@@ -469,7 +469,7 @@ pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<()
                         worksheet
                             .write_formula(row, column, formula.as_str())
                             .map_err(|source| ExcelError::Write {
-                                path: path_text.clone(),
+                                path: "in-memory buffer".into(),
                                 source,
                             })?;
                     }
@@ -477,9 +477,20 @@ pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<()
             }
         }
     }
-    workbook.save(path).map_err(|source| ExcelError::Write {
-        path: path_text,
-        source,
+    workbook
+        .save_to_buffer()
+        .map_err(|source| ExcelError::Write {
+            path: "in-memory buffer".into(),
+            source,
+        })
+}
+
+pub fn create_workbook(path: impl AsRef<Path>, spec: &WorkbookSpec) -> Result<(), ExcelError> {
+    let path = path.as_ref();
+    let bytes = workbook_to_buffer(spec)?;
+    std::fs::write(path, bytes).map_err(|source| ExcelError::Open {
+        path: path.display().to_string(),
+        source: calamine::Error::Io(source),
     })
 }
 

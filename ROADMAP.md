@@ -466,6 +466,28 @@ hardening regression tests, and workspace quality gates.
 **Evidence:** [M3.4 acceptance record](docs/milestones/M3.4-acceptance-record.md),
 workspace quality gates, and MCP regression tests.
 
+#### M3.4.1 — Excel transaction, preservation & recovery hardening
+
+**Status:** Completed
+
+- Enforce a strict fail-closed update policy for existing workbooks: reject updates if the workbook contains unsupported features (formulas, custom styles, number formats, merged cells, drawings, charts, hidden sheets, named ranges, hyperlinks, unmanaged sheets) and keep original files untouched with identical SHA-256.
+- Separate temporary file reservation and exclusive creation: hold exclusive file ownership throughout write and avoid pre-release race windows.
+- Transactional workbook replacement and rollback: preserve backups in the target directory, execute atomic replacement, and roll back on error.
+- Restore failures during rollback preserve recovery artifacts and report their exact paths.
+- Concurrency locking: in-process per-workbook RAII locking prevents concurrent conflicting mutations.
+- TOCTOU guard: re-verify target file digest immediately before replacement to prevent overwriting concurrent external modifications.
+- Meaningful preview output: reports operation (`Create`/`Update`), preservation safety status, issues list, affected columns, and rows to write.
+
+**Acceptance criteria**
+
+- Non-CEMP and unmanaged workbook features are never silently overwritten or destroyed.
+- Atomic replacement and manifest registration roll back cleanly on failure.
+- Restoration failure explicitly reports recovery artifact paths.
+- Deterministic failure-injection tests verify temp creation, write, readback, replacement, restoration, manifest update, and concurrency behavior.
+- All workspace quality gates pass deterministically.
+
+**Evidence:** [M3.4.1 acceptance record](docs/milestones/M3.4.1-acceptance-record.md), unit and failure-injection tests, and workspace quality gates.
+
 #### M3.5 — Geometry/DXF quantity integration
 
 **Status:** Planned

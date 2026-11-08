@@ -13,6 +13,7 @@ cemp-units = { path = "../cemp-units" }
 cemp-geometry = { path = "../cemp-geometry" }
 cemp-project = { path = "../cemp-project" }
 rust_xlsxwriter.workspace = true
+zip = { version = "9.4", default-features = false, features = ["deflate"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
