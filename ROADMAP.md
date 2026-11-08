@@ -531,11 +531,11 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Add headless workflow integration tests with synthetic DXF fixtures in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs`.
 
 ##### M3.5.3 — MCP tool integration (`cemp_dxf_quantity_preview` & `cemp_dxf_quantity_apply`)
-**Status:** Planned
-- Expose `cemp_dxf_quantity_preview` (read-only analysis, diagnostics, diff summary, preview token) in `apps/cemp-mcp/src/tools.rs`.
-- Expose `cemp_dxf_quantity_apply` (transactional mutation, mandatory explicit approval, revision/hash preconditions).
-- Register tools on `CempServer` in `apps/cemp-mcp/src/lib.rs`.
-- Add MCP protocol and handler integration tests in `apps/cemp-mcp/tests/tools_test.rs`.
+**Status:** Completed
+- Expose `cemp_dxf_quantity_preview` (read-only analysis, diagnostics, diff summary, bounded preview rows, preview token) in `apps/cemp-mcp/src/tools.rs`.
+- Expose `cemp_dxf_quantity_apply` (transactional mutation, mandatory explicit approval, partial-approval gate, revision/hash preconditions) in `apps/cemp-mcp/src/tools.rs`.
+- Register both tools on `CempServer` in `apps/cemp-mcp/src/lib.rs`.
+- Add MCP protocol and handler integration tests in `apps/cemp-mcp/tests/mcp_protocol_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`.
 
 ##### M3.5.4 — Transaction hardening, failure injection & full acceptance
 **Status:** Planned

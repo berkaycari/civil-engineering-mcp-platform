@@ -1,5 +1,4 @@
-#[path = "../src/tools.rs"]
-mod tools;
+use cemp_mcp::{tools, workflows};
 
 use std::fs;
 use std::io::{self, Write};
@@ -411,5 +410,270 @@ fn test_failed_manifest_restoration_reports_recovery_path() {
         }
         other => panic!("unexpected registration status: {other:?}"),
     }
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_dxf_quantity_mcp_handlers_validation_preview_and_apply() {
+    use cemp_excel::GeometryMeasurementKind;
+    use workflows::dxf_quantity::{
+        ExpectedQuantityTotalInput, LayerRecipeOperation, LayerTakeoffRecipe,
+    };
+
+    let workspace =
+        std::env::temp_dir().join(format!("cemp_dxf_qty_mcp_tool_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "DXF Quantity MCP Handler Test", Some("SI_M_KN"))
+        .unwrap();
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
+    fs::copy(&fixture, workspace.join("beams.dxf")).unwrap();
+
+    let base_preview_params = tools::DxfQuantityPreviewParams {
+        input_file: "beams.dxf".into(),
+        output_file: "quantities.xlsx".into(),
+        worksheet: Some("Takeoff".into()),
+        selected_layers: vec!["GRID_LINES".into()],
+        recipes: vec![LayerTakeoffRecipe::new(
+            "GRID_LINES",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+        import_policy: Some("strict".into()),
+        measurement_policy: Some("strict".into()),
+        unit_override: None,
+        tolerance: None,
+        enabled_measurements: Some(vec!["length".into()]),
+        expected_totals: Some(vec![ExpectedQuantityTotalInput {
+            quantity_type: "length".into(),
+            value: 4.0,
+            unit: "m".into(),
+        }]),
+        expected_project_id: None,
+        expected_project_revision: Some(1),
+        max_preview_rows: None,
+    };
+
+    // 1. Invalid max_preview_rows rejected before work
+    let mut bad_max = base_preview_params.clone();
+    bad_max.max_preview_rows = Some(0);
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &bad_max)
+        .unwrap_err()
+        .contains("max_preview_rows"));
+
+    // 2. Invalid import_policy / measurement_policy / unit_override / enabled_measurements rejected
+    let mut bad_policy = base_preview_params.clone();
+    bad_policy.import_policy = Some("lenient".into());
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &bad_policy)
+        .unwrap_err()
+        .contains("unsupported import_policy"));
+
+    let mut bad_mpolicy = base_preview_params.clone();
+    bad_mpolicy.measurement_policy = Some("lenient".into());
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &bad_mpolicy)
+        .unwrap_err()
+        .contains("unsupported measurement_policy"));
+
+    let mut bad_unit = base_preview_params.clone();
+    bad_unit.unit_override = Some("unitless".into());
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &bad_unit)
+        .unwrap_err()
+        .contains("unit_override cannot be 'unitless'"));
+
+    let mut bad_meas = base_preview_params.clone();
+    bad_meas.enabled_measurements = Some(vec!["volume".into()]);
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &bad_meas)
+        .unwrap_err()
+        .contains("unsupported measurement kind"));
+
+    // 3. Valid preview
+    let preview = tools::handle_dxf_quantity_preview(&workspace, &base_preview_params).unwrap();
+    assert!(preview.can_apply);
+    assert_eq!(preview.quantity_row_count, 1);
+    assert!(!preview.preview_rows_truncated);
+    assert!(!workspace.join("quantities.xlsx").exists());
+
+    // 4. Apply rejected when approved=false
+    let base_apply_params = tools::DxfQuantityApplyParams {
+        input_file: base_preview_params.input_file.clone(),
+        output_file: base_preview_params.output_file.clone(),
+        worksheet: base_preview_params.worksheet.clone(),
+        selected_layers: base_preview_params.selected_layers.clone(),
+        recipes: base_preview_params.recipes.clone(),
+        import_policy: base_preview_params.import_policy.clone(),
+        measurement_policy: base_preview_params.measurement_policy.clone(),
+        unit_override: base_preview_params.unit_override.clone(),
+        tolerance: base_preview_params.tolerance,
+        enabled_measurements: base_preview_params.enabled_measurements.clone(),
+        expected_totals: base_preview_params.expected_totals.clone(),
+        expected_project_id: base_preview_params.expected_project_id.clone(),
+        expected_project_revision: base_preview_params.expected_project_revision,
+        preview_token: preview.preview_token.clone(),
+        approved: false,
+        allow_partial_results: None,
+    };
+    assert!(
+        tools::handle_dxf_quantity_apply(&workspace, &base_apply_params)
+            .unwrap_err()
+            .contains("approved=true")
+    );
+
+    // 5. Apply rejected on stale preview token
+    let mut stale_apply = base_apply_params.clone();
+    stale_apply.approved = true;
+    stale_apply.preview_token =
+        "0000000000000000000000000000000000000000000000000000000000000000".into();
+    assert!(tools::handle_dxf_quantity_apply(&workspace, &stale_apply)
+        .unwrap_err()
+        .contains("preview token is invalid or stale"));
+
+    // 6. Successful apply, readback verification, and manifest verification
+    let mut valid_apply = base_apply_params;
+    valid_apply.approved = true;
+    let apply_report = tools::handle_dxf_quantity_apply(&workspace, &valid_apply).unwrap();
+    assert!(apply_report.committed);
+    assert!(apply_report.readback_verified);
+    assert!(apply_report.quantity_report_readback_verified);
+    assert!(apply_report.manifest_registered);
+
+    let manifest_report = tools::handle_manifest_verify(&workspace, None).unwrap();
+    assert!(manifest_report.is_all_valid);
+    assert!(manifest_report
+        .items
+        .iter()
+        .any(|r| r.path == "quantities.xlsx" && r.is_deliverable));
+
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_dxf_quantity_mcp_handlers_partial_reconciliation_units_and_row_truncation() {
+    use cemp_excel::GeometryMeasurementKind;
+    use workflows::dxf_quantity::{
+        ExpectedQuantityTotalInput, LayerRecipeOperation, LayerTakeoffRecipe, TakeoffCompleteness,
+    };
+
+    let workspace =
+        std::env::temp_dir().join(format!("cemp_dxf_qty_mcp_ext_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(
+        &workspace,
+        "DXF Quantity Extended MCP Test",
+        Some("SI_M_KN"),
+    )
+    .unwrap();
+
+    // Write a unitless DXF with two valid LINEs on BEAMS and one unsupported POINT on BEAMS
+    let dxf_content = "  0\nSECTION\n  2\nHEADER\n  9\n$INSUNITS\n 70\n     0\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  5\n10\n  8\nBEAMS\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n3000.0\n 21\n0.0\n 31\n0.0\n  0\nLINE\n  5\n11\n  8\nBEAMS\n 10\n0.0\n 20\n1000.0\n 30\n0.0\n 11\n4000.0\n 21\n1000.0\n 31\n0.0\n  0\nPOINT\n  5\n12\n  8\nBEAMS\n 10\n500.0\n 20\n500.0\n 30\n0.0\n  0\nENDSEC\n  0\nEOF\n";
+    fs::write(workspace.join("unitless_partial.dxf"), dxf_content).unwrap();
+
+    let mut params = tools::DxfQuantityPreviewParams {
+        input_file: "unitless_partial.dxf".into(),
+        output_file: "out.xlsx".into(),
+        worksheet: None,
+        selected_layers: vec!["BEAMS".into()],
+        recipes: vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+        import_policy: Some("permissive".into()),
+        measurement_policy: Some("permissive".into()),
+        unit_override: None,
+        tolerance: None,
+        enabled_measurements: None,
+        expected_totals: None,
+        expected_project_id: None,
+        expected_project_revision: None,
+        max_preview_rows: None,
+    };
+
+    // 1. Unitless DXF without override rejected
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &params).is_err());
+
+    // 2. Missing DXF file rejected
+    let mut missing = params.clone();
+    missing.input_file = "nonexistent.dxf".into();
+    missing.unit_override = Some("mm".into());
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &missing)
+        .unwrap_err()
+        .contains("does not exist"));
+
+    // 3. Unknown quantity label and invalid unit in expected_totals rejected
+    let mut bad_label = params.clone();
+    bad_label.unit_override = Some("mm".into());
+    bad_label.expected_totals = Some(vec![ExpectedQuantityTotalInput {
+        quantity_type: "unknown_qty".into(),
+        value: 7.0,
+        unit: "m".into(),
+    }]);
+    assert!(tools::handle_dxf_quantity_preview(&workspace, &bad_label)
+        .unwrap_err()
+        .contains("unknown quantity label"));
+
+    let mut bad_total_unit = params.clone();
+    bad_total_unit.unit_override = Some("mm".into());
+    bad_total_unit.expected_totals = Some(vec![ExpectedQuantityTotalInput {
+        quantity_type: "length".into(),
+        value: 7.0,
+        unit: "lightyears".into(),
+    }]);
+    assert!(
+        tools::handle_dxf_quantity_preview(&workspace, &bad_total_unit)
+            .unwrap_err()
+            .contains("unsupported engineering unit")
+    );
+
+    // 4. Reconciliation failure blocks apply
+    let mut recon_fail = params.clone();
+    recon_fail.unit_override = Some("mm".into());
+    recon_fail.expected_totals = Some(vec![ExpectedQuantityTotalInput {
+        quantity_type: "length".into(),
+        value: 99.0,
+        unit: "m".into(),
+    }]);
+    let recon_preview = tools::handle_dxf_quantity_preview(&workspace, &recon_fail).unwrap();
+    assert_eq!(recon_preview.reconciliation_passed, Some(false));
+    assert!(!recon_preview.can_apply);
+
+    // 5. Explicit unit_override = "mm" with max_preview_rows = Some(1) truncates preview rows
+    params.unit_override = Some("mm".into());
+    params.max_preview_rows = Some(1);
+    let partial_preview = tools::handle_dxf_quantity_preview(&workspace, &params).unwrap();
+    assert_eq!(partial_preview.completeness, TakeoffCompleteness::Partial);
+    assert!(partial_preview.requires_partial_approval);
+    assert_eq!(partial_preview.quantity_row_count, 2);
+    assert_eq!(partial_preview.quantity_rows.len(), 1);
+    assert!(partial_preview.preview_rows_truncated);
+
+    // 6. Apply of partial result rejected without allow_partial_results=true
+    let mut apply_params = tools::DxfQuantityApplyParams {
+        input_file: params.input_file.clone(),
+        output_file: params.output_file.clone(),
+        worksheet: None,
+        selected_layers: params.selected_layers.clone(),
+        recipes: params.recipes.clone(),
+        import_policy: params.import_policy.clone(),
+        measurement_policy: params.measurement_policy.clone(),
+        unit_override: params.unit_override.clone(),
+        tolerance: None,
+        enabled_measurements: None,
+        expected_totals: None,
+        expected_project_id: None,
+        expected_project_revision: None,
+        preview_token: partial_preview.preview_token.clone(),
+        approved: true,
+        allow_partial_results: Some(false),
+    };
+    assert!(tools::handle_dxf_quantity_apply(&workspace, &apply_params)
+        .unwrap_err()
+        .contains("allow_partial_results=true"));
+
+    // 7. Apply succeeds with allow_partial_results=true and writes all 2 rows (not truncated!)
+    apply_params.allow_partial_results = Some(true);
+    let apply_report = tools::handle_dxf_quantity_apply(&workspace, &apply_params).unwrap();
+    assert!(apply_report.committed);
+    assert!(apply_report.partial_results_approved);
+    assert_eq!(apply_report.quantity_row_count, 2);
+
     let _ = fs::remove_dir_all(workspace);
 }

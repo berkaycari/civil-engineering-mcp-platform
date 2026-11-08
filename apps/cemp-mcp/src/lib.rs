@@ -235,6 +235,54 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_dxf_quantity_preview",
+        description = "Read-only end-to-end DXF-to-quantity takeoff preview: ingests DXF geometry, filters selected layers, runs deterministic measurement and layer takeoff recipes, reconciles independent totals, previews XLSX update, and returns a bound SHA-256 preview token without modifying files."
+    )]
+    pub async fn cemp_dxf_quantity_preview(
+        &self,
+        params: Parameters<tools::DxfQuantityPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_quantity_preview(&self.workspace, &params.0) {
+            Ok(preview) => {
+                let text = serde_json::to_string_pretty(&preview).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF quantity preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF quantity preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dxf_quantity_apply",
+        description = "Transactional DXF-to-quantity XLSX apply: requires explicit approved=true (and allow_partial_results=true for partial takeoffs), revalidates source DXF SHA-256, project revision, recipes, reconciliation, and preview token, writes and semantically verifies the XLSX report, and registers ArtifactType::ScheduleXlsx in manifest.json."
+    )]
+    pub async fn cemp_dxf_quantity_apply(
+        &self,
+        params: Parameters<tools::DxfQuantityApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_quantity_apply(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF quantity apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF quantity apply failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

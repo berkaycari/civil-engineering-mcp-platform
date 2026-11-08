@@ -3,13 +3,18 @@
 //! Provides platform-abstracted environment detection, atomic project initialization
 //! with overwrite protection, and secure manifest verification.
 
+use crate::workflows::dxf_quantity::{
+    apply_dxf_quantity_with_filesystem, preview_dxf_quantity, DxfQuantityApplyReport,
+    DxfQuantityApplyRequest, DxfQuantityPreview, DxfQuantityRequest, ExpectedQuantityTotalInput,
+    LayerTakeoffRecipe, ToleranceConfig,
+};
 use cemp_dxf::{
     DxfDrawingUnits, DxfImportOptions, DxfWorkflow, DxfWorkflowOptions, ImportPolicy,
     ManifestRegistrationStatus,
 };
 use cemp_excel::{
     assess_workbook_preservation, inspect_workbook, table_from_inspection, table_to_worksheet_spec,
-    CellValue, WorkbookSpec,
+    CellValue, GeometryMeasurementKind, MeasurementPolicy, WorkbookSpec,
 };
 use cemp_project::manifest::{ArtifactManifest, ManifestVerificationReport};
 use cemp_project::{Project, UnitSystemPreset};
@@ -1524,6 +1529,269 @@ pub fn handle_excel_table_apply_with_filesystem_and_validator(
         warnings,
         recovery_artifacts,
     })
+}
+
+// -----------------------------------------------------------------------------
+// M3.5.3 — DXF-to-Quantity Preview & Apply MCP Tools
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct DxfQuantityPreviewParams {
+    /// Workspace-relative DXF source file path.
+    pub input_file: String,
+    /// Workspace-relative target XLSX workbook path.
+    pub output_file: String,
+    /// Target worksheet name (defaults to 'Quantities').
+    #[serde(default)]
+    pub worksheet: Option<String>,
+    /// Explicit exact case-sensitive layer names to include in takeoff.
+    pub selected_layers: Vec<String>,
+    /// Explicit deterministic layer takeoff recipes.
+    pub recipes: Vec<LayerTakeoffRecipe>,
+    /// DXF import policy: 'strict' (default) or 'permissive'.
+    #[serde(default)]
+    pub import_policy: Option<String>,
+    /// Geometry measurement policy: 'strict' (default) or 'permissive'.
+    #[serde(default)]
+    pub measurement_policy: Option<String>,
+    /// Explicit DXF drawing unit override ('mm', 'cm', 'm', 'in', 'ft').
+    #[serde(default)]
+    pub unit_override: Option<String>,
+    /// Optional geometric tolerance overrides (`distance_m`, `angle_rad`).
+    #[serde(default)]
+    pub tolerance: Option<ToleranceConfig>,
+    /// Optional enabled measurement kinds ('length', 'area', 'perimeter', 'circumference').
+    #[serde(default)]
+    pub enabled_measurements: Option<Vec<String>>,
+    /// Optional independent totals for quantity reconciliation.
+    #[serde(default)]
+    pub expected_totals: Option<Vec<ExpectedQuantityTotalInput>>,
+    /// Optional expected active project ID precondition.
+    #[serde(default)]
+    pub expected_project_id: Option<String>,
+    /// Optional expected active project revision precondition.
+    #[serde(default)]
+    pub expected_project_revision: Option<u64>,
+    /// Maximum number of preview quantity rows to return (1..=5000, default 500).
+    #[serde(default)]
+    pub max_preview_rows: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct DxfQuantityApplyParams {
+    /// Workspace-relative DXF source file path.
+    pub input_file: String,
+    /// Workspace-relative target XLSX workbook path.
+    pub output_file: String,
+    /// Target worksheet name (defaults to 'Quantities').
+    #[serde(default)]
+    pub worksheet: Option<String>,
+    /// Explicit exact case-sensitive layer names to include in takeoff.
+    pub selected_layers: Vec<String>,
+    /// Explicit deterministic layer takeoff recipes.
+    pub recipes: Vec<LayerTakeoffRecipe>,
+    /// DXF import policy: 'strict' (default) or 'permissive'.
+    #[serde(default)]
+    pub import_policy: Option<String>,
+    /// Geometry measurement policy: 'strict' (default) or 'permissive'.
+    #[serde(default)]
+    pub measurement_policy: Option<String>,
+    /// Explicit DXF drawing unit override ('mm', 'cm', 'm', 'in', 'ft').
+    #[serde(default)]
+    pub unit_override: Option<String>,
+    /// Optional geometric tolerance overrides (`distance_m`, `angle_rad`).
+    #[serde(default)]
+    pub tolerance: Option<ToleranceConfig>,
+    /// Optional enabled measurement kinds ('length', 'area', 'perimeter', 'circumference').
+    #[serde(default)]
+    pub enabled_measurements: Option<Vec<String>>,
+    /// Optional independent totals for quantity reconciliation.
+    #[serde(default)]
+    pub expected_totals: Option<Vec<ExpectedQuantityTotalInput>>,
+    /// Optional expected active project ID precondition.
+    #[serde(default)]
+    pub expected_project_id: Option<String>,
+    /// Optional expected active project revision precondition.
+    #[serde(default)]
+    pub expected_project_revision: Option<u64>,
+    /// Deterministic preview token (`sha256:<hex>`) returned by `cemp_dxf_quantity_preview`.
+    pub preview_token: String,
+    /// Must be `true`. Apply is never implicit.
+    pub approved: bool,
+    /// Must be `true` when applying a partial takeoff with import warnings or geometry diagnostics.
+    #[serde(default)]
+    pub allow_partial_results: Option<bool>,
+}
+
+fn parse_dxf_quantity_import_policy(raw: Option<&str>) -> Result<ImportPolicy, String> {
+    match raw.unwrap_or("strict") {
+        s if s.eq_ignore_ascii_case("strict") => Ok(ImportPolicy::Strict),
+        s if s.eq_ignore_ascii_case("permissive") => Ok(ImportPolicy::Permissive),
+        other => Err(format!(
+            "unsupported import_policy '{other}': expected 'strict' or 'permissive'"
+        )),
+    }
+}
+
+fn parse_dxf_quantity_measurement_policy(raw: Option<&str>) -> Result<MeasurementPolicy, String> {
+    match raw.unwrap_or("strict") {
+        s if s.eq_ignore_ascii_case("strict") => Ok(MeasurementPolicy::Strict),
+        s if s.eq_ignore_ascii_case("permissive") => Ok(MeasurementPolicy::Permissive),
+        other => Err(format!(
+            "unsupported measurement_policy '{other}': expected 'strict' or 'permissive'"
+        )),
+    }
+}
+
+fn parse_dxf_quantity_unit_override(raw: Option<&str>) -> Result<Option<DxfDrawingUnits>, String> {
+    let parsed = parse_dxf_units(raw)?;
+    if matches!(parsed, Some(DxfDrawingUnits::Unitless)) {
+        return Err("unit_override cannot be 'unitless'; specify a concrete physical unit ('mm', 'cm', 'm', 'in', 'ft')".into());
+    }
+    Ok(parsed)
+}
+
+fn parse_enabled_measurements(
+    raw: Option<&[String]>,
+) -> Result<Option<Vec<GeometryMeasurementKind>>, String> {
+    let Some(items) = raw else {
+        return Ok(None);
+    };
+    let mut kinds = Vec::with_capacity(items.len());
+    for item in items {
+        let kind = match item.as_str() {
+            s if s.eq_ignore_ascii_case("length") => GeometryMeasurementKind::Length,
+            s if s.eq_ignore_ascii_case("area") => GeometryMeasurementKind::Area,
+            s if s.eq_ignore_ascii_case("perimeter") => GeometryMeasurementKind::Perimeter,
+            s if s.eq_ignore_ascii_case("circumference") => GeometryMeasurementKind::Circumference,
+            other => {
+                return Err(format!(
+                    "unsupported measurement kind '{other}' in enabled_measurements: expected 'length', 'area', 'perimeter', or 'circumference'"
+                ))
+            }
+        };
+        kinds.push(kind);
+    }
+    Ok(Some(kinds))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dxf_quantity_request(
+    input_file: &str,
+    output_file: &str,
+    worksheet: Option<&str>,
+    selected_layers: &[String],
+    recipes: &[LayerTakeoffRecipe],
+    import_policy: Option<&str>,
+    measurement_policy: Option<&str>,
+    unit_override: Option<&str>,
+    tolerance: Option<ToleranceConfig>,
+    enabled_measurements: Option<&[String]>,
+    expected_totals: Option<&[ExpectedQuantityTotalInput]>,
+    expected_project_id: Option<&str>,
+    expected_project_revision: Option<u64>,
+) -> Result<DxfQuantityRequest, String> {
+    let import_policy = parse_dxf_quantity_import_policy(import_policy)?;
+    let measurement_policy = parse_dxf_quantity_measurement_policy(measurement_policy)?;
+    let unit_override = parse_dxf_quantity_unit_override(unit_override)?;
+    let enabled_measurements = parse_enabled_measurements(enabled_measurements)?;
+    let worksheet = worksheet.unwrap_or("Quantities").to_string();
+
+    Ok(DxfQuantityRequest {
+        input_file: input_file.to_string(),
+        output_file: output_file.to_string(),
+        worksheet,
+        import_policy,
+        unit_override,
+        measurement_policy,
+        enabled_measurements,
+        tolerance,
+        selected_layers: selected_layers.to_vec(),
+        recipes: recipes.to_vec(),
+        expected_totals: expected_totals.map(|s| s.to_vec()),
+        expected_project_id: expected_project_id.map(ToOwned::to_owned),
+        expected_project_revision,
+    })
+}
+
+pub fn handle_dxf_quantity_preview(
+    workspace: &Path,
+    params: &DxfQuantityPreviewParams,
+) -> Result<DxfQuantityPreview, String> {
+    let max_rows = params.max_preview_rows.unwrap_or(500);
+    if max_rows == 0 || max_rows > 5000 {
+        return Err("max_preview_rows must be between 1 and 5000".into());
+    }
+
+    let request = build_dxf_quantity_request(
+        &params.input_file,
+        &params.output_file,
+        params.worksheet.as_deref(),
+        &params.selected_layers,
+        &params.recipes,
+        params.import_policy.as_deref(),
+        params.measurement_policy.as_deref(),
+        params.unit_override.as_deref(),
+        params.tolerance,
+        params.enabled_measurements.as_deref(),
+        params.expected_totals.as_deref(),
+        params.expected_project_id.as_deref(),
+        params.expected_project_revision,
+    )?;
+
+    let mut preview = preview_dxf_quantity(workspace, &request)?;
+    if preview.quantity_rows.len() > max_rows {
+        preview.quantity_rows.truncate(max_rows);
+        preview.quantity_report.rows.truncate(max_rows);
+        preview.table.rows.truncate(max_rows);
+        preview.preview_rows_truncated = true;
+    }
+    Ok(preview)
+}
+
+pub fn handle_dxf_quantity_apply(
+    workspace: &Path,
+    params: &DxfQuantityApplyParams,
+) -> Result<DxfQuantityApplyReport, String> {
+    let mut filesystem = StandardExcelFileSystem;
+    handle_dxf_quantity_apply_with_filesystem(workspace, params, &mut filesystem)
+}
+
+pub fn handle_dxf_quantity_apply_with_filesystem(
+    workspace: &Path,
+    params: &DxfQuantityApplyParams,
+    filesystem: &mut dyn ExcelFileSystem,
+) -> Result<DxfQuantityApplyReport, String> {
+    if !params.approved {
+        return Err(
+            "DXF quantity apply requires explicit approved=true after reviewing the preview".into(),
+        );
+    }
+
+    let request = build_dxf_quantity_request(
+        &params.input_file,
+        &params.output_file,
+        params.worksheet.as_deref(),
+        &params.selected_layers,
+        &params.recipes,
+        params.import_policy.as_deref(),
+        params.measurement_policy.as_deref(),
+        params.unit_override.as_deref(),
+        params.tolerance,
+        params.enabled_measurements.as_deref(),
+        params.expected_totals.as_deref(),
+        params.expected_project_id.as_deref(),
+        params.expected_project_revision,
+    )?;
+
+    let apply_request = DxfQuantityApplyRequest {
+        request,
+        preview_token: params.preview_token.clone(),
+        approved: params.approved,
+        allow_partial_results: params.allow_partial_results.unwrap_or(false),
+    };
+
+    apply_dxf_quantity_with_filesystem(workspace, &apply_request, filesystem)
 }
 
 #[cfg(test)]

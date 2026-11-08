@@ -50,6 +50,8 @@ async fn test_full_mcp_protocol_lifecycle_and_tools(
     assert!(tool_names.contains(&"cemp_system_info".to_string()));
     assert!(tool_names.contains(&"cemp_project_init".to_string()));
     assert!(tool_names.contains(&"cemp_manifest_verify".to_string()));
+    assert!(tool_names.contains(&"cemp_dxf_quantity_preview".to_string()));
+    assert!(tool_names.contains(&"cemp_dxf_quantity_apply".to_string()));
 
     // 3. Call cemp_system_info tool
     let sys_call = client
@@ -120,6 +122,145 @@ async fn test_full_mcp_protocol_lifecycle_and_tools(
     assert_eq!(overwrite_call.is_error, Some(true));
     let ow_err_text = overwrite_call.content[0].as_text().unwrap();
     assert!(ow_err_text.text.contains("already exists at path"));
+
+    // 8. End-to-end JSON-RPC call to cemp_dxf_quantity_preview and cemp_dxf_quantity_apply
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
+    fs::copy(&fixture, test_dir.join("plan.dxf"))?;
+
+    let preview_args = serde_json::json!({
+        "input_file": "plan.dxf",
+        "output_file": "takeoff_schedule.xlsx",
+        "worksheet": "Quantities",
+        "selected_layers": ["GRID_LINES"],
+        "recipes": [
+            {
+                "layer": "GRID_LINES",
+                "operation": {
+                    "type": "direct_geometry",
+                    "measurement": "length"
+                }
+            }
+        ],
+        "expected_totals": [
+            {
+                "quantity_type": "length",
+                "value": 4.0,
+                "unit": "m"
+            }
+        ]
+    });
+    let preview_call = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_dxf_quantity_preview".into(),
+            arguments: Some(preview_args.as_object().unwrap().clone()),
+        })
+        .await?;
+    assert_eq!(preview_call.is_error, Some(false));
+    let preview_json: serde_json::Value =
+        serde_json::from_str(&preview_call.content[0].as_text().unwrap().text)?;
+    let preview_token = preview_json["preview_token"]
+        .as_str()
+        .expect("preview_token must be returned")
+        .to_string();
+    assert_eq!(preview_token.len(), 64);
+    assert_eq!(preview_json["can_apply"], serde_json::Value::Bool(true));
+    assert!(!test_dir.join("takeoff_schedule.xlsx").exists());
+
+    // Apply without approval over MCP protocol must return is_error=true
+    let unapproved_apply_args = serde_json::json!({
+        "input_file": "plan.dxf",
+        "output_file": "takeoff_schedule.xlsx",
+        "worksheet": "Quantities",
+        "selected_layers": ["GRID_LINES"],
+        "recipes": [
+            {
+                "layer": "GRID_LINES",
+                "operation": {
+                    "type": "direct_geometry",
+                    "measurement": "length"
+                }
+            }
+        ],
+        "expected_totals": [
+            {
+                "quantity_type": "length",
+                "value": 4.0,
+                "unit": "m"
+            }
+        ],
+        "preview_token": preview_token,
+        "approved": false
+    });
+    let unapproved_call = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_dxf_quantity_apply".into(),
+            arguments: Some(unapproved_apply_args.as_object().unwrap().clone()),
+        })
+        .await?;
+    assert_eq!(unapproved_call.is_error, Some(true));
+    assert!(!test_dir.join("takeoff_schedule.xlsx").exists());
+
+    // Apply with explicit approval over MCP protocol must succeed and register ScheduleXlsx
+    let approved_apply_args = serde_json::json!({
+        "input_file": "plan.dxf",
+        "output_file": "takeoff_schedule.xlsx",
+        "worksheet": "Quantities",
+        "selected_layers": ["GRID_LINES"],
+        "recipes": [
+            {
+                "layer": "GRID_LINES",
+                "operation": {
+                    "type": "direct_geometry",
+                    "measurement": "length"
+                }
+            }
+        ],
+        "expected_totals": [
+            {
+                "quantity_type": "length",
+                "value": 4.0,
+                "unit": "m"
+            }
+        ],
+        "preview_token": preview_token,
+        "approved": true
+    });
+    let approved_call = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_dxf_quantity_apply".into(),
+            arguments: Some(approved_apply_args.as_object().unwrap().clone()),
+        })
+        .await?;
+    assert_eq!(approved_call.is_error, Some(false));
+    let apply_json: serde_json::Value =
+        serde_json::from_str(&approved_call.content[0].as_text().unwrap().text)?;
+    assert_eq!(apply_json["committed"], serde_json::Value::Bool(true));
+    assert_eq!(
+        apply_json["readback_verified"],
+        serde_json::Value::Bool(true)
+    );
+    assert_eq!(
+        apply_json["quantity_report_readback_verified"],
+        serde_json::Value::Bool(true)
+    );
+    assert_eq!(
+        apply_json["manifest_registered"],
+        serde_json::Value::Bool(true)
+    );
+    assert!(test_dir.join("takeoff_schedule.xlsx").exists());
+
+    // Verify manifest after apply
+    let verify_after = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_manifest_verify".into(),
+            arguments: None,
+        })
+        .await?;
+    assert_eq!(verify_after.is_error, Some(false));
+    let verify_after_text = verify_after.content[0].as_text().unwrap();
+    assert!(verify_after_text.text.contains("\"is_all_valid\": true"));
+    assert!(verify_after_text.text.contains("takeoff_schedule.xlsx"));
 
     // Closing the client transport should let the server finish its waiting loop.
     let _client_quit_reason = client.cancel().await?;
