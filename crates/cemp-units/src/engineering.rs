@@ -123,6 +123,24 @@ impl QuantityValue {
         Self::new(self.unit.convert(self.value, unit)?, unit)
     }
 
+    pub fn try_add(&self, rhs: &Self) -> Result<Self, UnitError> {
+        if self.unit.dimension() != rhs.unit.dimension() {
+            return Err(UnitError::IncompatibleConversion {
+                from: self.unit.symbol().into(),
+                to: rhs.unit.symbol().into(),
+            });
+        }
+        let right = rhs.convert_to(self.unit)?.value;
+        let result = self.value + right;
+        if !result.is_finite() {
+            return Err(UnitError::ArithmeticOverflow);
+        }
+        if self.value != 0.0 && right != 0.0 && result == 0.0 {
+            return Err(UnitError::ArithmeticUnderflow);
+        }
+        Self::new(result, self.unit)
+    }
+
     pub fn rounded(&self, decimal_places: u32) -> Result<Self, UnitError> {
         let factor = 10_f64.powi(i32::try_from(decimal_places).unwrap_or(i32::MAX));
         if !factor.is_finite() || factor == 0.0 {

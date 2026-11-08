@@ -1,0 +1,659 @@
+use crate::{
+    create_workbook, inspect_workbook, table_from_inspection, table_to_worksheet_spec, ExcelError,
+    WorkbookSpec,
+};
+use cemp_geometry::{area, GeometryModel, GeometryPrimitive};
+use cemp_project::Project;
+use cemp_units::{
+    EngineeringTable, EngineeringUnit, LengthMeter, MassKg, QuantityValue, SourceCoordinate,
+    TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableProvenance,
+    TableRow, UnitError,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantitySource {
+    pub project_id: String,
+    pub project_revision: u64,
+    pub element_id: String,
+    pub source: String,
+}
+
+impl QuantitySource {
+    pub fn from_project(
+        project: &Project,
+        element_id: impl Into<String>,
+        source: impl Into<String>,
+    ) -> Self {
+        Self {
+            project_id: project.id.clone(),
+            project_revision: project.revision,
+            element_id: element_id.into(),
+            source: source.into(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), QuantityDiagnostic> {
+        if self.project_id.trim().is_empty()
+            || self.element_id.trim().is_empty()
+            || self.source.trim().is_empty()
+        {
+            return Err(QuantityDiagnostic::MissingSource {
+                element_id: self.element_id.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Ord, PartialOrd)]
+pub enum QuantityKind {
+    ConcreteVolume,
+    ReinforcementMass,
+    FormworkArea,
+}
+
+impl QuantityKind {
+    fn unit(self) -> EngineeringUnit {
+        match self {
+            Self::ConcreteVolume => EngineeringUnit::M3,
+            Self::ReinforcementMass => EngineeringUnit::Kg,
+            Self::FormworkArea => EngineeringUnit::M2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ConcreteVolume => "concrete_volume",
+            Self::ReinforcementMass => "reinforcement_mass",
+            Self::FormworkArea => "formwork_area",
+        }
+    }
+
+    fn parse_label(value: &str) -> Option<Self> {
+        match value {
+            "concrete_volume" => Some(Self::ConcreteVolume),
+            "reinforcement_mass" => Some(Self::ReinforcementMass),
+            "formwork_area" => Some(Self::FormworkArea),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum QuantityInput {
+    Concrete {
+        element_id: String,
+        length: LengthMeter,
+        width: LengthMeter,
+        thickness: LengthMeter,
+        source: Option<QuantitySource>,
+    },
+    Reinforcement {
+        element_id: String,
+        bar_length: LengthMeter,
+        bar_count: u64,
+        mass_per_length_kg: f64,
+        source: Option<QuantitySource>,
+    },
+    Formwork {
+        element_id: String,
+        length: LengthMeter,
+        width: LengthMeter,
+        source: Option<QuantitySource>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalculationInput {
+    pub name: String,
+    pub value: String,
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuantityRow {
+    pub element_id: String,
+    pub quantity_type: QuantityKind,
+    pub inputs: Vec<CalculationInput>,
+    pub formula: String,
+    pub quantity: QuantityValue,
+    pub source: Option<QuantitySource>,
+    pub validation: ValidationStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuantityReport {
+    pub project_id: String,
+    pub project_revision: u64,
+    pub rows: Vec<QuantityRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ValidationStatus {
+    Valid,
+    StaleSource,
+    InvalidSource,
+}
+
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum QuantityDiagnostic {
+    #[error("quantity input for element '{element_id}' is missing source information")]
+    MissingSource { element_id: String },
+    #[error("quantity input for element '{element_id}' has a stale source revision")]
+    StaleRevision { element_id: String },
+    #[error("quantity input for element '{element_id}' is invalid: {message}")]
+    InvalidInput { element_id: String, message: String },
+    #[error("quantity arithmetic failed for element '{element_id}': {message}")]
+    Arithmetic { element_id: String, message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconciliationDiagnostic {
+    pub quantity_type: QuantityKind,
+    pub expected: String,
+    pub actual: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconciliationReport {
+    pub diagnostics: Vec<ReconciliationDiagnostic>,
+    pub is_consistent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GeometryMeasurementKind {
+    Length,
+    Area,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GeometryMeasurement {
+    pub element_id: String,
+    pub kind: GeometryMeasurementKind,
+    pub value: QuantityValue,
+    pub source: QuantitySource,
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GeometryDiagnostic {
+    #[error("geometry entity at index {index} has no source handle")]
+    MissingSource { index: usize },
+    #[error("geometry entity '{element_id}' has unsupported or invalid measurement: {message}")]
+    Unsupported { element_id: String, message: String },
+}
+
+impl QuantityReport {
+    pub fn from_project(
+        project: &Project,
+        inputs: &[QuantityInput],
+    ) -> Result<Self, QuantityDiagnostic> {
+        let mut rows = inputs
+            .iter()
+            .map(|input| calculate_input(input, &project.id, project.revision))
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.sort_by(|left, right| {
+            left.element_id
+                .cmp(&right.element_id)
+                .then(left.quantity_type.cmp(&right.quantity_type))
+        });
+        Ok(Self {
+            project_id: project.id.clone(),
+            project_revision: project.revision,
+            rows,
+        })
+    }
+
+    pub fn aggregate(&self) -> Result<BTreeMap<QuantityKind, QuantityValue>, QuantityDiagnostic> {
+        let mut totals: BTreeMap<QuantityKind, QuantityValue> = BTreeMap::new();
+        for row in &self.rows {
+            let total = match totals.get(&row.quantity_type) {
+                Some(current) => current.try_add(&row.quantity).map_err(|error| {
+                    QuantityDiagnostic::Arithmetic {
+                        element_id: row.element_id.clone(),
+                        message: error.to_string(),
+                    }
+                })?,
+                None => row.quantity.clone(),
+            };
+            totals.insert(row.quantity_type, total);
+        }
+        Ok(totals)
+    }
+
+    pub fn reconcile(
+        &self,
+        independent: &BTreeMap<QuantityKind, QuantityValue>,
+    ) -> ReconciliationReport {
+        let calculated = match self.aggregate() {
+            Ok(value) => value,
+            Err(error) => {
+                return ReconciliationReport {
+                    diagnostics: vec![ReconciliationDiagnostic {
+                        quantity_type: QuantityKind::ConcreteVolume,
+                        expected: "finite aggregate".into(),
+                        actual: error.to_string(),
+                        message: "calculated aggregate is invalid".into(),
+                    }],
+                    is_consistent: false,
+                }
+            }
+        };
+        let mut diagnostics = Vec::new();
+        for kind in [
+            QuantityKind::ConcreteVolume,
+            QuantityKind::ReinforcementMass,
+            QuantityKind::FormworkArea,
+        ] {
+            let expected = independent
+                .get(&kind)
+                .map(QuantityValue::value)
+                .unwrap_or(0.0);
+            let actual = calculated
+                .get(&kind)
+                .map(QuantityValue::value)
+                .unwrap_or(0.0);
+            if expected != actual {
+                diagnostics.push(ReconciliationDiagnostic {
+                    quantity_type: kind,
+                    expected: expected.to_string(),
+                    actual: actual.to_string(),
+                    message: "independent total does not match calculated total".into(),
+                });
+            }
+        }
+        ReconciliationReport {
+            is_consistent: diagnostics.is_empty(),
+            diagnostics,
+        }
+    }
+}
+
+fn calculate_input(
+    input: &QuantityInput,
+    project_id: &str,
+    project_revision: u64,
+) -> Result<QuantityRow, QuantityDiagnostic> {
+    let (element_id, kind, inputs, formula, quantity, source) = match input {
+        QuantityInput::Concrete {
+            element_id,
+            length,
+            width,
+            thickness,
+            source,
+        } => {
+            validate_lengths(element_id, [length, width, thickness])?;
+            let source = validate_source(source, element_id, project_id, project_revision)?;
+            let area = length
+                .try_mul_length(*width)
+                .map_err(|error| arithmetic(element_id, error))?;
+            let volume = area
+                .try_mul_length(*thickness)
+                .map_err(|error| arithmetic(element_id, error))?;
+            (
+                element_id,
+                QuantityKind::ConcreteVolume,
+                vec![
+                    input_value("length", length.value(), Some("m")),
+                    input_value("width", width.value(), Some("m")),
+                    input_value("thickness", thickness.value(), Some("m")),
+                ],
+                "length × width × thickness".into(),
+                QuantityValue::new(volume.value(), EngineeringUnit::M3)
+                    .map_err(|error| arithmetic(element_id, error))?,
+                source,
+            )
+        }
+        QuantityInput::Reinforcement {
+            element_id,
+            bar_length,
+            bar_count,
+            mass_per_length_kg,
+            source,
+        } => {
+            validate_lengths(element_id, [bar_length])?;
+            if *bar_count == 0 || !mass_per_length_kg.is_finite() || *mass_per_length_kg < 0.0 {
+                return Err(QuantityDiagnostic::InvalidInput {
+                    element_id: element_id.clone(),
+                    message: "bar count must be positive and mass per length must be finite and non-negative".into(),
+                });
+            }
+            let source = validate_source(source, element_id, project_id, project_revision)?;
+            let per_bar = MassKg::try_new(*mass_per_length_kg)
+                .map_err(|error| arithmetic(element_id, error))?
+                .try_mul_scalar(bar_length.value())
+                .map_err(|error| arithmetic(element_id, error))?;
+            let mass = per_bar
+                .try_mul_scalar(*bar_count as f64)
+                .map_err(|error| arithmetic(element_id, error))?;
+            (
+                element_id,
+                QuantityKind::ReinforcementMass,
+                vec![
+                    input_value("bar_length", bar_length.value(), Some("m")),
+                    input_value("bar_count", *bar_count as f64, None),
+                    input_value("mass_per_length", *mass_per_length_kg, Some("kg/m")),
+                ],
+                "bar_length × bar_count × mass_per_length".into(),
+                QuantityValue::new(mass.value(), EngineeringUnit::Kg)
+                    .map_err(|error| arithmetic(element_id, error))?,
+                source,
+            )
+        }
+        QuantityInput::Formwork {
+            element_id,
+            length,
+            width,
+            source,
+        } => {
+            validate_lengths(element_id, [length, width])?;
+            let source = validate_source(source, element_id, project_id, project_revision)?;
+            let area = length
+                .try_mul_length(*width)
+                .map_err(|error| arithmetic(element_id, error))?;
+            (
+                element_id,
+                QuantityKind::FormworkArea,
+                vec![
+                    input_value("length", length.value(), Some("m")),
+                    input_value("width", width.value(), Some("m")),
+                ],
+                "length × width".into(),
+                QuantityValue::new(area.value(), EngineeringUnit::M2)
+                    .map_err(|error| arithmetic(element_id, error))?,
+                source,
+            )
+        }
+    };
+    Ok(QuantityRow {
+        element_id: element_id.clone(),
+        quantity_type: kind,
+        inputs,
+        formula,
+        quantity,
+        validation: if source
+            .as_ref()
+            .is_some_and(|value| value.project_revision == project_revision)
+        {
+            ValidationStatus::Valid
+        } else {
+            ValidationStatus::StaleSource
+        },
+        source,
+    })
+}
+
+fn validate_lengths<const N: usize>(
+    element_id: &str,
+    values: [&LengthMeter; N],
+) -> Result<(), QuantityDiagnostic> {
+    if values
+        .iter()
+        .any(|value| !value.is_finite() || value.value() < 0.0)
+    {
+        return Err(QuantityDiagnostic::InvalidInput {
+            element_id: element_id.into(),
+            message: "lengths must be finite and non-negative".into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_source(
+    source: &Option<QuantitySource>,
+    element_id: &str,
+    project_id: &str,
+    project_revision: u64,
+) -> Result<Option<QuantitySource>, QuantityDiagnostic> {
+    let source = source
+        .as_ref()
+        .ok_or_else(|| QuantityDiagnostic::MissingSource {
+            element_id: element_id.into(),
+        })?;
+    source.validate()?;
+    if source.project_id != project_id || source.project_revision != project_revision {
+        return Err(QuantityDiagnostic::StaleRevision {
+            element_id: element_id.into(),
+        });
+    }
+    Ok(Some(source.clone()))
+}
+
+fn input_value(name: &str, value: f64, unit: Option<&'static str>) -> CalculationInput {
+    CalculationInput {
+        name: name.into(),
+        value: value.to_string(),
+        unit: unit.map(str::to_string),
+    }
+}
+
+fn arithmetic(element_id: &str, error: UnitError) -> QuantityDiagnostic {
+    QuantityDiagnostic::Arithmetic {
+        element_id: element_id.into(),
+        message: error.to_string(),
+    }
+}
+
+pub fn extract_geometry_measurements(
+    model: &GeometryModel,
+    project: &Project,
+) -> Result<Vec<GeometryMeasurement>, Vec<GeometryDiagnostic>> {
+    let mut measurements = Vec::new();
+    let mut diagnostics = Vec::new();
+    for (index, entity) in model.entities().iter().enumerate() {
+        let Some(handle) = entity.handle() else {
+            diagnostics.push(GeometryDiagnostic::MissingSource { index });
+            continue;
+        };
+        let source = QuantitySource::from_project(project, handle, format!("DXF:{}", handle));
+        match &entity.primitive {
+            GeometryPrimitive::Line(line) => measurements.push(GeometryMeasurement {
+                element_id: handle.into(),
+                kind: GeometryMeasurementKind::Length,
+                value: QuantityValue::new(line.length().value(), EngineeringUnit::M)
+                    .unwrap_or_else(|_| unreachable!()),
+                source,
+            }),
+            GeometryPrimitive::Arc(arc) => measurements.push(GeometryMeasurement {
+                element_id: handle.into(),
+                kind: GeometryMeasurementKind::Length,
+                value: QuantityValue::new(arc.length().value(), EngineeringUnit::M)
+                    .unwrap_or_else(|_| unreachable!()),
+                source,
+            }),
+            GeometryPrimitive::Polyline(polyline) => {
+                if let Some(length) = entity.primitive.length() {
+                    measurements.push(GeometryMeasurement {
+                        element_id: handle.into(),
+                        kind: GeometryMeasurementKind::Length,
+                        value: QuantityValue::new(length.value(), EngineeringUnit::M)
+                            .unwrap_or_else(|_| unreachable!()),
+                        source: source.clone(),
+                    });
+                }
+                if let Ok(value) = area(&entity.primitive) {
+                    measurements.push(GeometryMeasurement {
+                        element_id: handle.into(),
+                        kind: GeometryMeasurementKind::Area,
+                        value: QuantityValue::new(value.value(), EngineeringUnit::M2)
+                            .unwrap_or_else(|_| unreachable!()),
+                        source,
+                    });
+                } else if polyline.is_closed() {
+                    diagnostics.push(GeometryDiagnostic::Unsupported {
+                        element_id: handle.into(),
+                        message: "closed polyline area could not be calculated".into(),
+                    });
+                }
+            }
+            GeometryPrimitive::Circle(circle) => measurements.push(GeometryMeasurement {
+                element_id: handle.into(),
+                kind: GeometryMeasurementKind::Area,
+                value: QuantityValue::new(circle.area().value(), EngineeringUnit::M2)
+                    .unwrap_or_else(|_| unreachable!()),
+                source,
+            }),
+        }
+    }
+    if diagnostics.is_empty() {
+        Ok(measurements)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+pub fn quantity_report_table(report: &QuantityReport) -> EngineeringTable {
+    let columns = vec![
+        ("quantity_type", "Quantity type", TableDataType::Text),
+        ("inputs", "Calculation inputs", TableDataType::Text),
+        ("formula", "Formula", TableDataType::Text),
+        ("quantity", "Calculated quantity", TableDataType::Number),
+        ("unit", "Unit", TableDataType::Text),
+        ("source", "Source/provenance", TableDataType::Text),
+        ("validation", "Validation status", TableDataType::Text),
+    ];
+    let mut table = EngineeringTable::new(TableDefinition {
+        id: "quantity-takeoff".into(),
+        name: "Quantity Takeoff Report".into(),
+        worksheet: "Quantities".into(),
+        columns: columns
+            .into_iter()
+            .map(|(id, name, data_type)| TableColumn {
+                id: id.into(),
+                name: name.into(),
+                data_type,
+                required: true,
+            })
+            .collect(),
+        provenance: Some(TableProvenance {
+            project_id: Some(report.project_id.clone()),
+            project_revision: Some(report.project_revision),
+        }),
+    });
+    for row in &report.rows {
+        table.add_row(TableRow {
+            id: format!("{}:{}", row.element_id, row.quantity_type.label()),
+            cells: vec![
+                text_cell(row.quantity_type.label()),
+                text_cell(serde_json::to_string(&row.inputs).unwrap_or_default()),
+                text_cell(&row.formula),
+                TableCell {
+                    value: TableCellValue::Number(row.quantity.value()),
+                    source: Some(SourceCoordinate {
+                        worksheet: "Quantities".into(),
+                        row: 0,
+                        column: 3,
+                    }),
+                },
+                text_cell(row.quantity.unit().symbol()),
+                text_cell(serde_json::to_string(&row.source).unwrap_or_default()),
+                text_cell(match row.validation {
+                    ValidationStatus::Valid => "valid",
+                    ValidationStatus::StaleSource => "stale",
+                    ValidationStatus::InvalidSource => "invalid",
+                }),
+            ],
+        });
+    }
+    table
+}
+
+fn text_cell(value: impl Into<String>) -> TableCell {
+    TableCell {
+        value: TableCellValue::Text(value.into()),
+        source: None,
+    }
+}
+
+pub fn write_quantity_report(
+    path: impl AsRef<Path>,
+    report: &QuantityReport,
+) -> Result<QuantityReport, ExcelError> {
+    let table = quantity_report_table(report);
+    let worksheet = table_to_worksheet_spec(&table)?;
+    create_workbook(
+        path.as_ref(),
+        &WorkbookSpec {
+            worksheets: vec![worksheet],
+        },
+    )?;
+    let inspection = inspect_workbook(path)?;
+    let imported = table_from_inspection(&inspection.worksheets[0])?;
+    let mut rows = Vec::new();
+    for row in imported.rows {
+        let cells = row.cells;
+        let quantity_type = QuantityKind::parse_label(match &cells[0].value {
+            TableCellValue::Text(value) => value,
+            _ => {
+                return Err(ExcelError::TableMapping(
+                    "quantity type readback failed".into(),
+                ))
+            }
+        })
+        .ok_or_else(|| ExcelError::TableMapping("quantity type readback failed".into()))?;
+        let quantity = match &cells[3].value {
+            TableCellValue::Number(value) => QuantityValue::new(*value, quantity_type.unit())
+                .map_err(|error| {
+                    ExcelError::TableMapping(format!("quantity readback failed: {error}"))
+                })?,
+            _ => {
+                return Err(ExcelError::TableMapping(
+                    "quantity report readback has invalid quantity cell".into(),
+                ))
+            }
+        };
+        let source = serde_json::from_str(match &cells[5].value {
+            TableCellValue::Text(value) => value,
+            _ => "",
+        })
+        .map_err(|error| {
+            ExcelError::TableMapping(format!("quantity source readback failed: {error}"))
+        })?;
+        rows.push(QuantityRow {
+            element_id: row
+                .id
+                .strip_suffix(&format!(":{}", quantity_type.label()))
+                .unwrap_or(&row.id)
+                .into(),
+            quantity_type,
+            inputs: serde_json::from_str(match &cells[1].value {
+                TableCellValue::Text(value) => value,
+                _ => "",
+            })
+            .map_err(|error| {
+                ExcelError::TableMapping(format!("quantity inputs readback failed: {error}"))
+            })?,
+            formula: match &cells[2].value {
+                TableCellValue::Text(value) => value.clone(),
+                _ => {
+                    return Err(ExcelError::TableMapping(
+                        "quantity formula readback failed".into(),
+                    ))
+                }
+            },
+            quantity,
+            source,
+            validation: match &cells[6].value {
+                TableCellValue::Text(value) if value == "valid" => ValidationStatus::Valid,
+                TableCellValue::Text(value) if value == "stale" => ValidationStatus::StaleSource,
+                TableCellValue::Text(value) if value == "invalid" => {
+                    ValidationStatus::InvalidSource
+                }
+                _ => {
+                    return Err(ExcelError::TableMapping(
+                        "quantity validation readback failed".into(),
+                    ))
+                }
+            },
+        });
+    }
+    Ok(QuantityReport {
+        project_id: report.project_id.clone(),
+        project_revision: report.project_revision,
+        rows,
+    })
+}

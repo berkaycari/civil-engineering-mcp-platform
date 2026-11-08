@@ -40,11 +40,13 @@ authority.
 
 ## Current status
 
-**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, and M3.2 are implemented and
-locally verified. M2.4 is complete for the bounded headless DXF workflow;
-advanced DXF editing and preview/apply remain future work. M3.1 establishes the
-isolated XLSX foundation and M3.2 establishes the engineering table and
-unit-aware quantity model; takeoff and Excel mutations remain future work.
+**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, and M3.3
+are implemented and locally verified. M2.4 is complete for the bounded headless
+DXF workflow; advanced DXF editing and preview/apply remain future work. M3.1
+establishes the isolated XLSX foundation, M3.2 establishes the engineering table
+and unit-aware quantity model, and M3.3 establishes deterministic takeoff and
+reporting; Excel MCP mutations and full DXF-to-quantity automation remain future
+work.
 
 Latest completed implementation commit:
 
@@ -408,19 +410,30 @@ unit and Excel integration tests, and workspace quality gates.
 
 #### M3.3 — Quantity takeoff and reporting
 
-**Status:** Planned
+**Status:** Completed
 
-- Extract basic quantities from DXF geometry.
-- Produce element-level concrete, steel, and formwork quantity tables through
-  extensible models.
-- Add Excel report templates and report formula/recalculation status.
-- Add quantity reconciliation tests.
+- Extract explicitly supported length and area measurements from the existing
+  geometry model, with source-handle and unsupported-input diagnostics.
+- Produce element-level concrete, reinforcement steel, and formwork quantity
+  rows through extensible, checked calculation models.
+- Generate deterministic Excel quantity tables containing inputs, formulas,
+  units, provenance, and validation status; reopen and read back reports.
+- Add independent aggregation/reconciliation and stale-revision checks.
 
 **Acceptance criteria**
 
 - Takeoffs can be traced to source entities and project revisions.
 - Independent reconciliation catches mismatches and stale inputs.
 - Report outputs are read back and verified.
+
+**Boundary:** M3.3 accepts explicit, bounded geometry measurements and typed
+quantity inputs. It does not infer structural semantics from arbitrary DXF
+layers, perform full DXF-to-quantity mapping, or automate an end-to-end drawing
+workflow. Those responsibilities belong to M3.5, which will add the explicit
+mapping, exclusions, entity traceability, and verified DXF quantity workflow.
+
+**Evidence:** [M3.3 acceptance record](docs/milestones/M3.3-acceptance-record.md),
+quantity and Excel integration tests, and workspace quality gates.
 
 #### M3.4 — Excel MCP integration
 
@@ -582,10 +595,10 @@ Python must use the same adapter contract without changing the Rust domain model
 ## Completed versus pending task summary
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
-M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, and M3.2 implementation and verification.
-**Pending:** M3.3 through M3.5 and M4 through M9, including Excel takeoff, worker
-infrastructure, AutoCAD, SAP2000, Python, cross-application workflows, and
-production hardening.
+M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, and M3.3 implementation and verification.
+**Pending:** M3.4 through M3.5 and M4 through M9, including Excel MCP mutation,
+full DXF-to-quantity integration, worker infrastructure, AutoCAD, SAP2000,
+Python, cross-application workflows, and production hardening.
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation

@@ -16,6 +16,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
+pub mod takeoff;
+
+pub use takeoff::{
+    extract_geometry_measurements, write_quantity_report, CalculationInput, GeometryDiagnostic,
+    GeometryMeasurement, GeometryMeasurementKind, QuantityDiagnostic, QuantityInput, QuantityKind,
+    QuantityReport, QuantityRow, QuantitySource, ReconciliationDiagnostic, ReconciliationReport,
+    ValidationStatus,
+};
+
 #[derive(Debug, Error)]
 pub enum ExcelError {
     #[error("could not open workbook '{path}': {source}")]
@@ -85,6 +94,7 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
         let unit = match column.data_type {
             TableDataType::Quantity(unit) => format!("|{}", unit.symbol()),
             TableDataType::Integer => "|__cemp_i64".into(),
+            TableDataType::Number => "|__cemp_number".into(),
             _ => String::new(),
         };
         header.push(CellValue::Text(format!(
@@ -171,6 +181,8 @@ pub fn table_from_inspection(
         }
         let data_type = if parts.get(2) == Some(&"__cemp_i64") {
             TableDataType::Integer
+        } else if parts.get(2) == Some(&"__cemp_number") {
+            TableDataType::Number
         } else if let Some(symbol) = parts.get(2).filter(|value| !value.is_empty()) {
             let unit = EngineeringUnit::parse(symbol).ok_or_else(|| {
                 ExcelError::TableMapping(format!("unsupported engineering unit '{symbol}'"))

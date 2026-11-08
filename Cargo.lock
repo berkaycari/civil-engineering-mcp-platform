@@ -132,6 +132,8 @@ name = "cemp-excel"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "cemp-geometry",
+ "cemp-project",
  "cemp-units",
  "rust_xlsxwriter",
  "serde",
