@@ -99,6 +99,75 @@ fn test_tangent_classification_survives_line_arc_filtering() {
 }
 
 #[test]
+fn test_line_circle_intersection_at_segment_endpoint() {
+    let line = LineSegment2::new(
+        Point2::from_xy_meters(-2.0, 0.0).unwrap(),
+        Point2::from_xy_meters(-1.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    let circle = Circle2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        LengthMeter::new(1.0),
+    )
+    .unwrap();
+    assert!(matches!(
+        line_circle(&line, &circle, &GeometricTolerance::default()),
+        IntersectionResult::Point(point) if point.approx_eq(
+            &Point2::from_xy_meters(-1.0, 0.0).unwrap(),
+            &GeometricTolerance::default()
+        )
+    ));
+}
+
+#[test]
+fn test_reverse_direction_arc_is_duplicate() {
+    let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let radius = LengthMeter::new(10.0);
+    let counterclockwise = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: 0.0,
+        signed_sweep_rad: PI / 2.0,
+    };
+    let clockwise = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: PI / 2.0,
+        signed_sweep_rad: -PI / 2.0,
+    };
+    assert!(matches!(
+        arc_arc(
+            &counterclockwise,
+            &clockwise,
+            &GeometricTolerance::default()
+        ),
+        IntersectionResult::Coincident
+    ));
+}
+
+#[test]
+fn test_validation_dispatches_circle_line() {
+    let mut model = GeometryModel::new();
+    let line = LineSegment2::new(
+        Point2::from_xy_meters(-2.0, 0.0).unwrap(),
+        Point2::from_xy_meters(2.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    let circle = Circle2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        LengthMeter::new(1.0),
+    )
+    .unwrap();
+    model.add_entity(GeometryEntity::circle(circle));
+    model.add_entity(GeometryEntity::line(line));
+    let report = validate_model(&model, &GeometricTolerance::default());
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "UNSUPPORTED_INTERSECTION"));
+}
+
+#[test]
 fn test_circle_circle_tangent_and_intersection() {
     let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
     let second_center = Point2::from_xy_meters(2.0, 0.0).unwrap();

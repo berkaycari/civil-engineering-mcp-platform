@@ -105,17 +105,21 @@ pub fn line_circle(
     let distance = closest_x.hypot(closest_y);
     let radial_error = (distance - circle.radius.value()).abs();
     let parameter_epsilon = tol.parameter_epsilon(length);
-    if projection < -parameter_epsilon || projection > 1.0 + parameter_epsilon {
-        return IntersectionResult::None;
-    }
     if radial_error <= tol.comparison_epsilon(circle.radius.value()) {
-        return point_on_line(line, projection)
-            .map_or(IntersectionResult::None, IntersectionResult::Tangent);
+        let tangent_parameter = -(fx * dx + fy * dy) / (length * length);
+        return if (-parameter_epsilon..=1.0 + parameter_epsilon).contains(&tangent_parameter) {
+            point_on_line(line, tangent_parameter)
+                .map_or(IntersectionResult::None, IntersectionResult::Tangent)
+        } else {
+            IntersectionResult::None
+        };
     }
     if distance > circle.radius.value() + tol.comparison_epsilon(circle.radius.value()) {
         return IntersectionResult::None;
     }
-    let half_chord = (circle.radius.value().powi(2) - distance.powi(2)).sqrt();
+    let half_chord = (circle.radius.value().powi(2) - distance.powi(2))
+        .max(0.0)
+        .sqrt();
     let unit_x = dx / length;
     let unit_y = dy / length;
     let center_projection = (circle.center.x.value() - line.start.x.value()) * unit_x
@@ -227,9 +231,12 @@ pub fn arc_arc(
         tol,
     );
     if matches!(circles, IntersectionResult::Coincident) {
-        let same_interval = tol.angles_equal(first.start_angle_rad, second.start_angle_rad)
+        let same_direction = tol.angles_equal(first.start_angle_rad, second.start_angle_rad)
             && (first.signed_sweep_rad - second.signed_sweep_rad).abs() <= tol.angular_rad;
-        if same_interval {
+        let reverse_direction = tol.angles_equal(first.start_angle_rad, second.end_angle_rad())
+            && tol.angles_equal(first.end_angle_rad(), second.start_angle_rad)
+            && (first.signed_sweep_rad + second.signed_sweep_rad).abs() <= tol.angular_rad;
+        if same_direction || reverse_direction {
             return IntersectionResult::Coincident;
         }
         let endpoints_overlap = point_on_arc(second, first.start_point(), tol)

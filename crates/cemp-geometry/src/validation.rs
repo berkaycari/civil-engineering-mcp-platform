@@ -248,6 +248,10 @@ fn detect_entity_pair(
             (GeometryPrimitive::Circle(first), GeometryPrimitive::Circle(second)) => {
                 circle_circle(first, second, tolerance)
             }
+            (GeometryPrimitive::Circle(circle), GeometryPrimitive::Line(line))
+            | (GeometryPrimitive::Line(line), GeometryPrimitive::Circle(circle)) => {
+                line_circle(line, circle, tolerance)
+            }
             (GeometryPrimitive::Circle(circle), GeometryPrimitive::Arc(arc))
             | (GeometryPrimitive::Arc(arc), GeometryPrimitive::Circle(circle)) => {
                 let directed = crate::polyline::DirectedArc2 {

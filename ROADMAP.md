@@ -221,7 +221,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.3 — Geometry validation and measurement
 
-**Status:** In Progress
+**Status:** Completed
 
 **Objectives and deliverables**
 
@@ -234,7 +234,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.3.1 — Geometry validation correctness and test hardening
 
-**Status:** In Progress
+**Status:** Completed
 
 **Objectives and deliverables**
 
@@ -252,11 +252,24 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Custom measurement tolerances are available for closed polyline area.
 - Geometry and workspace quality gates pass with deterministic results.
 
+### M2.3.2 — Final geometry edge-case hardening
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Detect line-circle intersections at segment endpoints even when the infinite
+  line projection falls outside the segment.
+- Dispatch Circle-Line validation through the existing intersection algorithm.
+- Classify reverse-directed representations of the same arc as duplicates.
+- Add regression tests for all three edge cases.
+
 **Acceptance criteria**
 
 - Measurements and validations are deterministic and tolerance-aware.
 - Every diagnostic identifies affected entities and relevant metadata.
-- Fixtures cover valid, invalid, duplicate, overlapping, gapped, and open geometry.
+- Fixtures cover valid, invalid, duplicate, overlapping, gapped, open, and
+  endpoint-intersection geometry.
 
 ### M2.4 — DXF workflow integration and evidence
 
@@ -474,7 +487,7 @@ Python must use the same adapter contract without changing the Rust domain model
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, and M2.2 implementation and
 verification.
-**In progress:** M2.3 and M2.3.1 correctness hardening.
+**Completed:** M2.3, M2.3.1, and M2.3.2 implementation and verification.
 **Pending:** M2.4 through M9, including MCP workflow integration, Excel, worker
 infrastructure, AutoCAD, SAP2000, Python, cross-application workflows, and
 production hardening.
