@@ -120,38 +120,30 @@ fn test_unitless_drawing_handling() {
 }
 
 #[test]
-fn test_unsupported_entity_strict_vs_permissive() {
+fn test_lwpolyline_import_strict_and_permissive() {
     let path = fixtures_dir().join("unsupported_lwpolyline.dxf");
 
-    // Strict mode (default) -> must return UnsupportedEntity error
     let strict_opts = DxfImportOptions {
         policy: ImportPolicy::Strict,
         ..Default::default()
     };
-    let strict_err = DxfReader::read_from_file(&path, &strict_opts);
+    let strict_res = DxfReader::read_from_file(&path, &strict_opts).expect("Import succeeds");
+    assert_eq!(strict_res.model.len(), 2);
     assert!(matches!(
-        strict_err,
-        Err(DxfError::UnsupportedEntity {
-            ref entity_type,
-            ref layer,
-            ref handle,
-            ..
-        }) if entity_type.contains("LwPolyline") && layer == "SLAB_OUTLINE" && handle.as_deref() == Some("20")
+        strict_res.model.entities()[1].primitive,
+        GeometryPrimitive::Polyline(_)
     ));
+    assert_eq!(strict_res.model.entities()[1].layer(), "SLAB_OUTLINE");
+    assert_eq!(strict_res.model.entities()[1].handle(), Some("20"));
 
-    // Permissive mode -> must skip LWPOLYLINE with warning and preserve LINE
     let permissive_opts = DxfImportOptions {
         policy: ImportPolicy::Permissive,
         ..Default::default()
     };
     let perm_res =
         DxfReader::read_from_file(&path, &permissive_opts).expect("Permissive import succeeds");
-    assert_eq!(perm_res.model.len(), 1); // Only LINE was imported
-    assert_eq!(perm_res.warnings.len(), 1);
-    let warn = &perm_res.warnings[0];
-    assert!(warn.entity_type.contains("LwPolyline"));
-    assert_eq!(warn.layer, "SLAB_OUTLINE");
-    assert_eq!(warn.handle, Some("20".to_string()));
+    assert_eq!(perm_res.model.len(), 2);
+    assert!(perm_res.warnings.is_empty());
 }
 
 #[test]
@@ -263,6 +255,7 @@ fn test_m2_1_vertical_slice_round_trip() {
         std::env::temp_dir().join(format!("cemp_slice_test_{}.dxf", Uuid::new_v4()));
     let export_options = DxfExportOptions {
         units: DxfDrawingUnits::Millimeters,
+        polyline_encoding: DxfPolylineEncoding::Lightweight,
     };
 
     DxfWriter::write_to_file(&original_model, &temp_file_path, &export_options)
@@ -384,6 +377,7 @@ fn test_centimeters_inches_feet_conversions() {
     let mut buf = Vec::new();
     let export_opts = DxfExportOptions {
         units: DxfDrawingUnits::Centimeters,
+        polyline_encoding: DxfPolylineEncoding::Lightweight,
     };
     DxfWriter::write_to_writer(&model_cm, &mut buf, &export_opts).expect("Export cm succeeds");
 
@@ -507,6 +501,7 @@ fn test_round_trip_meters_export() {
     let temp_file = std::env::temp_dir().join(format!("cemp_m_roundtrip_{}.dxf", Uuid::new_v4()));
     let export_opts = DxfExportOptions {
         units: DxfDrawingUnits::Meters,
+        polyline_encoding: DxfPolylineEncoding::Lightweight,
     };
 
     DxfWriter::write_to_file(&model, &temp_file, &export_opts).expect("Export succeeds");
@@ -521,6 +516,54 @@ fn test_round_trip_meters_export() {
         GeometryPrimitive::Line(l) => {
             assert_eq!(l.length().value(), 20.0);
         }
+
         _ => panic!("Expected Line"),
+    }
+}
+
+#[test]
+fn test_polyline_round_trip_both_encodings() {
+    let polyline = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.5).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    let mut model = GeometryModel::new();
+    model.add_entity(
+        GeometryEntity::polyline(polyline)
+            .with_layer("BULGED")
+            .with_handle("A1"),
+    );
+
+    for encoding in [
+        DxfPolylineEncoding::Lightweight,
+        DxfPolylineEncoding::Legacy2D,
+    ] {
+        let options = DxfExportOptions {
+            units: DxfDrawingUnits::Meters,
+            polyline_encoding: encoding,
+        };
+        let mut bytes = Vec::new();
+        DxfWriter::write_to_writer(&model, &mut bytes, &options).unwrap();
+        let imported = DxfReader::read_from_reader(
+            &mut std::io::Cursor::new(bytes),
+            &DxfImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(imported.model.len(), 1);
+        assert!(imported.warnings.is_empty());
+        match &imported.model.entities()[0].primitive {
+            GeometryPrimitive::Polyline(polyline) => {
+                assert!(polyline.is_closed());
+                assert!((polyline.vertices()[0].bulge_to_next() - 0.5).abs() < 1e-12);
+                assert_eq!(imported.model.entities()[0].layer(), "BULGED");
+                assert_eq!(imported.model.entities()[0].handle(), Some("A1"));
+            }
+            _ => panic!("expected polyline"),
+        }
     }
 }

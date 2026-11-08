@@ -2,7 +2,7 @@ use crate::error::{DxfError, UnsupportedEntityWarning};
 use crate::units::DxfDrawingUnits;
 use cemp_geometry::{
     Arc2, Circle2, EntityMetadata, GeometricTolerance, GeometryEntity, GeometryModel, LineSegment2,
-    Point2,
+    Point2, Polyline2, PolylineVertex2,
 };
 use cemp_units::LengthMeter;
 use dxf::entities::EntityType;
@@ -49,6 +49,35 @@ pub struct ImportResult {
 pub struct DxfReader;
 
 impl DxfReader {
+    fn is_default_vector(vector: &dxf::Vector, tol: &GeometricTolerance) -> bool {
+        tol.approx_eq(vector.x, 0.0) && tol.approx_eq(vector.y, 0.0) && tol.approx_eq(vector.z, 1.0)
+    }
+
+    fn report_polyline_issue(
+        policy: ImportPolicy,
+        warnings: &mut Vec<UnsupportedEntityWarning>,
+        entity_type: &str,
+        layer: &str,
+        handle: Option<&str>,
+        reason: &str,
+    ) -> Result<bool, DxfError> {
+        if policy == ImportPolicy::Strict {
+            return Err(DxfError::UnsupportedEntity {
+                entity_type: entity_type.to_string(),
+                layer: layer.to_string(),
+                handle: handle.map(str::to_string),
+                reason: reason.to_string(),
+            });
+        }
+        warnings.push(UnsupportedEntityWarning {
+            entity_type: entity_type.to_string(),
+            layer: layer.to_string(),
+            handle: handle.map(str::to_string),
+            reason: reason.to_string(),
+        });
+        Ok(true)
+    }
+
     /// Reads a DXF drawing from any `std::io::Read` stream and converts supported entities.
     pub fn read_from_reader<R: Read>(
         reader: &mut R,
@@ -67,6 +96,7 @@ impl DxfReader {
         Self::convert_drawing(drawing, options)
     }
 
+    #[allow(clippy::collapsible_if)]
     fn convert_drawing(
         drawing: Drawing,
         options: &DxfImportOptions,
@@ -96,7 +126,7 @@ impl DxfReader {
         let mut warnings = Vec::new();
         let tol = &options.tolerance;
 
-        for e in drawing.entities() {
+        'entities: for e in drawing.entities() {
             let layer = if e.common.layer.is_empty() {
                 "0".to_string()
             } else {
@@ -122,6 +152,180 @@ impl DxfReader {
             };
 
             match &e.specific {
+                EntityType::LwPolyline(poly) => {
+                    if !tol.approx_eq(e.common.elevation, 0.0)
+                        || !Self::is_default_vector(&poly.extrusion_direction, tol)
+                    {
+                        if Self::report_polyline_issue(
+                            options.policy,
+                            &mut warnings,
+                            "LWPOLYLINE",
+                            &layer,
+                            handle.as_deref(),
+                            "non-planar elevation or extrusion direction",
+                        )? {
+                            continue 'entities;
+                        }
+                    }
+                    if poly.thickness != 0.0
+                        || poly.constant_width != 0.0
+                        || poly
+                            .vertices
+                            .iter()
+                            .any(|v| v.starting_width != 0.0 || v.ending_width != 0.0)
+                    {
+                        if Self::report_polyline_issue(
+                            options.policy,
+                            &mut warnings,
+                            "LWPOLYLINE",
+                            &layer,
+                            handle.as_deref(),
+                            "non-zero width or thickness is unsupported",
+                        )? {
+                            continue 'entities;
+                        }
+                    }
+                    let mut vertices = Vec::with_capacity(poly.vertices.len());
+                    for (index, vertex) in poly.vertices.iter().enumerate() {
+                        let point = match Point2::from_xy_meters(vertex.x * scale, vertex.y * scale)
+                        {
+                            Ok(point) => point,
+                            Err(error) => {
+                                if Self::report_polyline_issue(
+                                    options.policy,
+                                    &mut warnings,
+                                    "LWPOLYLINE",
+                                    &layer,
+                                    handle.as_deref(),
+                                    &error.to_string(),
+                                )? {
+                                    continue 'entities;
+                                }
+                                unreachable!()
+                            }
+                        };
+                        let vertex = match PolylineVertex2::new(point, vertex.bulge) {
+                            Ok(vertex) => vertex,
+                            Err(error) => {
+                                if Self::report_polyline_issue(
+                                    options.policy,
+                                    &mut warnings,
+                                    "LWPOLYLINE",
+                                    &layer,
+                                    handle.as_deref(),
+                                    &format!("vertex {index}: {error}"),
+                                )? {
+                                    continue 'entities;
+                                }
+                                unreachable!()
+                            }
+                        };
+                        vertices.push(vertex);
+                    }
+                    match Polyline2::new(vertices, poly.is_closed()) {
+                        Ok(polyline) => {
+                            let mut entity = GeometryEntity::polyline(polyline);
+                            entity.metadata = metadata;
+                            model.add_entity(entity);
+                        }
+                        Err(error) => {
+                            if Self::report_polyline_issue(
+                                options.policy,
+                                &mut warnings,
+                                "LWPOLYLINE",
+                                &layer,
+                                handle.as_deref(),
+                                &error.to_string(),
+                            )? {
+                                continue 'entities;
+                            }
+                        }
+                    }
+                }
+                EntityType::Polyline(poly) => {
+                    let unsupported_flags = poly.flags & !1;
+                    let unsupported_vertices = poly.vertices().any(|vertex| {
+                        vertex.flags != 0
+                            || vertex.location.z.abs() > tol.linear.value()
+                            || vertex.starting_width != 0.0
+                            || vertex.ending_width != 0.0
+                    });
+                    if unsupported_flags != 0
+                        || poly.thickness != 0.0
+                        || poly.default_starting_width != 0.0
+                        || poly.default_ending_width != 0.0
+                        || poly.location.z.abs() > tol.linear.value()
+                        || !Self::is_default_vector(&poly.normal, tol)
+                        || unsupported_vertices
+                    {
+                        if Self::report_polyline_issue(
+                            options.policy,
+                            &mut warnings,
+                            "POLYLINE",
+                            &layer,
+                            handle.as_deref(),
+                            "unsupported 3D, mesh, curve-fit, OCS, width or thickness data",
+                        )? {
+                            continue 'entities;
+                        }
+                    }
+                    let mut vertices = Vec::new();
+                    for (index, vertex) in poly.vertices().enumerate() {
+                        let point = match Point2::from_xy_meters(
+                            vertex.location.x * scale,
+                            vertex.location.y * scale,
+                        ) {
+                            Ok(point) => point,
+                            Err(error) => {
+                                if Self::report_polyline_issue(
+                                    options.policy,
+                                    &mut warnings,
+                                    "POLYLINE",
+                                    &layer,
+                                    handle.as_deref(),
+                                    &format!("vertex {index}: {error}"),
+                                )? {
+                                    continue 'entities;
+                                }
+                                unreachable!()
+                            }
+                        };
+                        match PolylineVertex2::new(point, vertex.bulge) {
+                            Ok(vertex) => vertices.push(vertex),
+                            Err(error) => {
+                                if Self::report_polyline_issue(
+                                    options.policy,
+                                    &mut warnings,
+                                    "POLYLINE",
+                                    &layer,
+                                    handle.as_deref(),
+                                    &format!("vertex {index}: {error}"),
+                                )? {
+                                    continue 'entities;
+                                }
+                            }
+                        }
+                    }
+                    match Polyline2::new(vertices, poly.is_closed()) {
+                        Ok(polyline) => {
+                            let mut entity = GeometryEntity::polyline(polyline);
+                            entity.metadata = metadata;
+                            model.add_entity(entity);
+                        }
+                        Err(error) => {
+                            if Self::report_polyline_issue(
+                                options.policy,
+                                &mut warnings,
+                                "POLYLINE",
+                                &layer,
+                                handle.as_deref(),
+                                &error.to_string(),
+                            )? {
+                                continue 'entities;
+                            }
+                        }
+                    }
+                }
                 EntityType::Line(line) => {
                     // Check planar XY coordinates
                     if !tol.approx_eq(line.p1.z, 0.0) || !tol.approx_eq(line.p2.z, 0.0) {

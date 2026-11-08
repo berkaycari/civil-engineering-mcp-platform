@@ -19,7 +19,7 @@ pub mod writer;
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;
-pub use writer::{DxfExportOptions, DxfWriter};
+pub use writer::{DxfExportOptions, DxfPolylineEncoding, DxfWriter};
 
 /// Convenience function to import DXF from file.
 pub fn import_dxf_file(

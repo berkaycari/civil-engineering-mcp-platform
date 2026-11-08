@@ -1,6 +1,6 @@
 # ADR-001: Headless DXF & Geometry Engine
 
-**Status:** ACCEPTED for M2.1
+**Status:** ACCEPTED for M2.1 and M2.2
 **Date:** 2026-11-08
 **Target:** M2 Headless CAD / DXF vertical slice
 
@@ -33,21 +33,24 @@ Angles are radians, counterclockwise from +X, and arcs sweep counterclockwise fr
 start to end, crossing 0 when needed. DXF degrees and drawing units are converted only
 at the adapter boundary.
 
-M2.1 supports planar modelspace LINE, CIRCLE and ARC entities. It preserves layer,
+M2.1 supports planar modelspace LINE, CIRCLE and ARC entities. M2.2 extends the
+same boundary to validated planar LWPOLYLINE and supported legacy 2D POLYLINE
+entities, preserving layer,
 source handle and indexed color metadata when available. `$INSUNITS` supports
 millimeters, centimeters, meters, inches, feet and unitless drawings. Unitless input
 requires an explicit caller override; unknown units are errors.
 
 Non-zero Z coordinates and non-default extrusion/normal vectors are not projected.
 They are rejected in strict mode or skipped with an entity/layer/handle diagnostic in
-permissive mode. Unsupported entity types follow the same explicit strict/permissive
-policy. LWPOLYLINE and bulge handling are deferred to M2.2.
+permissive mode. Unsupported entity types follow the same explicit strict/permissive policy.
+Polyline widths, thickness, non-default OCS, 3D POLYLINE, mesh, polyface, and
+curve-fit flags are explicitly rejected or warned rather than flattened.
 
 ## Known limitations
 
 - M2.1 is planar XY only; arbitrary OCS/UCS transformations and 3D geometry are not supported.
 - The adapter does not provide lossless preservation of all DXF styles, blocks or custom data.
-- LWPOLYLINE, bulges, block expansion, drawing validation and preview/apply are future work.
+- Block expansion, drawing validation and preview/apply remain future work.
 - Semantic round-trip comparison uses geometric tolerances, not byte-for-byte DXF equality.
 
 ## Verification

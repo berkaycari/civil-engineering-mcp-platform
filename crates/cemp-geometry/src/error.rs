@@ -34,4 +34,19 @@ pub enum GeometryError {
 
     #[error("Zero vector cannot be normalized")]
     ZeroVectorNormalization,
+
+    #[error("Polyline requires at least {required} vertices, got {actual}")]
+    InvalidPolylineVertexCount { required: usize, actual: usize },
+
+    #[error("Polyline vertex {index} has a non-finite bulge: {bulge}")]
+    NonFiniteBulge { index: usize, bulge: f64 },
+
+    #[error("Open polyline has a non-zero trailing bulge: {bulge}")]
+    NonZeroTrailingBulge { bulge: f64 },
+
+    #[error("Polyline has duplicate or degenerate vertices at indices {first} and {second}")]
+    DegeneratePolylineSegment { first: usize, second: usize },
+
+    #[error("Invalid polyline arc geometry at segment {segment}: {reason}")]
+    InvalidPolylineArc { segment: usize, reason: String },
 }

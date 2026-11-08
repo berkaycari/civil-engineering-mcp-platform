@@ -18,6 +18,7 @@ pub mod entity;
 pub mod error;
 pub mod line;
 pub mod point;
+pub mod polyline;
 pub mod tolerance;
 pub mod vector;
 
@@ -28,5 +29,6 @@ pub use entity::{EntityMetadata, GeometryEntity, GeometryModel, GeometryPrimitiv
 pub use error::GeometryError;
 pub use line::LineSegment2;
 pub use point::Point2;
+pub use polyline::{DirectedArc2, Polyline2, PolylineSegment2, PolylineVertex2};
 pub use tolerance::{normalize_angle, GeometricTolerance};
 pub use vector::Vector2;

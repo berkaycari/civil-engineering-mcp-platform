@@ -40,8 +40,8 @@ authority.
 
 ## Current status
 
-**M2 is In Progress.** M2.1 is completed and verified. The exact next recommended
-task is:
+**M2 is In Progress.** M2.1 is completed and verified. M2.2 implementation is
+in progress:
 
 > **Implement M2.2: add LWPOLYLINE and bulge support in `cemp-dxf`, with explicit
 > planar/OCS handling, strict/permissive diagnostics, fixtures, round-trip tests,
@@ -199,15 +199,16 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.2 — LWPOLYLINE and bulge support
 
-**Status:** Planned
+**Status:** In Progress
 
 **Objectives and deliverables**
 
 - Import and export LWPOLYLINE and POLYLINE entities.
 - Model line, bulge, arc, and curve segments without leaking DXF structs into the
   domain.
-- Add layer and block management, text/dimensions where required by the supported
-  workflow, and entity handle/metadata mapping.
+- Preserve layer and entity handle/metadata mapping. Full block management and
+  text/dimensions remain deferred because they are not required for safe
+  polyline round trips.
 - Preserve closed/open state and supported planar extrusion semantics.
 - Keep unsupported entities behind the existing controlled strict/permissive policy.
 

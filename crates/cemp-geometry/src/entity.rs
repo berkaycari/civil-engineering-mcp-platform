@@ -2,6 +2,7 @@ use crate::arc::Arc2;
 use crate::bbox::BoundingBox2;
 use crate::circle::Circle2;
 use crate::line::LineSegment2;
+use crate::polyline::Polyline2;
 use serde::{Deserialize, Serialize};
 
 /// Geometric primitive enumeration for CEMP 2D CAD domain model.
@@ -10,6 +11,7 @@ pub enum GeometryPrimitive {
     Line(LineSegment2),
     Circle(Circle2),
     Arc(Arc2),
+    Polyline(Polyline2),
 }
 
 impl GeometryPrimitive {
@@ -19,6 +21,7 @@ impl GeometryPrimitive {
             GeometryPrimitive::Line(l) => l.bounding_box(),
             GeometryPrimitive::Circle(c) => c.bounding_box(),
             GeometryPrimitive::Arc(a) => a.bounding_box(),
+            GeometryPrimitive::Polyline(p) => p.bounding_box(),
         }
     }
 
@@ -28,6 +31,16 @@ impl GeometryPrimitive {
             GeometryPrimitive::Line(_) => "LINE",
             GeometryPrimitive::Circle(_) => "CIRCLE",
             GeometryPrimitive::Arc(_) => "ARC",
+            GeometryPrimitive::Polyline(_) => "LWPOLYLINE",
+        }
+    }
+
+    pub fn length(&self) -> Option<cemp_units::LengthMeter> {
+        match self {
+            Self::Line(line) => Some(line.length()),
+            Self::Arc(arc) => Some(arc.length()),
+            Self::Polyline(polyline) => Some(polyline.length()),
+            Self::Circle(_) => None,
         }
     }
 }
@@ -95,6 +108,13 @@ impl GeometryEntity {
     pub fn arc(arc: Arc2) -> Self {
         Self {
             primitive: GeometryPrimitive::Arc(arc),
+            metadata: EntityMetadata::default(),
+        }
+    }
+
+    pub fn polyline(polyline: Polyline2) -> Self {
+        Self {
+            primitive: GeometryPrimitive::Polyline(polyline),
             metadata: EntityMetadata::default(),
         }
     }

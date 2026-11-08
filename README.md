@@ -10,10 +10,12 @@ CEMP equips AI agents with bounded, strongly-typed, auditable engineering operat
 
 ---
 
-## Current Status: M2.1 Completed
+## Current Status: M2.2 In Progress
 
 Milestones **M1 (Foundation)**, **M1.1 (Hardening)**, **M1.1.1 (Resilience & Seam Hardening)**, and **M1.2 (Architecture Audit & Baseline)** are complete and verified on the `main` branch.
-M2.1 is implemented as a tested headless geometry and DXF vertical slice; the broader M2 milestone remains in progress.
+M2.1 is implemented as a tested headless geometry and DXF vertical slice.
+M2.2 adds validated planar polylines, signed bulges, and LWPOLYLINE/legacy
+POLYLINE adapter support; the broader M2 milestone remains in progress.
 
 ### Core Principle
 $$\text{Implemented} \neq \text{Planned} \neq \text{Partially Implemented} \neq \text{Verified}$$
@@ -38,7 +40,8 @@ civil-engineering-mcp-platform/
 └── docs/
     ├── milestones/
     │   ├── M1-acceptance-record.md  # Official M1/M1.1/M1.1.1 verification record
-    │   └── M2.1-acceptance-record.md
+    │   ├── M2.1-acceptance-record.md
+    │   └── M2.2-acceptance-record.md
     ├── architecture/
     │   └── system-audit.md          # In-depth architectural audit & risk inventory
     └── adr/
@@ -86,6 +89,7 @@ cargo run -p cemp-mcp -- --system-info
 - [M1 Milestone Acceptance Record](docs/milestones/M1-acceptance-record.md)
 - [System Architecture Audit & Risk Inventory](docs/architecture/system-audit.md)
 - [M2.1 Acceptance Record](docs/milestones/M2.1-acceptance-record.md)
+- [M2.2 Acceptance Record](docs/milestones/M2.2-acceptance-record.md)
 - [ADR-001: Headless DXF Geometry Engine](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
 
 ---

@@ -258,3 +258,55 @@ fn test_geometry_entity_and_model() {
     let composite_bbox = model.bounding_box().expect("Model has entities");
     assert!(composite_bbox.width().value() >= 5.0);
 }
+
+#[test]
+fn test_polyline_bulge_length_direction_and_extrema() {
+    let vertices = vec![
+        PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 1.0).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+    ];
+    let polyline = Polyline2::new(vertices, false).unwrap();
+    assert!((polyline.length().value() - PI).abs() < 1e-9);
+    let segment = polyline.segments().next().unwrap();
+    match segment {
+        PolylineSegment2::Arc(arc) => {
+            assert!(arc.signed_sweep_rad > 0.0);
+            assert!((arc.bounding_box().min.y.value() + 1.0).abs() < 1e-9);
+        }
+        _ => panic!("expected directed arc"),
+    }
+
+    let negative = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), -1.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+        ],
+        false,
+    )
+    .unwrap();
+    assert!(negative.bounding_box().max.y.value() > 0.99);
+}
+
+#[test]
+fn test_polyline_validation_and_closed_final_segment() {
+    let open = vec![
+        PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(1.0, 0.0).unwrap(), 1.0).unwrap(),
+    ];
+    assert!(matches!(
+        Polyline2::new(open, false),
+        Err(GeometryError::NonZeroTrailingBulge { .. })
+    ));
+
+    let closed = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.5).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    assert_eq!(closed.segments().count(), 3);
+    assert!(closed.length().value() > 4.0);
+}
