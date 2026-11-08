@@ -41,7 +41,7 @@ authority.
 ## Current status
 
 **M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
-and M3.4
+M3.4, and M3.4.1 (including M3.4.1.1 and M3.4.1.2 hardening)
 are implemented and locally verified. M2.4 is complete for the bounded headless
 DXF workflow; advanced DXF editing and preview/apply remain future work. M3.1
 establishes the isolated XLSX foundation, M3.2 establishes the engineering table
@@ -50,8 +50,8 @@ reporting; full DXF-to-quantity automation remains future work.
 
 Latest completed implementation commit:
 
-`e5e1300`
-`feat(units): add engineering quantity tables`
+`0f27822325328386a384178079b6973639b0c732`
+`feat(excel): M3.4.1.1 final transaction, preservation & recovery hardening`
 
 Verification status for that commit:
 
@@ -61,7 +61,7 @@ Verification status for that commit:
 - `cargo test --workspace --release` — passed
 - `cargo clippy --workspace --all-targets -- -D warnings` — passed
 - `git diff --check` — passed
-- GitHub Actions Rust CI — Windows, Ubuntu, and macOS passed
+- GitHub Actions CI — pending remote verification / status unverified locally
 
 ## Milestones
 
@@ -468,25 +468,27 @@ workspace quality gates, and MCP regression tests.
 
 #### M3.4.1 — Excel transaction, preservation & recovery hardening
 
-**Status:** Completed (including M3.4.1.1 corrections)
+**Status:** Completed (including M3.4.1.1 and M3.4.1.2 reliability hardening)
 
-- Enforce a strict fail-closed update policy for existing workbooks using event-driven XML parsing (`quick-xml`): reject updates if the workbook package contains unknown parts or unsupported features (formulas including namespace-prefixed `<x:f>`, custom styles, number formats, merged cells, drawings, charts, hidden sheets, named ranges, hyperlinks, unmanaged sheets) and keep original files untouched with identical SHA-256.
+- Enforce a strict fail-closed update policy for existing workbooks using event-driven XML parsing (`quick-xml`): reject updates if the workbook package contains unknown parts, missing package parts (`[Content_Types].xml`, `_rels/.rels`, `xl/_rels/workbook.xml.rels`), or unsupported features (formulas including namespace-prefixed `<x:f>`, custom styles, extra `cellXfs` entries, cell style references `s != "0"`, number formats, merged cells, drawings, charts, hidden sheets, named ranges, hyperlinks, external relationship targets, unresolvable targets, unreferenced worksheet parts, or unmanaged sheets) and keep original files untouched with identical SHA-256.
 - Separate temporary file reservation and exclusive creation: hold exclusive file ownership throughout write and avoid pre-release race windows.
 - Decouple commit point from backup cleanup: manifest replacement is the commit point; backup cleanup failures emit warnings (`CommittedWithCleanupWarning`) without causing destructive rollbacks that would desynchronize manifest and workbook hashes.
 - Collision-proof no-clobber backup paths (`backup_file`) with process ID, sequence numbers, and UUID nonces.
+- Fail-closed backup digest verification: compute and verify backup SHA-256 matches expected original digest before replacement; abort on any failure or mismatch, restoring original target workbook or preserving backup with exact recovery path on restoration failure.
 - Transactional workbook replacement and rollback: preserve backups in the target directory, execute atomic replacement, and roll back on error.
 - Restore failures during rollback preserve recovery artifacts and report their exact paths.
 - Concurrency locking: in-process per-workbook RAII locking prevents concurrent conflicting mutations.
 - TOCTOU & containment guard: re-validate safe workspace path containment and target file digest immediately before replacement to prevent overwriting concurrent external modifications.
-- Genuine row diffs in preview: reports operation (`Create`/`Update`), preservation safety status, issues list, affected columns, and exact `added_rows`, `modified_rows`, `unchanged_rows`, `deleted_rows`, and `added_or_modified_rows`.
+- Safe preview diff semantics: handle inspection errors (`WorkbookUnavailable`), unmanaged worksheets (`WorksheetUnmanaged`), and invalid table metadata (`InvalidTableMetadata`) with explicit `diff_status` and `diff_diagnostic` fields without reporting misleading row diff counts. Genuine row diffs reported for managed worksheets (`Calculated`).
 
 **Acceptance criteria**
 
 - Non-CEMP and unmanaged workbook features are never silently overwritten or destroyed.
 - Atomic replacement and manifest registration roll back cleanly on failure.
+- Backup verification is fail-closed with deterministic restoration or recovery preservation.
 - Commit-point semantics prevent desynchronization between manifest and workbook digests.
 - Restoration failure explicitly reports recovery artifact paths.
-- Deterministic failure-injection tests verify temp creation, write, readback, replacement, restoration, manifest update, backup cleanup, and concurrency behavior.
+- Deterministic failure-injection tests verify temp creation, write, readback, replacement, restoration, manifest update, backup verification, backup cleanup, and concurrency behavior.
 - All workspace quality gates pass deterministically.
 
 **Evidence:** [M3.4.1 acceptance record](docs/milestones/M3.4.1-acceptance-record.md), unit and failure-injection tests, and workspace quality gates.

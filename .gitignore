@@ -29,6 +29,6 @@ Desktop.ini
 .idea/
 .vscode/
 
-# Local-only Graphify files
+# Local-only Graphify files and local skills
 /graphify-out/
-/.agents/
+/.agents/skills/

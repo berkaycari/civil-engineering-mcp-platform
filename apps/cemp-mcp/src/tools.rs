@@ -81,6 +81,9 @@ pub trait ExcelFileSystem {
         path: &Path,
     ) -> Result<cemp_excel::WorkbookPreservationReport, String>;
     fn create_workbook_bytes(&self, spec: &WorkbookSpec) -> Result<Vec<u8>, String>;
+    fn file_digest(&self, path: &Path) -> Result<(String, u64), String> {
+        file_digest(path)
+    }
 }
 
 #[derive(Default)]
@@ -724,6 +727,9 @@ pub struct ExcelTablePreview {
     pub rows_to_write: usize,
     pub columns_to_write: usize,
     pub changes_file: bool,
+    pub diff_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_diagnostic: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -949,51 +955,106 @@ pub fn handle_excel_table_preview(
         .map(|col| col.name.clone())
         .collect();
 
-    let (added_rows, modified_rows, unchanged_rows, deleted_rows) = if output.exists() {
-        if let Ok(inspection) = inspect_workbook(&output) {
-            if let Some(existing_sheet) = inspection
-                .worksheets
-                .iter()
-                .find(|s| s.name == params.worksheet)
-            {
-                if let Ok(existing_table) = table_from_inspection(existing_sheet) {
-                    let existing_map: std::collections::BTreeMap<_, _> =
-                        existing_table.rows.iter().map(|r| (&r.id, r)).collect();
-                    let new_ids: std::collections::BTreeSet<_> =
-                        params.table.rows.iter().map(|r| &r.id).collect();
-
-                    let mut added = 0;
-                    let mut modified = 0;
-                    let mut unchanged = 0;
-                    for row in &params.table.rows {
-                        if let Some(existing_row) = existing_map.get(&row.id) {
-                            if *existing_row == row {
-                                unchanged += 1;
-                            } else {
-                                modified += 1;
-                            }
-                        } else {
-                            added += 1;
-                        }
-                    }
-                    let deleted = existing_table
-                        .rows
+    let (diff_status, diff_diagnostic, added_rows, modified_rows, unchanged_rows, deleted_rows) =
+        if output.exists() {
+            match inspect_workbook(&output) {
+                Ok(inspection) => {
+                    if let Some(existing_sheet) = inspection
+                        .worksheets
                         .iter()
-                        .filter(|r| !new_ids.contains(&r.id))
-                        .count();
-                    (added, modified, unchanged, deleted)
-                } else {
-                    (params.table.rows.len(), 0, 0, 0)
+                        .find(|s| s.name == params.worksheet)
+                    {
+                        match table_from_inspection(existing_sheet) {
+                            Ok(existing_table) => {
+                                let existing_map: std::collections::BTreeMap<_, _> =
+                                    existing_table.rows.iter().map(|r| (&r.id, r)).collect();
+                                let new_ids: std::collections::BTreeSet<_> =
+                                    params.table.rows.iter().map(|r| &r.id).collect();
+
+                                let mut added = 0;
+                                let mut modified = 0;
+                                let mut unchanged = 0;
+                                for row in &params.table.rows {
+                                    if let Some(existing_row) = existing_map.get(&row.id) {
+                                        if *existing_row == row {
+                                            unchanged += 1;
+                                        } else {
+                                            modified += 1;
+                                        }
+                                    } else {
+                                        added += 1;
+                                    }
+                                }
+                                let deleted = existing_table
+                                    .rows
+                                    .iter()
+                                    .filter(|r| !new_ids.contains(&r.id))
+                                    .count();
+                                (
+                                    "Calculated".to_string(),
+                                    None,
+                                    added,
+                                    modified,
+                                    unchanged,
+                                    deleted,
+                                )
+                            }
+                            Err(error) => {
+                                let err_str = error.to_string();
+                                let (status, diag) = if err_str.contains("missing CEMP metadata")
+                                    || err_str.contains("metadata cell is missing")
+                                {
+                                    (
+                                        "WorksheetUnmanaged".to_string(),
+                                        format!(
+                                            "Target worksheet '{}' is not a CEMP-managed engineering table: {err_str}",
+                                            params.worksheet
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        "InvalidTableMetadata".to_string(),
+                                        format!(
+                                            "Target worksheet '{}' contains invalid table metadata: {err_str}",
+                                            params.worksheet
+                                        ),
+                                    )
+                                };
+                                (status, Some(diag), 0, 0, 0, 0)
+                            }
+                        }
+                    } else {
+                        (
+                            "NewWorksheet".to_string(),
+                            None,
+                            params.table.rows.len(),
+                            0,
+                            0,
+                            0,
+                        )
+                    }
                 }
-            } else {
-                (params.table.rows.len(), 0, 0, 0)
+                Err(error) => (
+                    "WorkbookUnavailable".to_string(),
+                    Some(format!(
+                        "Existing workbook inspection failed; row-level diff could not be calculated: {error}"
+                    )),
+                    0,
+                    0,
+                    0,
+                    0,
+                ),
             }
         } else {
-            (params.table.rows.len(), 0, 0, 0)
-        }
-    } else {
-        (params.table.rows.len(), 0, 0, 0)
-    };
+            (
+                "NewFile".to_string(),
+                None,
+                params.table.rows.len(),
+                0,
+                0,
+                0,
+            )
+        };
     let added_or_modified_rows = added_rows + modified_rows;
 
     Ok(ExcelTablePreview {
@@ -1019,6 +1080,8 @@ pub fn handle_excel_table_preview(
         rows_to_write: params.table.rows.len(),
         columns_to_write: params.table.definition.columns.len(),
         changes_file: true,
+        diff_status,
+        diff_diagnostic,
     })
 }
 
@@ -1296,11 +1359,26 @@ pub fn handle_excel_table_apply_with_filesystem(
         };
 
         if let Some(ref expected_hash) = pre_replace_hash {
-            if let Ok((backup_hash, _)) = file_digest(&backup) {
-                if backup_hash != *expected_hash {
-                    let _ = filesystem.remove_file(&temporary_path);
-                    return Err("workbook backup verification failed; aborting replacement".into());
+            let backup_digest_result = filesystem.file_digest(&backup);
+            let backup_verification_error = match backup_digest_result {
+                Err(error) => Some(format!("backup digest calculation failed: {error}")),
+                Ok((backup_hash, _)) if backup_hash != *expected_hash => Some(format!(
+                    "backup digest mismatch: expected {expected_hash}, got {backup_hash}"
+                )),
+                Ok(_) => None,
+            };
+
+            if let Some(reason) = backup_verification_error {
+                let _ = filesystem.remove_file(&temporary_path);
+                if let Err(restore_error) = filesystem.rename(&backup, &output) {
+                    return Err(format!(
+                        "workbook backup verification failed: {reason}; recovery artifact preserved at '{}'; restoration failed: {restore_error}",
+                        backup.display()
+                    ));
                 }
+                return Err(format!(
+                    "workbook backup verification failed: {reason}; original workbook restored"
+                ));
             }
         }
         Some(backup)
@@ -1521,9 +1599,21 @@ mod excel_tests {
         fail_workbook_backup_cleanup: bool,
         fail_backup: bool,
         fail_readback: bool,
+        fail_backup_digest: bool,
+        corrupt_backup_digest: bool,
     }
 
     impl ExcelFileSystem for InjectedExcelFileSystem {
+        fn file_digest(&self, path: &Path) -> Result<(String, u64), String> {
+            let path_str = path.to_string_lossy();
+            if self.fail_backup_digest && path_str.contains("backup") {
+                return Err("injected backup digest failure".into());
+            }
+            if self.corrupt_backup_digest && path_str.contains("backup") {
+                return Ok(("0".repeat(64), 1234));
+            }
+            self.base.file_digest(path)
+        }
         fn backup_file(&mut self, source: &Path, prefix: &str) -> Result<PathBuf, String> {
             if self.fail_backup {
                 return Err("injected backup creation failure".into());
@@ -2507,5 +2597,364 @@ mod excel_tests {
             fs::read(&target_path).unwrap(),
             b"malicious concurrent edit"
         );
+    }
+
+    #[test]
+    fn failure_injection_backup_digest_calc_failure_restores_original() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "schedule_backup_fail.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+        let initial_digest = file_digest(&target_path).unwrap().0;
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        let mut filesystem = InjectedExcelFileSystem {
+            fail_backup_digest: true,
+            ..Default::default()
+        };
+
+        let apply_params = ExcelTableApplyParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+            preview_token: preview.preview_token,
+            approved: true,
+            expected_project_revision: None,
+        };
+
+        let error = handle_excel_table_apply_with_filesystem(
+            directory.path(),
+            &apply_params,
+            &mut filesystem,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("backup digest calculation failed"));
+        assert!(error.contains("original workbook restored"));
+        assert_eq!(file_digest(&target_path).unwrap().0, initial_digest);
+    }
+
+    #[test]
+    fn failure_injection_backup_digest_calc_failure_and_restore_failure_preserves_recovery_artifact(
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "schedule_backup_fail_restore_fail.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+        let initial_digest = file_digest(&target_path).unwrap().0;
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        let mut filesystem = InjectedExcelFileSystem {
+            fail_backup_digest: true,
+            fail_restore_rename: true,
+            ..Default::default()
+        };
+
+        let apply_params = ExcelTableApplyParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+            preview_token: preview.preview_token,
+            approved: true,
+            expected_project_revision: None,
+        };
+
+        let error = handle_excel_table_apply_with_filesystem(
+            directory.path(),
+            &apply_params,
+            &mut filesystem,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("backup digest calculation failed"));
+        assert!(error.contains("recovery artifact preserved at '"));
+        assert!(error.contains("restoration failed"));
+
+        let start = error.find("preserved at '").unwrap() + "preserved at '".len();
+        let end = error[start..].find('\'').unwrap() + start;
+        let recovery_path = PathBuf::from(&error[start..end]);
+
+        assert!(recovery_path.exists());
+        assert_eq!(file_digest(&recovery_path).unwrap().0, initial_digest);
+    }
+
+    #[test]
+    fn failure_injection_backup_digest_mismatch_restores_original() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "schedule_backup_mismatch.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+        let initial_digest = file_digest(&target_path).unwrap().0;
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        let mut filesystem = InjectedExcelFileSystem {
+            corrupt_backup_digest: true,
+            ..Default::default()
+        };
+
+        let apply_params = ExcelTableApplyParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+            preview_token: preview.preview_token,
+            approved: true,
+            expected_project_revision: None,
+        };
+
+        let error = handle_excel_table_apply_with_filesystem(
+            directory.path(),
+            &apply_params,
+            &mut filesystem,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("backup digest mismatch"));
+        assert!(error.contains("original workbook restored"));
+        assert_eq!(file_digest(&target_path).unwrap().0, initial_digest);
+    }
+
+    #[test]
+    fn failure_injection_backup_digest_mismatch_and_restore_failure_preserves_recovery_artifact() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "schedule_backup_mismatch_restore_fail.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+        let initial_digest = file_digest(&target_path).unwrap().0;
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        let mut filesystem = InjectedExcelFileSystem {
+            corrupt_backup_digest: true,
+            fail_restore_rename: true,
+            ..Default::default()
+        };
+
+        let apply_params = ExcelTableApplyParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+            preview_token: preview.preview_token,
+            approved: true,
+            expected_project_revision: None,
+        };
+
+        let error = handle_excel_table_apply_with_filesystem(
+            directory.path(),
+            &apply_params,
+            &mut filesystem,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("backup digest mismatch"));
+        assert!(error.contains("recovery artifact preserved at '"));
+        assert!(error.contains("restoration failed"));
+
+        let start = error.find("preserved at '").unwrap() + "preserved at '".len();
+        let end = error[start..].find('\'').unwrap() + start;
+        let recovery_path = PathBuf::from(&error[start..end]);
+
+        assert!(recovery_path.exists());
+        assert_eq!(file_digest(&recovery_path).unwrap().0, initial_digest);
+    }
+
+    #[test]
+    fn preview_handles_unreadable_existing_workbook_safely() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "corrupt_existing.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        fs::write(&target_path, b"not a valid zip or excel file").unwrap();
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+        assert_eq!(preview.diff_status, "WorkbookUnavailable");
+        assert!(preview.diff_diagnostic.is_some());
+        assert_eq!(preview.added_rows, 0);
+        assert_eq!(preview.modified_rows, 0);
+        assert_eq!(preview.unchanged_rows, 0);
+        assert_eq!(preview.deleted_rows, 0);
+        assert_eq!(preview.added_or_modified_rows, 0);
+        assert!(!preview.preservation_safe);
+    }
+
+    #[test]
+    fn preview_handles_unmanaged_worksheet_safely() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "unmanaged_sheet.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let unmanaged_spec = cemp_excel::WorkbookSpec {
+            worksheets: vec![cemp_excel::WorksheetSpec {
+                name: "Schedule".into(),
+                rows: vec![
+                    vec![cemp_excel::CellValue::Text("Ordinary Header".into())],
+                    vec![cemp_excel::CellValue::Text("Ordinary Data".into())],
+                ],
+            }],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&unmanaged_spec).unwrap(),
+        )
+        .unwrap();
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+        assert_eq!(preview.diff_status, "WorksheetUnmanaged");
+        assert!(preview
+            .diff_diagnostic
+            .as_ref()
+            .unwrap()
+            .contains("not a CEMP-managed engineering table"));
+        assert_eq!(preview.added_rows, 0);
+        assert_eq!(preview.modified_rows, 0);
+        assert_eq!(preview.unchanged_rows, 0);
+        assert_eq!(preview.deleted_rows, 0);
+        assert_eq!(preview.added_or_modified_rows, 0);
+    }
+
+    #[test]
+    fn preview_handles_invalid_table_metadata_safely() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "invalid_meta.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let invalid_meta_spec = cemp_excel::WorkbookSpec {
+            worksheets: vec![cemp_excel::WorksheetSpec {
+                name: "Schedule".into(),
+                rows: vec![vec![
+                    cemp_excel::CellValue::Text("__cemp_metadata".into()),
+                    cemp_excel::CellValue::Text("{invalid json".into()),
+                ]],
+            }],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&invalid_meta_spec).unwrap(),
+        )
+        .unwrap();
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+        assert_eq!(preview.diff_status, "InvalidTableMetadata");
+        assert!(preview
+            .diff_diagnostic
+            .as_ref()
+            .unwrap()
+            .contains("invalid table metadata"));
+        assert_eq!(preview.added_rows, 0);
+        assert_eq!(preview.modified_rows, 0);
+        assert_eq!(preview.unchanged_rows, 0);
+        assert_eq!(preview.deleted_rows, 0);
+        assert_eq!(preview.added_or_modified_rows, 0);
+    }
+
+    #[test]
+    fn preview_new_file_and_new_worksheet_status() {
+        let directory = tempfile::tempdir().unwrap();
+
+        // 1. Brand new file
+        let params_new_file = ExcelTablePreviewParams {
+            output_file: "new_file.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview1 = handle_excel_table_preview(directory.path(), &params_new_file).unwrap();
+        assert_eq!(preview1.diff_status, "NewFile");
+        assert!(preview1.diff_diagnostic.is_none());
+        assert_eq!(preview1.added_rows, table().rows.len());
+
+        // Create workbook with "Schedule"
+        let spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            directory.path().join("existing.xlsx"),
+            cemp_excel::workbook_to_buffer(&spec).unwrap(),
+        )
+        .unwrap();
+
+        // 2. New worksheet in existing workbook
+        let mut new_table = table();
+        new_table.definition.worksheet = "NewSheet".into();
+        let params_new_sheet = ExcelTablePreviewParams {
+            output_file: "existing.xlsx".into(),
+            worksheet: "NewSheet".into(),
+            table: new_table.clone(),
+        };
+        let preview2 = handle_excel_table_preview(directory.path(), &params_new_sheet).unwrap();
+        assert_eq!(preview2.diff_status, "NewWorksheet");
+        assert!(preview2.diff_diagnostic.is_none());
+        assert_eq!(preview2.added_rows, new_table.rows.len());
     }
 }
