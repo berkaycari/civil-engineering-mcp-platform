@@ -12,6 +12,7 @@ use cemp_units::{
 };
 use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
@@ -40,11 +41,45 @@ pub enum ExcelError {
     TableMapping(String),
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct TableMetadata {
+    id: String,
+    name: String,
+    worksheet: String,
+    provenance: Option<TableProvenance>,
+    sources: BTreeMap<String, SourceCoordinate>,
+}
+
 pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec, ExcelError> {
     let diagnostics = table.validate();
     if !diagnostics.is_empty() {
         return Err(ExcelError::TableMapping(format_diagnostics(&diagnostics)));
     }
+    let mut sources = BTreeMap::new();
+    for (row_index, row) in table.rows.iter().enumerate() {
+        for (column_index, cell) in row.cells.iter().enumerate() {
+            if let Some(source) = &cell.source {
+                sources.insert(
+                    format!("{}:{}", row_index + 2, column_index + 1),
+                    source.clone(),
+                );
+            }
+        }
+    }
+    let metadata = TableMetadata {
+        id: table.definition.id.clone(),
+        name: table.definition.name.clone(),
+        worksheet: table.definition.worksheet.clone(),
+        provenance: table.definition.provenance.clone(),
+        sources,
+    };
+    let metadata_json = serde_json::to_string(&metadata).map_err(|error| {
+        ExcelError::TableMapping(format!("metadata serialization failed: {error}"))
+    })?;
+    let metadata_row = vec![
+        CellValue::Text("__cemp_metadata".into()),
+        CellValue::Text(metadata_json),
+    ];
     let mut header = vec![CellValue::Text("__cemp_row_id".into())];
     for column in &table.definition.columns {
         let unit = match column.data_type {
@@ -56,7 +91,7 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
             column.id, column.name, unit
         )));
     }
-    let mut rows = vec![header];
+    let mut rows = vec![metadata_row, header];
     for row in &table.rows {
         let mut values = vec![CellValue::Text(row.id.clone())];
         for cell in &row.cells {
@@ -66,7 +101,7 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
                 TableCellValue::Boolean(value) => CellValue::Boolean(*value),
                 TableCellValue::Integer(value) => CellValue::Number(*value as f64),
                 TableCellValue::Number(value) => CellValue::Number(*value),
-                TableCellValue::Quantity(value) => CellValue::Number(value.value),
+                TableCellValue::Quantity(value) => CellValue::Number(value.value()),
             });
         }
         rows.push(values);
@@ -79,8 +114,6 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
 
 pub fn table_from_inspection(
     inspection: &WorksheetInspection,
-    table_id: impl Into<String>,
-    provenance: Option<TableProvenance>,
 ) -> Result<EngineeringTable, ExcelError> {
     let width = inspection.column_count;
     if width == 0 {
@@ -92,15 +125,36 @@ pub fn table_from_inspection(
             .iter()
             .find(|cell| cell.row == row && cell.column == column)
     };
-    match cell_at(0, 0).map(|cell| &cell.value) {
-        Some(CellValue::Text(value)) if value == "__cemp_row_id" => Ok(()),
-        _ => Err(ExcelError::TableMapping(
-            "worksheet is missing the CEMP row-id header".into(),
-        )),
-    }?;
+    let metadata_json = match cell_at(0, 0).map(|cell| &cell.value) {
+        Some(CellValue::Text(value)) if value == "__cemp_metadata" => {
+            match cell_at(0, 1).map(|cell| &cell.value) {
+                Some(CellValue::Text(metadata)) => metadata,
+                _ => {
+                    return Err(ExcelError::TableMapping(
+                        "worksheet metadata cell is missing".into(),
+                    ))
+                }
+            }
+        }
+        _ => {
+            return Err(ExcelError::TableMapping(
+                "worksheet is missing CEMP metadata".into(),
+            ))
+        }
+    };
+    let metadata: TableMetadata = serde_json::from_str(metadata_json)
+        .map_err(|error| ExcelError::TableMapping(format!("metadata parse failed: {error}")))?;
+    match cell_at(1, 0).map(|cell| &cell.value) {
+        Some(CellValue::Text(value)) if value == "__cemp_row_id" => {}
+        _ => {
+            return Err(ExcelError::TableMapping(
+                "worksheet is missing the CEMP row-id header".into(),
+            ))
+        }
+    }
     let mut columns = Vec::new();
     for column_index in 1..width {
-        let header = match cell_at(0, column_index).map(|cell| &cell.value) {
+        let header = match cell_at(1, column_index).map(|cell| &cell.value) {
             Some(CellValue::Text(value)) => value,
             _ => {
                 return Err(ExcelError::TableMapping(format!(
@@ -130,10 +184,17 @@ pub fn table_from_inspection(
         });
     }
     let mut rows = Vec::new();
-    for row_index in 1..inspection.row_count {
+    for row_index in 2..inspection.row_count {
+        if !(0..width).any(|column| cell_at(row_index, column).is_some()) {
+            continue;
+        }
         let row_id = match cell_at(row_index, 0).map(|cell| &cell.value) {
             Some(CellValue::Text(value)) if !value.is_empty() => value.clone(),
-            Some(CellValue::Empty) | None => continue,
+            Some(CellValue::Empty) | None => {
+                return Err(ExcelError::TableMapping(format!(
+                    "data row {row_index} is missing a row id"
+                )))
+            }
             _ => {
                 return Err(ExcelError::TableMapping(format!(
                     "row {row_index} has an invalid row id"
@@ -145,11 +206,10 @@ pub fn table_from_inspection(
             let (value, source) = match cell_at(row_index, column_index) {
                 Some(cell) => (
                     cell.value.clone(),
-                    Some(SourceCoordinate {
-                        worksheet: inspection.name.clone(),
-                        row: cell.row,
-                        column: cell.column,
-                    }),
+                    metadata
+                        .sources
+                        .get(&format!("{}:{}", row_index, column_index))
+                        .cloned(),
                 ),
                 None => (CellValue::Empty, None),
             };
@@ -161,11 +221,11 @@ pub fn table_from_inspection(
         rows.push(TableRow { id: row_id, cells });
     }
     let mut table = EngineeringTable::new(TableDefinition {
-        id: table_id.into(),
-        name: inspection.name.clone(),
-        worksheet: inspection.name.clone(),
+        id: metadata.id,
+        name: metadata.name,
+        worksheet: metadata.worksheet,
         columns,
-        provenance,
+        provenance: metadata.provenance,
     });
     for row in rows {
         table.add_row(row);
@@ -182,7 +242,7 @@ fn infer_column_type(
     column: usize,
 ) -> Result<TableDataType, ExcelError> {
     for cell in &inspection.cells {
-        if cell.column == column && cell.row > 0 {
+        if cell.column == column && cell.row > 1 {
             return Ok(match cell.value {
                 CellValue::Text(_) => TableDataType::Text,
                 CellValue::Boolean(_) => TableDataType::Boolean,
@@ -209,13 +269,10 @@ fn cell_to_table_value(
         (CellValue::Text(value), TableDataType::Text) => Ok(TableCellValue::Text(value)),
         (CellValue::Boolean(value), TableDataType::Boolean) => Ok(TableCellValue::Boolean(value)),
         (CellValue::Number(value), TableDataType::Integer) => {
-            if !value.is_finite()
-                || value.fract() != 0.0
-                || value < i64::MIN as f64
-                || value > i64::MAX as f64
-            {
+            if !value.is_finite() || value.fract() != 0.0 || value.abs() > 9_007_199_254_740_992.0 {
                 return Err(ExcelError::TableMapping(
-                    "integer cell contains a non-integral number".into(),
+                    "integer cell is outside the exact representable i64 range or is non-integral"
+                        .into(),
                 ));
             }
             Ok(TableCellValue::Integer(value as i64))

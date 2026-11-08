@@ -104,12 +104,7 @@ fn round_trips_engineering_table_with_units_coordinates_and_provenance() {
     )
     .unwrap();
     let inspection = inspect_workbook(&path).unwrap();
-    let imported = table_from_inspection(
-        &inspection.worksheets[0],
-        "beam-schedule",
-        table.definition.provenance.clone(),
-    )
-    .unwrap();
+    let imported = table_from_inspection(&inspection.worksheets[0]).unwrap();
     assert_eq!(imported.definition.provenance, table.definition.provenance);
     assert_eq!(imported.rows[0].id, "B-01");
     assert_eq!(
@@ -119,9 +114,9 @@ fn round_trips_engineering_table_with_units_coordinates_and_provenance() {
     assert_eq!(
         imported.rows[0].cells[0].source,
         Some(SourceCoordinate {
-            worksheet: "Beams".into(),
-            row: 1,
-            column: 1,
+            worksheet: "source".into(),
+            row: 3,
+            column: 2,
         })
     );
 }
@@ -150,4 +145,69 @@ fn rejects_table_type_mismatch_before_writing() {
         }],
     };
     assert!(table_to_worksheet_spec(&table).is_err());
+}
+
+#[test]
+fn rejects_data_rows_without_row_ids() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("missing-row-id.xlsx");
+    create_workbook(
+        &path,
+        &WorkbookSpec {
+            worksheets: vec![WorksheetSpec {
+                name: "Table".into(),
+                rows: vec![
+                    vec![
+                        CellValue::Text("__cemp_metadata".into()),
+                        CellValue::Text(
+                            r#"{"id":"id","name":"Name","worksheet":"Table","provenance":null,"sources":{}}"#.into(),
+                        ),
+                    ],
+                    vec![
+                        CellValue::Text("__cemp_row_id".into()),
+                        CellValue::Text("value|Value".into()),
+                    ],
+                    vec![CellValue::Empty, CellValue::Number(12.0)],
+                ],
+            }],
+        },
+    )
+    .unwrap();
+    let inspection = inspect_workbook(&path).unwrap();
+    let error = table_from_inspection(&inspection.worksheets[0]).unwrap_err();
+    assert!(error.to_string().contains("missing a row id"));
+}
+
+#[test]
+fn rejects_integer_values_outside_exact_f64_integer_range() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large-integer.xlsx");
+    create_workbook(
+        &path,
+        &WorkbookSpec {
+            worksheets: vec![WorksheetSpec {
+                name: "Table".into(),
+                rows: vec![
+                    vec![
+                        CellValue::Text("__cemp_metadata".into()),
+                        CellValue::Text(
+                            r#"{"id":"id","name":"Name","worksheet":"Table","provenance":null,"sources":{}}"#.into(),
+                        ),
+                    ],
+                    vec![
+                        CellValue::Text("__cemp_row_id".into()),
+                        CellValue::Text("value|Value".into()),
+                    ],
+                    vec![
+                        CellValue::Text("R-1".into()),
+                        CellValue::Number(9_223_372_036_854_775_808.0),
+                    ],
+                ],
+            }],
+        },
+    )
+    .unwrap();
+    let inspection = inspect_workbook(&path).unwrap();
+    let error = table_from_inspection(&inspection.worksheets[0]).unwrap_err();
+    assert!(error.to_string().contains("exact representable i64 range"));
 }

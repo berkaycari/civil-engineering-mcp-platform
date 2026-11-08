@@ -135,6 +135,7 @@ dependencies = [
  "cemp-units",
  "rust_xlsxwriter",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

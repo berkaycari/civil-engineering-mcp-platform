@@ -32,6 +32,10 @@ pub enum UnitError {
     NonFiniteValue(f64),
     #[error("quantity conversion produced a non-finite value")]
     NonFiniteConversion,
+    #[error("quantity arithmetic overflowed or produced a non-finite result")]
+    ArithmeticOverflow,
+    #[error("quantity arithmetic underflowed to zero")]
+    ArithmeticUnderflow,
 }
 
 /// Runtime representation of physical dimension for serialization and reflection.
@@ -454,6 +458,72 @@ impl<U: Unit> Quantity<U> {
 
     pub fn is_finite(&self) -> bool {
         self.value.is_finite()
+    }
+
+    pub fn try_add(self, rhs: Self) -> Result<Self, UnitError> {
+        Self::checked_binary(self.value, rhs.value, |left, right| left + right)
+    }
+
+    pub fn try_sub(self, rhs: Self) -> Result<Self, UnitError> {
+        Self::checked_binary(self.value, rhs.value, |left, right| left - right)
+    }
+
+    pub fn try_mul_scalar(self, rhs: f64) -> Result<Self, UnitError> {
+        if !rhs.is_finite() {
+            return Err(UnitError::NonFiniteValue(rhs));
+        }
+        Self::checked_binary(self.value, rhs, |left, right| left * right)
+    }
+
+    pub fn try_div_scalar(self, rhs: f64) -> Result<Self, UnitError> {
+        if !rhs.is_finite() {
+            return Err(UnitError::NonFiniteValue(rhs));
+        }
+        if rhs == 0.0 {
+            return Err(UnitError::DivisionByZero);
+        }
+        Self::checked_binary(self.value, rhs, |left, right| left / right)
+    }
+
+    pub fn try_div(self, rhs: Self) -> Result<f64, UnitError> {
+        if !self.value.is_finite() {
+            return Err(UnitError::NonFiniteValue(self.value));
+        }
+        if !rhs.value.is_finite() {
+            return Err(UnitError::NonFiniteValue(rhs.value));
+        }
+        if rhs.value == 0.0 {
+            return Err(UnitError::DivisionByZero);
+        }
+        let result = self.value / rhs.value;
+        if !result.is_finite() {
+            return Err(UnitError::ArithmeticOverflow);
+        }
+        if self.value != 0.0 && rhs.value != 0.0 && result == 0.0 {
+            return Err(UnitError::ArithmeticUnderflow);
+        }
+        Ok(result)
+    }
+
+    fn checked_binary(
+        left: f64,
+        right: f64,
+        operation: impl FnOnce(f64, f64) -> f64,
+    ) -> Result<Self, UnitError> {
+        if !left.is_finite() {
+            return Err(UnitError::NonFiniteValue(left));
+        }
+        if !right.is_finite() {
+            return Err(UnitError::NonFiniteValue(right));
+        }
+        let result = operation(left, right);
+        if !result.is_finite() {
+            return Err(UnitError::ArithmeticOverflow);
+        }
+        if left != 0.0 && right != 0.0 && result == 0.0 {
+            return Err(UnitError::ArithmeticUnderflow);
+        }
+        Ok(Self::new(result))
     }
 
     pub fn try_to<Target>(&self) -> Result<Quantity<Target>, UnitError>

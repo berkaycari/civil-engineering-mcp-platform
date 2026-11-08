@@ -385,6 +385,8 @@ artifact verification explicit.
   typed cells, optional values, validation diagnostics, and provenance.
 - Map tables through `cemp-excel` while preserving worksheet, unit, row, source
   coordinate, and project revision metadata.
+- Harden table metadata round trips, integer boundaries, missing-row-ID
+  detection, and checked quantity arithmetic.
 
 **Acceptance criteria**
 
@@ -394,7 +396,7 @@ artifact verification explicit.
 - Rounding is explicit and presentation-only.
 - Invalid table schemas/cells produce deterministic diagnostics.
 - Excel table round trips preserve units, row identity, source coordinates, and
-  supplied project provenance.
+  serialized project provenance without caller reconstruction.
 
 **Evidence:** [M3.2 acceptance record](docs/milestones/M3.2-acceptance-record.md),
 unit and Excel integration tests, and workspace quality gates.

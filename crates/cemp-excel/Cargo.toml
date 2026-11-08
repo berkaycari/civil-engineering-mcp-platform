@@ -12,6 +12,7 @@ calamine.workspace = true
 cemp-units = { path = "../cemp-units" }
 rust_xlsxwriter.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -97,10 +97,10 @@ impl EngineeringUnit {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QuantityValue {
-    pub value: f64,
-    pub unit: EngineeringUnit,
+    value: f64,
+    unit: EngineeringUnit,
 }
 
 impl QuantityValue {
@@ -109,6 +109,14 @@ impl QuantityValue {
             return Err(UnitError::NonFiniteValue(value));
         }
         Ok(Self { value, unit })
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    pub fn unit(&self) -> EngineeringUnit {
+        self.unit
     }
 
     pub fn convert_to(&self, unit: EngineeringUnit) -> Result<Self, UnitError> {
@@ -121,6 +129,22 @@ impl QuantityValue {
             return Err(UnitError::NonFiniteConversion);
         }
         Self::new((self.value * factor).round() / factor, self.unit)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawQuantityValue {
+    value: f64,
+    unit: EngineeringUnit,
+}
+
+impl<'de> Deserialize<'de> for QuantityValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawQuantityValue::deserialize(deserializer)?;
+        Self::new(raw.value, raw.unit).map_err(serde::de::Error::custom)
     }
 }
 
@@ -155,7 +179,7 @@ impl TableCellValue {
             Self::Boolean(_) => TableDataType::Boolean,
             Self::Integer(_) => TableDataType::Integer,
             Self::Number(_) => TableDataType::Number,
-            Self::Quantity(quantity) => TableDataType::Quantity(quantity.unit),
+            Self::Quantity(quantity) => TableDataType::Quantity(quantity.unit()),
         }
     }
 }
@@ -299,7 +323,7 @@ impl EngineeringTable {
                 }
                 let non_finite = match &cell.value {
                     TableCellValue::Number(value) => !value.is_finite(),
-                    TableCellValue::Quantity(quantity) => !quantity.value.is_finite(),
+                    TableCellValue::Quantity(quantity) => !quantity.value().is_finite(),
                     _ => false,
                 };
                 if non_finite {

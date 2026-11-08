@@ -23,6 +23,37 @@ fn test_length_conversion() {
 }
 
 #[test]
+fn checked_quantity_arithmetic_rejects_invalid_results() {
+    let value = Quantity::<Meter>::new(f64::MAX);
+    assert_eq!(
+        value.try_mul_scalar(2.0).unwrap_err(),
+        UnitError::ArithmeticOverflow
+    );
+    assert_eq!(
+        Quantity::<Meter>::new(f64::MIN_POSITIVE)
+            .try_mul_scalar(f64::MIN_POSITIVE)
+            .unwrap_err(),
+        UnitError::ArithmeticUnderflow
+    );
+    assert_eq!(
+        Quantity::<Meter>::new(1.0).try_div_scalar(0.0).unwrap_err(),
+        UnitError::DivisionByZero
+    );
+    assert!(matches!(
+        Quantity::<Meter>::new(f64::NAN)
+            .try_add(Quantity::new(1.0))
+            .unwrap_err(),
+        UnitError::NonFiniteValue(value) if value.is_nan()
+    ));
+    assert!(matches!(
+        Quantity::<Meter>::new(1.0)
+            .try_mul_scalar(f64::INFINITY)
+            .unwrap_err(),
+        UnitError::NonFiniteValue(value) if value.is_infinite()
+    ));
+}
+
+#[test]
 fn test_force_conversion() {
     let f_kn = Force::kilonewtons(15.0);
     let f_n: ForceN = f_kn.to();
@@ -153,8 +184,8 @@ fn test_deserialization_rejects_non_finite_values() {
 #[test]
 fn test_runtime_quantity_conversion_and_rounding_are_explicit() {
     let length = QuantityValue::new(1.23456, EngineeringUnit::M).unwrap();
-    assert!((length.convert_to(EngineeringUnit::Mm).unwrap().value - 1234.56).abs() < 1e-9);
-    assert_eq!(length.rounded(3).unwrap().value, 1.235);
+    assert!((length.convert_to(EngineeringUnit::Mm).unwrap().value() - 1234.56).abs() < 1e-9);
+    assert_eq!(length.rounded(3).unwrap().value(), 1.235);
     assert!(matches!(
         length.convert_to(EngineeringUnit::Kg),
         Err(UnitError::IncompatibleConversion { .. })
