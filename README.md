@@ -1,0 +1,98 @@
+# CEMP — Civil Engineering MCP Platform
+
+[![Rust CI](https://github.com/berkaycari/civil-engineering-mcp-platform/actions/workflows/rust-ci.yml/badge.svg)](https://github.com/berkaycari/civil-engineering-mcp-platform/actions/workflows/rust-ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Rust Version](https://img.shields.io/badge/rust-2021%20edition-orange.svg)](https://www.rust-lang.org/)
+
+**CEMP (Civil Engineering MCP Platform)** is a Rust-first, cross-platform [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and engineering platform for civil and structural engineering workflows.
+
+CEMP equips AI agents with bounded, strongly-typed, auditable engineering operations instead of relying on slow, brittle GUI screen-scraping or unbounded code execution.
+
+---
+
+## Current Status: M1.2 Completed Baseline
+
+Milestones **M1 (Foundation)**, **M1.1 (Hardening)**, **M1.1.1 (Resilience & Seam Hardening)**, and **M1.2 (Architecture Audit & Baseline)** are complete and verified on the `main` branch.
+
+### Core Principle
+$$\text{Implemented} \neq \text{Planned} \neq \text{Partially Implemented} \neq \text{Verified}$$
+
+Only features backed by automated tests in this repository are certified as implemented.
+
+---
+
+## Workspace Architecture
+
+```text
+civil-engineering-mcp-platform/
+├── Cargo.toml
+├── apps/
+│   └── cemp-mcp/              # MCP Server executable & tool router (rmcp v0.3)
+├── crates/
+│   ├── cemp-units/            # Compile-time dimension-safe physical quantities
+│   ├── cemp-project/          # Project identity, atomic storage & artifact manifests
+│   └── cemp-adapter-api/      # Multi-language worker contracts & 7-level verification
+└── docs/
+    ├── milestones/
+    │   └── M1-acceptance-record.md  # Official M1/M1.1/M1.1.1 verification record
+    ├── architecture/
+    │   └── system-audit.md          # In-depth architectural audit & risk inventory
+    └── adr/
+        └── ADR-001-headless-dxf-geometry-engine.md  # Pre-M2 technical decision
+```
+
+### Implemented MCP Tools
+The `cemp-mcp` binary currently provides three verified tools over stdio JSON-RPC:
+1. `cemp_system_info`: Inspects host OS, architecture, workspace directory, verified software executables (`acad.exe`, `SAP2000.exe`), and .NET runtime/SDK status.
+2. `cemp_project_init`: Atomically initializes a new civil/structural project with deterministic canonical ID, revision 1, `cemp_project.json`, and initial `manifest.json`.
+3. `cemp_manifest_verify`: Performs disk-level SHA-256 integrity verification and revision freshness checks on all registered artifacts in `manifest.json`.
+
+---
+
+## Quick Start
+
+### Prerequisites
+- [Rust toolchain](https://rustup.rs/) (stable, 2021 edition)
+
+### Build
+```powershell
+cargo build --workspace
+```
+
+### Run All Tests
+```powershell
+cargo test --workspace --all-targets
+```
+
+### Run MCP Server
+```powershell
+# Run with explicit workspace directory
+cargo run -p cemp-mcp -- --workspace ./my-engineering-workspace
+
+# Or inspect system info via CLI diagnostic flag
+cargo run -p cemp-mcp -- --system-info
+```
+
+---
+
+## Project Documentation
+
+- [Project Roadmap & Plan](PROJECT_PLAN.md)
+- [Codex Start Prompt](CODEX_START_PROMPT.md)
+- [M1 Milestone Acceptance Record](docs/milestones/M1-acceptance-record.md)
+- [System Architecture Audit & Risk Inventory](docs/architecture/system-audit.md)
+- [ADR-001: Headless DXF Geometry Engine (Pre-M2)](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
+
+---
+
+## Engineering Safety Notice
+
+> [!CAUTION]
+> Outputs produced by CEMP (including drawing files, structural model definitions, analysis tables, and quantity schedules) **do not constitute certified engineering designs**.
+> CEMP does not replace the professional judgment, code compliance checks, or formal stamping of a licensed professional engineer (PE / SE / İMO). All calculations and deliverables must undergo independent human engineering verification.
+
+---
+
+## License
+
+This project is licensed under the MIT License. See [Cargo.toml](Cargo.toml) for details.

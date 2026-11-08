@@ -260,6 +260,14 @@ Do not scaffold the platform or make broad code changes yet.
 
 A task is complete only when its contract is documented, inputs/outputs and units are explicit, side effects and permissions are clear, tests cover relevant behavior, outputs are read back/verified, failure/timeout/retry semantics are understood, evidence is recorded, and the implementation is consistent with `PROJECT_PLAN.md`.
 
-## 8. Start now
+## 8. Current execution phase: Ready for M2
 
-Perform **reconnaissance only**. Do not create the complete workspace, add dependencies, or start implementing adapters. Return the findings and a prioritized, file-by-file plan for the first approved implementation slice.
+Milestones M0 (Reconnaissance), M1 (Rust Core & MCP Foundation), M1.1 (Type Safety & Containment Hardening), M1.1.1 (Filesystem Test Seam & Junction Hardening), and M1.2 (Architecture Audit & Engineering Baseline) are **COMPLETED and VERIFIED** on `main`.
+
+Refer to the primary project documentation:
+- Baseline Acceptance: `docs/milestones/M1-acceptance-record.md`
+- Architecture & System Audit: `docs/architecture/system-audit.md`
+- Pre-M2 ADR: `docs/adr/ADR-001-headless-dxf-geometry-engine.md`
+- Overall Roadmap: `PROJECT_PLAN.md`
+
+The next milestone to be implemented is **M2 — Headless CAD/DXF vertical slice**. Do not start M2 implementation without explicit user instruction. When ready, follow the pure-Rust headless geometry approach specified in `ADR-001`.

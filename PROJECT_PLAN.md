@@ -528,55 +528,94 @@ civil-engineering-mcp-platform/
 └── docs/
 ```
 
-## 14. Delivery milestones
+## 14. Delivery milestones & execution status
+
+### Milestone Status Overview
+
+| Milestone | Scope | Status | Verification Evidence / Reference |
+|---|---|---|---|
+| **M0** | Reconnaissance & Architecture Decisions | **COMPLETED** | `CODEX_START_PROMPT.md`, initial baseline commits |
+| **M1** | Rust Core & MCP Foundation | **COMPLETED** | `crates/cemp-units`, `crates/cemp-project`, `crates/cemp-adapter-api`, `apps/cemp-mcp` |
+| **M1.1** | Type Safety, Containment & Overwrite Hardening | **COMPLETED** | Compile-time dimensional checks, canonical hashing, junction test seam |
+| **M1.1.1** | Filesystem Test Seam, Rollback & Windows Junction CI | **COMPLETED** | PR #1, merge commit `a0a74e2`, cross-platform CI (3/3 passing) |
+| **M1.2** | Architecture Audit, System Status & Engineering Baseline | **COMPLETED** | `docs/milestones/M1-acceptance-record.md`, `docs/architecture/system-audit.md`, `docs/adr/ADR-001-headless-dxf-geometry-engine.md` |
+| **M2** | Headless CAD / DXF Vertical Slice | **PLANNED** | Pre-M2 technical decision in `ADR-001`; scheduled next |
+| **M3** | Excel Quantity Exchange | **PLANNED** | Scheduled after M2 |
+| **M4** | SAP2000 Adapter | **PLANNED** | Scheduled after M3 (requires Windows spike) |
+| **M5** | Reusable Engineering Workflows | **PLANNED** | Multi-tool composition |
+| **M6** | Hardening & Release Packaging | **PLANNED** | Final security & packaging review |
+
+---
 
 ### M0 — Repository reconnaissance and architecture decisions
-
-- Inspect the actual CEMP repository, branch, working tree, existing code, conventions, and tests.
-- Read this plan and the Codex start prompt.
-- Confirm current Rust toolchain and target platforms.
-- Inspect the selected U-C4N AutoCAD reference and `Skills_SAP` SAP2000 reference.
-- On a Windows machine with SAP2000, perform a safe integration feasibility spike: installed version, API references, COM registration, .NET 8 viability, Python `comtypes` fallback, and a disposable read-only/basic-model test.
-- Record decision notes and unresolved risks. Do not scaffold the whole platform.
+*Status: COMPLETED*
+- Inspected the repository, branch conventions, working tree, and Rust toolchain.
+- Established the sole selected AutoCAD reference (`U-C4N/Autocad-MCP`) and SAP2000 reference (`fcocarrascob/Skills_SAP`).
+- Defined core product principles, multi-language worker architecture, and baseline security boundaries.
 
 ### M1 — Rust core and MCP foundation
+*Status: COMPLETED*
+- Established minimal Rust workspace (`cemp-units`, `cemp-project`, `cemp-adapter-api`, `cemp-mcp`).
+- Defined project identity, revision model, physical dimensions, adapter contracts, and artifact manifests.
+- Implemented stdio JSON-RPC MCP server with `cemp_system_info`, `cemp_project_init`, and `cemp_manifest_verify`.
 
-- Establish a minimal Rust workspace and typed errors.
-- Define project identity, revisions, units, adapter contract, and artifact manifest.
-- Implement the smallest MCP server with a few meaningful tools and capability discovery.
-- Add permissions, audit, and preview/apply scaffolding.
+### M1.1 — Hardening (Type Safety & Containment)
+*Status: COMPLETED*
+- Compile-time dimensional safety (`PhantomData<U>`, `PhysicalDimension` trait, cross-dimensional conversion rejection).
+- Explicit `UnitSystemPreset::parse` validation and project name validation (128 char limit, non-empty).
+- Overwrite protection in `create_new_in_workspace` preventing file overwrites.
+- Clear separation of cryptographic integrity (`ArtifactIntegrity`) from revision freshness (`ArtifactFreshness`).
+- Deterministic canonical SHA-256 hashing excluding volatile timestamps.
+- Workspace path containment and detection false-positive elimination.
+
+### M1.1.1 — Hardening (Filesystem Abstraction & Windows Junctions)
+*Status: COMPLETED*
+- Introduced `ProjectFileSystem` test seam with deterministic in-memory rollback tests.
+- Guaranteed manifest ownership preservation and project rollback during creation collisions.
+- Ancestor resolution for not-yet-created artifact containment.
+- Verified Windows directory junction containment test (`test_junction_escape_rejected`) in 3/3 cross-platform CI (macOS, Ubuntu, Windows).
+
+### M1.2 — Architecture Audit & Engineering Baseline
+*Status: COMPLETED*
+- Executed comprehensive technical audit of the entire codebase, verifying 14 structural questions against code.
+- Authored milestone acceptance record (`docs/milestones/M1-acceptance-record.md`).
+- Documented multi-language worker architecture, boundary rules, and prohibition of unbounded Python `exec`.
+- Established integration status matrix for AutoCAD, SAP2000, and Excel with strict distinction between installed, researched, planned, and implemented components.
+- Compiled technical debt and risk inventory with professional engineering safety boundaries.
+- Formulated M2 technical preparation and ADR draft (`docs/adr/ADR-001-headless-dxf-geometry-engine.md`).
 
 ### M2 — Headless CAD/DXF vertical slice
-
-- Select and validate DXF read/write library after current documentation review.
-- Implement a small entity/geometry set with explicit units and tolerances.
-- Add drawing inspect/create/measure/validate operations.
-- Implement preview/diff/apply and reopen/readback verification.
+*Status: PLANNED*
+- Select and integrate pure-Rust `dxf` library per `ADR-001`.
+- Implement `cemp-geometry` domain primitives (`Point3D`, `LineSegment`, `Polyline`, `Arc`) with explicit unit binding.
+- Implement headless DXF import/export, layer/block management, and geometry measurement.
+- Implement automated drawing validation (duplicate lines, overlapping segments, unclosed polylines).
+- Implement preview/diff/apply and readback verification.
 
 ### M3 — Excel quantity exchange
-
+*Status: PLANNED*
 - Implement typed XLSX table read/write and quantity schedule generation.
-- Document formula recalculation limitations.
+- Document formula recalculation limitations and provide cached-value transparency.
 - Validate totals against the shared project model.
 - Add DXF + XLSX end-to-end evidence manifest.
 
 ### M4 — SAP2000 adapter
-
-- Complete the .NET 8 vs Python compatibility spike against the installed SAP2000 version.
-- Implement a serialized Windows worker with a versioned IPC protocol.
+*Status: PLANNED*
+- Complete the .NET 8 vs Python compatibility spike against the installed SAP2000 version on a Windows host.
+- Implement a serialized Windows worker process with a versioned IPC protocol.
 - Map a minimal typed structural model to SAP2000.
 - Implement connect/status/version, model inspect, explicit units, basic geometry/properties/supports/loads, analysis, results, save/reopen verification.
 - Add the version-scoped function evidence registry and tested beam workflow.
 - Add approval gates for model mutations and application/session lifecycle.
 
 ### M5 — Reusable engineering workflows
-
+*Status: PLANNED*
 - Compose CAD, SAP2000, and Excel workflows.
 - Add project templates, recipes, domain packs, and skills.
 - Add stale-artifact detection and synchronized revision metadata.
 
 ### M6 — Hardening and release
-
+*Status: PLANNED*
 - Security review of adapter processes and filesystem boundaries.
 - Reliability tests: timeouts, retries, idempotency, recovery, and application crashes.
 - Cross-platform CI for the core and Windows integration tests for application adapters.
