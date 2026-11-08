@@ -431,6 +431,33 @@ Never claim the push succeeded without verifying it.
 
 ## 12. Mandatory Quality Gates
 
+### Practical Build and Validation Policy Across Phases
+
+To preserve disk storage and prevent unnecessary compilation overhead during iterative development, follow a tiered validation policy:
+
+1. **Inner Development Loop (Iterative Fixes & Coding):**
+   - Run `cargo check --workspace --all-targets` for fast syntax and type feedback.
+   - Run targeted tests for the specific crate or integration test being edited:
+     ```bash
+     cargo test -p <affected_crate>
+     # or for a specific integration test:
+     cargo test -p <affected_crate> --test <test_name>
+     ```
+   - **Do not run full release tests after every small implementation change.** Release profile compiles an entirely separate artifact graph and duplicates binaries and libraries, generating significant storage churn.
+
+2. **Pre-Commit Verification:**
+   - Run workspace debug tests and linter before staging commits:
+     ```bash
+     cargo fmt --check
+     cargo clippy --workspace --all-targets -- -D warnings
+     cargo test --workspace --all-targets
+     ```
+
+3. **Final Milestone Acceptance Gate:**
+   - The full quality gate including release testing remains **strictly mandatory** before completing any milestone or pushing the final milestone commit.
+
+### Full Quality Gate (Mandatory for Milestone Completion)
+
 Unless a task explicitly justifies a narrower scope, run:
 
 ```bash
