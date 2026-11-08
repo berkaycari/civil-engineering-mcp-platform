@@ -1,4 +1,5 @@
 pub mod tools;
+pub mod workflows;
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Parameters},

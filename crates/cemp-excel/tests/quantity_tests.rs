@@ -1387,3 +1387,25 @@ fn test_reconciliation_semantics_missing_independent_totals_and_all_kinds() {
     assert!(full_recon.is_consistent);
     assert!(full_recon.diagnostics.is_empty());
 }
+
+#[test]
+fn test_empty_geometry_model_completeness_is_failed() {
+    let project = project();
+    let empty_model = GeometryModel::new();
+
+    for policy in [MeasurementPolicy::Strict, MeasurementPolicy::Permissive] {
+        let report =
+            extract_geometry_measurements_with_policy(&empty_model, &project, None, policy)
+                .unwrap();
+        assert_eq!(report.total_entity_count, 0);
+        assert_eq!(report.measured_entity_count, 0);
+        assert_eq!(report.measurement_count, 0);
+        assert_eq!(report.excluded_entity_count, 0);
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(
+            report.completeness,
+            MeasurementCompleteness::Failed,
+            "Empty geometry model must never be reported as Complete"
+        );
+    }
+}

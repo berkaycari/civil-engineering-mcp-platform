@@ -523,11 +523,12 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 **Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), regression tests in `crates/cemp-excel/tests/quantity_tests.rs`, and workspace quality gates.
 
 ##### M3.5.2 — Application workflow orchestration (DXF → Geometry → Quantity → EngineeringTable)
-**Status:** Planned
-- Implement `apps/cemp-mcp/src/workflows/dxf_quantity.rs` orchestrating DXF ingestion, layer filtering, permissive measurement extraction, recipe evaluation, and `EngineeringTable` generation.
-- Add typed reconciliation against independent totals using `QuantityValue` and explicit units with $10^{-9}$ tolerances.
-- Implement preview token generation cryptographically binding DXF file path, DXF SHA-256 hash, output path, worksheet, table hash, recipes, layer filter, unit override, expected totals, and project revision.
-- Add headless workflow integration tests with synthetic DXF fixtures.
+**Status:** Completed
+- Implement `apps/cemp-mcp/src/workflows/dxf_quantity.rs` orchestrating DXF ingestion, layer filtering, permissive/strict measurement extraction, recipe evaluation, and `EngineeringTable` generation.
+- Add typed reconciliation against independent totals using `QuantityValue` and explicit units with $10^{-9}$ tolerances, distinguishing omitted (`None`) from empty (`Some(empty)`).
+- Implement preview token generation (`sha256:<hex>`) cryptographically binding DXF file path, DXF SHA-256 hash, output path, worksheet, table hash, recipes, layer filter, import/measurement policies, unit override, tolerances, expected totals, completeness, and project ID/revision.
+- Implement `apply_dxf_quantity` delegating to M3.4 transactional Excel apply with semantic `QuantityReport` readback verification and `ArtifactType::ScheduleXlsx` manifest registration.
+- Add headless workflow integration tests with synthetic DXF fixtures in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs`.
 
 ##### M3.5.3 — MCP tool integration (`cemp_dxf_quantity_preview` & `cemp_dxf_quantity_apply`)
 **Status:** Planned

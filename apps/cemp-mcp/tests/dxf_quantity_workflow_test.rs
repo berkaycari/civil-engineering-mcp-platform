@@ -1,0 +1,1201 @@
+use cemp_dxf::{DxfDrawingUnits, DxfExportOptions, DxfPolylineEncoding, DxfWriter, ImportPolicy};
+use cemp_excel::{
+    read_quantity_report_from_worksheet, GeometryMeasurementKind, MeasurementPolicy, QuantityKind,
+    ReconciliationIssue,
+};
+use cemp_geometry::{
+    Arc2, Circle2, GeometryEntity, GeometryModel, LineSegment2, Point2, Polyline2, PolylineVertex2,
+};
+use cemp_mcp::tools::handle_project_init;
+use cemp_mcp::workflows::dxf_quantity::{
+    apply_dxf_quantity, compute_dxf_quantity_preview_token, preview_dxf_quantity,
+    DxfQuantityApplyRequest, DxfQuantityRequest, ExpectedQuantityTotalInput, LayerRecipeOperation,
+    LayerTakeoffRecipe, PreviewTokenInput, TakeoffCompleteness, ToleranceConfig,
+};
+use cemp_units::{LengthMeter, QuantityValue, TableCell, TableCellValue, TableRow};
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::fs;
+use std::path::Path;
+
+fn setup_workspace() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    handle_project_init(dir.path(), "M3.5 Headless Takeoff Test", Some("SI_M_KN")).unwrap();
+    dir
+}
+
+/// Builds a rich multi-layer synthetic DXF containing LINE, ARC, CIRCLE, open LWPOLYLINE,
+/// closed LWPOLYLINE, bulge LWPOLYLINE, and filtered-out layers.
+fn write_comprehensive_geometry_dxf(path: &Path, units: DxfDrawingUnits) {
+    let mut model = GeometryModel::new();
+
+    // 1. LINE on "BEAMS" (handle "10"): length = 6.0 m
+    let line = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        Point2::from_xy_meters(6.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::line(line)
+            .with_layer("BEAMS")
+            .with_handle("10"),
+    );
+
+    // 2. ARC on "CURBS" (handle "20"): radius = 4.0 m, sweep = pi/2 -> length = 2*pi m
+    let arc = Arc2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        LengthMeter::new(4.0),
+        0.0,
+        PI / 2.0,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::arc(arc)
+            .with_layer("CURBS")
+            .with_handle("20"),
+    );
+
+    // 3. Open LWPOLYLINE on "WALLS" (handle "30"): segments 3.0m + 4.0m = 7.0m
+    let open_poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(3.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(3.0, 4.0).unwrap(), 0.0).unwrap(),
+        ],
+        false,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::polyline(open_poly)
+            .with_layer("WALLS")
+            .with_handle("30"),
+    );
+
+    // 4. Closed LWPOLYLINE on "SLABS" (handle "40"): 5.0m x 4.0m rectangle -> area = 20.0 m², perimeter = 18.0 m
+    let closed_poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(5.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(5.0, 4.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 4.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::polyline(closed_poly)
+            .with_layer("SLABS")
+            .with_handle("40"),
+    );
+
+    // 5. CIRCLE on "COLUMNS" (handle "50"): radius = 0.5 m -> area = 0.25*pi m², circumference = pi m
+    let circle = Circle2::new(
+        Point2::from_xy_meters(10.0, 10.0).unwrap(),
+        LengthMeter::new(0.5),
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::circle(circle)
+            .with_layer("COLUMNS")
+            .with_handle("50"),
+    );
+
+    // 6. Bulge-based closed LWPOLYLINE on "BULGE_PADS" (handle "60"):
+    // Stadium shape: 2.0m x 2.0m square plus two semicircle ends (bulge = 1.0, radius = 1.0m)
+    // Area = (4.0 + pi) m², Perimeter = (4.0 + 2*pi) m
+    let bulge_poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 1.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 1.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::polyline(bulge_poly)
+            .with_layer("BULGE_PADS")
+            .with_handle("60"),
+    );
+
+    // 7. Unselected layer entity on "GRID_AXIS" (handle "70"): should be filtered out explicitly
+    let grid_line = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        Point2::from_xy_meters(100.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::line(grid_line)
+            .with_layer("GRID_AXIS")
+            .with_handle("70"),
+    );
+
+    DxfWriter::write_to_file(
+        &model,
+        path,
+        &DxfExportOptions {
+            units,
+            polyline_encoding: DxfPolylineEncoding::Lightweight,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_all_geometry_primitives_and_layer_recipes_end_to_end() {
+    let dir = setup_workspace();
+    let dxf_path = dir.path().join("structural_plan.dxf");
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Millimeters);
+
+    let selected_layers = vec![
+        "BEAMS".to_string(),
+        "CURBS".to_string(),
+        "WALLS".to_string(),
+        "SLABS".to_string(),
+        "COLUMNS".to_string(),
+        "BULGE_PADS".to_string(),
+    ];
+
+    let recipes = vec![
+        // LINE -> GeometricLength (6.0 m)
+        LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        ),
+        // ARC -> GeometricLength (2*pi m)
+        LayerTakeoffRecipe::new(
+            "CURBS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        ),
+        // Open polyline -> GeometricLength (7.0 m)
+        LayerTakeoffRecipe::new(
+            "WALLS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        ),
+        // Closed polyline -> ConcreteFromArea (20.0 m² * 0.25 m = 5.0 m³) AND PerimeterLength (18.0 m)
+        LayerTakeoffRecipe::new("SLABS", LayerRecipeOperation::concrete_from_area(0.25)),
+        LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Perimeter),
+        ),
+        // Circle -> GeometricArea (0.25*pi m²) AND CircumferenceLength (pi m)
+        LayerTakeoffRecipe::new(
+            "COLUMNS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Area),
+        ),
+        LayerTakeoffRecipe::new(
+            "COLUMNS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Circumference),
+        ),
+        // Bulge closed polyline -> GeometricArea ((4.0 + pi) m²)
+        LayerTakeoffRecipe::new(
+            "BULGE_PADS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Area),
+        ),
+    ];
+
+    let req = DxfQuantityRequest::new(
+        "structural_plan.dxf",
+        "takeoff.xlsx",
+        "Quantities",
+        selected_layers,
+        recipes,
+    );
+
+    let preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+
+    // Preview is strictly read-only
+    assert!(!dir.path().join("takeoff.xlsx").exists());
+    assert_eq!(preview.completeness, TakeoffCompleteness::Complete);
+    assert!(!preview.requires_partial_approval);
+    assert!(preview.can_apply);
+    assert_eq!(preview.source_entity_count, 7);
+    assert_eq!(preview.imported_entity_count, 7);
+    assert_eq!(preview.import_warning_count, 0);
+    assert_eq!(preview.filtered_out_entity_count, 1);
+    assert_eq!(preview.filtered_out_layers, vec!["GRID_AXIS".to_string()]);
+    assert_eq!(preview.selected_entity_count, 6);
+    assert_eq!(preview.measured_entity_count, 6);
+    assert_eq!(preview.recipe_matched_entity_count, 6);
+    assert_eq!(preview.excluded_measurement_entity_count, 0);
+    assert_eq!(preview.quantity_row_count, 8);
+    assert!(!preview.reconciliation_requested);
+    assert_eq!(preview.reconciliation_passed, None);
+
+    // Check aggregated quantities:
+    // ConcreteVolume: 20.0 * 0.25 = 5.0 m³
+    assert!(
+        (preview.aggregated_totals["concrete_volume"].value() - 5.0).abs() < 1e-9,
+        "ConcreteVolume mismatch"
+    );
+    // GeometricLength: 6.0 + 2*pi + 7.0 = 13.0 + 2*pi m
+    assert!(
+        (preview.aggregated_totals["length"].value() - (13.0 + 2.0 * PI)).abs() < 1e-6,
+        "GeometricLength mismatch"
+    );
+    // PerimeterLength: 18.0 m
+    assert!(
+        (preview.aggregated_totals["perimeter"].value() - 18.0).abs() < 1e-9,
+        "PerimeterLength mismatch"
+    );
+    // CircumferenceLength: pi m
+    assert!(
+        (preview.aggregated_totals["circumference"].value() - PI).abs() < 1e-6,
+        "CircumferenceLength mismatch"
+    );
+    // GeometricArea: 0.25*pi + (4.0 + pi) = 4.0 + 1.25*pi m²
+    assert!(
+        (preview.aggregated_totals["area"].value() - (4.0 + 1.25 * PI)).abs() < 1e-6,
+        "GeometricArea mismatch"
+    );
+
+    // Apply and verify readback + manifest registration
+    let apply_res = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req,
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        },
+    )
+    .unwrap();
+
+    assert!(apply_res.committed);
+    assert!(apply_res.readback_verified);
+    assert!(apply_res.quantity_report_readback_verified);
+    assert!(apply_res.manifest_registered);
+
+    let readback = read_quantity_report_from_worksheet(
+        dir.path().join("takeoff.xlsx"),
+        "Quantities",
+        &preview.quantity_report,
+    )
+    .unwrap();
+    assert_eq!(readback, preview.quantity_report);
+}
+
+#[test]
+fn test_layer_matching_and_recipe_validation_rules() {
+    let dir = setup_workspace();
+    let dxf_path = dir.path().join("layers.dxf");
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Meters);
+
+    // 1. Case-sensitive layer mismatch ("beams" vs "BEAMS")
+    let case_mismatch = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["beams".into()],
+        vec![LayerTakeoffRecipe::new(
+            "beams",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &case_mismatch).unwrap_err();
+    assert!(err.contains("matched zero entities"));
+
+    // 2. Whitespace-padded layer in selected_layers rejected
+    let padded_selected = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec![" BEAMS ".into()],
+        vec![LayerTakeoffRecipe::new(
+            " BEAMS ",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &padded_selected).unwrap_err();
+    assert!(err.contains("whitespace"));
+
+    // 3. Whitespace-padded layer in recipe rejected
+    let padded_recipe = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS ",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &padded_recipe).unwrap_err();
+    assert!(err.contains("whitespace"));
+
+    // 4. Empty layer name rejected
+    let empty_layer = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["".into()],
+        vec![LayerTakeoffRecipe::new(
+            "",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &empty_layer).unwrap_err();
+    assert!(err.contains("cannot be empty"));
+
+    // 5. Empty layer selection rejected
+    let empty_selection =
+        DxfQuantityRequest::new("layers.dxf", "out.xlsx", "Quantities", vec![], vec![]);
+    let err = preview_dxf_quantity(dir.path(), &empty_selection).unwrap_err();
+    assert!(err.contains("selected_layers cannot be empty"));
+
+    // 6. Missing recipe on a selected layer rejected
+    let missing_recipe = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["BEAMS".into(), "WALLS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &missing_recipe).unwrap_err();
+    assert!(err.contains("missing a takeoff recipe"));
+
+    // 7. Unused recipe on unselected layer rejected
+    let unselected_recipe = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![
+            LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+            LayerTakeoffRecipe::new(
+                "WALLS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+        ],
+    );
+    let err = preview_dxf_quantity(dir.path(), &unselected_recipe).unwrap_err();
+    assert!(err.contains("unused recipe"));
+
+    // 8. Unused recipe on selected layer with 0 entities in DXF rejected
+    let nonexistent_layer = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["BEAMS".into(), "NONEXISTENT".into()],
+        vec![
+            LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+            LayerTakeoffRecipe::new(
+                "NONEXISTENT",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+        ],
+    );
+    let err = preview_dxf_quantity(dir.path(), &nonexistent_layer).unwrap_err();
+    assert!(err.contains("NONEXISTENT") && err.contains("matched zero entities"));
+
+    // 9. Duplicate/conflicting recipe on the same layer rejected
+    let conflicting_recipes = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![
+            LayerTakeoffRecipe::new("SLABS", LayerRecipeOperation::concrete_from_area(0.20)),
+            LayerTakeoffRecipe::new("SLABS", LayerRecipeOperation::concrete_from_area(0.30)),
+        ],
+    );
+    let err = preview_dxf_quantity(dir.path(), &conflicting_recipes).unwrap_err();
+    assert!(err.contains("duplicate or conflicting recipe"));
+
+    // 10. Recipe incompatible with enabled_measurements rejected
+    let mut disabled_meas_req = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::concrete_from_area(0.20),
+        )],
+    );
+    disabled_meas_req.enabled_measurements = Some(vec![GeometryMeasurementKind::Length]);
+    let err = preview_dxf_quantity(dir.path(), &disabled_meas_req).unwrap_err();
+    assert!(err.contains("not enabled in enabled_measurements"));
+
+    // 11. Recipe incompatible with entity geometry on layer (e.g. Area on LINE layer) rejected
+    let incompatible_entity_recipe = DxfQuantityRequest::new(
+        "layers.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::concrete_from_area(0.25),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &incompatible_entity_recipe).unwrap_err();
+    assert!(err.contains("does not support measurement 'Area'"));
+}
+
+#[test]
+fn test_strict_and_permissive_import_and_measurement_policies_and_empty_dxf() {
+    let dir = setup_workspace();
+
+    // 1. Empty DXF must be rejected and never reported as complete
+    let empty_dxf = r#"  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     6
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+ENDSEC
+  0
+EOF"#;
+    fs::write(dir.path().join("empty.dxf"), empty_dxf).unwrap();
+    let empty_req = DxfQuantityRequest::new(
+        "empty.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["WALL".into()],
+        vec![LayerTakeoffRecipe::new(
+            "WALL",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let err = preview_dxf_quantity(dir.path(), &empty_req).unwrap_err();
+    assert!(err.contains("zero supported entities"));
+
+    // 2. DXF with 1 valid planar LINE and 1 non-planar 3D LINE
+    let mixed_3d_dxf = r#"  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     6
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  8
+WALL
+  5
+1A
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+4.0
+ 21
+0.0
+ 31
+0.0
+  0
+LINE
+  8
+WALL
+  5
+1B
+ 10
+0.0
+ 20
+0.0
+ 30
+1.5
+ 11
+4.0
+ 21
+0.0
+ 31
+1.5
+  0
+ENDSEC
+  0
+EOF"#;
+    fs::write(dir.path().join("mixed_3d.dxf"), mixed_3d_dxf).unwrap();
+
+    // Strict import policy -> rejected
+    let strict_import_req = DxfQuantityRequest::new(
+        "mixed_3d.dxf",
+        "out.xlsx",
+        "Quantities",
+        vec!["WALL".into()],
+        vec![LayerTakeoffRecipe::new(
+            "WALL",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    assert!(preview_dxf_quantity(dir.path(), &strict_import_req).is_err());
+
+    // Permissive import policy -> succeeds with Partial completeness & requires_partial_approval = true
+    let mut perm_import_req = strict_import_req.clone();
+    perm_import_req.import_policy = ImportPolicy::Permissive;
+    let perm_preview = preview_dxf_quantity(dir.path(), &perm_import_req).unwrap();
+    assert_eq!(perm_preview.source_entity_count, 2);
+    assert_eq!(perm_preview.imported_entity_count, 1);
+    assert_eq!(perm_preview.import_warning_count, 1);
+    assert_eq!(perm_preview.completeness, TakeoffCompleteness::Partial);
+    assert!(perm_preview.requires_partial_approval);
+
+    // Apply with approved=true but allow_partial_results=false MUST be rejected
+    let apply_without_partial = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: perm_import_req.clone(),
+            preview_token: perm_preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        },
+    );
+    assert!(apply_without_partial
+        .unwrap_err()
+        .contains("allow_partial_results=true"));
+
+    // Apply with approved=true AND allow_partial_results=true succeeds
+    let apply_with_partial = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: perm_import_req,
+            preview_token: perm_preview.preview_token,
+            approved: true,
+            allow_partial_results: true,
+        },
+    )
+    .unwrap();
+    assert!(apply_with_partial.committed);
+    assert!(apply_with_partial.partial_results_approved);
+
+    // 3. Strict vs Permissive measurement policy with a self-intersecting bowtie closed polyline
+    let mut bowtie_model = GeometryModel::new();
+    let valid_slab = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    bowtie_model.add_entity(
+        GeometryEntity::polyline(valid_slab)
+            .with_layer("SLABS")
+            .with_handle("A1"),
+    );
+    let bowtie_slab = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    bowtie_model.add_entity(
+        GeometryEntity::polyline(bowtie_slab)
+            .with_layer("SLABS")
+            .with_handle("A2"),
+    );
+    DxfWriter::write_to_file(
+        &bowtie_model,
+        dir.path().join("bowtie.dxf"),
+        &DxfExportOptions {
+            units: DxfDrawingUnits::Meters,
+            polyline_encoding: DxfPolylineEncoding::Lightweight,
+        },
+    )
+    .unwrap();
+
+    let strict_meas_req = DxfQuantityRequest::new(
+        "bowtie.dxf",
+        "bowtie.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::concrete_from_area(0.20),
+        )],
+    );
+    assert!(preview_dxf_quantity(dir.path(), &strict_meas_req).is_err());
+
+    let mut perm_meas_req = strict_meas_req;
+    perm_meas_req.measurement_policy = MeasurementPolicy::Permissive;
+    let perm_meas_preview = preview_dxf_quantity(dir.path(), &perm_meas_req).unwrap();
+    assert_eq!(perm_meas_preview.selected_entity_count, 2);
+    assert_eq!(perm_meas_preview.recipe_matched_entity_count, 1);
+    assert_eq!(perm_meas_preview.excluded_measurement_entity_count, 1);
+    assert!(!perm_meas_preview.geometry_diagnostics.is_empty());
+    assert_eq!(perm_meas_preview.completeness, TakeoffCompleteness::Partial);
+    assert!(perm_meas_preview.requires_partial_approval);
+}
+
+#[test]
+fn test_units_and_provenance_matrix_and_entity_types() {
+    let dir = setup_workspace();
+
+    // 1. Unitless drawing without override rejected, with override accepted
+    let unitless_dxf = r#"  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     0
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  8
+WALL
+  5
+10
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+5000.0
+ 21
+0.0
+ 31
+0.0
+  0
+ENDSEC
+  0
+EOF"#;
+    fs::write(dir.path().join("unitless.dxf"), unitless_dxf).unwrap();
+
+    let mut req_unitless = DxfQuantityRequest::new(
+        "unitless.dxf",
+        "unitless.xlsx",
+        "Quantities",
+        vec!["WALL".into()],
+        vec![LayerTakeoffRecipe::new(
+            "WALL",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    assert!(preview_dxf_quantity(dir.path(), &req_unitless)
+        .unwrap_err()
+        .contains("unitless"));
+
+    req_unitless.unit_override = Some(DxfDrawingUnits::Millimeters);
+    let preview_unitless = preview_dxf_quantity(dir.path(), &req_unitless).unwrap();
+    assert_eq!(preview_unitless.declared_units, DxfDrawingUnits::Unitless);
+    assert_eq!(
+        preview_unitless.effective_units,
+        DxfDrawingUnits::Millimeters
+    );
+    assert_eq!(
+        preview_unitless.unit_override,
+        Some(DxfDrawingUnits::Millimeters)
+    );
+    assert!((preview_unitless.quantity_rows[0].quantity.value() - 5.0).abs() < 1e-9);
+
+    // 2. Declared millimeter drawing overridden to meters (no double conversion)
+    write_comprehensive_geometry_dxf(
+        &dir.path().join("plan_mm.dxf"),
+        DxfDrawingUnits::Millimeters,
+    );
+    let mut req_override = DxfQuantityRequest::new(
+        "plan_mm.dxf",
+        "override.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    // Without override: 6000 mm -> 6.0 m
+    let p_mm = preview_dxf_quantity(dir.path(), &req_override).unwrap();
+    assert_eq!(p_mm.declared_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(p_mm.effective_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(p_mm.unit_override, None);
+    assert!((p_mm.quantity_rows[0].quantity.value() - 6.0).abs() < 1e-9);
+
+    // With Meters override: 6000 units interpreted as 6000.0 m
+    req_override.unit_override = Some(DxfDrawingUnits::Meters);
+    let p_ovr = preview_dxf_quantity(dir.path(), &req_override).unwrap();
+    assert_eq!(p_ovr.declared_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(p_ovr.effective_units, DxfDrawingUnits::Meters);
+    assert_eq!(p_ovr.unit_override, Some(DxfDrawingUnits::Meters));
+    assert!((p_ovr.quantity_rows[0].quantity.value() - 6000.0).abs() < 1e-6);
+
+    // Verify source provenance on row
+    let src = p_ovr.quantity_rows[0].source.as_ref().unwrap();
+    assert_eq!(src.project_id, p_ovr.project_id);
+    assert_eq!(src.project_revision, p_ovr.project_revision);
+    assert_eq!(src.entity_handle.as_deref(), Some("10"));
+    assert_eq!(src.layer.as_deref(), Some("BEAMS"));
+    assert_eq!(src.source_entity_type.as_deref(), Some("LINE"));
+    let art = src.artifact.as_ref().unwrap();
+    assert_eq!(art.artifact_path.as_deref(), Some("plan_mm.dxf"));
+    assert_eq!(
+        art.artifact_sha256.as_deref(),
+        Some(p_ovr.source_sha256.as_str())
+    );
+    assert_eq!(art.source_format.as_deref(), Some("DXF"));
+    assert_eq!(art.declared_units.as_deref(), Some("Millimeters"));
+    assert_eq!(art.effective_units.as_deref(), Some("Meters"));
+    assert_eq!(art.unit_override.as_deref(), Some("Meters"));
+
+    // 3. Legacy 2D POLYLINE source_entity_type preservation & distinct artifact handle identity
+    let mut poly_model = GeometryModel::new();
+    let poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(4.0, 0.0).unwrap(), 0.0).unwrap(),
+        ],
+        false,
+    )
+    .unwrap();
+    poly_model.add_entity(
+        GeometryEntity::polyline(poly)
+            .with_layer("BEAMS")
+            .with_handle("10"),
+    );
+    DxfWriter::write_to_file(
+        &poly_model,
+        dir.path().join("legacy_poly.dxf"),
+        &DxfExportOptions {
+            units: DxfDrawingUnits::Meters,
+            polyline_encoding: DxfPolylineEncoding::Legacy2D,
+        },
+    )
+    .unwrap();
+
+    let p_legacy = preview_dxf_quantity(
+        dir.path(),
+        &DxfQuantityRequest::new(
+            "legacy_poly.dxf",
+            "legacy.xlsx",
+            "Quantities",
+            vec!["BEAMS".into()],
+            vec![LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            )],
+        ),
+    )
+    .unwrap();
+    let legacy_row = &p_legacy.quantity_rows[0];
+    assert_eq!(
+        legacy_row
+            .source
+            .as_ref()
+            .unwrap()
+            .source_entity_type
+            .as_deref(),
+        Some("POLYLINE")
+    );
+    // Same handle "10" and layer "BEAMS" in different artifacts must have distinct element_id
+    assert_ne!(legacy_row.element_id, p_mm.quantity_rows[0].element_id);
+
+    // 4. Deterministic output across repeated runs
+    let p_mm_second = preview_dxf_quantity(
+        dir.path(),
+        &DxfQuantityRequest::new(
+            "plan_mm.dxf",
+            "override.xlsx",
+            "Quantities",
+            vec!["BEAMS".into()],
+            vec![LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            )],
+        ),
+    )
+    .unwrap();
+    assert_eq!(p_mm.preview_token, p_mm_second.preview_token);
+    assert_eq!(p_mm.table, p_mm_second.table);
+    assert_eq!(p_mm.quantity_rows, p_mm_second.quantity_rows);
+}
+
+#[test]
+fn test_reconciliation_validation_and_omitted_vs_empty_semantics() {
+    let dir = setup_workspace();
+    write_comprehensive_geometry_dxf(&dir.path().join("recon.dxf"), DxfDrawingUnits::Meters);
+
+    let base_req = DxfQuantityRequest::new(
+        "recon.dxf",
+        "recon.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::concrete_from_area(0.25),
+        )],
+    );
+
+    // 1. Omitted expected_totals (None) -> reconciliation_requested = false, can_apply = true
+    let omitted = preview_dxf_quantity(dir.path(), &base_req).unwrap();
+    assert!(!omitted.reconciliation_requested);
+    assert_eq!(omitted.reconciliation_passed, None);
+    assert!(omitted.reconciliation.is_none());
+    assert!(omitted.can_apply);
+
+    // 2. Explicitly supplied empty expected_totals (Some(vec![])) -> reconciliation_requested = true,
+    // fails with MissingIndependentTotal for ConcreteVolume (5.0 m³), can_apply = false!
+    let mut empty_expected_req = base_req.clone();
+    empty_expected_req.expected_totals = Some(vec![]);
+    let empty_recon = preview_dxf_quantity(dir.path(), &empty_expected_req).unwrap();
+    assert!(empty_recon.reconciliation_requested);
+    assert_eq!(empty_recon.reconciliation_passed, Some(false));
+    assert!(!empty_recon.can_apply);
+    assert_eq!(
+        empty_recon.reconciliation.as_ref().unwrap().diagnostics[0].issue,
+        ReconciliationIssue::MissingIndependentTotal
+    );
+    // Apply must be blocked when reconciliation fails
+    let apply_failed_recon = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: empty_expected_req,
+            preview_token: empty_recon.preview_token,
+            approved: true,
+            allow_partial_results: false,
+        },
+    );
+    assert!(apply_failed_recon
+        .unwrap_err()
+        .contains("independent reconciliation failed"));
+
+    // 3. Matching expected total within 1e-9 tolerance boundary -> passes
+    let mut match_req = base_req.clone();
+    match_req.expected_totals = Some(vec![ExpectedQuantityTotalInput::new(
+        "concrete_volume",
+        5.0 + 5e-10,
+        "m³",
+    )]);
+    let match_preview = preview_dxf_quantity(dir.path(), &match_req).unwrap();
+    assert!(match_preview.reconciliation_requested);
+    assert_eq!(match_preview.reconciliation_passed, Some(true));
+    assert!(match_preview.can_apply);
+
+    // 4. Value mismatch outside tolerance -> reconciliation_passed = Some(false)
+    let mut mismatch_req = base_req.clone();
+    mismatch_req.expected_totals = Some(vec![ExpectedQuantityTotalInput::new(
+        "concrete_volume",
+        5.1,
+        "m³",
+    )]);
+    let mismatch_preview = preview_dxf_quantity(dir.path(), &mismatch_req).unwrap();
+    assert_eq!(mismatch_preview.reconciliation_passed, Some(false));
+    assert!(!mismatch_preview.can_apply);
+    assert_eq!(
+        mismatch_preview
+            .reconciliation
+            .as_ref()
+            .unwrap()
+            .diagnostics[0]
+            .issue,
+        ReconciliationIssue::Mismatch
+    );
+
+    // 5. Unit dimension mismatch (e.g. m² for concrete_volume) -> IncompatibleUnit
+    let mut unit_mismatch_req = base_req.clone();
+    unit_mismatch_req.expected_totals = Some(vec![ExpectedQuantityTotalInput::new(
+        "concrete_volume",
+        5.0,
+        "m²",
+    )]);
+    let unit_mismatch_preview = preview_dxf_quantity(dir.path(), &unit_mismatch_req).unwrap();
+    assert_eq!(unit_mismatch_preview.reconciliation_passed, Some(false));
+    assert_eq!(
+        unit_mismatch_preview
+            .reconciliation
+            .as_ref()
+            .unwrap()
+            .diagnostics[0]
+            .issue,
+        ReconciliationIssue::IncompatibleUnit
+    );
+
+    // 6. Duplicate expected totals rejected
+    let mut dup_req = base_req.clone();
+    dup_req.expected_totals = Some(vec![
+        ExpectedQuantityTotalInput::new("concrete_volume", 5.0, "m³"),
+        ExpectedQuantityTotalInput::new("concrete_volume", 5.0, "m³"),
+    ]);
+    assert!(preview_dxf_quantity(dir.path(), &dup_req)
+        .unwrap_err()
+        .contains("duplicate expected total"));
+
+    // 7. Unknown label rejected
+    let mut unknown_label_req = base_req.clone();
+    unknown_label_req.expected_totals = Some(vec![ExpectedQuantityTotalInput::new(
+        "unknown_steel_beams",
+        5.0,
+        "m³",
+    )]);
+    assert!(preview_dxf_quantity(dir.path(), &unknown_label_req)
+        .unwrap_err()
+        .contains("unknown quantity label"));
+
+    // 8. Non-finite value rejected
+    let mut nan_req = base_req;
+    nan_req.expected_totals = Some(vec![ExpectedQuantityTotalInput::new(
+        "concrete_volume",
+        f64::NAN,
+        "m³",
+    )]);
+    assert!(preview_dxf_quantity(dir.path(), &nan_req)
+        .unwrap_err()
+        .contains("finite"));
+}
+
+#[test]
+fn test_preview_token_sensitivity_across_all_bound_inputs() {
+    let dir = setup_workspace();
+    write_comprehensive_geometry_dxf(&dir.path().join("plan_a.dxf"), DxfDrawingUnits::Millimeters);
+    write_comprehensive_geometry_dxf(&dir.path().join("plan_b.dxf"), DxfDrawingUnits::Millimeters);
+
+    let base_req = DxfQuantityRequest::new(
+        "plan_a.dxf",
+        "output_a.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::concrete_from_area(0.25),
+        )],
+    );
+    let base_preview = preview_dxf_quantity(dir.path(), &base_req).unwrap();
+
+    // Identical inputs generate identical fingerprints
+    let repeat_preview = preview_dxf_quantity(dir.path(), &base_req).unwrap();
+    assert_eq!(base_preview.preview_token, repeat_preview.preview_token);
+
+    // 1. Source DXF path changed (even with identical bytes!)
+    let mut req_path = base_req.clone();
+    req_path.input_file = "plan_b.dxf".into();
+    let p_path = preview_dxf_quantity(dir.path(), &req_path).unwrap();
+    assert_ne!(base_preview.preview_token, p_path.preview_token);
+
+    // 2. Source DXF bytes modified
+    write_comprehensive_geometry_dxf(&dir.path().join("plan_b.dxf"), DxfDrawingUnits::Meters);
+    let p_bytes = preview_dxf_quantity(dir.path(), &req_path).unwrap();
+    assert_ne!(p_path.preview_token, p_bytes.preview_token);
+
+    // 3. Unit override changed
+    let mut req_unit = base_req.clone();
+    req_unit.unit_override = Some(DxfDrawingUnits::Meters);
+    let p_unit = preview_dxf_quantity(dir.path(), &req_unit).unwrap();
+    assert_ne!(base_preview.preview_token, p_unit.preview_token);
+
+    // 4. Import policy changed
+    let mut req_imp = base_req.clone();
+    req_imp.import_policy = ImportPolicy::Permissive;
+    let p_imp = preview_dxf_quantity(dir.path(), &req_imp).unwrap();
+    assert_ne!(base_preview.preview_token, p_imp.preview_token);
+
+    // 5. Measurement policy changed
+    let mut req_meas = base_req.clone();
+    req_meas.measurement_policy = MeasurementPolicy::Permissive;
+    let p_meas = preview_dxf_quantity(dir.path(), &req_meas).unwrap();
+    assert_ne!(base_preview.preview_token, p_meas.preview_token);
+
+    // 6. Tolerance changed
+    let mut req_tol = base_req.clone();
+    req_tol.tolerance = Some(ToleranceConfig {
+        linear_m: 1e-5,
+        angular_rad: 1e-5,
+        relative: 1e-8,
+    });
+    let p_tol = preview_dxf_quantity(dir.path(), &req_tol).unwrap();
+    assert_ne!(base_preview.preview_token, p_tol.preview_token);
+
+    // 7. Layer filter changed
+    let req_layers = DxfQuantityRequest::new(
+        "plan_a.dxf",
+        "output_a.xlsx",
+        "Quantities",
+        vec!["SLABS".into(), "BEAMS".into()],
+        vec![
+            LayerTakeoffRecipe::new("SLABS", LayerRecipeOperation::concrete_from_area(0.25)),
+            LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+        ],
+    );
+    let p_layers = preview_dxf_quantity(dir.path(), &req_layers).unwrap();
+    assert_ne!(base_preview.preview_token, p_layers.preview_token);
+
+    // 8. Recipe operation changed
+    let req_recipe = DxfQuantityRequest::new(
+        "plan_a.dxf",
+        "output_a.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Area),
+        )],
+    );
+    let p_recipe = preview_dxf_quantity(dir.path(), &req_recipe).unwrap();
+    assert_ne!(base_preview.preview_token, p_recipe.preview_token);
+
+    // 9. Concrete thickness changed
+    let req_thick = DxfQuantityRequest::new(
+        "plan_a.dxf",
+        "output_a.xlsx",
+        "Quantities",
+        vec!["SLABS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "SLABS",
+            LayerRecipeOperation::concrete_from_area(0.30),
+        )],
+    );
+    let p_thick = preview_dxf_quantity(dir.path(), &req_thick).unwrap();
+    assert_ne!(base_preview.preview_token, p_thick.preview_token);
+
+    // 10. Independent expected total changed
+    let mut req_exp = base_req.clone();
+    req_exp.expected_totals = Some(vec![ExpectedQuantityTotalInput::new(
+        "concrete_volume",
+        5.0,
+        "m³",
+    )]);
+    let p_exp = preview_dxf_quantity(dir.path(), &req_exp).unwrap();
+    assert_ne!(base_preview.preview_token, p_exp.preview_token);
+
+    // 11. Output path changed
+    let mut req_out = base_req.clone();
+    req_out.output_file = "output_b.xlsx".into();
+    let p_out = preview_dxf_quantity(dir.path(), &req_out).unwrap();
+    assert_ne!(base_preview.preview_token, p_out.preview_token);
+
+    // 12. Worksheet name changed
+    let mut req_ws = base_req.clone();
+    req_ws.worksheet = "SlabSchedule".into();
+    let p_ws = preview_dxf_quantity(dir.path(), &req_ws).unwrap();
+    assert_ne!(base_preview.preview_token, p_ws.preview_token);
+
+    // 13-16. Direct token sensitivity checks for project ID, project revision, EngineeringTable row/cell, and inner Excel preview token
+    let enabled = vec![
+        GeometryMeasurementKind::Length,
+        GeometryMeasurementKind::Area,
+        GeometryMeasurementKind::Perimeter,
+        GeometryMeasurementKind::Circumference,
+    ];
+    let base_token_input = PreviewTokenInput {
+        project_id: &base_preview.project_id,
+        project_revision: base_preview.project_revision,
+        source_dxf_path: &base_preview.input_file,
+        source_dxf_sha256: &base_preview.source_sha256,
+        declared_units: base_preview.declared_units,
+        effective_units: base_preview.effective_units,
+        unit_override: base_preview.unit_override,
+        import_policy: base_preview.import_policy,
+        measurement_policy: base_preview.measurement_policy,
+        enabled_measurements: &enabled,
+        tolerance: base_preview.tolerance,
+        selected_layers: &base_preview.selected_layers,
+        recipes: &base_preview.recipes,
+        expected_totals: None,
+        output_xlsx_path: &base_preview.output_file,
+        worksheet: &base_preview.worksheet,
+        table: &base_preview.table,
+        inner_excel_preview_token: &base_preview.inner_excel_preview_token,
+    };
+    assert_eq!(
+        compute_dxf_quantity_preview_token(&base_token_input).unwrap(),
+        base_preview.preview_token
+    );
+
+    // 13. Project identity changed
+    let mut by_proj_id = base_token_input.clone();
+    by_proj_id.project_id = "DIFFERENT-PROJECT-ID";
+    assert_ne!(
+        compute_dxf_quantity_preview_token(&by_proj_id).unwrap(),
+        base_preview.preview_token
+    );
+
+    // 14. Project revision changed
+    let mut by_proj_rev = base_token_input.clone();
+    by_proj_rev.project_revision = base_preview.project_revision + 1;
+    assert_ne!(
+        compute_dxf_quantity_preview_token(&by_proj_rev).unwrap(),
+        base_preview.preview_token
+    );
+
+    // 15. EngineeringTable cell changed
+    let mut modified_table = base_preview.table.clone();
+    modified_table.rows[0].cells[3] = TableCell {
+        value: TableCellValue::Number(999.0),
+        source: None,
+    };
+    let mut by_table_cell = base_token_input.clone();
+    by_table_cell.table = &modified_table;
+    assert_ne!(
+        compute_dxf_quantity_preview_token(&by_table_cell).unwrap(),
+        base_preview.preview_token
+    );
+
+    // EngineeringTable row added
+    let mut added_row_table = base_preview.table.clone();
+    let mut extra_row: TableRow = added_row_table.rows[0].clone();
+    extra_row.id = "extra_entity:concrete_volume".into();
+    added_row_table.rows.push(extra_row);
+    let mut by_table_row = base_token_input.clone();
+    by_table_row.table = &added_row_table;
+    assert_ne!(
+        compute_dxf_quantity_preview_token(&by_table_row).unwrap(),
+        base_preview.preview_token
+    );
+
+    // 16. Inner Excel preview token changed
+    let mut by_inner_token = base_token_input;
+    by_inner_token.inner_excel_preview_token = "modified_inner_excel_token";
+    assert_ne!(
+        compute_dxf_quantity_preview_token(&by_inner_token).unwrap(),
+        base_preview.preview_token
+    );
+
+    // 17. Manually corrupted token rejected on apply
+    let corrupted_apply = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: base_req,
+            preview_token: "corrupted_token_000000".into(),
+            approved: true,
+            allow_partial_results: false,
+        },
+    );
+    assert!(corrupted_apply.unwrap_err().contains("preview token"));
+    assert!(
+        !BTreeMap::<QuantityKind, QuantityValue>::new().contains_key(&QuantityKind::ConcreteVolume)
+    );
+}

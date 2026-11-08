@@ -246,11 +246,15 @@ pub struct ReconciliationReport {
     pub is_consistent: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum GeometryMeasurementKind {
+    #[serde(alias = "length")]
     Length,
+    #[serde(alias = "area")]
     Area,
+    #[serde(alias = "perimeter")]
     Perimeter,
+    #[serde(alias = "circumference")]
     Circumference,
 }
 
@@ -921,12 +925,12 @@ pub fn extract_geometry_measurements_with_policy(
     let excluded_entity_count = total_entity_count.saturating_sub(measured_entity_count);
     let measurement_count = measurements.len();
 
-    let completeness = if diagnostics.is_empty() {
-        MeasurementCompleteness::Complete
-    } else if measured_entity_count > 0 {
-        MeasurementCompleteness::PartialWithDiagnostics
-    } else {
+    let completeness = if measured_entity_count == 0 {
         MeasurementCompleteness::Failed
+    } else if diagnostics.is_empty() && excluded_entity_count == 0 {
+        MeasurementCompleteness::Complete
+    } else {
+        MeasurementCompleteness::PartialWithDiagnostics
     };
 
     let report = GeometryMeasurementReport {
@@ -956,6 +960,13 @@ pub fn extract_geometry_measurements(
 }
 
 pub fn quantity_report_table(report: &QuantityReport) -> EngineeringTable {
+    quantity_report_table_for_worksheet(report, "Quantities")
+}
+
+pub fn quantity_report_table_for_worksheet(
+    report: &QuantityReport,
+    worksheet: &str,
+) -> EngineeringTable {
     let columns = vec![
         ("quantity_type", "Quantity type", TableDataType::Text),
         ("inputs", "Calculation inputs", TableDataType::Text),
@@ -968,7 +979,7 @@ pub fn quantity_report_table(report: &QuantityReport) -> EngineeringTable {
     let mut table = EngineeringTable::new(TableDefinition {
         id: "quantity-takeoff".into(),
         name: "Quantity Takeoff Report".into(),
-        worksheet: "Quantities".into(),
+        worksheet: worksheet.into(),
         columns: columns
             .into_iter()
             .map(|(id, name, data_type)| TableColumn {
@@ -993,7 +1004,7 @@ pub fn quantity_report_table(report: &QuantityReport) -> EngineeringTable {
                 TableCell {
                     value: TableCellValue::Number(row.quantity.value()),
                     source: Some(SourceCoordinate {
-                        worksheet: "Quantities".into(),
+                        worksheet: worksheet.into(),
                         row: 0,
                         column: 3,
                     }),
@@ -1033,15 +1044,10 @@ pub fn write_quantity_report(
     read_quantity_report(path, report)
 }
 
-pub fn read_quantity_report(
-    path: impl AsRef<Path>,
+pub fn quantity_report_from_table(
+    imported: &EngineeringTable,
     report: &QuantityReport,
 ) -> Result<QuantityReport, ExcelError> {
-    let inspection = inspect_workbook(path)?;
-    let worksheet = inspection.worksheets.first().ok_or_else(|| {
-        ExcelError::TableMapping("quantity report workbook has no worksheet".into())
-    })?;
-    let imported = table_from_inspection(worksheet)?;
     if imported.definition.provenance
         != Some(TableProvenance {
             project_id: Some(report.project_id.clone()),
@@ -1052,9 +1058,19 @@ pub fn read_quantity_report(
             "quantity report provenance readback does not match source report".into(),
         ));
     }
+    if imported.definition.columns.len() != 7 {
+        return Err(ExcelError::TableMapping(
+            "quantity report schema column count mismatch".into(),
+        ));
+    }
     let mut rows = Vec::new();
-    for row in imported.rows {
-        let cells = row.cells;
+    for row in &imported.rows {
+        let cells = &row.cells;
+        if cells.len() != 7 {
+            return Err(ExcelError::TableMapping(
+                "quantity report row cell count mismatch".into(),
+            ));
+        }
         let quantity_type = QuantityKind::parse_label(match &cells[0].value {
             TableCellValue::Text(value) => value,
             _ => {
@@ -1090,19 +1106,25 @@ pub fn read_quantity_report(
                 ))
             }
         };
-        let source = serde_json::from_str(match &cells[5].value {
+        let source: Option<QuantitySource> = serde_json::from_str(match &cells[5].value {
             TableCellValue::Text(value) => value,
             _ => "",
         })
         .map_err(|error| {
             ExcelError::TableMapping(format!("quantity source readback failed: {error}"))
         })?;
+        let expected_suffix = format!(":{}", quantity_type.label());
+        let element_id = row
+            .id
+            .strip_suffix(&expected_suffix)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                ExcelError::TableMapping(
+                    "quantity row id does not match element:kind schema".into(),
+                )
+            })?;
         rows.push(QuantityRow {
-            element_id: row
-                .id
-                .strip_suffix(&format!(":{}", quantity_type.label()))
-                .unwrap_or(&row.id)
-                .into(),
+            element_id: element_id.into(),
             quantity_type,
             inputs: serde_json::from_str(match &cells[1].value {
                 TableCellValue::Text(value) => value,
@@ -1146,4 +1168,35 @@ pub fn read_quantity_report(
         ));
     }
     Ok(readback)
+}
+
+pub fn read_quantity_report_from_worksheet(
+    path: impl AsRef<Path>,
+    worksheet_name: &str,
+    report: &QuantityReport,
+) -> Result<QuantityReport, ExcelError> {
+    let inspection = inspect_workbook(path)?;
+    let worksheet = inspection
+        .worksheets
+        .iter()
+        .find(|sheet| sheet.name == worksheet_name)
+        .ok_or_else(|| {
+            ExcelError::TableMapping(format!(
+                "quantity report workbook is missing worksheet '{worksheet_name}'"
+            ))
+        })?;
+    let imported = table_from_inspection(worksheet)?;
+    quantity_report_from_table(&imported, report)
+}
+
+pub fn read_quantity_report(
+    path: impl AsRef<Path>,
+    report: &QuantityReport,
+) -> Result<QuantityReport, ExcelError> {
+    let inspection = inspect_workbook(path)?;
+    let worksheet = inspection.worksheets.first().ok_or_else(|| {
+        ExcelError::TableMapping("quantity report workbook has no worksheet".into())
+    })?;
+    let imported = table_from_inspection(worksheet)?;
+    quantity_report_from_table(&imported, report)
 }

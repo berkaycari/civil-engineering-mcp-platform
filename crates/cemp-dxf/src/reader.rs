@@ -7,11 +7,12 @@ use cemp_geometry::{
 use cemp_units::LengthMeter;
 use dxf::entities::EntityType;
 use dxf::Drawing;
+use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
 
 /// Import policy for handling unsupported DXF entities or non-planar geometries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ImportPolicy {
     /// In strict mode, unsupported entities or non-planar geometry fail the entire import.
     #[default]

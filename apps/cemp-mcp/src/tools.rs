@@ -707,7 +707,7 @@ pub struct ExcelTableApplyParams {
     pub expected_project_revision: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExcelTablePreview {
     pub preview_token: String,
     pub output_file: String,
@@ -732,7 +732,7 @@ pub struct ExcelTablePreview {
     pub diff_diagnostic: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExcelApplyReport {
     pub preview_token: String,
     pub output_file: String,
@@ -746,7 +746,7 @@ pub struct ExcelApplyReport {
     pub recovery_artifacts: Vec<String>,
 }
 
-fn file_digest(path: &Path) -> Result<(String, u64), String> {
+pub fn file_digest(path: &Path) -> Result<(String, u64), String> {
     let bytes =
         fs::read(path).map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -754,7 +754,7 @@ fn file_digest(path: &Path) -> Result<(String, u64), String> {
     Ok((hex::encode(hasher.finalize()), bytes.len() as u64))
 }
 
-fn load_project_and_manifest(
+pub fn load_project_and_manifest(
     workspace: &Path,
 ) -> Result<(Option<Project>, Option<ArtifactManifest>), String> {
     let project = match fs::read_to_string(workspace.join("cemp_project.json")) {
@@ -1230,6 +1230,17 @@ pub fn handle_excel_table_apply_with_filesystem(
     params: &ExcelTableApplyParams,
     filesystem: &mut dyn ExcelFileSystem,
 ) -> Result<ExcelApplyReport, String> {
+    handle_excel_table_apply_with_filesystem_and_validator(workspace, params, filesystem, None)
+}
+
+pub type ExtraReadbackValidator<'a> = &'a dyn Fn(&EngineeringTable) -> Result<(), String>;
+
+pub fn handle_excel_table_apply_with_filesystem_and_validator(
+    workspace: &Path,
+    params: &ExcelTableApplyParams,
+    filesystem: &mut dyn ExcelFileSystem,
+    extra_readback_validator: Option<ExtraReadbackValidator<'_>>,
+) -> Result<ExcelApplyReport, String> {
     if !params.approved {
         return Err("apply requires explicit approved=true after reviewing the preview".into());
     }
@@ -1326,6 +1337,14 @@ pub fn handle_excel_table_apply_with_filesystem(
     if imported != params.table {
         let _ = filesystem.remove_file(&temporary_path);
         return Err("generated workbook failed semantic table readback verification".into());
+    }
+    if let Some(validator) = extra_readback_validator {
+        if let Err(error) = validator(&imported) {
+            let _ = filesystem.remove_file(&temporary_path);
+            return Err(format!(
+                "generated workbook failed semantic quantity readback verification: {error}"
+            ));
+        }
     }
 
     // TOCTOU & containment re-verification immediately before backup
