@@ -14,6 +14,7 @@ use std::f64::consts::PI;
 pub struct GeometricTolerance {
     pub linear: LengthMeter,
     pub angular_rad: f64,
+    pub relative: f64,
 }
 
 impl Default for GeometricTolerance {
@@ -21,16 +22,57 @@ impl Default for GeometricTolerance {
         Self {
             linear: LengthMeter::new(1e-7),
             angular_rad: 1e-6,
+            relative: 1e-9,
         }
     }
 }
 
 impl GeometricTolerance {
+    /// Validates a tolerance constructed through a legacy infallible API.
+    pub fn validate(&self) -> Result<(), crate::error::GeometryError> {
+        if !self.linear.value().is_finite()
+            || self.linear.value() < 0.0
+            || !self.angular_rad.is_finite()
+            || self.angular_rad < 0.0
+            || !self.relative.is_finite()
+            || self.relative < 0.0
+        {
+            return Err(crate::error::GeometryError::InvalidTolerance);
+        }
+        Ok(())
+    }
+
     pub fn new(linear: LengthMeter, angular_rad: f64) -> Self {
         Self {
             linear,
             angular_rad,
+            relative: 1e-9,
         }
+    }
+
+    pub fn try_new(
+        linear: LengthMeter,
+        angular_rad: f64,
+        relative: f64,
+    ) -> Result<Self, crate::error::GeometryError> {
+        if !linear.value().is_finite()
+            || linear.value() < 0.0
+            || !angular_rad.is_finite()
+            || angular_rad < 0.0
+            || !relative.is_finite()
+            || relative < 0.0
+        {
+            return Err(crate::error::GeometryError::InvalidTolerance);
+        }
+        Ok(Self {
+            linear,
+            angular_rad,
+            relative,
+        })
+    }
+
+    pub fn comparison_epsilon(&self, magnitude: f64) -> f64 {
+        self.linear.value() + self.relative * magnitude.abs().max(1.0)
     }
 
     /// Checks if a linear length is effectively zero within the linear tolerance.
@@ -40,7 +82,7 @@ impl GeometricTolerance {
 
     /// Checks if two floating point values are equal within linear tolerance.
     pub fn approx_eq(&self, a: f64, b: f64) -> bool {
-        (a - b).abs() <= self.linear.value()
+        (a - b).abs() <= self.comparison_epsilon(a.abs().max(b.abs()))
     }
 
     /// Checks if two angles in radians are equivalent modulo $2\pi$ within angular tolerance.

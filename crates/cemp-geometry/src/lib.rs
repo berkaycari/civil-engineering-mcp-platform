@@ -16,10 +16,13 @@ pub mod bbox;
 pub mod circle;
 pub mod entity;
 pub mod error;
+pub mod intersection;
 pub mod line;
+pub mod measurement;
 pub mod point;
 pub mod polyline;
 pub mod tolerance;
+pub mod validation;
 pub mod vector;
 
 pub use arc::Arc2;
@@ -27,8 +30,15 @@ pub use bbox::BoundingBox2;
 pub use circle::Circle2;
 pub use entity::{EntityMetadata, GeometryEntity, GeometryModel, GeometryPrimitive};
 pub use error::GeometryError;
+pub use intersection::{
+    arc_arc, circle_circle, line_arc, line_arc2, line_circle, line_line, IntersectionResult,
+};
 pub use line::LineSegment2;
+pub use measurement::{area, closed_polyline_area, length};
 pub use point::Point2;
 pub use polyline::{DirectedArc2, Polyline2, PolylineSegment2, PolylineVertex2};
 pub use tolerance::{normalize_angle, GeometricTolerance};
+pub use validation::{
+    detect_gaps, validate_model, DiagnosticSeverity, ValidationDiagnostic, ValidationReport,
+};
 pub use vector::Vector2;

@@ -40,12 +40,11 @@ authority.
 
 ## Current status
 
-**M2 is In Progress.** M2.1 is completed and verified. M2.2 implementation is
-in progress:
+**M2 is In Progress.** M2.1, M2.2, and M2.3 are completed and verified. The
+next recommended task is:
 
-> **Implement M2.2: add LWPOLYLINE and bulge support in `cemp-dxf`, with explicit
-> planar/OCS handling, strict/permissive diagnostics, fixtures, round-trip tests,
-> and updated acceptance evidence.**
+> **Implement M2.4: add DXF workflow integration and evidence with typed
+> inspection, preview/apply, revision preconditions, and readback verification.**
 
 Latest completed implementation commit:
 
@@ -199,7 +198,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.2 — LWPOLYLINE and bulge support
 
-**Status:** In Progress
+**Status:** Completed
 
 **Objectives and deliverables**
 
@@ -222,7 +221,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.3 — Geometry validation and measurement
 
-**Status:** Planned
+**Status:** Completed
 
 **Objectives and deliverables**
 
@@ -230,6 +229,8 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Add bounding boxes, intersections, overlap checks, gap and duplicate detection.
 - Detect closed/open polyline issues and validate geometry topology.
 - Produce deterministic, typed validation reports tied to entity metadata.
+
+**Evidence:** [M2.3 acceptance record](docs/milestones/M2.3-acceptance-record.md).
 
 **Acceptance criteria**
 

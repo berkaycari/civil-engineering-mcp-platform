@@ -49,4 +49,10 @@ pub enum GeometryError {
 
     #[error("Invalid polyline arc geometry at segment {segment}: {reason}")]
     InvalidPolylineArc { segment: usize, reason: String },
+
+    #[error("Invalid geometric tolerance")]
+    InvalidTolerance,
+
+    #[error("Measurement is undefined for the supplied geometry: {0}")]
+    InvalidMeasurement(String),
 }

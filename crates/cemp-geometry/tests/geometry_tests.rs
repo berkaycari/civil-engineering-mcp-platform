@@ -310,3 +310,99 @@ fn test_polyline_validation_and_closed_final_segment() {
     assert_eq!(closed.segments().count(), 3);
     assert!(closed.length().value() > 4.0);
 }
+
+#[test]
+fn test_tolerance_validation_and_scale_aware_comparison() {
+    assert!(GeometricTolerance::try_new(LengthMeter::new(-1.0), 1e-6, 1e-9).is_err());
+    assert!(GeometricTolerance::try_new(LengthMeter::new(1e-7), f64::NAN, 1e-9).is_err());
+    let tolerance = GeometricTolerance::try_new(LengthMeter::new(1e-6), 1e-6, 1e-6).unwrap();
+    assert!(tolerance.approx_eq(1_000_000.0, 1_000_000.5));
+    assert!(!tolerance.approx_eq(1.0, 1.01));
+}
+
+#[test]
+fn test_intersection_classifications() {
+    let tolerance = GeometricTolerance::default();
+    let horizontal = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        Point2::from_xy_meters(2.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    let vertical = LineSegment2::new(
+        Point2::from_xy_meters(1.0, -1.0).unwrap(),
+        Point2::from_xy_meters(1.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cemp_geometry::intersection::line_line(&horizontal, &vertical, &tolerance),
+        IntersectionResult::Point(_)
+    ));
+
+    let overlap = LineSegment2::new(
+        Point2::from_xy_meters(1.0, 0.0).unwrap(),
+        Point2::from_xy_meters(3.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cemp_geometry::intersection::line_line(&horizontal, &overlap, &tolerance),
+        IntersectionResult::Overlap
+    ));
+
+    let circle = Circle2::new(Point2::origin(), LengthMeter::new(1.0)).unwrap();
+    let tangent = LineSegment2::new(
+        Point2::from_xy_meters(-2.0, 1.0).unwrap(),
+        Point2::from_xy_meters(2.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cemp_geometry::intersection::line_circle(&tangent, &circle, &tolerance),
+        IntersectionResult::Tangent(_)
+    ));
+}
+
+#[test]
+fn test_measurement_and_validation_reports() {
+    let square = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    assert!((closed_polyline_area(&square).unwrap().value() - 4.0).abs() < 1e-9);
+    assert!(
+        (length(&GeometryPrimitive::Polyline(square.clone()))
+            .unwrap()
+            .value()
+            - 8.0)
+            .abs()
+            < 1e-9
+    );
+    assert!(area(&GeometryPrimitive::Polyline(square)).is_ok());
+
+    let mut model = GeometryModel::new();
+    model.add_entity(
+        GeometryEntity::line(horizontal_line(0.0, 0.0, 1.0, 0.0))
+            .with_layer("A")
+            .with_handle("1"),
+    );
+    model.add_entity(
+        GeometryEntity::line(horizontal_line(1.0 + 5e-8, 0.0, 2.0, 0.0))
+            .with_layer("B")
+            .with_handle("2"),
+    );
+    let gaps = detect_gaps(&model, &GeometricTolerance::default());
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].code, "NEAR_CONNECTIVITY_GAP");
+}
+
+fn horizontal_line(x1: f64, y1: f64, x2: f64, y2: f64) -> LineSegment2 {
+    LineSegment2::new(
+        Point2::from_xy_meters(x1, y1).unwrap(),
+        Point2::from_xy_meters(x2, y2).unwrap(),
+    )
+    .unwrap()
+}
