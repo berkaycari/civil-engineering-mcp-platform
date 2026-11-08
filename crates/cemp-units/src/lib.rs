@@ -791,10 +791,6 @@ impl Quantity<Meter> {
     ) -> Result<Quantity<KilonewtonMeter>, UnitError> {
         checked_product(self.value, rhs.value).map(Quantity::new)
     }
-
-    pub fn try_div_area(self, rhs: Quantity<SquareMeter>) -> Result<Quantity<Pascal>, UnitError> {
-        checked_quotient(self.value, rhs.value).map(Quantity::new)
-    }
 }
 
 impl Quantity<SquareMeter> {

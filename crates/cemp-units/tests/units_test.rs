@@ -59,13 +59,27 @@ fn checked_cross_dimensional_and_stress_arithmetic_is_available() {
         .try_mul_length(Length::meters(3.0))
         .unwrap();
     assert_eq!(area.value(), 6.0);
-    let stress = Force::newtons(12.0)
+    let stress_mpa = Force::newtons(12.0)
         .try_div_area_mm(Area::square_millimeters(3.0))
         .unwrap();
-    assert_eq!(stress.value(), 4.0);
+    assert_eq!(stress_mpa.value(), 4.0);
+    let stress_pa = Force::newtons(12.0)
+        .try_div_area_m(Area::square_meters(3.0))
+        .unwrap();
+    assert_eq!(stress_pa.value(), 4.0);
+    let stress_kpa = Force::kilonewtons(12.0)
+        .try_div_area_m(Area::square_meters(3.0))
+        .unwrap();
+    assert_eq!(stress_kpa.value(), 4.0);
     assert_eq!(
         Force::newtons(1.0)
             .try_div_area_mm(Area::square_millimeters(0.0))
+            .unwrap_err(),
+        UnitError::DivisionByZero
+    );
+    assert_eq!(
+        Force::kilonewtons(1.0)
+            .try_div_area_m(Area::square_meters(0.0))
             .unwrap_err(),
         UnitError::DivisionByZero
     );
