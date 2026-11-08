@@ -575,6 +575,8 @@ impl<U: Unit> fmt::Display for Quantity<U> {
     }
 }
 
+// Legacy operators are retained for source compatibility. Validated engineering
+// calculations should use the checked methods below instead.
 // Arithmetic for Quantities of identical unit
 impl<U: Unit> Add for Quantity<U> {
     type Output = Self;
@@ -727,6 +729,142 @@ impl Div<Quantity<SquareMeter>> for Quantity<Kilonewton> {
     fn div(self, rhs: Quantity<SquareMeter>) -> Self::Output {
         assert!(rhs.value != 0.0, "Division by zero in stress calculation");
         Quantity::new(self.value / rhs.value)
+    }
+}
+
+fn checked_product(left: f64, right: f64) -> Result<f64, UnitError> {
+    if !left.is_finite() {
+        return Err(UnitError::NonFiniteValue(left));
+    }
+    if !right.is_finite() {
+        return Err(UnitError::NonFiniteValue(right));
+    }
+    let result = left * right;
+    if !result.is_finite() {
+        return Err(UnitError::ArithmeticOverflow);
+    }
+    if left != 0.0 && right != 0.0 && result == 0.0 {
+        return Err(UnitError::ArithmeticUnderflow);
+    }
+    Ok(result)
+}
+
+fn checked_quotient(left: f64, right: f64) -> Result<f64, UnitError> {
+    if !left.is_finite() {
+        return Err(UnitError::NonFiniteValue(left));
+    }
+    if !right.is_finite() {
+        return Err(UnitError::NonFiniteValue(right));
+    }
+    if right == 0.0 {
+        return Err(UnitError::DivisionByZero);
+    }
+    let result = left / right;
+    if !result.is_finite() {
+        return Err(UnitError::ArithmeticOverflow);
+    }
+    if left != 0.0 && result == 0.0 {
+        return Err(UnitError::ArithmeticUnderflow);
+    }
+    Ok(result)
+}
+
+impl Quantity<Meter> {
+    pub fn try_mul_length(self, rhs: Quantity<Meter>) -> Result<Quantity<SquareMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_mul_area(
+        self,
+        rhs: Quantity<SquareMeter>,
+    ) -> Result<Quantity<CubicMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_mul_force(self, rhs: Quantity<Newton>) -> Result<Quantity<NewtonMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_mul_kilonewton(
+        self,
+        rhs: Quantity<Kilonewton>,
+    ) -> Result<Quantity<KilonewtonMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_div_area(self, rhs: Quantity<SquareMeter>) -> Result<Quantity<Pascal>, UnitError> {
+        checked_quotient(self.value, rhs.value).map(Quantity::new)
+    }
+}
+
+impl Quantity<SquareMeter> {
+    pub fn try_mul_length(self, rhs: Quantity<Meter>) -> Result<Quantity<CubicMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+}
+
+impl Quantity<Millimeter> {
+    pub fn try_mul_length(
+        self,
+        rhs: Quantity<Millimeter>,
+    ) -> Result<Quantity<SquareMillimeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_mul_force(
+        self,
+        rhs: Quantity<Newton>,
+    ) -> Result<Quantity<NewtonMillimeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+}
+
+impl Quantity<SquareMillimeter> {
+    pub fn try_mul_length(
+        self,
+        rhs: Quantity<Millimeter>,
+    ) -> Result<Quantity<CubicMillimeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+}
+
+impl Quantity<Newton> {
+    pub fn try_mul_length(self, rhs: Quantity<Meter>) -> Result<Quantity<NewtonMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_mul_length_mm(
+        self,
+        rhs: Quantity<Millimeter>,
+    ) -> Result<Quantity<NewtonMillimeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_div_area_mm(
+        self,
+        rhs: Quantity<SquareMillimeter>,
+    ) -> Result<Quantity<MegaPascal>, UnitError> {
+        checked_quotient(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_div_area_m(self, rhs: Quantity<SquareMeter>) -> Result<Quantity<Pascal>, UnitError> {
+        checked_quotient(self.value, rhs.value).map(Quantity::new)
+    }
+}
+
+impl Quantity<Kilonewton> {
+    pub fn try_mul_length(
+        self,
+        rhs: Quantity<Meter>,
+    ) -> Result<Quantity<KilonewtonMeter>, UnitError> {
+        checked_product(self.value, rhs.value).map(Quantity::new)
+    }
+
+    pub fn try_div_area_m(
+        self,
+        rhs: Quantity<SquareMeter>,
+    ) -> Result<Quantity<KiloPascal>, UnitError> {
+        checked_quotient(self.value, rhs.value).map(Quantity::new)
     }
 }
 

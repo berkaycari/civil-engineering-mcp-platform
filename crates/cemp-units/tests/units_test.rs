@@ -54,6 +54,24 @@ fn checked_quantity_arithmetic_rejects_invalid_results() {
 }
 
 #[test]
+fn checked_cross_dimensional_and_stress_arithmetic_is_available() {
+    let area = Length::meters(2.0)
+        .try_mul_length(Length::meters(3.0))
+        .unwrap();
+    assert_eq!(area.value(), 6.0);
+    let stress = Force::newtons(12.0)
+        .try_div_area_mm(Area::square_millimeters(3.0))
+        .unwrap();
+    assert_eq!(stress.value(), 4.0);
+    assert_eq!(
+        Force::newtons(1.0)
+            .try_div_area_mm(Area::square_millimeters(0.0))
+            .unwrap_err(),
+        UnitError::DivisionByZero
+    );
+}
+
+#[test]
 fn test_force_conversion() {
     let f_kn = Force::kilonewtons(15.0);
     let f_n: ForceN = f_kn.to();

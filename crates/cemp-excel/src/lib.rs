@@ -84,6 +84,7 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
     for column in &table.definition.columns {
         let unit = match column.data_type {
             TableDataType::Quantity(unit) => format!("|{}", unit.symbol()),
+            TableDataType::Integer => "|__cemp_i64".into(),
             _ => String::new(),
         };
         header.push(CellValue::Text(format!(
@@ -99,7 +100,7 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
                 TableCellValue::Empty => CellValue::Empty,
                 TableCellValue::Text(value) => CellValue::Text(value.clone()),
                 TableCellValue::Boolean(value) => CellValue::Boolean(*value),
-                TableCellValue::Integer(value) => CellValue::Number(*value as f64),
+                TableCellValue::Integer(value) => CellValue::Text(format!("__cemp_i64:{value}")),
                 TableCellValue::Number(value) => CellValue::Number(*value),
                 TableCellValue::Quantity(value) => CellValue::Number(value.value()),
             });
@@ -168,7 +169,9 @@ pub fn table_from_inspection(
                 "column {column_index} header must be id|name[|unit]"
             )));
         }
-        let data_type = if let Some(symbol) = parts.get(2).filter(|value| !value.is_empty()) {
+        let data_type = if parts.get(2) == Some(&"__cemp_i64") {
+            TableDataType::Integer
+        } else if let Some(symbol) = parts.get(2).filter(|value| !value.is_empty()) {
             let unit = EngineeringUnit::parse(symbol).ok_or_else(|| {
                 ExcelError::TableMapping(format!("unsupported engineering unit '{symbol}'"))
             })?;
@@ -268,6 +271,14 @@ fn cell_to_table_value(
         (CellValue::Empty, _) => Ok(TableCellValue::Empty),
         (CellValue::Text(value), TableDataType::Text) => Ok(TableCellValue::Text(value)),
         (CellValue::Boolean(value), TableDataType::Boolean) => Ok(TableCellValue::Boolean(value)),
+        (CellValue::Text(value), TableDataType::Integer) => value
+            .strip_prefix("__cemp_i64:")
+            .ok_or_else(|| {
+                ExcelError::TableMapping("integer cell is missing its CEMP encoding".into())
+            })?
+            .parse::<i64>()
+            .map(TableCellValue::Integer)
+            .map_err(|_| ExcelError::TableMapping("integer cell contains an invalid i64".into())),
         (CellValue::Number(value), TableDataType::Integer) => {
             if !value.is_finite() || value.fract() != 0.0 || value.abs() > 9_007_199_254_740_992.0 {
                 return Err(ExcelError::TableMapping(

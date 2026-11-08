@@ -387,6 +387,8 @@ artifact verification explicit.
   coordinate, and project revision metadata.
 - Harden table metadata round trips, integer boundaries, missing-row-ID
   detection, and checked quantity arithmetic.
+- Encode engineering table integers losslessly rather than converting `i64`
+  values to IEEE-754 worksheet numbers.
 
 **Acceptance criteria**
 
@@ -397,6 +399,9 @@ artifact verification explicit.
 - Invalid table schemas/cells produce deterministic diagnostics.
 - Excel table round trips preserve units, row identity, source coordinates, and
   serialized project provenance without caller reconstruction.
+- Integer table cells preserve the complete `i64` range through export/import.
+- Cross-dimensional validated calculations use checked APIs; legacy operators
+  remain compatibility-only and are not suitable for M3.3 calculation paths.
 
 **Evidence:** [M3.2 acceptance record](docs/milestones/M3.2-acceptance-record.md),
 unit and Excel integration tests, and workspace quality gates.

@@ -211,3 +211,50 @@ fn rejects_integer_values_outside_exact_f64_integer_range() {
     let error = table_from_inspection(&inspection.worksheets[0]).unwrap_err();
     assert!(error.to_string().contains("exact representable i64 range"));
 }
+
+#[test]
+fn round_trips_lossless_i64_values() {
+    let values = [12_i64, -12, 9_007_199_254_740_993, i64::MAX, i64::MIN];
+    let mut table = EngineeringTable::new(TableDefinition {
+        id: "integers".into(),
+        name: "Integer values".into(),
+        worksheet: "Integers".into(),
+        columns: vec![TableColumn {
+            id: "value".into(),
+            name: "Value".into(),
+            data_type: TableDataType::Integer,
+            required: true,
+        }],
+        provenance: None,
+    });
+    for (index, value) in values.iter().enumerate() {
+        table.add_row(TableRow {
+            id: format!("R-{index}"),
+            cells: vec![TableCell {
+                value: TableCellValue::Integer(*value),
+                source: None,
+            }],
+        });
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("integers.xlsx");
+    create_workbook(
+        &path,
+        &WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table).unwrap()],
+        },
+    )
+    .unwrap();
+    let inspection = inspect_workbook(&path).unwrap();
+    let imported = table_from_inspection(&inspection.worksheets[0]).unwrap();
+    let imported_values: Vec<_> = imported
+        .rows
+        .iter()
+        .map(|row| match row.cells[0].value {
+            TableCellValue::Integer(value) => value,
+            ref value => panic!("expected integer, got {value:?}"),
+        })
+        .collect();
+    assert_eq!(imported_values, values);
+}
