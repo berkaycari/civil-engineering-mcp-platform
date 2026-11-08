@@ -1,0 +1,51 @@
+  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     6
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+CIRCLE
+  5
+2B
+  8
+COLUMNS
+ 10
+10.0
+ 20
+15.0
+ 30
+0.0
+ 40
+2.5
+  0
+ARC
+  5
+3C
+  8
+CURVED_WALL
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 40
+5.0
+ 50
+0.0
+ 51
+90.0
+  0
+ENDSEC
+  0
+EOF
+

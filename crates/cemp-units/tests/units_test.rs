@@ -6,6 +6,17 @@ fn test_length_conversion() {
     let l_mm: LengthMm = l_m.to();
     assert!((l_mm.value() - 2500.0).abs() < 1e-9);
 
+    let l_cm: LengthCm = l_m.to();
+    assert!((l_cm.value() - 250.0).abs() < 1e-9);
+
+    let l_inch = Length::inches(10.0);
+    let l_m_from_in: LengthMeter = l_inch.to();
+    assert!((l_m_from_in.value() - 0.254).abs() < 1e-9);
+
+    let l_foot = Length::feet(5.0);
+    let l_m_from_ft: LengthMeter = l_foot.to();
+    assert!((l_m_from_ft.value() - 1.524).abs() < 1e-9);
+
     let l_mm2 = Length::millimeters(500.0);
     let l_m2: LengthMeter = l_mm2.to();
     assert!((l_m2.value() - 0.5).abs() < 1e-9);

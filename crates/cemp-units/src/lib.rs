@@ -135,6 +135,18 @@ impl Unit for Meter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Centimeter;
+impl Unit for Centimeter {
+    type Dimension = LengthDimension;
+    fn symbol() -> &'static str {
+        "cm"
+    }
+    fn to_base_factor() -> f64 {
+        0.01
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Millimeter;
 impl Unit for Millimeter {
     type Dimension = LengthDimension;
@@ -143,6 +155,30 @@ impl Unit for Millimeter {
     }
     fn to_base_factor() -> f64 {
         0.001
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Inch;
+impl Unit for Inch {
+    type Dimension = LengthDimension;
+    fn symbol() -> &'static str {
+        "in"
+    }
+    fn to_base_factor() -> f64 {
+        0.0254
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Foot;
+impl Unit for Foot {
+    type Dimension = LengthDimension;
+    fn symbol() -> &'static str {
+        "ft"
+    }
+    fn to_base_factor() -> f64 {
+        0.3048
     }
 }
 
@@ -578,7 +614,10 @@ impl<'de, U: Unit> Deserialize<'de> for Quantity<U> {
 // -----------------------------------------------------------------------------
 
 pub type LengthMeter = Quantity<Meter>;
+pub type LengthCm = Quantity<Centimeter>;
 pub type LengthMm = Quantity<Millimeter>;
+pub type LengthInch = Quantity<Inch>;
+pub type LengthFoot = Quantity<Foot>;
 pub type ForceKn = Quantity<Kilonewton>;
 pub type ForceN = Quantity<Newton>;
 pub type MomentKnM = Quantity<KilonewtonMeter>;
@@ -598,8 +637,17 @@ impl Length {
     pub const fn meters(v: f64) -> LengthMeter {
         LengthMeter::new(v)
     }
+    pub const fn centimeters(v: f64) -> LengthCm {
+        LengthCm::new(v)
+    }
     pub const fn millimeters(v: f64) -> LengthMm {
         LengthMm::new(v)
+    }
+    pub const fn inches(v: f64) -> LengthInch {
+        LengthInch::new(v)
+    }
+    pub const fn feet(v: f64) -> LengthFoot {
+        LengthFoot::new(v)
     }
 }
 

@@ -539,7 +539,7 @@ civil-engineering-mcp-platform/
 | **M1.1** | Type Safety, Containment & Overwrite Hardening | **COMPLETED** | Compile-time dimensional checks, canonical hashing, junction test seam |
 | **M1.1.1** | Filesystem Test Seam, Rollback & Windows Junction CI | **COMPLETED** | PR #1, merge commit `a0a74e2`, cross-platform CI (3/3 passing) |
 | **M1.2** | Architecture Audit, System Status & Engineering Baseline | **COMPLETED** | `docs/milestones/M1-acceptance-record.md`, `docs/architecture/system-audit.md`, `docs/adr/ADR-001-headless-dxf-geometry-engine.md` |
-| **M2** | Headless CAD / DXF Vertical Slice | **PLANNED** | Pre-M2 technical decision in `ADR-001`; scheduled next |
+| **M2** | Headless CAD / DXF Vertical Slice | **IN PROGRESS** | M2.1 acceptance record; LWPOLYLINE, validation and preview/apply remain planned |
 | **M3** | Excel Quantity Exchange | **PLANNED** | Scheduled after M2 |
 | **M4** | SAP2000 Adapter | **PLANNED** | Scheduled after M3 (requires Windows spike) |
 | **M5** | Reusable Engineering Workflows | **PLANNED** | Multi-tool composition |
@@ -585,10 +585,13 @@ civil-engineering-mcp-platform/
 - Formulated M2 technical preparation and ADR draft (`docs/adr/ADR-001-headless-dxf-geometry-engine.md`).
 
 ### M2 — Headless CAD/DXF vertical slice
-*Status: PLANNED*
-- Select and integrate pure-Rust `dxf` library per `ADR-001`.
-- Implement `cemp-geometry` domain primitives (`Point3D`, `LineSegment`, `Polyline`, `Arc`) with explicit unit binding.
-- Implement headless DXF import/export, layer/block management, and geometry measurement.
+*Status: IN PROGRESS (M2.1 complete)*
+- M2.1: Select and integrate pure-Rust `dxf` 0.6.2 per `ADR-001`.
+- M2.1: Implement canonical-meter `cemp-geometry` primitives (`Point2`, `Vector2`, `LineSegment2`, `Circle2`, `Arc2`, `BoundingBox2`) with explicit unit binding.
+- M2.1: Implement headless DXF LINE/CIRCLE/ARC import/export, unit conversion, layer/handle metadata, strict/permissive diagnostics, and planar geometry checks.
+- M2.1: Verify an actual in-memory geometry model through DXF export, file readback, conversion and semantic comparison.
+- M2.2: Add LWPOLYLINE and bulge handling.
+- M2.3: Add drawing validation, preview/diff/apply and readback verification.
 - Implement automated drawing validation (duplicate lines, overlapping segments, unclosed polylines).
 - Implement preview/diff/apply and readback verification.
 

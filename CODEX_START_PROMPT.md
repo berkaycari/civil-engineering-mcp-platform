@@ -260,14 +260,18 @@ Do not scaffold the platform or make broad code changes yet.
 
 A task is complete only when its contract is documented, inputs/outputs and units are explicit, side effects and permissions are clear, tests cover relevant behavior, outputs are read back/verified, failure/timeout/retry semantics are understood, evidence is recorded, and the implementation is consistent with `PROJECT_PLAN.md`.
 
-## 8. Current execution phase: Ready for M2
+## 8. Current execution phase: M2.1 complete, M2 in progress
 
 Milestones M0 (Reconnaissance), M1 (Rust Core & MCP Foundation), M1.1 (Type Safety & Containment Hardening), M1.1.1 (Filesystem Test Seam & Junction Hardening), and M1.2 (Architecture Audit & Engineering Baseline) are **COMPLETED and VERIFIED** on `main`.
 
 Refer to the primary project documentation:
 - Baseline Acceptance: `docs/milestones/M1-acceptance-record.md`
 - Architecture & System Audit: `docs/architecture/system-audit.md`
-- Pre-M2 ADR: `docs/adr/ADR-001-headless-dxf-geometry-engine.md`
+- DXF ADR: `docs/adr/ADR-001-headless-dxf-geometry-engine.md`
+- M2.1 Acceptance: `docs/milestones/M2.1-acceptance-record.md`
 - Overall Roadmap: `PROJECT_PLAN.md`
 
-The next milestone to be implemented is **M2 — Headless CAD/DXF vertical slice**. Do not start M2 implementation without explicit user instruction. When ready, follow the pure-Rust headless geometry approach specified in `ADR-001`.
+M2.1 (headless geometry and DXF LINE/CIRCLE/ARC vertical slice) is implemented and
+verified. The broader M2 milestone remains in progress; do not start M2.2 early.
+The next scoped work is LWPOLYLINE and bulge handling, followed by drawing validation
+and preview/apply.

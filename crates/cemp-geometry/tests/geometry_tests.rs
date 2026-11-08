@@ -1,0 +1,260 @@
+use cemp_geometry::*;
+use cemp_units::{Length, LengthMeter, LengthMm};
+use std::f64::consts::PI;
+
+#[test]
+fn test_point_creation_and_finite_validation() {
+    let p = Point2::from_xy_meters(3.0, 4.0).expect("Valid point");
+    assert_eq!(p.x.value(), 3.0);
+    assert_eq!(p.y.value(), 4.0);
+
+    let p_mm: LengthMm = p.x_as();
+    assert_eq!(p_mm.value(), 3000.0);
+
+    let p_nan = Point2::from_xy_meters(f64::NAN, 1.0);
+    assert!(matches!(
+        p_nan,
+        Err(GeometryError::NonFiniteCoordinate { .. })
+    ));
+
+    let p_inf = Point2::from_xy_meters(1.0, f64::INFINITY);
+    assert!(matches!(
+        p_inf,
+        Err(GeometryError::NonFiniteCoordinate { .. })
+    ));
+}
+
+#[test]
+fn test_point_from_quantities() {
+    let p = Point2::from_quantities(Length::millimeters(1500.0), Length::centimeters(200.0))
+        .expect("Valid point");
+    assert!((p.x.value() - 1.5).abs() < 1e-9);
+    assert!((p.y.value() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn test_vector_operations() {
+    let v1 = Vector2::from_xy_meters(3.0, 4.0).expect("Valid vector");
+    assert_eq!(v1.magnitude().value(), 5.0);
+
+    let (dir_x, dir_y) = v1.normalize().expect("Valid normalization");
+    assert!((dir_x - 0.6).abs() < 1e-9);
+    assert!((dir_y - 0.8).abs() < 1e-9);
+
+    let v2 = Vector2::from_xy_meters(1.0, 2.0).expect("Valid vector");
+    let v3 = v1 + v2;
+    assert_eq!(v3.dx.value(), 4.0);
+    assert_eq!(v3.dy.value(), 6.0);
+
+    let dot = v1.dot(&v2);
+    assert_eq!(dot.value(), 11.0); // 3*1 + 4*2 = 11
+
+    let cross_z = v1.cross_z(&v2);
+    assert_eq!(cross_z.value(), 2.0); // 3*2 - 4*1 = 2
+
+    let zero_v = Vector2::zero();
+    assert!(matches!(
+        zero_v.normalize(),
+        Err(GeometryError::ZeroVectorNormalization)
+    ));
+}
+
+#[test]
+fn test_point_vector_affine_arithmetic() {
+    let p1 = Point2::from_xy_meters(1.0, 2.0).unwrap();
+    let p2 = Point2::from_xy_meters(4.0, 6.0).unwrap();
+
+    let disp = p2 - p1;
+    assert_eq!(disp.dx.value(), 3.0);
+    assert_eq!(disp.dy.value(), 4.0);
+
+    let p3 = p1 + disp;
+    assert_eq!(p3.x.value(), 4.0);
+    assert_eq!(p3.y.value(), 6.0);
+}
+
+#[test]
+fn test_line_length_and_degeneracy() {
+    let p1 = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let p2 = Point2::from_xy_meters(3.0, 4.0).unwrap();
+
+    let line = LineSegment2::new(p1, p2).expect("Valid line");
+    assert_eq!(line.length().value(), 5.0);
+
+    // Degenerate line segment
+    let degenerate = LineSegment2::new(p1, p1);
+    assert!(matches!(
+        degenerate,
+        Err(GeometryError::DegenerateLineSegment { .. })
+    ));
+
+    // Custom tolerance
+    let tol = GeometricTolerance::new(LengthMeter::new(0.01), 1e-6);
+    let p_close = Point2::from_xy_meters(0.005, 0.0).unwrap();
+    assert!(matches!(
+        LineSegment2::new_with_tolerance(p1, p_close, &tol),
+        Err(GeometryError::DegenerateLineSegment { .. })
+    ));
+}
+
+#[test]
+fn test_circle_radius_validation() {
+    let c = Point2::from_xy_meters(1.0, 1.0).unwrap();
+
+    // Valid circle
+    let circle = Circle2::new(c, LengthMeter::new(2.5)).expect("Valid circle");
+    assert_eq!(circle.diameter().value(), 5.0);
+    assert!((circle.circumference().value() - 5.0 * PI).abs() < 1e-9);
+    assert!((circle.area().value() - PI * 6.25).abs() < 1e-9);
+
+    // Bounding box
+    let bbox = circle.bounding_box();
+    assert_eq!(bbox.min.x.value(), -1.5);
+    assert_eq!(bbox.min.y.value(), -1.5);
+    assert_eq!(bbox.max.x.value(), 3.5);
+    assert_eq!(bbox.max.y.value(), 3.5);
+
+    // Zero radius
+    assert!(matches!(
+        Circle2::new(c, LengthMeter::new(0.0)),
+        Err(GeometryError::InvalidRadius { .. })
+    ));
+
+    // Negative radius
+    assert!(matches!(
+        Circle2::new(c, LengthMeter::new(-1.0)),
+        Err(GeometryError::InvalidRadius { .. })
+    ));
+
+    // Non-finite radius
+    assert!(matches!(
+        Circle2::new(c, LengthMeter::new(f64::NAN)),
+        Err(GeometryError::InvalidRadius { .. })
+    ));
+}
+
+#[test]
+fn test_arc_angular_conventions_and_sweep() {
+    let c = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let r = LengthMeter::new(10.0);
+
+    // Arc from 0 deg to 90 deg (first quadrant)
+    let arc1 = Arc2::from_degrees(c, r, 0.0, 90.0).expect("Valid arc");
+    assert!((arc1.start_angle_rad - 0.0).abs() < 1e-9);
+    assert!((arc1.end_angle_rad - PI / 2.0).abs() < 1e-9);
+    assert!((arc1.sweep_angle_rad() - PI / 2.0).abs() < 1e-9);
+    assert!((arc1.length().value() - 5.0 * PI).abs() < 1e-9);
+
+    let start_pt = arc1.start_point();
+    assert!((start_pt.x.value() - 10.0).abs() < 1e-9);
+    assert!((start_pt.y.value() - 0.0).abs() < 1e-9);
+
+    let end_pt = arc1.end_point();
+    assert!((end_pt.x.value() - 0.0).abs() < 1e-9);
+    assert!((end_pt.y.value() - 10.0).abs() < 1e-9);
+
+    // Arc crossing 0 radians (e.g. 350 deg to 10 deg -> 20 deg sweep)
+    let arc2 = Arc2::from_degrees(c, r, 350.0, 10.0).expect("Valid arc across zero");
+    assert!((arc2.sweep_angle_deg() - 20.0).abs() < 1e-6);
+
+    // Degenerate arc (start == end)
+    let degen_arc = Arc2::from_degrees(c, r, 45.0, 45.0);
+    assert!(matches!(
+        degen_arc,
+        Err(GeometryError::DegenerateArcSweep { .. })
+    ));
+}
+
+#[test]
+fn test_arc_bounding_box_cardinal_extremes() {
+    let c = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let r = LengthMeter::new(10.0);
+
+    // Arc from 45 deg to 135 deg sweeps through +Y (90 deg)
+    let arc = Arc2::from_degrees(c, r, 45.0, 135.0).expect("Valid arc");
+    let bbox = arc.bounding_box();
+
+    // Max Y must be 10.0 (extreme at 90 deg)
+    assert!((bbox.max.y.value() - 10.0).abs() < 1e-9);
+    // Min Y is at 45/135 deg: 10 * sin(45 deg) = 7.0710678...
+    assert!((bbox.min.y.value() - 10.0 * (PI / 4.0).sin()).abs() < 1e-6);
+    // X ranges from -10*cos(45) to +10*cos(45)
+    assert!((bbox.min.x.value() - (-10.0 * (PI / 4.0).cos())).abs() < 1e-6);
+    assert!((bbox.max.x.value() - (10.0 * (PI / 4.0).cos())).abs() < 1e-6);
+}
+
+#[test]
+fn test_bounding_box_operations() {
+    let p1 = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let p2 = Point2::from_xy_meters(10.0, 5.0).unwrap();
+    let bbox1 = BoundingBox2::new(p1, p2).unwrap();
+
+    assert_eq!(bbox1.width().value(), 10.0);
+    assert_eq!(bbox1.height().value(), 5.0);
+    assert_eq!(bbox1.area().value(), 50.0);
+
+    let test_in = Point2::from_xy_meters(5.0, 2.5).unwrap();
+    let test_out = Point2::from_xy_meters(15.0, 2.5).unwrap();
+    assert!(bbox1.contains_point(&test_in));
+    assert!(!bbox1.contains_point(&test_out));
+
+    let p3 = Point2::from_xy_meters(8.0, 4.0).unwrap();
+    let p4 = Point2::from_xy_meters(12.0, 8.0).unwrap();
+    let bbox2 = BoundingBox2::new(p3, p4).unwrap();
+    assert!(bbox1.intersects(&bbox2));
+
+    let union_box = bbox1.union(&bbox2);
+    assert_eq!(union_box.min.x.value(), 0.0);
+    assert_eq!(union_box.min.y.value(), 0.0);
+    assert_eq!(union_box.max.x.value(), 12.0);
+    assert_eq!(union_box.max.y.value(), 8.0);
+}
+
+#[test]
+fn test_geometry_entity_and_model() {
+    let mut model = GeometryModel::new();
+
+    let line = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        Point2::from_xy_meters(5.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    let circle = Circle2::new(
+        Point2::from_xy_meters(2.5, 2.5).unwrap(),
+        LengthMeter::new(1.0),
+    )
+    .unwrap();
+    let arc = Arc2::from_degrees(
+        Point2::from_xy_meters(2.5, 2.5).unwrap(),
+        LengthMeter::new(2.0),
+        0.0,
+        180.0,
+    )
+    .unwrap();
+
+    model.add_entity(
+        GeometryEntity::line(line)
+            .with_layer("BEAMS")
+            .with_handle("1A"),
+    );
+    model.add_entity(
+        GeometryEntity::circle(circle)
+            .with_layer("COLUMNS")
+            .with_handle("1B"),
+    );
+    model.add_entity(
+        GeometryEntity::arc(arc)
+            .with_layer("CURVES")
+            .with_handle("1C"),
+    );
+
+    assert_eq!(model.len(), 3);
+    assert_eq!(model.layers(), vec!["BEAMS", "COLUMNS", "CURVES"]);
+
+    let beams = model.filter_by_layer("BEAMS");
+    assert_eq!(beams.len(), 1);
+    assert_eq!(beams[0].handle(), Some("1A"));
+
+    let composite_bbox = model.bounding_box().expect("Model has entities");
+    assert!(composite_bbox.width().value() >= 5.0);
+}

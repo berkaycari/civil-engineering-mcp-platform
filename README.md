@@ -10,9 +10,10 @@ CEMP equips AI agents with bounded, strongly-typed, auditable engineering operat
 
 ---
 
-## Current Status: M1.2 Completed Baseline
+## Current Status: M2.1 Completed
 
 Milestones **M1 (Foundation)**, **M1.1 (Hardening)**, **M1.1.1 (Resilience & Seam Hardening)**, and **M1.2 (Architecture Audit & Baseline)** are complete and verified on the `main` branch.
+M2.1 is implemented as a tested headless geometry and DXF vertical slice; the broader M2 milestone remains in progress.
 
 ### Core Principle
 $$\text{Implemented} \neq \text{Planned} \neq \text{Partially Implemented} \neq \text{Verified}$$
@@ -30,6 +31,8 @@ civil-engineering-mcp-platform/
 │   └── cemp-mcp/              # MCP Server executable & tool router (rmcp v0.3)
 ├── crates/
 │   ├── cemp-units/            # Compile-time dimension-safe physical quantities
+│   ├── cemp-geometry/         # Canonical meter-based 2D geometry domain
+│   ├── cemp-dxf/              # Headless DXF import/export adapter
 │   ├── cemp-project/          # Project identity, atomic storage & artifact manifests
 │   └── cemp-adapter-api/      # Multi-language worker contracts & 7-level verification
 └── docs/
@@ -38,7 +41,10 @@ civil-engineering-mcp-platform/
     ├── architecture/
     │   └── system-audit.md          # In-depth architectural audit & risk inventory
     └── adr/
-        └── ADR-001-headless-dxf-geometry-engine.md  # Pre-M2 technical decision
+        └── ADR-001-headless-dxf-geometry-engine.md  # DXF library and boundary decision
+    └── milestones/
+        ├── M1-acceptance-record.md
+        └── M2.1-acceptance-record.md                 # M2.1 verification record
 ```
 
 ### Implemented MCP Tools
@@ -81,7 +87,8 @@ cargo run -p cemp-mcp -- --system-info
 - [Codex Start Prompt](CODEX_START_PROMPT.md)
 - [M1 Milestone Acceptance Record](docs/milestones/M1-acceptance-record.md)
 - [System Architecture Audit & Risk Inventory](docs/architecture/system-audit.md)
-- [ADR-001: Headless DXF Geometry Engine (Pre-M2)](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
+- [M2.1 Acceptance Record](docs/milestones/M2.1-acceptance-record.md)
+- [ADR-001: Headless DXF Geometry Engine](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
 
 ---
 

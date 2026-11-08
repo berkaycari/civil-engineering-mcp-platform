@@ -1,0 +1,19 @@
+[package]
+name = "cemp-dxf"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cemp-geometry = { path = "../cemp-geometry" }
+cemp-units = { path = "../cemp-units" }
+dxf = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }
+

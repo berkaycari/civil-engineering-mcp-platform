@@ -1,0 +1,37 @@
+  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     4
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  5
+1A
+  8
+GRID_LINES
+ 10
+1000.0
+ 20
+2000.0
+ 30
+0.0
+ 11
+5000.0
+ 21
+2000.0
+ 31
+0.0
+  0
+ENDSEC
+  0
+EOF
+
