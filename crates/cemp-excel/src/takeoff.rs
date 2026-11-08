@@ -5,14 +5,30 @@ use crate::{
 use cemp_geometry::{area, GeometryModel, GeometryPrimitive};
 use cemp_project::Project;
 use cemp_units::{
-    EngineeringTable, EngineeringUnit, LengthMeter, MassKg, QuantityValue, SourceCoordinate,
-    TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableProvenance,
-    TableRow, UnitError,
+    AreaM2, EngineeringTable, EngineeringUnit, LengthMeter, MassKg, QuantityValue,
+    SourceCoordinate, TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition,
+    TableProvenance, TableRow, UnitError,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SourceArtifactContext {
+    #[serde(default)]
+    pub artifact_path: Option<String>,
+    #[serde(default)]
+    pub artifact_sha256: Option<String>,
+    #[serde(default)]
+    pub source_format: Option<String>,
+    #[serde(default)]
+    pub declared_units: Option<String>,
+    #[serde(default)]
+    pub effective_units: Option<String>,
+    #[serde(default)]
+    pub unit_override: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuantitySource {
@@ -20,6 +36,14 @@ pub struct QuantitySource {
     pub project_revision: u64,
     pub element_id: String,
     pub source: String,
+    #[serde(default)]
+    pub artifact: Option<SourceArtifactContext>,
+    #[serde(default)]
+    pub entity_handle: Option<String>,
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub source_entity_type: Option<String>,
 }
 
 impl QuantitySource {
@@ -33,7 +57,25 @@ impl QuantitySource {
             project_revision: project.revision,
             element_id: element_id.into(),
             source: source.into(),
+            artifact: None,
+            entity_handle: None,
+            layer: None,
+            source_entity_type: None,
         }
+    }
+
+    pub fn with_artifact_context(
+        mut self,
+        artifact: Option<SourceArtifactContext>,
+        entity_handle: Option<String>,
+        layer: Option<String>,
+        source_entity_type: Option<String>,
+    ) -> Self {
+        self.artifact = artifact;
+        self.entity_handle = entity_handle;
+        self.layer = layer;
+        self.source_entity_type = source_entity_type;
+        self
     }
 
     fn validate(&self) -> Result<(), QuantityDiagnostic> {
@@ -54,30 +96,46 @@ pub enum QuantityKind {
     ConcreteVolume,
     ReinforcementMass,
     FormworkArea,
+    GeometricLength,
+    GeometricArea,
+    PerimeterLength,
+    CircumferenceLength,
 }
 
 impl QuantityKind {
-    fn unit(self) -> EngineeringUnit {
+    pub fn unit(self) -> EngineeringUnit {
         match self {
             Self::ConcreteVolume => EngineeringUnit::M3,
             Self::ReinforcementMass => EngineeringUnit::Kg,
             Self::FormworkArea => EngineeringUnit::M2,
+            Self::GeometricLength => EngineeringUnit::M,
+            Self::GeometricArea => EngineeringUnit::M2,
+            Self::PerimeterLength => EngineeringUnit::M,
+            Self::CircumferenceLength => EngineeringUnit::M,
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::ConcreteVolume => "concrete_volume",
             Self::ReinforcementMass => "reinforcement_mass",
             Self::FormworkArea => "formwork_area",
+            Self::GeometricLength => "length",
+            Self::GeometricArea => "area",
+            Self::PerimeterLength => "perimeter",
+            Self::CircumferenceLength => "circumference",
         }
     }
 
-    fn parse_label(value: &str) -> Option<Self> {
+    pub fn parse_label(value: &str) -> Option<Self> {
         match value {
             "concrete_volume" => Some(Self::ConcreteVolume),
             "reinforcement_mass" => Some(Self::ReinforcementMass),
             "formwork_area" => Some(Self::FormworkArea),
+            "length" | "geometric_length" => Some(Self::GeometricLength),
+            "area" | "geometric_area" => Some(Self::GeometricArea),
+            "perimeter" | "perimeter_length" => Some(Self::PerimeterLength),
+            "circumference" | "circumference_length" => Some(Self::CircumferenceLength),
             _ => None,
         }
     }
@@ -90,6 +148,18 @@ pub enum QuantityInput {
         length: LengthMeter,
         width: LengthMeter,
         thickness: LengthMeter,
+        source: Option<QuantitySource>,
+    },
+    ConcreteAreaThickness {
+        element_id: String,
+        area: AreaM2,
+        thickness: LengthMeter,
+        source: Option<QuantitySource>,
+    },
+    DirectGeometry {
+        element_id: String,
+        quantity_type: QuantityKind,
+        value: QuantityValue,
         source: Option<QuantitySource>,
     },
     Reinforcement {
@@ -175,10 +245,37 @@ pub struct ReconciliationReport {
     pub is_consistent: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GeometryMeasurementKind {
     Length,
     Area,
+    Perimeter,
+    Circumference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeasurementPolicy {
+    #[default]
+    Strict,
+    Permissive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MeasurementCompleteness {
+    Complete,
+    PartialWithDiagnostics,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GeometryMeasurementReport {
+    pub measurements: Vec<GeometryMeasurement>,
+    pub diagnostics: Vec<GeometryDiagnostic>,
+    pub total_entity_count: usize,
+    pub measured_entity_count: usize,
+    pub measurement_count: usize,
+    pub excluded_entity_count: usize,
+    pub completeness: MeasurementCompleteness,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +359,10 @@ impl QuantityReport {
             QuantityKind::ConcreteVolume,
             QuantityKind::ReinforcementMass,
             QuantityKind::FormworkArea,
+            QuantityKind::GeometricLength,
+            QuantityKind::GeometricArea,
+            QuantityKind::PerimeterLength,
+            QuantityKind::CircumferenceLength,
         ] {
             let actual_value = calculated
                 .get(&kind)
@@ -391,6 +492,77 @@ fn calculate_input(
                 source,
             )
         }
+        QuantityInput::ConcreteAreaThickness {
+            element_id,
+            area,
+            thickness,
+            source,
+        } => {
+            if !area.value().is_finite() || area.value() < 0.0 {
+                return Err(QuantityDiagnostic::InvalidInput {
+                    element_id: element_id.clone(),
+                    message: "area must be finite and non-negative".into(),
+                });
+            }
+            if !thickness.value().is_finite() || thickness.value() < 0.0 {
+                return Err(QuantityDiagnostic::InvalidInput {
+                    element_id: element_id.clone(),
+                    message: "thickness must be finite and non-negative".into(),
+                });
+            }
+            let source = validate_source(source, element_id, project_id, project_revision)?;
+            let volume = area
+                .try_mul_length(*thickness)
+                .map_err(|error| arithmetic(element_id, error))?;
+            (
+                element_id,
+                QuantityKind::ConcreteVolume,
+                vec![
+                    input_value("area", area.value(), Some("m²")),
+                    input_value("thickness", thickness.value(), Some("m")),
+                ],
+                "area × thickness".into(),
+                QuantityValue::new(volume.value(), EngineeringUnit::M3)
+                    .map_err(|error| arithmetic(element_id, error))?,
+                source,
+            )
+        }
+        QuantityInput::DirectGeometry {
+            element_id,
+            quantity_type,
+            value,
+            source,
+        } => {
+            if !value.value().is_finite() || value.value() < 0.0 {
+                return Err(QuantityDiagnostic::InvalidInput {
+                    element_id: element_id.clone(),
+                    message: "direct quantity value must be finite and non-negative".into(),
+                });
+            }
+            if value.unit() != quantity_type.unit() {
+                return Err(QuantityDiagnostic::InvalidInput {
+                    element_id: element_id.clone(),
+                    message: format!(
+                        "unit '{}' is incompatible with quantity type '{:?}'",
+                        value.unit().symbol(),
+                        quantity_type
+                    ),
+                });
+            }
+            let source = validate_source(source, element_id, project_id, project_revision)?;
+            (
+                element_id,
+                *quantity_type,
+                vec![input_value(
+                    "measured_value",
+                    value.value(),
+                    Some(value.unit().symbol()),
+                )],
+                format!("direct_{}", quantity_type.label()),
+                value.clone(),
+                source,
+            )
+        }
         QuantityInput::Formwork {
             element_id,
             length,
@@ -491,72 +663,221 @@ fn arithmetic(element_id: &str, error: UnitError) -> QuantityDiagnostic {
     }
 }
 
-pub fn extract_geometry_measurements(
+pub fn extract_geometry_measurements_with_policy(
     model: &GeometryModel,
     project: &Project,
-) -> Result<Vec<GeometryMeasurement>, Vec<GeometryDiagnostic>> {
+    artifact_context: Option<&SourceArtifactContext>,
+    policy: MeasurementPolicy,
+) -> Result<GeometryMeasurementReport, Vec<GeometryDiagnostic>> {
     let mut measurements = Vec::new();
     let mut diagnostics = Vec::new();
+    let total_entity_count = model.entities().len();
+    let mut measured_entity_indices = std::collections::BTreeSet::new();
+
     for (index, entity) in model.entities().iter().enumerate() {
         let Some(handle) = entity.handle() else {
             diagnostics.push(GeometryDiagnostic::MissingSource { index });
             continue;
         };
-        let source = QuantitySource::from_project(project, handle, format!("DXF:{}", handle));
+
+        let element_id = if let Some(ctx) = artifact_context {
+            if let Some(ref path) = ctx.artifact_path {
+                format!("{}:{}:{}", path, entity.layer(), handle)
+            } else {
+                handle.to_string()
+            }
+        } else {
+            handle.to_string()
+        };
+
+        let source_label = artifact_context
+            .as_ref()
+            .and_then(|a| a.source_format.as_deref())
+            .map(|fmt| format!("{}:{}", fmt, handle))
+            .unwrap_or_else(|| format!("DXF:{}", handle));
+
+        let source = QuantitySource::from_project(project, &element_id, source_label)
+            .with_artifact_context(
+                artifact_context.cloned(),
+                Some(handle.to_string()),
+                Some(entity.layer().to_string()),
+                entity.source_type().map(str::to_string),
+            );
+
+        let initial_measurement_count = measurements.len();
+
         match &entity.primitive {
-            GeometryPrimitive::Line(line) => measurements.push(GeometryMeasurement {
-                element_id: handle.into(),
-                kind: GeometryMeasurementKind::Length,
-                value: QuantityValue::new(line.length().value(), EngineeringUnit::M)
-                    .unwrap_or_else(|_| unreachable!()),
-                source,
-            }),
-            GeometryPrimitive::Arc(arc) => measurements.push(GeometryMeasurement {
-                element_id: handle.into(),
-                kind: GeometryMeasurementKind::Length,
-                value: QuantityValue::new(arc.length().value(), EngineeringUnit::M)
-                    .unwrap_or_else(|_| unreachable!()),
-                source,
-            }),
-            GeometryPrimitive::Polyline(polyline) => {
-                if let Some(length) = entity.primitive.length() {
-                    measurements.push(GeometryMeasurement {
-                        element_id: handle.into(),
-                        kind: GeometryMeasurementKind::Length,
-                        value: QuantityValue::new(length.value(), EngineeringUnit::M)
-                            .unwrap_or_else(|_| unreachable!()),
-                        source: source.clone(),
-                    });
-                }
-                if let Ok(value) = area(&entity.primitive) {
-                    measurements.push(GeometryMeasurement {
-                        element_id: handle.into(),
-                        kind: GeometryMeasurementKind::Area,
-                        value: QuantityValue::new(value.value(), EngineeringUnit::M2)
-                            .unwrap_or_else(|_| unreachable!()),
-                        source,
-                    });
-                } else if polyline.is_closed() {
-                    diagnostics.push(GeometryDiagnostic::Unsupported {
-                        element_id: handle.into(),
-                        message: "closed polyline area could not be calculated".into(),
-                    });
+            GeometryPrimitive::Line(line) => {
+                let len_val = line.length().value();
+                match QuantityValue::new(len_val, EngineeringUnit::M) {
+                    Ok(val) => {
+                        measurements.push(GeometryMeasurement {
+                            element_id: element_id.clone(),
+                            kind: GeometryMeasurementKind::Length,
+                            value: val,
+                            source: source.clone(),
+                        });
+                    }
+                    Err(err) => {
+                        diagnostics.push(GeometryDiagnostic::Unsupported {
+                            element_id: element_id.clone(),
+                            message: format!("non-finite line length: {err}"),
+                        });
+                    }
                 }
             }
-            GeometryPrimitive::Circle(circle) => measurements.push(GeometryMeasurement {
-                element_id: handle.into(),
-                kind: GeometryMeasurementKind::Area,
-                value: QuantityValue::new(circle.area().value(), EngineeringUnit::M2)
-                    .unwrap_or_else(|_| unreachable!()),
-                source,
-            }),
+            GeometryPrimitive::Arc(arc) => {
+                let len_val = arc.length().value();
+                match QuantityValue::new(len_val, EngineeringUnit::M) {
+                    Ok(val) => {
+                        measurements.push(GeometryMeasurement {
+                            element_id: element_id.clone(),
+                            kind: GeometryMeasurementKind::Length,
+                            value: val,
+                            source: source.clone(),
+                        });
+                    }
+                    Err(err) => {
+                        diagnostics.push(GeometryDiagnostic::Unsupported {
+                            element_id: element_id.clone(),
+                            message: format!("non-finite arc length: {err}"),
+                        });
+                    }
+                }
+            }
+            GeometryPrimitive::Polyline(polyline) => {
+                let kind = if polyline.is_closed() {
+                    GeometryMeasurementKind::Perimeter
+                } else {
+                    GeometryMeasurementKind::Length
+                };
+                if let Some(length) = entity.primitive.length() {
+                    let len_val = length.value();
+                    match QuantityValue::new(len_val, EngineeringUnit::M) {
+                        Ok(val) => {
+                            measurements.push(GeometryMeasurement {
+                                element_id: element_id.clone(),
+                                kind,
+                                value: val,
+                                source: source.clone(),
+                            });
+                        }
+                        Err(err) => {
+                            diagnostics.push(GeometryDiagnostic::Unsupported {
+                                element_id: element_id.clone(),
+                                message: format!("non-finite polyline length: {err}"),
+                            });
+                        }
+                    }
+                }
+                if polyline.is_closed() {
+                    match area(&entity.primitive) {
+                        Ok(value) => match QuantityValue::new(value.value(), EngineeringUnit::M2) {
+                            Ok(val) => {
+                                measurements.push(GeometryMeasurement {
+                                    element_id: element_id.clone(),
+                                    kind: GeometryMeasurementKind::Area,
+                                    value: val,
+                                    source: source.clone(),
+                                });
+                            }
+                            Err(err) => {
+                                diagnostics.push(GeometryDiagnostic::Unsupported {
+                                    element_id: element_id.clone(),
+                                    message: format!("non-finite closed polyline area: {err}"),
+                                });
+                            }
+                        },
+                        Err(err) => {
+                            diagnostics.push(GeometryDiagnostic::Unsupported {
+                                element_id: element_id.clone(),
+                                message: format!(
+                                    "closed polyline area could not be calculated: {err}"
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+            GeometryPrimitive::Circle(circle) => {
+                let area_val = circle.area().value();
+                match QuantityValue::new(area_val, EngineeringUnit::M2) {
+                    Ok(val) => {
+                        measurements.push(GeometryMeasurement {
+                            element_id: element_id.clone(),
+                            kind: GeometryMeasurementKind::Area,
+                            value: val,
+                            source: source.clone(),
+                        });
+                    }
+                    Err(err) => {
+                        diagnostics.push(GeometryDiagnostic::Unsupported {
+                            element_id: element_id.clone(),
+                            message: format!("non-finite circle area: {err}"),
+                        });
+                    }
+                }
+                let circ_val = circle.circumference().value();
+                match QuantityValue::new(circ_val, EngineeringUnit::M) {
+                    Ok(val) => {
+                        measurements.push(GeometryMeasurement {
+                            element_id: element_id.clone(),
+                            kind: GeometryMeasurementKind::Circumference,
+                            value: val,
+                            source: source.clone(),
+                        });
+                    }
+                    Err(err) => {
+                        diagnostics.push(GeometryDiagnostic::Unsupported {
+                            element_id: element_id.clone(),
+                            message: format!("non-finite circle circumference: {err}"),
+                        });
+                    }
+                }
+            }
+        }
+
+        if measurements.len() > initial_measurement_count {
+            measured_entity_indices.insert(index);
         }
     }
-    if diagnostics.is_empty() {
-        Ok(measurements)
+
+    let measured_entity_count = measured_entity_indices.len();
+    let excluded_entity_count = total_entity_count.saturating_sub(measured_entity_count);
+    let measurement_count = measurements.len();
+
+    let completeness = if diagnostics.is_empty() {
+        MeasurementCompleteness::Complete
+    } else if measured_entity_count > 0 {
+        MeasurementCompleteness::PartialWithDiagnostics
     } else {
-        Err(diagnostics)
+        MeasurementCompleteness::Failed
+    };
+
+    let report = GeometryMeasurementReport {
+        measurements,
+        diagnostics,
+        total_entity_count,
+        measured_entity_count,
+        measurement_count,
+        excluded_entity_count,
+        completeness,
+    };
+
+    if policy == MeasurementPolicy::Strict && !report.diagnostics.is_empty() {
+        return Err(report.diagnostics);
     }
+
+    Ok(report)
+}
+
+pub fn extract_geometry_measurements(
+    model: &GeometryModel,
+    project: &Project,
+) -> Result<Vec<GeometryMeasurement>, Vec<GeometryDiagnostic>> {
+    let report =
+        extract_geometry_measurements_with_policy(model, project, None, MeasurementPolicy::Strict)?;
+    Ok(report.measurements)
 }
 
 pub fn quantity_report_table(report: &QuantityReport) -> EngineeringTable {

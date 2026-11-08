@@ -1,11 +1,15 @@
 use cemp_excel::{
-    create_workbook, extract_geometry_measurements, quantity_report_table, read_quantity_report,
-    table_to_worksheet_spec, write_quantity_report, CellValue, QuantityDiagnostic, QuantityInput,
-    QuantityKind, QuantityReport, QuantitySource, ValidationStatus, WorkbookSpec,
+    create_workbook, extract_geometry_measurements, extract_geometry_measurements_with_policy,
+    quantity_report_table, read_quantity_report, table_to_worksheet_spec, write_quantity_report,
+    CellValue, GeometryDiagnostic, GeometryMeasurementKind, GeometryMeasurementReport,
+    MeasurementCompleteness, MeasurementPolicy, QuantityDiagnostic, QuantityInput, QuantityKind,
+    QuantityReport, QuantitySource, SourceArtifactContext, ValidationStatus, WorkbookSpec,
 };
-use cemp_geometry::{GeometryEntity, GeometryModel, LineSegment2, Point2};
+use cemp_geometry::{
+    Arc2, Circle2, GeometryEntity, GeometryModel, LineSegment2, Point2, Polyline2, PolylineVertex2,
+};
 use cemp_project::{Project, UnitSystemPreset};
-use cemp_units::{EngineeringUnit, LengthMeter, QuantityValue};
+use cemp_units::{AreaM2, EngineeringUnit, LengthMeter, QuantityValue};
 use std::collections::BTreeMap;
 
 fn project() -> Project {
@@ -239,10 +243,9 @@ fn extracts_supported_geometry_and_reports_missing_source() {
 
     model.add_entity(GeometryEntity::line(line));
     let diagnostics = extract_geometry_measurements(&model, &project).unwrap_err();
-    assert!(diagnostics.iter().any(|diagnostic| matches!(
-        diagnostic,
-        cemp_excel::GeometryDiagnostic::MissingSource { .. }
-    )));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| matches!(diagnostic, GeometryDiagnostic::MissingSource { .. })));
 }
 
 #[test]
@@ -316,4 +319,477 @@ fn rejects_tampered_excel_unit_provenance_and_rows() {
     )
     .unwrap();
     assert!(read_quantity_report(&rows_path, &report).is_err());
+}
+
+#[test]
+fn test_geometry_measurement_policy_permissive_strict_and_completeness() {
+    let project = project();
+    let mut model = GeometryModel::new();
+
+    // 1. Line (handle L1): length 5.0m
+    let line = LineSegment2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        Point2::from_xy_meters(5.0, 0.0).unwrap(),
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::line(line)
+            .with_handle("L1")
+            .with_layer("BEAMS")
+            .with_source_type("LINE"),
+    );
+
+    // 2. Arc (handle A1): quarter-circle radius 2.0m, length = pi m
+    let arc = Arc2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        LengthMeter::new(2.0),
+        0.0,
+        std::f64::consts::FRAC_PI_2,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::arc(arc)
+            .with_handle("A1")
+            .with_layer("CURBS")
+            .with_source_type("ARC"),
+    );
+
+    // 3. Circle (handle C1): radius 1.0m, area = pi m², circ = 2*pi m
+    let circle = Circle2::new(
+        Point2::from_xy_meters(0.0, 0.0).unwrap(),
+        LengthMeter::new(1.0),
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::circle(circle)
+            .with_handle("C1")
+            .with_layer("COLUMNS")
+            .with_source_type("CIRCLE"),
+    );
+
+    // 4. Closed polyline (handle P_CLOSED): 2x2 square, perim = 8.0m, area = 4.0m²
+    let closed_poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::polyline(closed_poly)
+            .with_handle("P_CLOSED")
+            .with_layer("SLABS")
+            .with_source_type("LWPOLYLINE"),
+    );
+
+    // 5. Open polyline (handle P_OPEN): 2 segments length = 3.0 + 4.0 = 7.0m
+    let open_poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(3.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(3.0, 4.0).unwrap(), 0.0).unwrap(),
+        ],
+        false,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::polyline(open_poly)
+            .with_handle("P_OPEN")
+            .with_layer("WALLS")
+            .with_source_type("POLYLINE"),
+    );
+
+    // 6. Self-intersecting bowtie closed polyline (handle P_BOWTIE): perimeter valid, area invalid
+    let bowtie_poly = Polyline2::new(
+        vec![
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 2.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(2.0, 0.0).unwrap(), 0.0).unwrap(),
+            PolylineVertex2::new(Point2::from_xy_meters(0.0, 2.0).unwrap(), 0.0).unwrap(),
+        ],
+        true,
+    )
+    .unwrap();
+    model.add_entity(
+        GeometryEntity::polyline(bowtie_poly)
+            .with_handle("P_BOWTIE")
+            .with_layer("MISC")
+            .with_source_type("LWPOLYLINE"),
+    );
+
+    // 7. Entity missing handle: completely unmeasurable/excluded
+    let no_handle_line = LineSegment2::new(
+        Point2::from_xy_meters(10.0, 10.0).unwrap(),
+        Point2::from_xy_meters(12.0, 10.0).unwrap(),
+    )
+    .unwrap();
+    model.add_entity(GeometryEntity::line(no_handle_line).with_layer("TEMP"));
+
+    // Context for artifact provenance
+    let artifact_context = SourceArtifactContext {
+        artifact_path: Some("drawings/test.dxf".into()),
+        artifact_sha256: Some("sha256_dummy_hash".into()),
+        source_format: Some("DXF".into()),
+        declared_units: Some("Millimeters".into()),
+        effective_units: Some("Meters".into()),
+        unit_override: Some("Meters".into()),
+    };
+
+    // Strict mode MUST fail because there are diagnostics (missing handle and bowtie area)
+    let strict_err = extract_geometry_measurements_with_policy(
+        &model,
+        &project,
+        Some(&artifact_context),
+        MeasurementPolicy::Strict,
+    )
+    .unwrap_err();
+    assert!(!strict_err.is_empty());
+
+    // Permissive mode MUST succeed and return structured report
+    let rep: GeometryMeasurementReport = extract_geometry_measurements_with_policy(
+        &model,
+        &project,
+        Some(&artifact_context),
+        MeasurementPolicy::Permissive,
+    )
+    .unwrap();
+
+    assert_eq!(rep.total_entity_count, 7);
+    assert_eq!(rep.measured_entity_count, 6); // L1, A1, C1, P_CLOSED, P_OPEN, P_BOWTIE
+    assert_eq!(rep.excluded_entity_count, 1); // unhandled line
+                                              // Measurements:
+                                              // L1: 1 (length)
+                                              // A1: 1 (length)
+                                              // C1: 2 (area, circ)
+                                              // P_CLOSED: 2 (perimeter, area)
+                                              // P_OPEN: 1 (length)
+                                              // P_BOWTIE: 1 (perimeter)
+                                              // Total = 1 + 1 + 2 + 2 + 1 + 1 = 8
+    assert_eq!(rep.measurement_count, 8);
+    assert_eq!(
+        rep.completeness,
+        MeasurementCompleteness::PartialWithDiagnostics
+    );
+    assert_eq!(rep.diagnostics.len(), 2); // 1 missing source + 1 bowtie area error
+
+    // Verify composite element IDs and provenance
+    let l1_m = rep
+        .measurements
+        .iter()
+        .find(|m| m.element_id == "drawings/test.dxf:BEAMS:L1")
+        .unwrap();
+    assert_eq!(l1_m.kind, GeometryMeasurementKind::Length);
+    assert_eq!(l1_m.value.value(), 5.0);
+    assert_eq!(l1_m.source.entity_handle.as_deref(), Some("L1"));
+    assert_eq!(l1_m.source.layer.as_deref(), Some("BEAMS"));
+    assert_eq!(l1_m.source.source_entity_type.as_deref(), Some("LINE"));
+    assert_eq!(
+        l1_m.source
+            .artifact
+            .as_ref()
+            .unwrap()
+            .declared_units
+            .as_deref(),
+        Some("Millimeters")
+    );
+
+    let c1_area = rep
+        .measurements
+        .iter()
+        .find(|m| {
+            m.element_id == "drawings/test.dxf:COLUMNS:C1"
+                && m.kind == GeometryMeasurementKind::Area
+        })
+        .unwrap();
+    assert!((c1_area.value.value() - std::f64::consts::PI).abs() < 1e-9);
+
+    let c1_circ = rep
+        .measurements
+        .iter()
+        .find(|m| {
+            m.element_id == "drawings/test.dxf:COLUMNS:C1"
+                && m.kind == GeometryMeasurementKind::Circumference
+        })
+        .unwrap();
+    assert!((c1_circ.value.value() - 2.0 * std::f64::consts::PI).abs() < 1e-9);
+
+    let p_perim = rep
+        .measurements
+        .iter()
+        .find(|m| {
+            m.element_id == "drawings/test.dxf:SLABS:P_CLOSED"
+                && m.kind == GeometryMeasurementKind::Perimeter
+        })
+        .unwrap();
+    assert_eq!(p_perim.value.value(), 8.0);
+
+    let p_area = rep
+        .measurements
+        .iter()
+        .find(|m| {
+            m.element_id == "drawings/test.dxf:SLABS:P_CLOSED"
+                && m.kind == GeometryMeasurementKind::Area
+        })
+        .unwrap();
+    assert_eq!(p_area.value.value(), 4.0);
+
+    // Test fully complete model
+    let mut clean_model = GeometryModel::new();
+    clean_model.add_entity(
+        GeometryEntity::line(line)
+            .with_handle("L1")
+            .with_layer("BEAMS"),
+    );
+    let clean_rep = extract_geometry_measurements_with_policy(
+        &clean_model,
+        &project,
+        None,
+        MeasurementPolicy::Permissive,
+    )
+    .unwrap();
+    assert_eq!(clean_rep.completeness, MeasurementCompleteness::Complete);
+    assert_eq!(clean_rep.excluded_entity_count, 0);
+
+    // Test completely failed model (all entities missing handle)
+    let mut failed_model = GeometryModel::new();
+    failed_model.add_entity(GeometryEntity::line(line));
+    let failed_rep = extract_geometry_measurements_with_policy(
+        &failed_model,
+        &project,
+        None,
+        MeasurementPolicy::Permissive,
+    )
+    .unwrap();
+    assert_eq!(failed_rep.completeness, MeasurementCompleteness::Failed);
+    assert_eq!(failed_rep.measured_entity_count, 0);
+    assert_eq!(failed_rep.excluded_entity_count, 1);
+}
+
+#[test]
+fn test_concrete_area_thickness_and_direct_geometry_calculations() {
+    let project = project();
+
+    // 1. Valid ConcreteAreaThickness: 25.0 m² area × 0.2 m thickness = 5.0 m³ volume
+    let inputs = [
+        QuantityInput::ConcreteAreaThickness {
+            element_id: "SLAB-01".into(),
+            area: AreaM2::new(25.0),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "SLAB-01"),
+        },
+        QuantityInput::DirectGeometry {
+            element_id: "LINE-01".into(),
+            quantity_type: QuantityKind::GeometricLength,
+            value: QuantityValue::new(12.5, EngineeringUnit::M).unwrap(),
+            source: source(&project, "LINE-01"),
+        },
+        QuantityInput::DirectGeometry {
+            element_id: "PERIM-01".into(),
+            quantity_type: QuantityKind::PerimeterLength,
+            value: QuantityValue::new(20.0, EngineeringUnit::M).unwrap(),
+            source: source(&project, "PERIM-01"),
+        },
+        QuantityInput::DirectGeometry {
+            element_id: "CIRC-01".into(),
+            quantity_type: QuantityKind::CircumferenceLength,
+            value: QuantityValue::new(std::f64::consts::TAU, EngineeringUnit::M).unwrap(),
+            source: source(&project, "CIRC-01"),
+        },
+        QuantityInput::DirectGeometry {
+            element_id: "AREA-01".into(),
+            quantity_type: QuantityKind::GeometricArea,
+            value: QuantityValue::new(50.0, EngineeringUnit::M2).unwrap(),
+            source: source(&project, "AREA-01"),
+        },
+    ];
+
+    let report = QuantityReport::from_project(&project, &inputs).unwrap();
+    assert_eq!(report.rows.len(), 5);
+
+    let slab_row = report
+        .rows
+        .iter()
+        .find(|r| r.element_id == "SLAB-01")
+        .unwrap();
+    assert_eq!(slab_row.quantity_type, QuantityKind::ConcreteVolume);
+    assert_eq!(slab_row.quantity.value(), 5.0);
+    assert_eq!(slab_row.quantity.unit(), EngineeringUnit::M3);
+    assert_eq!(slab_row.formula, "area × thickness");
+    assert_eq!(slab_row.inputs[0].name, "area");
+    assert_eq!(slab_row.inputs[0].value, "25");
+    assert_eq!(slab_row.inputs[1].name, "thickness");
+    assert_eq!(slab_row.inputs[1].value, "0.2");
+
+    let perim_row = report
+        .rows
+        .iter()
+        .find(|r| r.element_id == "PERIM-01")
+        .unwrap();
+    assert_eq!(perim_row.quantity_type, QuantityKind::PerimeterLength);
+    assert_eq!(perim_row.quantity.value(), 20.0);
+    assert_eq!(perim_row.quantity.unit(), EngineeringUnit::M);
+
+    // 2. Reject negative or non-finite inputs
+    let invalid_area = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(-5.0),
+            thickness: LengthMeter::new(0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        invalid_area,
+        Err(QuantityDiagnostic::InvalidInput { .. })
+    ));
+
+    let invalid_thickness = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(10.0),
+            thickness: LengthMeter::new(-0.2),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        invalid_thickness,
+        Err(QuantityDiagnostic::InvalidInput { .. })
+    ));
+
+    let overflow = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::ConcreteAreaThickness {
+            element_id: "ERR".into(),
+            area: AreaM2::new(f64::MAX),
+            thickness: LengthMeter::new(2.0),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        overflow,
+        Err(QuantityDiagnostic::Arithmetic { .. })
+    ));
+
+    // Incompatible unit for DirectGeometry
+    let unit_mismatch = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::DirectGeometry {
+            element_id: "ERR".into(),
+            quantity_type: QuantityKind::GeometricLength,
+            value: QuantityValue::new(10.0, EngineeringUnit::M2).unwrap(),
+            source: source(&project, "ERR"),
+        }],
+    );
+    assert!(matches!(
+        unit_mismatch,
+        Err(QuantityDiagnostic::InvalidInput { .. })
+    ));
+
+    // 3. Reconcile all kinds
+    let mut independent = BTreeMap::new();
+    independent.insert(
+        QuantityKind::ConcreteVolume,
+        QuantityValue::new(5.0, EngineeringUnit::M3).unwrap(),
+    );
+    independent.insert(
+        QuantityKind::GeometricLength,
+        QuantityValue::new(12.5, EngineeringUnit::M).unwrap(),
+    );
+    independent.insert(
+        QuantityKind::PerimeterLength,
+        QuantityValue::new(20.0, EngineeringUnit::M).unwrap(),
+    );
+    independent.insert(
+        QuantityKind::CircumferenceLength,
+        QuantityValue::new(std::f64::consts::TAU, EngineeringUnit::M).unwrap(),
+    );
+    independent.insert(
+        QuantityKind::GeometricArea,
+        QuantityValue::new(50.0, EngineeringUnit::M2).unwrap(),
+    );
+
+    let recon = report.reconcile(&independent);
+    assert!(recon.is_consistent);
+    assert!(recon.diagnostics.is_empty());
+}
+
+#[test]
+fn test_structured_provenance_backward_compatibility_and_round_trip() {
+    let project = project();
+
+    // 1. Verify older legacy JSON deserialization without new optional fields
+    let legacy_json = r#"{
+        "project_id": "CEMP-TEST",
+        "project_revision": 4,
+        "element_id": "E-LEGACY",
+        "source": "manual-input"
+    }"#;
+    let legacy_source: QuantitySource = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(legacy_source.project_id, "CEMP-TEST");
+    assert_eq!(legacy_source.project_revision, 4);
+    assert_eq!(legacy_source.element_id, "E-LEGACY");
+    assert_eq!(legacy_source.source, "manual-input");
+    assert!(legacy_source.artifact.is_none());
+    assert!(legacy_source.entity_handle.is_none());
+    assert!(legacy_source.layer.is_none());
+    assert!(legacy_source.source_entity_type.is_none());
+
+    // 2. Structured source with full artifact context
+    let full_source =
+        QuantitySource::from_project(&project, "drawings/found.dxf:SLABS:3F", "DXF:3F")
+            .with_artifact_context(
+                Some(SourceArtifactContext {
+                    artifact_path: Some("drawings/found.dxf".into()),
+                    artifact_sha256: Some(
+                        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+                    ),
+                    source_format: Some("DXF".into()),
+                    declared_units: Some("Millimeters".into()),
+                    effective_units: Some("Meters".into()),
+                    unit_override: Some("Meters".into()),
+                }),
+                Some("3F".into()),
+                Some("SLABS".into()),
+                Some("LWPOLYLINE".into()),
+            );
+
+    let serialized = serde_json::to_string(&full_source).unwrap();
+    let deserialized: QuantitySource = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(deserialized, full_source);
+    assert_eq!(deserialized.entity_handle.as_deref(), Some("3F"));
+    assert_eq!(deserialized.layer.as_deref(), Some("SLABS"));
+    assert_eq!(
+        deserialized.source_entity_type.as_deref(),
+        Some("LWPOLYLINE")
+    );
+
+    // 3. Round-trip report to Excel and back verifying semantic equality
+    let report = QuantityReport::from_project(
+        &project,
+        &[
+            QuantityInput::ConcreteAreaThickness {
+                element_id: "drawings/found.dxf:SLABS:3F".into(),
+                area: AreaM2::new(30.0),
+                thickness: LengthMeter::new(0.3),
+                source: Some(full_source.clone()),
+            },
+            QuantityInput::DirectGeometry {
+                element_id: "drawings/found.dxf:SLABS:3F".into(),
+                quantity_type: QuantityKind::PerimeterLength,
+                value: QuantityValue::new(22.0, EngineeringUnit::M).unwrap(),
+                source: Some(full_source),
+            },
+        ],
+    )
+    .unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("full_quantities.xlsx");
+    let readback = write_quantity_report(&path, &report).unwrap();
+    assert_eq!(readback, report);
 }

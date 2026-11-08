@@ -126,9 +126,10 @@ impl DxfWorkflow {
         for entity in imported.model.entities() {
             if layer.is_none_or(|value| entity.layer() == value) {
                 entity_count += 1;
-                *counts
-                    .entry(entity.primitive.type_name().to_string())
-                    .or_insert(0) += 1;
+                let type_name = entity
+                    .source_type()
+                    .unwrap_or_else(|| entity.primitive.type_name());
+                *counts.entry(type_name.to_string()).or_insert(0) += 1;
             }
         }
         let entity_types = counts

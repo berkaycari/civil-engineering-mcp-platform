@@ -45,12 +45,14 @@ impl GeometryPrimitive {
     }
 }
 
-/// Metadata associated with a geometric entity (layer, source handle, color).
+/// Metadata associated with a geometric entity (layer, source handle, color, source entity type).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityMetadata {
     pub layer: String,
     pub handle: Option<String>,
     pub color: Option<i16>,
+    #[serde(default)]
+    pub source_type: Option<String>,
 }
 
 impl Default for EntityMetadata {
@@ -59,6 +61,7 @@ impl Default for EntityMetadata {
             layer: "0".to_string(),
             handle: None,
             color: None,
+            source_type: None,
         }
     }
 }
@@ -69,7 +72,17 @@ impl EntityMetadata {
             layer: layer.into(),
             handle: None,
             color: None,
+            source_type: None,
         }
+    }
+
+    pub fn with_source_type(mut self, source_type: impl Into<String>) -> Self {
+        self.source_type = Some(source_type.into());
+        self
+    }
+
+    pub fn source_type(&self) -> Option<&str> {
+        self.source_type.as_deref()
     }
 }
 
@@ -145,6 +158,17 @@ impl GeometryEntity {
     /// Returns the optional handle of the entity.
     pub fn handle(&self) -> Option<&str> {
         self.metadata.handle.as_deref()
+    }
+
+    /// Sets the original source entity type (e.g. "LWPOLYLINE", "POLYLINE", "LINE", "CIRCLE", "ARC").
+    pub fn with_source_type(mut self, source_type: impl Into<String>) -> Self {
+        self.metadata.source_type = Some(source_type.into());
+        self
+    }
+
+    /// Returns the optional original source entity type.
+    pub fn source_type(&self) -> Option<&str> {
+        self.metadata.source_type()
     }
 
     /// Computes the bounding box of the entity's geometry.

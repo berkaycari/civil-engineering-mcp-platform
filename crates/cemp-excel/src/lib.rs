@@ -21,11 +21,12 @@ pub mod takeoff;
 
 pub use preservation::{assess_workbook_preservation, WorkbookPreservationReport};
 pub use takeoff::{
-    extract_geometry_measurements, quantity_report_table, read_quantity_report,
-    write_quantity_report, CalculationInput, GeometryDiagnostic, GeometryMeasurement,
-    GeometryMeasurementKind, QuantityDiagnostic, QuantityInput, QuantityKind, QuantityReport,
-    QuantityRow, QuantitySource, ReconciliationDiagnostic, ReconciliationIssue,
-    ReconciliationReport, ValidationStatus,
+    extract_geometry_measurements, extract_geometry_measurements_with_policy,
+    quantity_report_table, read_quantity_report, write_quantity_report, CalculationInput,
+    GeometryDiagnostic, GeometryMeasurement, GeometryMeasurementKind, GeometryMeasurementReport,
+    MeasurementCompleteness, MeasurementPolicy, QuantityDiagnostic, QuantityInput, QuantityKind,
+    QuantityReport, QuantityRow, QuantitySource, ReconciliationDiagnostic, ReconciliationIssue,
+    ReconciliationReport, SourceArtifactContext, ValidationStatus,
 };
 
 #[derive(Debug, Error)]

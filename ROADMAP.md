@@ -46,7 +46,9 @@ are implemented and locally verified. M2.4 is complete for the bounded headless
 DXF workflow; advanced DXF editing and preview/apply remain future work. M3.1
 establishes the isolated XLSX foundation, M3.2 establishes the engineering table
 and unit-aware quantity model, and M3.3 establishes deterministic takeoff and
-reporting; full DXF-to-quantity automation remains future work.
+reporting. M3.5 is in progress, structured into four verified sub-milestones
+(M3.5.1 to M3.5.4) covering core measurements, workflow orchestration, MCP tools,
+and failure injection.
 
 Latest completed implementation commit:
 
@@ -495,19 +497,49 @@ workspace quality gates, and MCP regression tests.
 
 #### M3.5 — Geometry/DXF quantity integration
 
-**Status:** Planned
+**Status:** In Progress (Architecture reviewed and corrected; implementation breakdown established)
 
-- Extract bounded length, area, and volume inputs from supported geometry.
-- Link quantity rows to source entity metadata and project revisions.
-- Generate verified Excel quantity reports without silently dropping unsupported
-  geometry.
+The M3.5 milestone connects the existing geometry and DXF capabilities with the existing engineering quantity and Excel reporting infrastructure without coupling `cemp-excel` to the DXF format. Application orchestration lives in `apps/cemp-mcp/src/workflows/dxf_quantity.rs`.
+
+##### M3.5.1 — Core measurement engine, drawing units & provenance
+**Status:** Completed
+- Preserve both declared units (`$INSUNITS`) and effective normalization units in `cemp_dxf::ImportResult`, with full unit override and coordinate scaling matrix tests.
+- Preserve original DXF entity types (`LINE`, `ARC`, `CIRCLE`, `LWPOLYLINE`, `POLYLINE`) in `cemp-geometry::EntityMetadata` and `GeometryEntity`.
+- Extend `cemp-excel::takeoff` with `extract_geometry_measurements_with_policy()`, `GeometryMeasurementReport`, `MeasurementPolicy` (`Strict`/`Permissive`), and permissive completeness tracking (`Complete`, `PartialWithDiagnostics`, `Failed`).
+- Extend `QuantityKind` with type-safe direct geometry variants: `GeometricLength`, `GeometricArea`, `PerimeterLength`, and `CircumferenceLength`, with dimensionally checked reconciliation across all 7 quantity kinds.
+- Implement explicit closed planar area × thickness concrete volume calculation ($V = A \times t$) and direct geometry calculation in `QuantityInput` with checked arithmetic and non-negative finite validation.
+- Extend `QuantitySource` with structured DXF metadata (`SourceArtifactContext`, handle, layer, source entity type, declared/effective units) with lossless round-trip and backward-compatible serialization.
+
+**Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), unit and integration tests in `cemp-dxf` and `cemp-excel`, and workspace quality gates.
+
+##### M3.5.2 — Application workflow orchestration (DXF → Geometry → Quantity → EngineeringTable)
+**Status:** Planned
+- Implement `apps/cemp-mcp/src/workflows/dxf_quantity.rs` orchestrating DXF ingestion, layer filtering, permissive measurement extraction, recipe evaluation, and `EngineeringTable` generation.
+- Add typed reconciliation against independent totals using `QuantityValue` and explicit units with $10^{-9}$ tolerances.
+- Implement preview token generation cryptographically binding DXF file path, DXF SHA-256 hash, output path, worksheet, table hash, recipes, layer filter, unit override, expected totals, and project revision.
+- Add headless workflow integration tests with synthetic DXF fixtures.
+
+##### M3.5.3 — MCP tool integration (`cemp_dxf_quantity_preview` & `cemp_dxf_quantity_apply`)
+**Status:** Planned
+- Expose `cemp_dxf_quantity_preview` (read-only analysis, diagnostics, diff summary, preview token) in `apps/cemp-mcp/src/tools.rs`.
+- Expose `cemp_dxf_quantity_apply` (transactional mutation, mandatory explicit approval, revision/hash preconditions).
+- Register tools on `CempServer` in `apps/cemp-mcp/src/lib.rs`.
+- Add MCP protocol and handler integration tests in `apps/cemp-mcp/tests/tools_test.rs`.
+
+##### M3.5.4 — Transaction hardening, failure injection & full acceptance
+**Status:** Planned
+- Reuse existing M3.4 transactional replacement, in-process workbook locking, fail-closed preservation assessment, exclusive temporary files, reopen readback verification, and backup SHA-256 verification.
+- Register verified reports in `manifest.json` under `ArtifactType::ScheduleXlsx`.
+- Add deterministic failure-injection tests for temporary creation, write, readback, replacement, backup restoration, and manifest commit.
+- Produce `docs/milestones/M3.5-acceptance-record.md`.
+- Pass full quality gate: `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo test --workspace --all-targets`, `cargo test --workspace --release`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`.
 
 **Acceptance criteria**
 
-- Takeoff inputs and exclusions are explicit and deterministic.
-- Imported DXF geometry and generated quantity rows are traceable.
-- Report artifacts are reopened, semantically checked, and registered when a
-  project manifest exists.
+- Takeoff inputs, exclusions, and recipes are explicit and deterministic.
+- Imported DXF geometry, drawing units, and generated quantity rows are traceable to source entities.
+- Report artifacts are reopened, semantically checked, and registered in the artifact manifest under `ScheduleXlsx`.
+- Existing workbooks with unmanaged styles or formulas are protected by fail-closed preservation.
 
 ### M4 — Worker runtime and process infrastructure
 

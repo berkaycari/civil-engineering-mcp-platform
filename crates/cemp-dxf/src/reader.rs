@@ -42,7 +42,14 @@ impl Default for DxfImportOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportResult {
     pub model: GeometryModel,
+    /// Effective unit used for coordinate normalization into SI meters (maintained for backward compatibility).
     pub units: DxfDrawingUnits,
+    /// Unit originally specified by the DXF header ($INSUNITS).
+    pub declared_units: DxfDrawingUnits,
+    /// Effective unit used for coordinate normalization into SI meters.
+    pub effective_units: DxfDrawingUnits,
+    /// Optional caller-supplied unit override.
+    pub unit_override: Option<DxfDrawingUnits>,
     pub warnings: Vec<UnsupportedEntityWarning>,
 }
 
@@ -149,6 +156,14 @@ impl DxfReader {
                 layer: layer.clone(),
                 handle: handle.clone(),
                 color,
+                source_type: match &e.specific {
+                    EntityType::LwPolyline(_) => Some("LWPOLYLINE".into()),
+                    EntityType::Polyline(_) => Some("POLYLINE".into()),
+                    EntityType::Line(_) => Some("LINE".into()),
+                    EntityType::Circle(_) => Some("CIRCLE".into()),
+                    EntityType::Arc(_) => Some("ARC".into()),
+                    _ => None,
+                },
             };
 
             match &e.specific {
@@ -637,6 +652,9 @@ impl DxfReader {
         Ok(ImportResult {
             model,
             units: effective_units,
+            declared_units: detected_units,
+            effective_units,
+            unit_override: options.unit_override,
             warnings,
         })
     }

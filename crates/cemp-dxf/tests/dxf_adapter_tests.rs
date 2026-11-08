@@ -562,8 +562,186 @@ fn test_polyline_round_trip_both_encodings() {
                 assert!((polyline.vertices()[0].bulge_to_next() - 0.5).abs() < 1e-12);
                 assert_eq!(imported.model.entities()[0].layer(), "BULGED");
                 assert_eq!(imported.model.entities()[0].handle(), Some("A1"));
+                let expected_source_type = match encoding {
+                    DxfPolylineEncoding::Lightweight => "LWPOLYLINE",
+                    DxfPolylineEncoding::Legacy2D => "POLYLINE",
+                };
+                assert_eq!(
+                    imported.model.entities()[0].source_type(),
+                    Some(expected_source_type)
+                );
             }
             _ => panic!("expected polyline"),
         }
+    }
+}
+
+#[test]
+fn test_dxf_unit_provenance_and_override_matrix() {
+    // 1. Declared millimeters without override
+    let mm_dxf = r#"  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     4
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  8
+WALL
+  5
+A1
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+5000.0
+ 21
+0.0
+ 31
+0.0
+  0
+ENDSEC
+  0
+EOF"#;
+    let res = DxfReader::read_from_reader(
+        &mut std::io::Cursor::new(mm_dxf),
+        &DxfImportOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(res.declared_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(res.effective_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(res.units, DxfDrawingUnits::Millimeters);
+    assert_eq!(res.unit_override, None);
+    // 5000 mm scaled by 0.001 = 5.0 meters
+    let ent = &res.model.entities()[0];
+    assert_eq!(ent.source_type(), Some("LINE"));
+    match &ent.primitive {
+        GeometryPrimitive::Line(l) => assert!((l.length().value() - 5.0).abs() < 1e-9),
+        _ => panic!("Expected line"),
+    }
+
+    // 2. Declared meters without override
+    let m_dxf = r#"  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     6
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  8
+WALL
+  5
+B1
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+5.0
+ 21
+0.0
+ 31
+0.0
+  0
+ENDSEC
+  0
+EOF"#;
+    let res = DxfReader::read_from_reader(
+        &mut std::io::Cursor::new(m_dxf),
+        &DxfImportOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(res.declared_units, DxfDrawingUnits::Meters);
+    assert_eq!(res.effective_units, DxfDrawingUnits::Meters);
+    assert_eq!(res.units, DxfDrawingUnits::Meters);
+    assert_eq!(res.unit_override, None);
+    match &res.model.entities()[0].primitive {
+        GeometryPrimitive::Line(l) => assert!((l.length().value() - 5.0).abs() < 1e-9),
+        _ => panic!("Expected line"),
+    }
+
+    // 3. Unitless drawing without override: must be rejected
+    let unitless_dxf = r#"  0
+SECTION
+  2
+HEADER
+  9
+$INSUNITS
+ 70
+     0
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+ENDSEC
+  0
+EOF"#;
+    let err = DxfReader::read_from_reader(
+        &mut std::io::Cursor::new(unitless_dxf),
+        &DxfImportOptions::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        cemp_dxf::DxfError::UnitlessDrawingWithoutOverride
+    ));
+
+    // 4. Unitless drawing with millimeter override
+    let res = DxfReader::read_from_reader(
+        &mut std::io::Cursor::new(unitless_dxf),
+        &DxfImportOptions {
+            unit_override: Some(DxfDrawingUnits::Millimeters),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res.declared_units, DxfDrawingUnits::Unitless);
+    assert_eq!(res.effective_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(res.units, DxfDrawingUnits::Millimeters);
+    assert_eq!(res.unit_override, Some(DxfDrawingUnits::Millimeters));
+
+    // 5. Declared millimeters with explicit meters override (scale changes accordingly, no double conversion)
+    let res = DxfReader::read_from_reader(
+        &mut std::io::Cursor::new(mm_dxf),
+        &DxfImportOptions {
+            unit_override: Some(DxfDrawingUnits::Meters),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(res.declared_units, DxfDrawingUnits::Millimeters);
+    assert_eq!(res.effective_units, DxfDrawingUnits::Meters);
+    assert_eq!(res.units, DxfDrawingUnits::Meters);
+    assert_eq!(res.unit_override, Some(DxfDrawingUnits::Meters));
+    // When overridden with meters, 5000 units are treated as 5000 meters (scale factor 1.0)
+    match &res.model.entities()[0].primitive {
+        GeometryPrimitive::Line(l) => assert!((l.length().value() - 5000.0).abs() < 1e-9),
+        _ => panic!("Expected line"),
     }
 }
