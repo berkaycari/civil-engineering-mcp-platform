@@ -3,8 +3,8 @@ use crate::circle::Circle2;
 use crate::line::LineSegment2;
 use crate::point::Point2;
 use crate::polyline::DirectedArc2;
-use crate::tolerance::GeometricTolerance;
-use std::f64::consts::PI;
+use crate::tolerance::{normalize_angle, GeometricTolerance};
+use std::f64::consts::{PI, TAU};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IntersectionResult {
@@ -231,23 +231,62 @@ pub fn arc_arc(
         tol,
     );
     if matches!(circles, IntersectionResult::Coincident) {
-        let same_direction = tol.angles_equal(first.start_angle_rad, second.start_angle_rad)
-            && (first.signed_sweep_rad - second.signed_sweep_rad).abs() <= tol.angular_rad;
-        let reverse_direction = tol.angles_equal(first.start_angle_rad, second.end_angle_rad())
-            && tol.angles_equal(first.end_angle_rad(), second.start_angle_rad)
-            && (first.signed_sweep_rad + second.signed_sweep_rad).abs() <= tol.angular_rad;
-        if same_direction || reverse_direction {
+        let first_intervals = arc_ccw_intervals(first);
+        let second_intervals = arc_ccw_intervals(second);
+        let overlap = interval_intersection_length(&first_intervals, &second_intervals);
+        let first_length = first.signed_sweep_rad.abs();
+        let second_length = second.signed_sweep_rad.abs();
+        if overlap + tol.angular_rad >= first_length && overlap + tol.angular_rad >= second_length {
             return IntersectionResult::Coincident;
         }
-        let endpoints_overlap = point_on_arc(second, first.start_point(), tol)
-            || point_on_arc(second, first.end_point(), tol)
-            || point_on_arc(first, second.start_point(), tol)
-            || point_on_arc(first, second.end_point(), tol);
-        return if endpoints_overlap {
+        return if overlap > tol.angular_rad {
             IntersectionResult::Overlap
+        } else if let Some(point) = shared_arc_endpoint(first, second, tol) {
+            IntersectionResult::Point(point)
         } else {
             IntersectionResult::None
         };
+    }
+
+    fn arc_ccw_intervals(arc: &DirectedArc2) -> Vec<(f64, f64)> {
+        let sweep = arc.signed_sweep_rad.abs().min(TAU);
+        let start = normalize_angle(if arc.signed_sweep_rad >= 0.0 {
+            arc.start_angle_rad
+        } else {
+            arc.end_angle_rad()
+        });
+        let end = start + sweep;
+        if end <= TAU {
+            vec![(start, end)]
+        } else {
+            vec![(start, TAU), (0.0, end - TAU)]
+        }
+    }
+
+    fn interval_intersection_length(first: &[(f64, f64)], second: &[(f64, f64)]) -> f64 {
+        first
+            .iter()
+            .flat_map(|(first_start, first_end)| {
+                second.iter().map(move |(second_start, second_end)| {
+                    (first_end.min(*second_end) - first_start.max(*second_start)).max(0.0)
+                })
+            })
+            .sum()
+    }
+
+    fn shared_arc_endpoint(
+        first: &DirectedArc2,
+        second: &DirectedArc2,
+        tol: &GeometricTolerance,
+    ) -> Option<Point2> {
+        [first.start_point(), first.end_point()]
+            .into_iter()
+            .find(|point| point_on_arc(second, *point, tol))
+            .or_else(|| {
+                [second.start_point(), second.end_point()]
+                    .into_iter()
+                    .find(|point| point_on_arc(first, *point, tol))
+            })
     }
     filter_result(circles, |point| {
         point_on_arc(first, point, tol) && point_on_arc(second, point, tol)

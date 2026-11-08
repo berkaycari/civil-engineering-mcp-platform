@@ -79,6 +79,28 @@ fn test_arc_arc_filters_disjoint_and_partial_intervals() {
 }
 
 #[test]
+fn test_arc_arc_single_endpoint_contact_is_point() {
+    let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
+    let radius = LengthMeter::new(10.0);
+    let first = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: 0.0,
+        signed_sweep_rad: PI / 2.0,
+    };
+    let second = DirectedArc2 {
+        center,
+        radius,
+        start_angle_rad: PI / 2.0,
+        signed_sweep_rad: PI / 2.0,
+    };
+    assert!(matches!(
+        arc_arc(&first, &second, &GeometricTolerance::default()),
+        IntersectionResult::Point(_)
+    ));
+}
+
+#[test]
 fn test_tangent_classification_survives_line_arc_filtering() {
     let center = Point2::from_xy_meters(0.0, 0.0).unwrap();
     let arc = DirectedArc2 {
@@ -143,6 +165,23 @@ fn test_reverse_direction_arc_is_duplicate() {
         ),
         IntersectionResult::Coincident
     ));
+}
+
+#[test]
+fn test_adjacent_bulge_arcs_only_contact_at_shared_vertex() {
+    let vertices = vec![
+        PolylineVertex2::new(Point2::from_xy_meters(10.0, 0.0).unwrap(), (PI / 8.0).tan()).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(0.0, 10.0).unwrap(), (PI / 8.0).tan()).unwrap(),
+        PolylineVertex2::new(Point2::from_xy_meters(-10.0, 0.0).unwrap(), 0.0).unwrap(),
+    ];
+    let polyline = Polyline2::new(vertices, false).unwrap();
+    let mut model = GeometryModel::new();
+    model.add_entity(GeometryEntity::polyline(polyline));
+    let report = validate_model(&model, &GeometricTolerance::default());
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "POLYLINE_SELF_INTERSECTION"));
 }
 
 #[test]

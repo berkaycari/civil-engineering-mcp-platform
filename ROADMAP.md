@@ -271,6 +271,25 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Fixtures cover valid, invalid, duplicate, overlapping, gapped, open, and
   endpoint-intersection geometry.
 
+### M2.3.3 — Arc endpoint contact classification
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Distinguish point contact from positive-length same-circle arc overlap.
+- Preserve direction-independent coincident arc detection and wraparound behavior.
+- Verify adjacent bulge arc segments only share their expected endpoint.
+- Add analytical regression coverage for endpoint, overlap, duplicate, disjoint,
+  and adjacent-bulge cases.
+
+**Acceptance criteria**
+
+- Same-circle arcs return `None`, `Point`, `Overlap`, or `Coincident` according
+  to their actual common set.
+- Valid adjacent bulge segments do not produce `POLYLINE_SELF_INTERSECTION`.
+- All workspace quality gates pass deterministically.
+
 ### M2.4 — DXF workflow integration and evidence
 
 **Status:** Planned
