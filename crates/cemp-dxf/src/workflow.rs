@@ -1,11 +1,12 @@
 use crate::{
-    export_dxf_file, import_dxf_file, DxfDrawingUnits, DxfError, DxfExportOptions,
-    DxfImportOptions, DxfPolylineEncoding, ImportPolicy, UnsupportedEntityWarning,
+    import_dxf_file, DxfDrawingUnits, DxfError, DxfExportOptions, DxfImportOptions,
+    DxfPolylineEncoding, DxfWriter, ImportPolicy, UnsupportedEntityWarning,
 };
 use cemp_geometry::{validate_model, GeometricTolerance, GeometryModel, ValidationReport};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,7 +54,14 @@ pub struct DxfWorkflowReport {
     pub validation: ValidationReport,
     pub exported: bool,
     pub readback_verified: bool,
+    pub replacement_strategy: DxfReplacementStrategy,
     pub manifest_registration: ManifestRegistrationStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum DxfReplacementStrategy {
+    AtomicRename,
+    RollbackRename,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +72,47 @@ pub enum ManifestRegistrationStatus {
 }
 
 pub struct DxfWorkflow;
+
+trait WorkflowFileSystem {
+    fn create_temp(
+        &mut self,
+        directory: &Path,
+    ) -> Result<(std::path::PathBuf, Box<dyn Write>), DxfError>;
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), DxfError>;
+    fn remove_file(&mut self, path: &Path) -> Result<(), DxfError>;
+}
+
+struct StandardWorkflowFileSystem;
+
+impl WorkflowFileSystem for StandardWorkflowFileSystem {
+    fn create_temp(
+        &mut self,
+        directory: &Path,
+    ) -> Result<(std::path::PathBuf, Box<dyn Write>), DxfError> {
+        loop {
+            let path = temporary_output_path(directory)?;
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((path, Box::new(file))),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(DxfError::ExportError(format!(
+                        "could not create exclusive temporary output: {error}"
+                    )))
+                }
+            }
+        }
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), DxfError> {
+        fs::rename(from, to)
+            .map_err(|error| DxfError::ExportError(format!("filesystem rename failed: {error}")))
+    }
+
+    fn remove_file(&mut self, path: &Path) -> Result<(), DxfError> {
+        fs::remove_file(path)
+            .map_err(|error| DxfError::ExportError(format!("filesystem cleanup failed: {error}")))
+    }
+}
 
 impl DxfWorkflow {
     pub fn inspect(
@@ -115,23 +164,41 @@ impl DxfWorkflow {
         options: &DxfWorkflowOptions,
     ) -> Result<DxfWorkflowReport, DxfError> {
         let imported = import_dxf_file(input_path, &options.import)?;
+        let mut filesystem = StandardWorkflowFileSystem;
+        Self::execute_with_filesystem(imported, output_path.as_ref(), options, &mut filesystem)
+    }
+
+    fn execute_with_filesystem(
+        imported: crate::reader::ImportResult,
+        output_path: &Path,
+        options: &DxfWorkflowOptions,
+        filesystem: &mut dyn WorkflowFileSystem,
+    ) -> Result<DxfWorkflowReport, DxfError> {
         let validation = validate_model(&imported.model, &options.import.tolerance);
         let layers = imported.model.layers();
-        let output_path = output_path.as_ref();
-        let temporary_path = temporary_output_path(output_path)?;
-        if let Err(error) = export_dxf_file(
+        let directory = output_path
+            .parent()
+            .ok_or_else(|| DxfError::ExportError("output path has no parent directory".into()))?;
+        let (temporary_path, mut temporary_file) = filesystem.create_temp(directory)?;
+        let write_result = DxfWriter::write_to_writer(
             &imported.model,
-            &temporary_path,
+            &mut temporary_file,
             &DxfExportOptions {
                 units: options.export_units,
                 polyline_encoding: options.polyline_encoding,
             },
-        ) {
-            let _ = fs::remove_file(&temporary_path);
-            return Err(error);
+        );
+        if let Err(error) = write_result {
+            return Err(cleanup_temporary_file(filesystem, &temporary_path, error));
         }
-        verify_readback(&temporary_path, &imported.model, &options.import.tolerance)?;
-        replace_verified_output(&temporary_path, output_path)?;
+        drop(temporary_file);
+        if let Err(error) =
+            verify_readback(&temporary_path, &imported.model, &options.import.tolerance)
+        {
+            return Err(cleanup_temporary_file(filesystem, &temporary_path, error));
+        }
+        let replacement_strategy =
+            replace_verified_output(filesystem, &temporary_path, output_path)?;
         Ok(DxfWorkflowReport {
             source_units: imported.units,
             export_units: options.export_units,
@@ -141,8 +208,23 @@ impl DxfWorkflow {
             validation,
             exported: true,
             readback_verified: true,
+            replacement_strategy,
             manifest_registration: ManifestRegistrationStatus::NotAttempted,
         })
+    }
+}
+
+fn cleanup_temporary_file(
+    filesystem: &mut dyn WorkflowFileSystem,
+    temporary_path: &Path,
+    error: DxfError,
+) -> DxfError {
+    match filesystem.remove_file(temporary_path) {
+        Ok(()) => error,
+        Err(cleanup_error) => DxfError::ExportError(format!(
+            "{error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+            temporary_path.display()
+        )),
     }
 }
 
@@ -163,7 +245,6 @@ fn verify_readback(
         .map(|result| models_equivalent(expected, &result.model, tolerance))
         .unwrap_or(false);
     if !verified {
-        let _ = fs::remove_file(temporary_path);
         return Err(DxfError::ExportVerificationFailed(
             "exported DXF did not preserve supported geometry or metadata".into(),
         ));
@@ -171,59 +252,89 @@ fn verify_readback(
     Ok(())
 }
 
-fn temporary_output_path(output_path: &Path) -> Result<std::path::PathBuf, DxfError> {
-    let parent = output_path
-        .parent()
-        .ok_or_else(|| DxfError::ExportError("output path has no parent directory".into()))?;
+fn temporary_output_path(directory: &Path) -> Result<std::path::PathBuf, DxfError> {
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    Ok(parent.join(format!(
-        ".{}.cemp-tmp-{}-{}",
-        output_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("dxf"),
-        std::process::id(),
-        sequence
-    )))
+    Ok(directory.join(format!(".cemp-dxf-tmp-{}-{}", std::process::id(), sequence)))
 }
 
-fn replace_verified_output(temporary_path: &Path, output_path: &Path) -> Result<(), DxfError> {
-    let backup_path = output_path.with_extension(format!(
-        "cemp-backup-{}",
-        TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
+fn replace_verified_output(
+    filesystem: &mut dyn WorkflowFileSystem,
+    temporary_path: &Path,
+    output_path: &Path,
+) -> Result<DxfReplacementStrategy, DxfError> {
     let had_existing = output_path.exists();
-    if had_existing {
-        if let Err(error) = fs::rename(output_path, &backup_path) {
-            let _ = fs::remove_file(temporary_path);
+    if !had_existing {
+        if let Err(error) = filesystem.rename(temporary_path, output_path) {
+            let cleanup = filesystem.remove_file(temporary_path);
+            return Err(match cleanup {
+                Ok(()) => error,
+                Err(cleanup_error) => DxfError::ExportError(format!(
+                    "atomic replacement failed: {error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                    temporary_path.display()
+                )),
+            });
+        }
+        return Ok(DxfReplacementStrategy::AtomicRename);
+    }
+    let directory = output_path
+        .parent()
+        .ok_or_else(|| DxfError::ExportError("output path has no parent directory".into()))?;
+    let (backup_path, backup_file) = filesystem.create_temp(directory)?;
+    drop(backup_file);
+    if let Err(error) = filesystem.remove_file(&backup_path) {
+        return Err(match filesystem.remove_file(temporary_path) {
+            Ok(()) => error,
+            Err(cleanup_error) => DxfError::ExportError(format!(
+                "{error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            )),
+        });
+    }
+    if let Err(error) = filesystem.rename(output_path, &backup_path) {
+        return Err(match filesystem.remove_file(temporary_path) {
+            Ok(()) => error,
+            Err(cleanup_error) => DxfError::ExportError(format!(
+                "{error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            )),
+        });
+    }
+    if let Err(replace_error) = filesystem.rename(temporary_path, output_path) {
+        if let Err(restore_error) = filesystem.rename(&backup_path, output_path) {
             return Err(DxfError::ExportError(format!(
-                "could not stage existing output: {error}"
+                "replacement failed: {replace_error}; recovery artifact preserved at '{}'; temporary artifact preserved at '{}'; restoration failed: {restore_error}",
+                backup_path.display(),
+                temporary_path.display()
             )));
         }
-    }
-    if let Err(error) = fs::rename(temporary_path, output_path) {
-        if had_existing {
-            let _ = fs::rename(&backup_path, output_path);
+        if let Err(cleanup_error) = filesystem.remove_file(temporary_path) {
+            return Err(DxfError::ExportError(format!(
+                "replacement failed; previous output restored; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            )));
         }
-        let _ = fs::remove_file(temporary_path);
         return Err(DxfError::ExportError(format!(
-            "could not replace output after verification: {error}"
+            "replacement failed after verification; previous output restored: {replace_error}"
         )));
     }
-    if had_existing {
-        if let Err(error) = fs::remove_file(&backup_path) {
-            let _ = fs::remove_file(output_path);
-            let restored = fs::rename(&backup_path, output_path);
-            let detail = match restored {
-                Ok(()) => format!("could not remove output backup: {error}"),
-                Err(restore_error) => format!(
-                    "could not remove output backup: {error}; restoring previous output failed: {restore_error}"
-                ),
-            };
-            return Err(DxfError::ExportError(detail));
+    if let Err(cleanup_error) = filesystem.remove_file(&backup_path) {
+        if let Err(remove_error) = filesystem.remove_file(output_path) {
+            return Err(DxfError::ExportError(format!(
+                "replacement succeeded but backup cleanup failed; recovery artifact preserved at '{}'; new output removal failed: {remove_error}",
+                backup_path.display()
+            )));
         }
+        if let Err(restore_error) = filesystem.rename(&backup_path, output_path) {
+            return Err(DxfError::ExportError(format!(
+                "replacement succeeded but backup cleanup failed; recovery artifact preserved at '{}'; restoration failed: {restore_error}",
+                backup_path.display()
+            )));
+        }
+        return Err(DxfError::ExportError(format!(
+            "replacement rolled back after backup cleanup failure; previous output restored: {cleanup_error}"
+        )));
     }
-    Ok(())
+    Ok(DxfReplacementStrategy::RollbackRename)
 }
 
 fn models_equivalent(
@@ -277,9 +388,76 @@ fn primitives_equivalent(
 
 #[cfg(test)]
 mod tests {
-    use super::verify_readback;
+    use super::{
+        verify_readback, DxfError, DxfWorkflow, DxfWorkflowOptions, StandardWorkflowFileSystem,
+        WorkflowFileSystem,
+    };
     use cemp_geometry::{GeometricTolerance, GeometryModel};
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::io::{self, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("injected DXF write failure"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct InjectedFilesystem {
+        fail_write: bool,
+        temp_count: usize,
+        rename_count: usize,
+        fail_rename_at: Vec<usize>,
+    }
+
+    impl WorkflowFileSystem for InjectedFilesystem {
+        fn create_temp(&mut self, directory: &Path) -> Result<(PathBuf, Box<dyn Write>), DxfError> {
+            let path = directory.join(format!(
+                ".injected-{}-{}",
+                std::process::id(),
+                self.temp_count
+            ));
+            self.temp_count += 1;
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|error| DxfError::ExportError(error.to_string()))?;
+            if self.fail_write {
+                drop(file);
+                fs::remove_file(&path).unwrap();
+                Ok((path, Box::new(FailingWriter)))
+            } else {
+                Ok((path, Box::new(file)))
+            }
+        }
+
+        fn rename(&mut self, from: &Path, to: &Path) -> Result<(), DxfError> {
+            self.rename_count += 1;
+            if self.fail_rename_at.contains(&self.rename_count) {
+                return Err(DxfError::ExportError("injected rename failure".into()));
+            }
+            fs::rename(from, to).map_err(|error| DxfError::ExportError(error.to_string()))
+        }
+
+        fn remove_file(&mut self, path: &Path) -> Result<(), DxfError> {
+            fs::remove_file(path).map_err(|error| DxfError::ExportError(error.to_string()))
+        }
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
 
     #[test]
     fn failed_readback_does_not_touch_existing_target() {
@@ -297,7 +475,101 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read(&target).unwrap(), b"previous target");
-        assert!(!temporary.exists());
+        assert!(temporary.exists());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn temporary_output_collision_does_not_overwrite_existing_file() {
+        let directory = std::env::temp_dir().join(format!("cemp_collision_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let sequence = super::TEMP_FILE_SEQUENCE.load(Ordering::Relaxed);
+        let collision = directory.join(format!(".cemp-dxf-tmp-{}-{sequence}", std::process::id()));
+        fs::write(&collision, b"protected").unwrap();
+        let mut filesystem = StandardWorkflowFileSystem;
+        let (created, file) = filesystem.create_temp(&directory).unwrap();
+        drop(file);
+        assert_ne!(created, collision);
+        assert_eq!(fs::read(&collision).unwrap(), b"protected");
+        fs::remove_file(created).unwrap();
+        fs::remove_file(collision).unwrap();
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn actual_export_write_failure_preserves_existing_target() {
+        let directory = std::env::temp_dir().join(format!("cemp_write_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("output.dxf");
+        fs::write(&target, b"previous").unwrap();
+        let imported =
+            super::import_dxf_file(fixture("minimal_line_mm.dxf"), &Default::default()).unwrap();
+        let mut filesystem = InjectedFilesystem {
+            fail_write: true,
+            temp_count: 0,
+            rename_count: 0,
+            fail_rename_at: Vec::new(),
+        };
+        assert!(DxfWorkflow::execute_with_filesystem(
+            imported,
+            &target,
+            &DxfWorkflowOptions::default(),
+            &mut filesystem
+        )
+        .is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn replacement_failure_restores_previous_target() {
+        let directory = std::env::temp_dir().join(format!("cemp_replace_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("output.dxf");
+        fs::write(&target, b"previous").unwrap();
+        let imported =
+            super::import_dxf_file(fixture("minimal_line_mm.dxf"), &Default::default()).unwrap();
+        let mut filesystem = InjectedFilesystem {
+            fail_write: false,
+            temp_count: 0,
+            rename_count: 0,
+            fail_rename_at: vec![2],
+        };
+        assert!(DxfWorkflow::execute_with_filesystem(
+            imported,
+            &target,
+            &DxfWorkflowOptions::default(),
+            &mut filesystem
+        )
+        .is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn restoration_failure_reports_recovery_artifact_path() {
+        let directory = std::env::temp_dir().join(format!("cemp_restore_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("output.dxf");
+        fs::write(&target, b"previous").unwrap();
+        let imported =
+            super::import_dxf_file(fixture("minimal_line_mm.dxf"), &Default::default()).unwrap();
+        let mut filesystem = InjectedFilesystem {
+            fail_write: false,
+            temp_count: 0,
+            rename_count: 0,
+            fail_rename_at: vec![2, 3],
+        };
+        let error = DxfWorkflow::execute_with_filesystem(
+            imported,
+            &target,
+            &DxfWorkflowOptions::default(),
+            &mut filesystem,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("recovery artifact preserved at"));
+        assert!(!target.exists());
         let _ = fs::remove_dir_all(directory);
     }
 }

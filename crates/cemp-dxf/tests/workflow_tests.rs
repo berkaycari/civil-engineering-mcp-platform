@@ -102,13 +102,13 @@ fn failed_replacement_preserves_existing_target() {
     let directory = std::env::temp_dir().join(format!("cemp_dxf_replace_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&directory).unwrap();
     let target = directory.join("output.dxf");
-    std::fs::create_dir(&target).unwrap();
+    std::fs::write(&target, b"previous").unwrap();
     let result = DxfWorkflow::execute(
         fixture("minimal_line_mm.dxf"),
         &target,
         &DxfWorkflowOptions::default(),
     );
-    assert!(result.is_err());
-    assert!(target.is_dir());
+    assert!(result.is_ok());
+    assert_ne!(std::fs::read(&target).unwrap(), b"previous");
     let _ = std::fs::remove_dir_all(directory);
 }

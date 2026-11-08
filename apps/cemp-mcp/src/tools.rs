@@ -19,6 +19,45 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static MANIFEST_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+pub trait ManifestFileSystem {
+    fn create_temp(&mut self, directory: &Path) -> Result<(PathBuf, Box<dyn Write>), String>;
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String>;
+    fn remove_file(&mut self, path: &Path) -> Result<(), String>;
+}
+
+struct StandardManifestFileSystem;
+
+impl ManifestFileSystem for StandardManifestFileSystem {
+    fn create_temp(&mut self, directory: &Path) -> Result<(PathBuf, Box<dyn Write>), String> {
+        loop {
+            let sequence = MANIFEST_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!(
+                ".manifest.json.cemp-tmp-{}-{sequence}",
+                std::process::id()
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => return Ok((path, Box::new(file))),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!("manifest temporary file creation failed: {error}"))
+                }
+            }
+        }
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        fs::rename(from, to).map_err(|error| format!("manifest rename failed: {error}"))
+    }
+
+    fn remove_file(&mut self, path: &Path) -> Result<(), String> {
+        fs::remove_file(path).map_err(|error| format!("manifest cleanup failed: {error}"))
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct DxfInspectParams {
     pub input_file: String,
@@ -82,6 +121,15 @@ pub fn handle_dxf_workflow(
     workspace: &Path,
     params: &DxfWorkflowParams,
 ) -> Result<cemp_dxf::DxfWorkflowReport, String> {
+    let mut filesystem = StandardManifestFileSystem;
+    handle_dxf_workflow_with_manifest_filesystem(workspace, params, &mut filesystem)
+}
+
+pub fn handle_dxf_workflow_with_manifest_filesystem(
+    workspace: &Path,
+    params: &DxfWorkflowParams,
+    filesystem: &mut dyn ManifestFileSystem,
+) -> Result<cemp_dxf::DxfWorkflowReport, String> {
     let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
         .map_err(|error| error.to_string())?;
     let output =
@@ -107,7 +155,7 @@ pub fn handle_dxf_workflow(
     )
     .map_err(|error| error.to_string())?;
     report.manifest_registration =
-        match register_verified_dxf_artifact(workspace, &params.output_file) {
+        match register_verified_dxf_artifact(workspace, &params.output_file, filesystem) {
             Ok(status) => status,
             Err(reason) => ManifestRegistrationStatus::Failed { reason },
         };
@@ -117,6 +165,7 @@ pub fn handle_dxf_workflow(
 fn register_verified_dxf_artifact(
     workspace: &Path,
     output_file: &str,
+    filesystem: &mut dyn ManifestFileSystem,
 ) -> Result<ManifestRegistrationStatus, String> {
     let manifest_path = workspace.join("manifest.json");
     if !manifest_path.is_file() {
@@ -135,42 +184,72 @@ fn register_verified_dxf_artifact(
         .map_err(|error| format!("DXF artifact registration failed: {error}"))?;
     let updated = serde_json::to_string_pretty(&manifest)
         .map_err(|error| format!("manifest serialization failed: {error}"))?;
-    let sequence = MANIFEST_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temporary_path = workspace.join(format!(
-        ".manifest.json.cemp-tmp-{}-{sequence}",
-        std::process::id()
-    ));
-    let write_result = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-            .map_err(|error| format!("manifest temporary file creation failed: {error}"))?;
-        file.write_all(updated.as_bytes())
-            .map_err(|error| format!("manifest temporary file write failed: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("manifest temporary file sync failed: {error}"))?;
-        drop(file);
-        let backup_path = workspace.join(format!(
-            ".manifest.json.cemp-backup-{}-{sequence}",
-            std::process::id()
+    let (temporary_path, mut file) = filesystem.create_temp(workspace)?;
+    if let Err(error) = file.write_all(updated.as_bytes()) {
+        let cleanup = filesystem.remove_file(&temporary_path);
+        return Err(match cleanup {
+            Ok(()) => format!("manifest temporary file write failed: {error}"),
+            Err(cleanup_error) => format!(
+                "manifest temporary file write failed: {error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            ),
+        });
+    }
+    drop(file);
+    let (backup_path, backup_file) = match filesystem.create_temp(workspace) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(match filesystem.remove_file(&temporary_path) {
+                Ok(()) => error,
+                Err(cleanup_error) => format!(
+                    "{error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                    temporary_path.display()
+                ),
+            });
+        }
+    };
+    drop(backup_file);
+    if let Err(error) = filesystem.remove_file(&backup_path) {
+        return Err(match filesystem.remove_file(&temporary_path) {
+            Ok(()) => error,
+            Err(cleanup_error) => format!(
+                "{error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            ),
+        });
+    }
+    if let Err(error) = filesystem.rename(&manifest_path, &backup_path) {
+        return Err(match filesystem.remove_file(&temporary_path) {
+            Ok(()) => error,
+            Err(cleanup_error) => format!(
+                "{error}; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            ),
+        });
+    }
+    if let Err(error) = filesystem.rename(&temporary_path, &manifest_path) {
+        if let Err(restore_error) = filesystem.rename(&backup_path, &manifest_path) {
+            return Err(format!(
+                "manifest replacement failed: {error}; recovery artifact preserved at '{}'; temporary artifact preserved at '{}'; restoration failed: {restore_error}",
+                backup_path.display(),
+                temporary_path.display()
+            ));
+        }
+        if let Err(cleanup_error) = filesystem.remove_file(&temporary_path) {
+            return Err(format!(
+                "manifest replacement failed; previous manifest restored; temporary artifact preserved at '{}'; cleanup failed: {cleanup_error}",
+                temporary_path.display()
+            ));
+        }
+        return Err(format!(
+            "manifest replacement failed; previous manifest restored: {error}"
         ));
-        fs::rename(&manifest_path, &backup_path)
-            .map_err(|error| format!("manifest staging failed: {error}"))?;
-        if let Err(error) = fs::rename(&temporary_path, &manifest_path) {
-            let _ = fs::rename(&backup_path, &manifest_path);
-            return Err(format!("manifest replacement failed: {error}"));
-        }
-        if let Err(error) = fs::remove_file(&backup_path) {
-            let _ = fs::remove_file(&manifest_path);
-            let _ = fs::rename(&backup_path, &manifest_path);
-            return Err(format!("manifest backup cleanup failed: {error}"));
-        }
-        Ok(())
-    })();
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temporary_path);
-        return Err(error);
+    }
+    if let Err(error) = filesystem.remove_file(&backup_path) {
+        return Err(format!(
+            "manifest replacement succeeded but recovery artifact is preserved at '{}': {error}",
+            backup_path.display()
+        ));
     }
     Ok(ManifestRegistrationStatus::Succeeded)
 }

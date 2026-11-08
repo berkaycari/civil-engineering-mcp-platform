@@ -2,8 +2,63 @@
 mod tools;
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use tools::{detect_system_info, EnvironmentDetector};
+use tools::{detect_system_info, EnvironmentDetector, ManifestFileSystem};
+
+struct FailingManifestWriter;
+
+impl Write for FailingManifestWriter {
+    fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("injected manifest write failure"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct InjectedManifestFileSystem {
+    fail_write: bool,
+    temp_count: usize,
+    rename_count: usize,
+    fail_rename_at: Vec<usize>,
+}
+
+impl ManifestFileSystem for InjectedManifestFileSystem {
+    fn create_temp(&mut self, directory: &Path) -> Result<(PathBuf, Box<dyn Write>), String> {
+        let path = directory.join(format!(
+            ".injected-manifest-{}-{}",
+            std::process::id(),
+            self.temp_count
+        ));
+        self.temp_count += 1;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| error.to_string())?;
+        if self.fail_write {
+            drop(file);
+            fs::remove_file(&path).unwrap();
+            Ok((path, Box::new(FailingManifestWriter)))
+        } else {
+            Ok((path, Box::new(file)))
+        }
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        self.rename_count += 1;
+        if self.fail_rename_at.contains(&self.rename_count) {
+            return Err("injected manifest rename failure".into());
+        }
+        fs::rename(from, to).map_err(|error| error.to_string())
+    }
+
+    fn remove_file(&mut self, path: &Path) -> Result<(), String> {
+        fs::remove_file(path).map_err(|error| error.to_string())
+    }
+}
 
 struct MockDetector {
     os: &'static str,
@@ -253,8 +308,13 @@ fn test_failed_manifest_update_preserves_previous_manifest_and_reports_failure()
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
     fs::copy(fixture, workspace.join("input.dxf")).unwrap();
-    fs::write(&manifest_path, b"{ invalid manifest").unwrap();
-    let result = tools::handle_dxf_workflow(
+    let mut filesystem = InjectedManifestFileSystem {
+        fail_write: true,
+        temp_count: 0,
+        rename_count: 0,
+        fail_rename_at: Vec::new(),
+    };
+    let result = tools::handle_dxf_workflow_with_manifest_filesystem(
         &workspace,
         &tools::DxfWorkflowParams {
             input_file: "input.dxf".into(),
@@ -264,13 +324,92 @@ fn test_failed_manifest_update_preserves_previous_manifest_and_reports_failure()
             export_units: None,
             overwrite: Some(false),
         },
+        &mut filesystem,
     );
     let report = result.unwrap();
     assert!(matches!(
         report.manifest_registration,
         cemp_dxf::ManifestRegistrationStatus::Failed { .. }
     ));
-    assert_eq!(fs::read(manifest_path).unwrap(), b"{ invalid manifest");
-    assert_ne!(previous_manifest, b"{ invalid manifest");
+    assert_eq!(fs::read(manifest_path).unwrap(), previous_manifest);
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_failed_manifest_replacement_restores_previous_manifest() {
+    let workspace = std::env::temp_dir().join(format!(
+        "cemp_dxf_manifest_replace_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "DXF Workflow", None).unwrap();
+    let manifest_path = workspace.join("manifest.json");
+    let previous_manifest = fs::read(&manifest_path).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
+    fs::copy(fixture, workspace.join("input.dxf")).unwrap();
+    let mut filesystem = InjectedManifestFileSystem {
+        fail_write: false,
+        temp_count: 0,
+        rename_count: 0,
+        fail_rename_at: vec![2],
+    };
+    let report = tools::handle_dxf_workflow_with_manifest_filesystem(
+        &workspace,
+        &tools::DxfWorkflowParams {
+            input_file: "input.dxf".into(),
+            output_file: "output.dxf".into(),
+            policy: None,
+            unit_override: None,
+            export_units: None,
+            overwrite: Some(false),
+        },
+        &mut filesystem,
+    )
+    .unwrap();
+    assert!(matches!(
+        report.manifest_registration,
+        cemp_dxf::ManifestRegistrationStatus::Failed { .. }
+    ));
+    assert_eq!(fs::read(manifest_path).unwrap(), previous_manifest);
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_failed_manifest_restoration_reports_recovery_path() {
+    let workspace = std::env::temp_dir().join(format!(
+        "cemp_dxf_manifest_restore_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "DXF Workflow", None).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
+    fs::copy(fixture, workspace.join("input.dxf")).unwrap();
+    let mut filesystem = InjectedManifestFileSystem {
+        fail_write: false,
+        temp_count: 0,
+        rename_count: 0,
+        fail_rename_at: vec![2, 3],
+    };
+    let report = tools::handle_dxf_workflow_with_manifest_filesystem(
+        &workspace,
+        &tools::DxfWorkflowParams {
+            input_file: "input.dxf".into(),
+            output_file: "output.dxf".into(),
+            policy: None,
+            unit_override: None,
+            export_units: None,
+            overwrite: Some(false),
+        },
+        &mut filesystem,
+    )
+    .unwrap();
+    match report.manifest_registration {
+        cemp_dxf::ManifestRegistrationStatus::Failed { reason } => {
+            assert!(reason.contains("recovery artifact preserved at"));
+        }
+        other => panic!("unexpected registration status: {other:?}"),
+    }
     let _ = fs::remove_dir_all(workspace);
 }

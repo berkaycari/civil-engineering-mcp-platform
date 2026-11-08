@@ -40,15 +40,15 @@ authority.
 
 ## Current status
 
-**M2 is In Progress.** M2.1, M2.2, M2.3, and M2.4 are implemented and locally
-verified. M2.4 is complete for the bounded headless DXF workflow; advanced DXF
-editing and preview/apply remain future work. Manifest registration is atomic and
-reported by the workflow when a project manifest is present.
+**M2 is In Progress.** M2.1, M2.2, M2.3, M2.4, and M2.4.1 are implemented and
+locally verified. M2.4 is complete for the bounded headless DXF workflow;
+advanced DXF editing and preview/apply remain future work. Manifest registration
+is atomic and reported by the workflow when a project manifest is present.
 
 Latest completed implementation commit:
 
-`d3b5831cf2a71b321f214aaf3fe72321640f76b6`
-`feat(dxf): integrate end-to-end DXF workflow`
+`4637952b38b3e8a75f18794aab28ccd706007876`
+`fix(dxf): harden workflow file and manifest reliability`
 
 Verification status for that commit:
 
@@ -313,6 +313,35 @@ record](docs/milestones/M1-acceptance-record.md), and
 Preview/diff/apply and revision-aware mutations remain deferred. When a project
 manifest exists, verified DXF exports are registered through an atomic update and
 the result is included in the workflow report.
+
+### M2.4.1 — DXF workflow reliability hardening
+
+**Status:** Completed
+
+- DXF temporary files are created exclusively in the destination directory.
+- Verified exports use atomic rename when no target exists and rollback-based
+  replacement when an existing target must be preserved cross-platform.
+- Replacement and manifest restoration failures preserve recovery artifacts and
+  report their exact paths.
+- Deterministic filesystem failure injection covers DXF write, replacement,
+  rollback, manifest write, manifest replacement, and restoration failures.
+
+**Evidence:** Commit `4637952b38b3e8a75f18794aab28ccd706007876`, the M2.4
+acceptance record, and the workspace quality gates.
+
+### M2.4.2 — Filesystem transaction hardening
+
+**Status:** Completed
+
+- Exclusive temporary-file creation prevents collisions, symlink traversal, and
+  pre-existing temporary-file overwrite.
+- Replacement strategy is explicit: atomic rename for new targets and
+  rollback-based replacement for existing targets.
+- Deterministic filesystem failure injection verifies DXF export, replacement,
+  rollback, manifest write, manifest replacement, and restoration behavior.
+
+**Evidence:** M2.4 acceptance record, deterministic transaction regression tests,
+and the workspace quality gates.
 
 ### M3 — Excel and engineering quantity system
 
