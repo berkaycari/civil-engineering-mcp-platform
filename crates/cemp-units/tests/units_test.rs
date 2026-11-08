@@ -122,3 +122,75 @@ fn test_dimension_reflection() {
     assert_eq!(s.dimension(), Dimension::Stress);
     assert_eq!(s.dimension_name(), "Stress");
 }
+
+#[test]
+fn test_mass_is_distinct_from_force_and_converts_explicitly() {
+    let mass = Mass::kilograms(2.5);
+    let grams: MassG = mass.to();
+    assert_eq!(grams.value(), 2500.0);
+    assert_eq!(mass.dimension(), Dimension::Mass);
+    assert_eq!(Force::newtons(2.5).dimension(), Dimension::Force);
+}
+
+#[test]
+fn test_checked_quantity_rejects_non_finite_values() {
+    assert!(matches!(
+        LengthMeter::try_new(f64::NAN),
+        Err(UnitError::NonFiniteValue(_))
+    ));
+    assert!(matches!(
+        MassKg::try_new(f64::INFINITY),
+        Err(UnitError::NonFiniteValue(_))
+    ));
+}
+
+#[test]
+fn test_deserialization_rejects_non_finite_values() {
+    let error = serde_json::from_str::<LengthMeter>(r#"{"value":null,"unit":"m"}"#);
+    assert!(error.is_err());
+}
+
+#[test]
+fn test_runtime_quantity_conversion_and_rounding_are_explicit() {
+    let length = QuantityValue::new(1.23456, EngineeringUnit::M).unwrap();
+    assert!((length.convert_to(EngineeringUnit::Mm).unwrap().value - 1234.56).abs() < 1e-9);
+    assert_eq!(length.rounded(3).unwrap().value, 1.235);
+    assert!(matches!(
+        length.convert_to(EngineeringUnit::Kg),
+        Err(UnitError::IncompatibleConversion { .. })
+    ));
+    assert!(QuantityValue::new(-2.0, EngineeringUnit::N).is_ok());
+    assert!(QuantityValue::new(0.0, EngineeringUnit::Kg).is_ok());
+    let json = serde_json::to_string(&length).unwrap();
+    let restored: QuantityValue = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, length);
+}
+
+#[test]
+fn test_table_validation_reports_invalid_numeric_cells() {
+    let table = EngineeringTable {
+        definition: TableDefinition {
+            id: "quantities".into(),
+            name: "Quantities".into(),
+            worksheet: "Quantities".into(),
+            columns: vec![TableColumn {
+                id: "value".into(),
+                name: "Value".into(),
+                data_type: TableDataType::Number,
+                required: true,
+            }],
+            provenance: None,
+        },
+        rows: vec![TableRow {
+            id: "row-1".into(),
+            cells: vec![TableCell {
+                value: TableCellValue::Number(f64::NAN),
+                source: None,
+            }],
+        }],
+    };
+    assert_eq!(
+        table.validate()[0].code,
+        TableDiagnosticCode::NonFiniteNumber
+    );
+}

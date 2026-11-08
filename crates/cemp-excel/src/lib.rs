@@ -6,6 +6,10 @@
 //! to refresh formula results.
 
 use calamine::{open_workbook_auto, Data, Reader};
+use cemp_units::{
+    EngineeringTable, EngineeringUnit, QuantityValue, SourceCoordinate, TableCell, TableCellValue,
+    TableColumn, TableDataType, TableDefinition, TableDiagnostic, TableProvenance, TableRow,
+};
 use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -32,6 +36,218 @@ pub enum ExcelError {
     InvalidWorksheetName(String),
     #[error("worksheet '{sheet}' contains too many rows or columns")]
     WorksheetTooLarge { sheet: String },
+    #[error("engineering table mapping failed: {0}")]
+    TableMapping(String),
+}
+
+pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec, ExcelError> {
+    let diagnostics = table.validate();
+    if !diagnostics.is_empty() {
+        return Err(ExcelError::TableMapping(format_diagnostics(&diagnostics)));
+    }
+    let mut header = vec![CellValue::Text("__cemp_row_id".into())];
+    for column in &table.definition.columns {
+        let unit = match column.data_type {
+            TableDataType::Quantity(unit) => format!("|{}", unit.symbol()),
+            _ => String::new(),
+        };
+        header.push(CellValue::Text(format!(
+            "{}|{}{}",
+            column.id, column.name, unit
+        )));
+    }
+    let mut rows = vec![header];
+    for row in &table.rows {
+        let mut values = vec![CellValue::Text(row.id.clone())];
+        for cell in &row.cells {
+            values.push(match &cell.value {
+                TableCellValue::Empty => CellValue::Empty,
+                TableCellValue::Text(value) => CellValue::Text(value.clone()),
+                TableCellValue::Boolean(value) => CellValue::Boolean(*value),
+                TableCellValue::Integer(value) => CellValue::Number(*value as f64),
+                TableCellValue::Number(value) => CellValue::Number(*value),
+                TableCellValue::Quantity(value) => CellValue::Number(value.value),
+            });
+        }
+        rows.push(values);
+    }
+    Ok(WorksheetSpec {
+        name: table.definition.worksheet.clone(),
+        rows,
+    })
+}
+
+pub fn table_from_inspection(
+    inspection: &WorksheetInspection,
+    table_id: impl Into<String>,
+    provenance: Option<TableProvenance>,
+) -> Result<EngineeringTable, ExcelError> {
+    let width = inspection.column_count;
+    if width == 0 {
+        return Err(ExcelError::TableMapping("worksheet has no columns".into()));
+    }
+    let cell_at = |row: usize, column: usize| {
+        inspection
+            .cells
+            .iter()
+            .find(|cell| cell.row == row && cell.column == column)
+    };
+    match cell_at(0, 0).map(|cell| &cell.value) {
+        Some(CellValue::Text(value)) if value == "__cemp_row_id" => Ok(()),
+        _ => Err(ExcelError::TableMapping(
+            "worksheet is missing the CEMP row-id header".into(),
+        )),
+    }?;
+    let mut columns = Vec::new();
+    for column_index in 1..width {
+        let header = match cell_at(0, column_index).map(|cell| &cell.value) {
+            Some(CellValue::Text(value)) => value,
+            _ => {
+                return Err(ExcelError::TableMapping(format!(
+                    "column {column_index} has no text header"
+                )))
+            }
+        };
+        let parts: Vec<_> = header.splitn(3, '|').collect();
+        if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
+            return Err(ExcelError::TableMapping(format!(
+                "column {column_index} header must be id|name[|unit]"
+            )));
+        }
+        let data_type = if let Some(symbol) = parts.get(2).filter(|value| !value.is_empty()) {
+            let unit = EngineeringUnit::parse(symbol).ok_or_else(|| {
+                ExcelError::TableMapping(format!("unsupported engineering unit '{symbol}'"))
+            })?;
+            TableDataType::Quantity(unit)
+        } else {
+            infer_column_type(inspection, column_index)?
+        };
+        columns.push(TableColumn {
+            id: parts[0].into(),
+            name: parts[1].into(),
+            data_type,
+            required: false,
+        });
+    }
+    let mut rows = Vec::new();
+    for row_index in 1..inspection.row_count {
+        let row_id = match cell_at(row_index, 0).map(|cell| &cell.value) {
+            Some(CellValue::Text(value)) if !value.is_empty() => value.clone(),
+            Some(CellValue::Empty) | None => continue,
+            _ => {
+                return Err(ExcelError::TableMapping(format!(
+                    "row {row_index} has an invalid row id"
+                )))
+            }
+        };
+        let mut cells = Vec::new();
+        for column_index in 1..width {
+            let (value, source) = match cell_at(row_index, column_index) {
+                Some(cell) => (
+                    cell.value.clone(),
+                    Some(SourceCoordinate {
+                        worksheet: inspection.name.clone(),
+                        row: cell.row,
+                        column: cell.column,
+                    }),
+                ),
+                None => (CellValue::Empty, None),
+            };
+            cells.push(TableCell {
+                value: cell_to_table_value(value, columns[column_index - 1].data_type)?,
+                source,
+            });
+        }
+        rows.push(TableRow { id: row_id, cells });
+    }
+    let mut table = EngineeringTable::new(TableDefinition {
+        id: table_id.into(),
+        name: inspection.name.clone(),
+        worksheet: inspection.name.clone(),
+        columns,
+        provenance,
+    });
+    for row in rows {
+        table.add_row(row);
+    }
+    let diagnostics = table.validate();
+    if !diagnostics.is_empty() {
+        return Err(ExcelError::TableMapping(format_diagnostics(&diagnostics)));
+    }
+    Ok(table)
+}
+
+fn infer_column_type(
+    inspection: &WorksheetInspection,
+    column: usize,
+) -> Result<TableDataType, ExcelError> {
+    for cell in &inspection.cells {
+        if cell.column == column && cell.row > 0 {
+            return Ok(match cell.value {
+                CellValue::Text(_) => TableDataType::Text,
+                CellValue::Boolean(_) => TableDataType::Boolean,
+                CellValue::Number(value) if value.fract() == 0.0 => TableDataType::Integer,
+                CellValue::Number(_) => TableDataType::Number,
+                CellValue::Empty => TableDataType::Optional,
+                CellValue::Error(_) => {
+                    return Err(ExcelError::TableMapping(
+                        "formula/error cells are not supported in table import".into(),
+                    ))
+                }
+            });
+        }
+    }
+    Ok(TableDataType::Optional)
+}
+
+fn cell_to_table_value(
+    cell: CellValue,
+    data_type: TableDataType,
+) -> Result<TableCellValue, ExcelError> {
+    match (cell, data_type) {
+        (CellValue::Empty, _) => Ok(TableCellValue::Empty),
+        (CellValue::Text(value), TableDataType::Text) => Ok(TableCellValue::Text(value)),
+        (CellValue::Boolean(value), TableDataType::Boolean) => Ok(TableCellValue::Boolean(value)),
+        (CellValue::Number(value), TableDataType::Integer) => {
+            if !value.is_finite()
+                || value.fract() != 0.0
+                || value < i64::MIN as f64
+                || value > i64::MAX as f64
+            {
+                return Err(ExcelError::TableMapping(
+                    "integer cell contains a non-integral number".into(),
+                ));
+            }
+            Ok(TableCellValue::Integer(value as i64))
+        }
+        (CellValue::Number(value), TableDataType::Number) => {
+            if !value.is_finite() {
+                return Err(ExcelError::TableMapping(
+                    "number cell contains a non-finite value".into(),
+                ));
+            }
+            Ok(TableCellValue::Number(value))
+        }
+        (CellValue::Number(value), TableDataType::Quantity(unit)) => {
+            QuantityValue::new(value, unit)
+                .map(TableCellValue::Quantity)
+                .map_err(|error| ExcelError::TableMapping(error.to_string()))
+        }
+        (CellValue::Error(_), _) => Err(ExcelError::TableMapping(
+            "formula/error cells are not supported in table import".into(),
+        )),
+        (_, expected) => Err(ExcelError::TableMapping(format!(
+            "cell type does not match declared {expected:?} column"
+        ))),
+    }
+}
+
+fn format_diagnostics(diagnostics: &[TableDiagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ description = "Typed, deterministic XLSX inspection and creation for CEMP"
 
 [dependencies]
 calamine.workspace = true
+cemp-units = { path = "../cemp-units" }
 rust_xlsxwriter.workspace = true
 serde.workspace = true
 thiserror.workspace = true

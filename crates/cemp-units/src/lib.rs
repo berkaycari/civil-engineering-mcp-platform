@@ -13,6 +13,13 @@ use std::marker::PhantomData;
 use std::ops::{Add, Div, Mul, Sub};
 use thiserror::Error;
 
+pub mod engineering;
+pub use engineering::{
+    EngineeringTable, EngineeringUnit, QuantityValue, SourceCoordinate, TableCell, TableCellValue,
+    TableColumn, TableDataType, TableDefinition, TableDiagnostic, TableDiagnosticCode,
+    TableProvenance, TableRow,
+};
+
 #[derive(Error, Debug, PartialEq)]
 pub enum UnitError {
     #[error("Incompatible unit conversion from {from} to {to}")]
@@ -21,6 +28,10 @@ pub enum UnitError {
     NegativeValue(f64),
     #[error("Division by zero in physical quantity calculation")]
     DivisionByZero,
+    #[error("quantity value must be finite: {0}")]
+    NonFiniteValue(f64),
+    #[error("quantity conversion produced a non-finite value")]
+    NonFiniteConversion,
 }
 
 /// Runtime representation of physical dimension for serialization and reflection.
@@ -29,6 +40,7 @@ pub enum Dimension {
     Length,
     Area,
     Volume,
+    Mass,
     Force,
     Moment,
     Stress,
@@ -70,6 +82,17 @@ impl PhysicalDimension for VolumeDimension {
     }
     fn dimension_name() -> &'static str {
         "Volume"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MassDimension;
+impl PhysicalDimension for MassDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Mass
+    }
+    fn dimension_name() -> &'static str {
+        "Mass"
     }
 }
 
@@ -233,8 +256,49 @@ impl Unit for CubicMillimeter {
     fn symbol() -> &'static str {
         "mm³"
     }
+
     fn to_base_factor() -> f64 {
         1e-9
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Mass Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Gram;
+impl Unit for Gram {
+    type Dimension = MassDimension;
+    fn symbol() -> &'static str {
+        "g"
+    }
+    fn to_base_factor() -> f64 {
+        0.001
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Kilogram;
+impl Unit for Kilogram {
+    type Dimension = MassDimension;
+    fn symbol() -> &'static str {
+        "kg"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tonne;
+impl Unit for Tonne {
+    type Dimension = MassDimension;
+    fn symbol() -> &'static str {
+        "t"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
     }
 }
 
@@ -365,6 +429,13 @@ impl<U: Unit> Quantity<U> {
         }
     }
 
+    pub fn try_new(value: f64) -> Result<Self, UnitError> {
+        if !value.is_finite() {
+            return Err(UnitError::NonFiniteValue(value));
+        }
+        Ok(Self::new(value))
+    }
+
     pub fn value(&self) -> f64 {
         self.value
     }
@@ -381,6 +452,24 @@ impl<U: Unit> Quantity<U> {
         U::Dimension::dimension_name()
     }
 
+    pub fn is_finite(&self) -> bool {
+        self.value.is_finite()
+    }
+
+    pub fn try_to<Target>(&self) -> Result<Quantity<Target>, UnitError>
+    where
+        Target: Unit<Dimension = U::Dimension>,
+    {
+        if !self.value.is_finite() {
+            return Err(UnitError::NonFiniteValue(self.value));
+        }
+        let target_value = self.value * U::to_base_factor() / Target::to_base_factor();
+        Quantity::try_new(target_value).map_err(|error| match error {
+            UnitError::NonFiniteValue(_) => UnitError::NonFiniteConversion,
+            other => other,
+        })
+    }
+
     /// Converts to another unit of the same physical dimension.
     ///
     /// Compile-time safety: Attempting to convert to an incompatible dimension fails at compile time.
@@ -394,9 +483,8 @@ impl<U: Unit> Quantity<U> {
     where
         Target: Unit<Dimension = U::Dimension>,
     {
-        let base_value = self.value * U::to_base_factor();
-        let target_value = base_value / Target::to_base_factor();
-        Quantity::new(target_value)
+        self.try_to()
+            .expect("quantity conversion requires finite values and a finite result")
     }
 
     /// Checks if two quantities are approximately equal within absolute epsilon.
@@ -605,7 +693,7 @@ impl<'de, U: Unit> Deserialize<'de> for Quantity<U> {
                 raw.unit
             )));
         }
-        Ok(Quantity::new(raw.value))
+        Quantity::try_new(raw.value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -630,6 +718,9 @@ pub type AreaM2 = Quantity<SquareMeter>;
 pub type AreaMm2 = Quantity<SquareMillimeter>;
 pub type VolumeM3 = Quantity<CubicMeter>;
 pub type VolumeMm3 = Quantity<CubicMillimeter>;
+pub type MassG = Quantity<Gram>;
+pub type MassKg = Quantity<Kilogram>;
+pub type MassTonne = Quantity<Tonne>;
 
 // Helper Constructors
 pub struct Length;
@@ -704,5 +795,18 @@ impl Volume {
     }
     pub const fn cubic_millimeters(v: f64) -> VolumeMm3 {
         VolumeMm3::new(v)
+    }
+}
+
+pub struct Mass;
+impl Mass {
+    pub const fn grams(v: f64) -> MassG {
+        MassG::new(v)
+    }
+    pub const fn kilograms(v: f64) -> MassKg {
+        MassKg::new(v)
+    }
+    pub const fn tonnes(v: f64) -> MassTonne {
+        MassTonne::new(v)
     }
 }

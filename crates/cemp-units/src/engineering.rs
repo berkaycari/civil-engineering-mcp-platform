@@ -1,0 +1,328 @@
+use crate::{Dimension, UnitError};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EngineeringUnit {
+    M,
+    Mm,
+    Cm,
+    M2,
+    Mm2,
+    M3,
+    Mm3,
+    G,
+    Kg,
+    Tonne,
+    N,
+    KN,
+}
+
+impl EngineeringUnit {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::M => "m",
+            Self::Mm => "mm",
+            Self::Cm => "cm",
+            Self::M2 => "m²",
+            Self::Mm2 => "mm²",
+            Self::M3 => "m³",
+            Self::Mm3 => "mm³",
+            Self::G => "g",
+            Self::Kg => "kg",
+            Self::Tonne => "t",
+            Self::N => "N",
+            Self::KN => "kN",
+        }
+    }
+
+    pub fn parse(symbol: &str) -> Option<Self> {
+        [
+            Self::M,
+            Self::Mm,
+            Self::Cm,
+            Self::M2,
+            Self::Mm2,
+            Self::M3,
+            Self::Mm3,
+            Self::G,
+            Self::Kg,
+            Self::Tonne,
+            Self::N,
+            Self::KN,
+        ]
+        .into_iter()
+        .find(|unit| unit.symbol() == symbol)
+    }
+
+    pub fn dimension(self) -> Dimension {
+        match self {
+            Self::M | Self::Mm | Self::Cm => Dimension::Length,
+            Self::M2 | Self::Mm2 => Dimension::Area,
+            Self::M3 | Self::Mm3 => Dimension::Volume,
+            Self::G | Self::Kg | Self::Tonne => Dimension::Mass,
+            Self::N | Self::KN => Dimension::Force,
+        }
+    }
+
+    fn to_base_factor(self) -> f64 {
+        match self {
+            Self::M | Self::M2 | Self::M3 | Self::Kg | Self::N => 1.0,
+            Self::Mm => 0.001,
+            Self::Cm => 0.01,
+            Self::Mm2 => 1e-6,
+            Self::Mm3 => 1e-9,
+            Self::G => 0.001,
+            Self::Tonne => 1000.0,
+            Self::KN => 1000.0,
+        }
+    }
+
+    pub fn convert(self, value: f64, target: Self) -> Result<f64, UnitError> {
+        if !value.is_finite() {
+            return Err(UnitError::NonFiniteValue(value));
+        }
+        if self.dimension() != target.dimension() {
+            return Err(UnitError::IncompatibleConversion {
+                from: self.symbol().into(),
+                to: target.symbol().into(),
+            });
+        }
+        let converted = value * self.to_base_factor() / target.to_base_factor();
+        if converted.is_finite() {
+            Ok(converted)
+        } else {
+            Err(UnitError::NonFiniteConversion)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuantityValue {
+    pub value: f64,
+    pub unit: EngineeringUnit,
+}
+
+impl QuantityValue {
+    pub fn new(value: f64, unit: EngineeringUnit) -> Result<Self, UnitError> {
+        if !value.is_finite() {
+            return Err(UnitError::NonFiniteValue(value));
+        }
+        Ok(Self { value, unit })
+    }
+
+    pub fn convert_to(&self, unit: EngineeringUnit) -> Result<Self, UnitError> {
+        Self::new(self.unit.convert(self.value, unit)?, unit)
+    }
+
+    pub fn rounded(&self, decimal_places: u32) -> Result<Self, UnitError> {
+        let factor = 10_f64.powi(i32::try_from(decimal_places).unwrap_or(i32::MAX));
+        if !factor.is_finite() || factor == 0.0 {
+            return Err(UnitError::NonFiniteConversion);
+        }
+        Self::new((self.value * factor).round() / factor, self.unit)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableProvenance {
+    pub project_id: Option<String>,
+    pub project_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCoordinate {
+    pub worksheet: String,
+    pub row: usize,
+    pub column: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TableCellValue {
+    Empty,
+    Text(String),
+    Boolean(bool),
+    Integer(i64),
+    Number(f64),
+    Quantity(QuantityValue),
+}
+
+impl TableCellValue {
+    fn data_type(&self) -> TableDataType {
+        match self {
+            Self::Empty => TableDataType::Optional,
+            Self::Text(_) => TableDataType::Text,
+            Self::Boolean(_) => TableDataType::Boolean,
+            Self::Integer(_) => TableDataType::Integer,
+            Self::Number(_) => TableDataType::Number,
+            Self::Quantity(quantity) => TableDataType::Quantity(quantity.unit),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TableDataType {
+    Text,
+    Boolean,
+    Integer,
+    Number,
+    Quantity(EngineeringUnit),
+    Optional,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableColumn {
+    pub id: String,
+    pub name: String,
+    pub data_type: TableDataType,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableCell {
+    pub value: TableCellValue,
+    pub source: Option<SourceCoordinate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableRow {
+    pub id: String,
+    pub cells: Vec<TableCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableDefinition {
+    pub id: String,
+    pub name: String,
+    pub worksheet: String,
+    pub columns: Vec<TableColumn>,
+    pub provenance: Option<TableProvenance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EngineeringTable {
+    pub definition: TableDefinition,
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TableDiagnosticCode {
+    EmptyColumnId,
+    DuplicateColumnId,
+    EmptyRowId,
+    DuplicateRowId,
+    WrongCellCount,
+    MissingRequiredValue,
+    InvalidCellType,
+    NonFiniteNumber,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableDiagnostic {
+    pub code: TableDiagnosticCode,
+    pub row_id: Option<String>,
+    pub column_id: Option<String>,
+    pub message: String,
+}
+
+impl EngineeringTable {
+    pub fn new(definition: TableDefinition) -> Self {
+        Self {
+            definition,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn add_row(&mut self, row: TableRow) {
+        self.rows.push(row);
+    }
+
+    pub fn validate(&self) -> Vec<TableDiagnostic> {
+        let mut diagnostics = Vec::new();
+        let mut column_ids = BTreeSet::new();
+        for column in &self.definition.columns {
+            if column.id.trim().is_empty() {
+                diagnostics.push(TableDiagnostic {
+                    code: TableDiagnosticCode::EmptyColumnId,
+                    row_id: None,
+                    column_id: Some(column.id.clone()),
+                    message: "column id cannot be empty".into(),
+                });
+            }
+            if !column_ids.insert(&column.id) {
+                diagnostics.push(TableDiagnostic {
+                    code: TableDiagnosticCode::DuplicateColumnId,
+                    row_id: None,
+                    column_id: Some(column.id.clone()),
+                    message: "column id must be unique".into(),
+                });
+            }
+        }
+        let mut row_ids = BTreeSet::new();
+        for row in &self.rows {
+            if row.id.trim().is_empty() {
+                diagnostics.push(TableDiagnostic {
+                    code: TableDiagnosticCode::EmptyRowId,
+                    row_id: Some(row.id.clone()),
+                    column_id: None,
+                    message: "row id cannot be empty".into(),
+                });
+            }
+            if !row_ids.insert(&row.id) {
+                diagnostics.push(TableDiagnostic {
+                    code: TableDiagnosticCode::DuplicateRowId,
+                    row_id: Some(row.id.clone()),
+                    column_id: None,
+                    message: "row id must be unique".into(),
+                });
+            }
+            if row.cells.len() != self.definition.columns.len() {
+                diagnostics.push(TableDiagnostic {
+                    code: TableDiagnosticCode::WrongCellCount,
+                    row_id: Some(row.id.clone()),
+                    column_id: None,
+                    message: "row cell count does not match table columns".into(),
+                });
+                continue;
+            }
+            for (column, cell) in self.definition.columns.iter().zip(&row.cells) {
+                if matches!(cell.value, TableCellValue::Empty) {
+                    if column.required {
+                        diagnostics.push(TableDiagnostic {
+                            code: TableDiagnosticCode::MissingRequiredValue,
+                            row_id: Some(row.id.clone()),
+                            column_id: Some(column.id.clone()),
+                            message: "required value is missing".into(),
+                        });
+                    }
+                    continue;
+                }
+                let non_finite = match &cell.value {
+                    TableCellValue::Number(value) => !value.is_finite(),
+                    TableCellValue::Quantity(quantity) => !quantity.value.is_finite(),
+                    _ => false,
+                };
+                if non_finite {
+                    diagnostics.push(TableDiagnostic {
+                        code: TableDiagnosticCode::NonFiniteNumber,
+                        row_id: Some(row.id.clone()),
+                        column_id: Some(column.id.clone()),
+                        message: "numeric value must be finite".into(),
+                    });
+                }
+                let actual = cell.value.data_type();
+                let compatible = matches!(column.data_type, TableDataType::Optional)
+                    || actual == column.data_type;
+                if !compatible {
+                    diagnostics.push(TableDiagnostic {
+                        code: TableDiagnosticCode::InvalidCellType,
+                        row_id: Some(row.id.clone()),
+                        column_id: Some(column.id.clone()),
+                        message: format!("expected {:?}, found {:?}", column.data_type, actual),
+                    });
+                }
+            }
+        }
+        diagnostics
+    }
+}

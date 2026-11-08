@@ -40,11 +40,11 @@ authority.
 
 ## Current status
 
-**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, and M2.4.2 are implemented and
+**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, and M3.2 are implemented and
 locally verified. M2.4 is complete for the bounded headless DXF workflow;
 advanced DXF editing and preview/apply remain future work. M3.1 establishes the
-isolated XLSX foundation; engineering quantities and Excel mutations remain
-future work.
+isolated XLSX foundation and M3.2 establishes the engineering table and
+unit-aware quantity model; takeoff and Excel mutations remain future work.
 
 Latest completed implementation commit:
 
@@ -377,18 +377,27 @@ artifact verification explicit.
 
 #### M3.2 — Engineering tables and quantity model
 
-**Status:** Planned
+**Status:** Completed
 
-- Implement typed engineering tables and length, area, volume, and weight models.
-- Enforce unit and precision rules.
-- Import project data from Excel and generate quantities from the shared model.
-- Preserve source cell coordinates and project revision provenance.
+- Extend `cemp-units` with mass units and checked finite-value/runtime unit
+  handling without introducing a competing quantity framework.
+- Implement typed engineering tables with stable definitions, columns, rows,
+  typed cells, optional values, validation diagnostics, and provenance.
+- Map tables through `cemp-excel` while preserving worksheet, unit, row, source
+  coordinate, and project revision metadata.
 
 **Acceptance criteria**
 
-- Quantities retain dimension and unit metadata through import/export.
-- Invalid units, precision, and table schemas fail explicitly.
-- Deterministic table fixtures and reconciliation tests pass.
+- Length, area, volume, mass, and force retain explicit dimensions and units.
+- Mass and force cannot be implicitly converted; invalid dimensions and
+  non-finite values fail explicitly.
+- Rounding is explicit and presentation-only.
+- Invalid table schemas/cells produce deterministic diagnostics.
+- Excel table round trips preserve units, row identity, source coordinates, and
+  supplied project provenance.
+
+**Evidence:** [M3.2 acceptance record](docs/milestones/M3.2-acceptance-record.md),
+unit and Excel integration tests, and workspace quality gates.
 
 #### M3.3 — Quantity takeoff and reporting
 
@@ -566,8 +575,8 @@ Python must use the same adapter contract without changing the Rust domain model
 ## Completed versus pending task summary
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
-M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, and M3.1 implementation and verification.
-**Pending:** M3.2 through M3.5 and M4 through M9, including Excel quantities, worker
+M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, and M3.2 implementation and verification.
+**Pending:** M3.3 through M3.5 and M4 through M9, including Excel takeoff, worker
 infrastructure, AutoCAD, SAP2000, Python, cross-application workflows, and
 production hardening.
 **Blocked:** None currently recorded.
