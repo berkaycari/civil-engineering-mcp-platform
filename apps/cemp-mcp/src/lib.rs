@@ -138,6 +138,102 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_excel_inspect",
+        description = "Inspect a workspace-contained XLSX workbook with bounded typed non-empty cells. Formula recalculation is not supported."
+    )]
+    pub async fn cemp_excel_inspect(
+        &self,
+        params: Parameters<tools::ExcelInspectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_excel_inspect(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Excel inspection serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Excel inspection failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_excel_read_table",
+        description = "Read a CEMP EngineeringTable from a workspace-contained XLSX while preserving typed cells, units, source coordinates, and provenance."
+    )]
+    pub async fn cemp_excel_read_table(
+        &self,
+        params: Parameters<tools::ExcelReadTableParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_excel_read_table(&self.workspace, &params.0) {
+            Ok(table) => {
+                let text = serde_json::to_string_pretty(&table).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Excel table serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Excel table read failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_excel_table_preview",
+        description = "Validate an XLSX EngineeringTable create/update and return a deterministic preview token. This tool never changes files."
+    )]
+    pub async fn cemp_excel_table_preview(
+        &self,
+        params: Parameters<tools::ExcelTablePreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_excel_table_preview(&self.workspace, &params.0) {
+            Ok(preview) => {
+                let text = serde_json::to_string_pretty(&preview).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Excel preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Excel table preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_excel_table_apply",
+        description = "Apply only a valid cemp_excel_table_preview after explicit user approval; checks token, project revision, file hash, atomic replacement, manifest registration, and readback."
+    )]
+    pub async fn cemp_excel_table_apply(
+        &self,
+        params: Parameters<tools::ExcelTableApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_excel_table_apply(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Excel apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Excel table apply failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

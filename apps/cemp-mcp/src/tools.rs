@@ -7,10 +7,16 @@ use cemp_dxf::{
     DxfDrawingUnits, DxfImportOptions, DxfWorkflow, DxfWorkflowOptions, ImportPolicy,
     ManifestRegistrationStatus,
 };
+use cemp_excel::{
+    create_workbook, inspect_workbook, table_from_inspection, table_to_worksheet_spec, CellValue,
+    WorkbookSpec, WorksheetSpec,
+};
 use cemp_project::manifest::{ArtifactManifest, ManifestVerificationReport};
 use cemp_project::{Project, UnitSystemPreset};
+use cemp_units::EngineeringTable;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -508,4 +514,597 @@ pub fn handle_manifest_verify(
 
     let report = manifest.verify_on_disk(workspace);
     Ok(report)
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ExcelInspectParams {
+    /// Workspace-relative XLSX path.
+    pub input_file: String,
+    /// Maximum number of returned non-empty cells per worksheet.
+    pub max_cells_per_sheet: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ExcelReadTableParams {
+    /// Workspace-relative XLSX path.
+    pub input_file: String,
+    /// Optional CEMP worksheet name; defaults to the only managed worksheet.
+    pub worksheet: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ExcelTablePreviewParams {
+    /// Workspace-relative XLSX path. A missing file creates a new workbook.
+    pub output_file: String,
+    /// EngineeringTable worksheet; must match table.definition.worksheet.
+    pub worksheet: String,
+    pub table: EngineeringTable,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ExcelTableApplyParams {
+    pub output_file: String,
+    pub worksheet: String,
+    pub table: EngineeringTable,
+    /// Token returned by cemp_excel_table_preview.
+    pub preview_token: String,
+    /// Must be true. Apply is never implicit.
+    pub approved: bool,
+    pub expected_project_revision: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExcelTablePreview {
+    pub preview_token: String,
+    pub output_file: String,
+    pub worksheet: String,
+    pub operation: String,
+    pub existing_sha256: Option<String>,
+    pub project_id: Option<String>,
+    pub project_revision: Option<u64>,
+    pub rows_to_write: usize,
+    pub columns_to_write: usize,
+    pub changes_file: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExcelApplyReport {
+    pub preview_token: String,
+    pub output_file: String,
+    pub worksheet: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub readback_verified: bool,
+    pub manifest_registered: bool,
+}
+
+fn file_digest(path: &Path) -> Result<(String, u64), String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("could not read '{}': {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok((hex::encode(hasher.finalize()), bytes.len() as u64))
+}
+
+fn load_project_and_manifest(
+    workspace: &Path,
+) -> Result<(Option<Project>, Option<ArtifactManifest>), String> {
+    let project = match fs::read_to_string(workspace.join("cemp_project.json")) {
+        Ok(content) => Some(
+            serde_json::from_str::<Project>(&content)
+                .map_err(|error| format!("project parse error: {error}"))?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("could not read project: {error}")),
+    };
+    let manifest = match fs::read_to_string(workspace.join("manifest.json")) {
+        Ok(content) => Some(
+            serde_json::from_str::<ArtifactManifest>(&content)
+                .map_err(|error| format!("manifest parse error: {error}"))?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("could not read manifest: {error}")),
+    };
+    if let (Some(project), Some(manifest)) = (&project, &manifest) {
+        if project.id != manifest.project_id || project.revision != manifest.project_revision {
+            return Err("project and manifest identity/revision do not match".into());
+        }
+    }
+    Ok((project, manifest))
+}
+
+type ExcelTargetContext = (
+    PathBuf,
+    Option<Project>,
+    Option<ArtifactManifest>,
+    Option<String>,
+);
+
+fn validate_table_request(
+    workspace: &Path,
+    output_file: &str,
+    worksheet: &str,
+    table: &EngineeringTable,
+) -> Result<ExcelTargetContext, String> {
+    let output = cemp_project::manifest::resolve_safe_workspace_path(workspace, output_file)
+        .map_err(|error| error.to_string())?;
+    if !output_file.to_ascii_lowercase().ends_with(".xlsx") {
+        return Err(
+            "only .xlsx output files are supported; .xlsm and other formats are rejected".into(),
+        );
+    }
+    if worksheet != table.definition.worksheet {
+        return Err("worksheet must match table.definition.worksheet".into());
+    }
+    let diagnostics = table.validate();
+    if !diagnostics.is_empty() {
+        return Err(format!(
+            "table validation failed: {}",
+            diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    let (project, manifest) = load_project_and_manifest(workspace)?;
+    if let Some(provenance) = &table.definition.provenance {
+        if let Some(project) = &project {
+            if provenance.project_id.as_deref() != Some(project.id.as_str())
+                || provenance.project_revision != Some(project.revision)
+            {
+                return Err("table provenance does not match the current project".into());
+            }
+        }
+    }
+    let existing_hash = if output.is_file() {
+        Some(file_digest(&output)?.0)
+    } else {
+        None
+    };
+    Ok((output, project, manifest, existing_hash))
+}
+
+fn preview_token(
+    output_file: &str,
+    worksheet: &str,
+    table: &EngineeringTable,
+    existing_sha256: Option<&str>,
+    project_id: Option<&str>,
+    project_revision: Option<u64>,
+) -> Result<String, String> {
+    let value = (
+        "cemp_excel_table_preview_v1",
+        output_file,
+        worksheet,
+        table,
+        existing_sha256,
+        project_id,
+        project_revision,
+    );
+    let bytes = serde_json::to_vec(&value)
+        .map_err(|error| format!("preview serialization failed: {error}"))?;
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn handle_excel_inspect(
+    workspace: &Path,
+    params: &ExcelInspectParams,
+) -> Result<cemp_excel::WorkbookInspection, String> {
+    let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
+        .map_err(|error| error.to_string())?;
+    let mut report = inspect_workbook(&input).map_err(|error| error.to_string())?;
+    let limit = params.max_cells_per_sheet.unwrap_or(10_000);
+    if limit == 0 {
+        return Err("max_cells_per_sheet must be greater than zero".into());
+    }
+    for sheet in &mut report.worksheets {
+        if sheet.cells.len() > limit {
+            sheet.cells.truncate(limit);
+        }
+    }
+    Ok(report)
+}
+
+pub fn handle_excel_read_table(
+    workspace: &Path,
+    params: &ExcelReadTableParams,
+) -> Result<EngineeringTable, String> {
+    let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
+        .map_err(|error| error.to_string())?;
+    let report = inspect_workbook(&input).map_err(|error| error.to_string())?;
+    let candidates = report.worksheets.iter().filter(|sheet| {
+        sheet
+            .cells
+            .iter()
+            .any(|cell| matches!(&cell.value, CellValue::Text(value) if value == "__cemp_metadata"))
+    });
+    let sheet = if let Some(name) = params.worksheet.as_deref() {
+        report
+            .worksheets
+            .iter()
+            .find(|sheet| sheet.name == name)
+            .ok_or_else(|| format!("worksheet '{name}' was not found"))?
+    } else {
+        let mut candidates = candidates;
+        let first = candidates
+            .next()
+            .ok_or_else(|| "no CEMP metadata worksheet found".to_string())?;
+        if candidates.next().is_some() {
+            return Err("multiple CEMP worksheets found; specify worksheet".into());
+        }
+        first
+    };
+    table_from_inspection(sheet).map_err(|error| error.to_string())
+}
+
+pub fn handle_excel_table_preview(
+    workspace: &Path,
+    params: &ExcelTablePreviewParams,
+) -> Result<ExcelTablePreview, String> {
+    let (_, project, manifest, existing_sha256) = validate_table_request(
+        workspace,
+        &params.output_file,
+        &params.worksheet,
+        &params.table,
+    )?;
+    let project_id = project
+        .as_ref()
+        .map(|value| value.id.clone())
+        .or_else(|| manifest.as_ref().map(|value| value.project_id.clone()));
+    let project_revision = project
+        .as_ref()
+        .map(|value| value.revision)
+        .or_else(|| manifest.as_ref().map(|value| value.project_revision));
+    let token = preview_token(
+        &params.output_file,
+        &params.worksheet,
+        &params.table,
+        existing_sha256.as_deref(),
+        project_id.as_deref(),
+        project_revision,
+    )?;
+    Ok(ExcelTablePreview {
+        preview_token: token,
+        output_file: params.output_file.clone(),
+        worksheet: params.worksheet.clone(),
+        operation: if existing_sha256.is_some() {
+            "update".into()
+        } else {
+            "create".into()
+        },
+        existing_sha256,
+        project_id,
+        project_revision,
+        rows_to_write: params.table.rows.len(),
+        columns_to_write: params.table.definition.columns.len(),
+        changes_file: true,
+    })
+}
+
+fn reserve_temp_path(directory: &Path, label: &str) -> Result<PathBuf, String> {
+    loop {
+        let sequence = MANIFEST_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!(
+            ".{label}.cemp-tmp-{}-{sequence}",
+            std::process::id()
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => {
+                drop(file);
+                fs::remove_file(&path)
+                    .map_err(|error| format!("temporary path cleanup failed: {error}"))?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("could not reserve temporary path: {error}")),
+        }
+    }
+}
+
+fn worksheet_to_spec(sheet: &cemp_excel::WorksheetInspection) -> Result<WorksheetSpec, String> {
+    let mut rows = vec![vec![CellValue::Empty; sheet.column_count]; sheet.row_count];
+    for cell in &sheet.cells {
+        if matches!(cell.value, CellValue::Error(_)) {
+            return Err(format!(
+                "worksheet '{}' contains formula/error cells; preserving unsupported workbook behavior is unsafe",
+                sheet.name
+            ));
+        }
+        rows[cell.row][cell.column] = cell.value.clone();
+    }
+    Ok(WorksheetSpec {
+        name: sheet.name.clone(),
+        rows,
+    })
+}
+
+fn build_workbook_spec(
+    output: &Path,
+    worksheet: &str,
+    table: &EngineeringTable,
+) -> Result<WorkbookSpec, String> {
+    if !output.exists() {
+        return Ok(WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(table).map_err(|error| error.to_string())?],
+        });
+    }
+    let inspection = inspect_workbook(output).map_err(|error| error.to_string())?;
+    let replacement = table_to_worksheet_spec(table).map_err(|error| error.to_string())?;
+    let mut found = false;
+    let mut worksheets = Vec::with_capacity(inspection.worksheets.len() + 1);
+    for sheet in &inspection.worksheets {
+        if sheet.name == worksheet {
+            table_from_inspection(sheet)
+                .map_err(|error| format!("existing worksheet is not CEMP-managed: {error}"))?;
+            worksheets.push(replacement.clone());
+            found = true;
+        } else {
+            worksheets.push(worksheet_to_spec(sheet)?);
+        }
+    }
+    if !found {
+        worksheets.push(replacement);
+    }
+    Ok(WorkbookSpec { worksheets })
+}
+
+fn write_manifest_atomically(workspace: &Path, manifest: &ArtifactManifest) -> Result<(), String> {
+    let manifest_path = workspace.join("manifest.json");
+    let temporary_path = reserve_temp_path(workspace, "manifest")?;
+    let content = serde_json::to_string_pretty(manifest)
+        .map_err(|error| format!("manifest serialization failed: {error}"))?;
+    if let Err(error) = fs::write(&temporary_path, content) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(format!("manifest temporary write failed: {error}"));
+    }
+    let backup_path = reserve_temp_path(workspace, "manifest-backup")?;
+    fs::rename(&manifest_path, &backup_path)
+        .map_err(|error| format!("manifest backup failed: {error}"))?;
+    if let Err(error) = fs::rename(&temporary_path, &manifest_path) {
+        let _ = fs::remove_file(&temporary_path);
+        let _ = fs::rename(&backup_path, &manifest_path);
+        return Err(format!("manifest replacement failed: {error}"));
+    }
+    let _ = fs::remove_file(backup_path);
+    Ok(())
+}
+
+pub fn handle_excel_table_apply(
+    workspace: &Path,
+    params: &ExcelTableApplyParams,
+) -> Result<ExcelApplyReport, String> {
+    if !params.approved {
+        return Err("apply requires explicit approved=true after reviewing the preview".into());
+    }
+    let (output, project, manifest, existing_sha256) = validate_table_request(
+        workspace,
+        &params.output_file,
+        &params.worksheet,
+        &params.table,
+    )?;
+    let project_id = project
+        .as_ref()
+        .map(|value| value.id.as_str())
+        .or_else(|| manifest.as_ref().map(|value| value.project_id.as_str()));
+    let project_revision = project
+        .as_ref()
+        .map(|value| value.revision)
+        .or_else(|| manifest.as_ref().map(|value| value.project_revision));
+    if let Some(expected) = params.expected_project_revision {
+        if project_revision != Some(expected) {
+            return Err(format!(
+                "project revision precondition failed: expected {expected}, current {:?}",
+                project_revision
+            ));
+        }
+    }
+    let expected_token = preview_token(
+        &params.output_file,
+        &params.worksheet,
+        &params.table,
+        existing_sha256.as_deref(),
+        project_id,
+        project_revision,
+    )?;
+    if expected_token != params.preview_token {
+        return Err("preview token is invalid or the target/project changed since preview".into());
+    }
+
+    let spec = build_workbook_spec(&output, &params.worksheet, &params.table)?;
+    let directory = output
+        .parent()
+        .ok_or_else(|| "output path has no parent directory".to_string())?;
+    let temporary_path = reserve_temp_path(directory, "workbook")?;
+    if let Err(error) = create_workbook(&temporary_path, &spec) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error.to_string());
+    }
+    let readback = inspect_workbook(&temporary_path).map_err(|error| error.to_string())?;
+    let readback_sheet = readback
+        .worksheets
+        .iter()
+        .find(|sheet| sheet.name == params.worksheet)
+        .ok_or_else(|| "generated workbook is missing the target worksheet".to_string())?;
+    let imported = table_from_inspection(readback_sheet).map_err(|error| error.to_string())?;
+    if imported != params.table {
+        let _ = fs::remove_file(&temporary_path);
+        return Err("generated workbook failed semantic table readback verification".into());
+    }
+
+    let backup = if output.exists() {
+        let backup = reserve_temp_path(directory, "workbook-backup")?;
+        fs::rename(&output, &backup).map_err(|error| {
+            let _ = fs::remove_file(&temporary_path);
+            format!("could not protect existing workbook before replacement: {error}")
+        })?;
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(&temporary_path, &output) {
+        if let Some(backup) = &backup {
+            let _ = fs::rename(backup, &output);
+        }
+        let _ = fs::remove_file(&temporary_path);
+        return Err(format!("workbook replacement failed: {error}"));
+    }
+
+    let mut registered = false;
+    if let Some(mut manifest) = manifest {
+        if let Err(error) = manifest.add_artifact_from_file(
+            workspace,
+            &params.output_file,
+            cemp_project::manifest::ArtifactType::ScheduleXlsx,
+        ) {
+            let _ = fs::remove_file(&output);
+            if let Some(backup) = &backup {
+                let _ = fs::rename(backup, &output);
+            }
+            return Err(format!(
+                "manifest registration failed; workbook restored: {error}"
+            ));
+        }
+        if let Err(error) = write_manifest_atomically(workspace, &manifest) {
+            let _ = fs::remove_file(&output);
+            if let Some(backup) = &backup {
+                let _ = fs::rename(backup, &output);
+            }
+            return Err(format!(
+                "manifest registration failed; workbook restored: {error}"
+            ));
+        }
+        registered = true;
+    }
+    if let Some(backup) = backup {
+        let _ = fs::remove_file(backup);
+    }
+    let (sha256, size_bytes) = file_digest(&output)?;
+    Ok(ExcelApplyReport {
+        preview_token: params.preview_token.clone(),
+        output_file: params.output_file.clone(),
+        worksheet: params.worksheet.clone(),
+        sha256,
+        size_bytes,
+        readback_verified: true,
+        manifest_registered: registered,
+    })
+}
+
+#[cfg(test)]
+mod excel_tests {
+    use super::*;
+    use cemp_units::{
+        TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableRow,
+    };
+
+    fn table() -> EngineeringTable {
+        EngineeringTable {
+            definition: TableDefinition {
+                id: "schedule".into(),
+                name: "Schedule".into(),
+                worksheet: "Schedule".into(),
+                columns: vec![TableColumn {
+                    id: "count".into(),
+                    name: "Count".into(),
+                    data_type: TableDataType::Integer,
+                    required: true,
+                }],
+                provenance: None,
+            },
+            rows: vec![TableRow {
+                id: "R-1".into(),
+                cells: vec![TableCell {
+                    value: TableCellValue::Integer(3),
+                    source: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn preview_is_read_only_and_apply_requires_token_and_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let params = ExcelTablePreviewParams {
+            output_file: "schedule.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+        assert!(!directory.path().join("schedule.xlsx").exists());
+        let denied = handle_excel_table_apply(
+            directory.path(),
+            &ExcelTableApplyParams {
+                output_file: params.output_file.clone(),
+                worksheet: params.worksheet.clone(),
+                table: params.table.clone(),
+                preview_token: preview.preview_token.clone(),
+                approved: false,
+                expected_project_revision: None,
+            },
+        );
+        assert!(denied.unwrap_err().contains("approved=true"));
+        let applied = handle_excel_table_apply(
+            directory.path(),
+            &ExcelTableApplyParams {
+                output_file: params.output_file,
+                worksheet: params.worksheet,
+                table: params.table,
+                preview_token: preview.preview_token,
+                approved: true,
+                expected_project_revision: None,
+            },
+        )
+        .unwrap();
+        assert!(applied.readback_verified);
+        let inspection = handle_excel_inspect(
+            directory.path(),
+            &ExcelInspectParams {
+                input_file: "schedule.xlsx".into(),
+                max_cells_per_sheet: Some(100),
+            },
+        )
+        .unwrap();
+        assert_eq!(inspection.worksheets.len(), 1);
+        let imported = handle_excel_read_table(
+            directory.path(),
+            &ExcelReadTableParams {
+                input_file: "schedule.xlsx".into(),
+                worksheet: Some("Schedule".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(imported, table());
+    }
+
+    #[test]
+    fn apply_rejects_changed_target_after_preview() {
+        let directory = tempfile::tempdir().unwrap();
+        let params = ExcelTablePreviewParams {
+            output_file: "schedule.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+        fs::write(directory.path().join("schedule.xlsx"), b"changed").unwrap();
+        let error = handle_excel_table_apply(
+            directory.path(),
+            &ExcelTableApplyParams {
+                output_file: params.output_file,
+                worksheet: params.worksheet,
+                table: params.table,
+                preview_token: preview.preview_token,
+                approved: true,
+                expected_project_revision: None,
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("preview token"));
+    }
 }

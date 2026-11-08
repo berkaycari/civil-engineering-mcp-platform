@@ -99,8 +99,11 @@ pub fn table_to_worksheet_spec(table: &EngineeringTable) -> Result<WorksheetSpec
             _ => String::new(),
         };
         header.push(CellValue::Text(format!(
-            "{}|{}{}",
-            column.id, column.name, unit
+            "{}|{}{}{}",
+            column.id,
+            column.name,
+            unit,
+            if column.required { "|required" } else { "" }
         )));
     }
     let mut rows = vec![metadata_row, header];
@@ -174,17 +177,18 @@ pub fn table_from_inspection(
                 )))
             }
         };
-        let parts: Vec<_> = header.splitn(3, '|').collect();
+        let parts: Vec<_> = header.split('|').collect();
         if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
             return Err(ExcelError::TableMapping(format!(
                 "column {column_index} header must be id|name[|unit]"
             )));
         }
-        let data_type = if parts.get(2) == Some(&"__cemp_i64") {
+        let declared_type = parts.get(2).filter(|value| **value != "required");
+        let data_type = if declared_type == Some(&"__cemp_i64") {
             TableDataType::Integer
-        } else if parts.get(2) == Some(&"__cemp_number") {
+        } else if declared_type == Some(&"__cemp_number") {
             TableDataType::Number
-        } else if let Some(symbol) = parts.get(2).filter(|value| !value.is_empty()) {
+        } else if let Some(symbol) = declared_type.filter(|value| !value.is_empty()) {
             let unit = EngineeringUnit::parse(symbol).ok_or_else(|| {
                 ExcelError::TableMapping(format!("unsupported engineering unit '{symbol}'"))
             })?;
@@ -196,7 +200,7 @@ pub fn table_from_inspection(
             id: parts[0].into(),
             name: parts[1].into(),
             data_type,
-            required: false,
+            required: parts.get(2) == Some(&"required") || parts.get(3) == Some(&"required"),
         });
     }
     let mut rows = Vec::new();

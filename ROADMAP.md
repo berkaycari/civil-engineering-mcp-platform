@@ -40,13 +40,13 @@ authority.
 
 ## Current status
 
-**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, and M3.3
+**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
+and M3.4
 are implemented and locally verified. M2.4 is complete for the bounded headless
 DXF workflow; advanced DXF editing and preview/apply remain future work. M3.1
 establishes the isolated XLSX foundation, M3.2 establishes the engineering table
 and unit-aware quantity model, and M3.3 establishes deterministic takeoff and
-reporting; Excel MCP mutations and full DXF-to-quantity automation remain future
-work.
+reporting; full DXF-to-quantity automation remains future work.
 
 Latest completed implementation commit:
 
@@ -451,7 +451,7 @@ hardening regression tests, and workspace quality gates.
 
 #### M3.4 — Excel MCP integration
 
-**Status:** Planned
+**Status:** Completed
 
 - Add Excel inspection and typed data-read operations.
 - Add controlled table creation/update with preview and apply.
@@ -462,6 +462,9 @@ hardening regression tests, and workspace quality gates.
 - Excel mutations require preview, approval, and revision preconditions.
 - Outputs are reopened/read back and linked to artifact evidence.
 - No arbitrary spreadsheet code or unbounded application execution is exposed.
+
+**Evidence:** [M3.4 acceptance record](docs/milestones/M3.4-acceptance-record.md),
+workspace quality gates, and MCP regression tests.
 
 #### M3.5 — Geometry/DXF quantity integration
 
@@ -609,8 +612,9 @@ Python must use the same adapter contract without changing the Rust domain model
 ## Completed versus pending task summary
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
-M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, and M3.3 implementation and verification.
-**Pending:** M3.4 through M3.5 and M4 through M9, including Excel MCP mutation,
+M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, and M3.4
+implementation and verification.
+**Pending:** M3.5 and M4 through M9, including
 full DXF-to-quantity integration, worker infrastructure, AutoCAD, SAP2000,
 Python, cross-application workflows, and production hardening.
 **Blocked:** None currently recorded.

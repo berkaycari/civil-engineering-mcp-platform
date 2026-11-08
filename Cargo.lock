@@ -136,6 +136,7 @@ dependencies = [
  "cemp-project",
  "cemp-units",
  "rust_xlsxwriter",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -158,6 +159,7 @@ version = "0.1.0"
 dependencies = [
  "cemp-adapter-api",
  "cemp-dxf",
+ "cemp-excel",
  "cemp-geometry",
  "cemp-project",
  "cemp-units",
@@ -168,6 +170,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror",
  "tokio",
  "uuid",
@@ -191,6 +194,7 @@ dependencies = [
 name = "cemp-units"
 version = "0.1.0"
 dependencies = [
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",

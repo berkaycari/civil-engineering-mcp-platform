@@ -9,6 +9,6 @@ description = "Deterministic and dimension-safe engineering units for CEMP"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+schemars = { workspace = true }
 
 [dev-dependencies]
-

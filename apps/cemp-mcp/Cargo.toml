@@ -11,6 +11,7 @@ cemp-project = { path = "../../crates/cemp-project" }
 cemp-adapter-api = { path = "../../crates/cemp-adapter-api" }
 cemp-dxf = { path = "../../crates/cemp-dxf" }
 cemp-geometry = { path = "../../crates/cemp-geometry" }
+cemp-excel = { path = "../../crates/cemp-excel" }
 
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -24,3 +25,4 @@ rmcp = { workspace = true }
 schemars = "1.0"
 
 [dev-dependencies]
+tempfile = "3"
