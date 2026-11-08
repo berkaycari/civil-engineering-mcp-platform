@@ -19,10 +19,11 @@ use thiserror::Error;
 pub mod takeoff;
 
 pub use takeoff::{
-    extract_geometry_measurements, write_quantity_report, CalculationInput, GeometryDiagnostic,
-    GeometryMeasurement, GeometryMeasurementKind, QuantityDiagnostic, QuantityInput, QuantityKind,
-    QuantityReport, QuantityRow, QuantitySource, ReconciliationDiagnostic, ReconciliationReport,
-    ValidationStatus,
+    extract_geometry_measurements, quantity_report_table, read_quantity_report,
+    write_quantity_report, CalculationInput, GeometryDiagnostic, GeometryMeasurement,
+    GeometryMeasurementKind, QuantityDiagnostic, QuantityInput, QuantityKind, QuantityReport,
+    QuantityRow, QuantitySource, ReconciliationDiagnostic, ReconciliationIssue,
+    ReconciliationReport, ValidationStatus,
 };
 
 #[derive(Debug, Error)]

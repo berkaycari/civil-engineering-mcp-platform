@@ -435,6 +435,20 @@ mapping, exclusions, entity traceability, and verified DXF quantity workflow.
 **Evidence:** [M3.3 acceptance record](docs/milestones/M3.3-acceptance-record.md),
 quantity and Excel integration tests, and workspace quality gates.
 
+#### M3.3.1 — Quantity correctness and reporting hardening
+
+**Status:** Completed
+
+- Enforce source project, revision, and element identity for every calculation.
+- Reconcile only dimensionally compatible totals using explicit absolute and
+  relative tolerances; missing totals, invalid values, and unit mismatches are
+  deterministic diagnostics.
+- Verify Excel unit cells, project provenance, row identity/count, and semantic
+  report equality after readback. Tampered or incomplete workbooks are rejected.
+
+**Evidence:** [M3.3.1 acceptance record](docs/milestones/M3.3.1-acceptance-record.md),
+hardening regression tests, and workspace quality gates.
+
 #### M3.4 — Excel MCP integration
 
 **Status:** Planned

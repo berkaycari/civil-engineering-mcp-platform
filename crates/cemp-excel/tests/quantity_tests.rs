@@ -1,6 +1,7 @@
 use cemp_excel::{
-    extract_geometry_measurements, write_quantity_report, QuantityDiagnostic, QuantityInput,
-    QuantityKind, QuantityReport, QuantitySource, ValidationStatus,
+    create_workbook, extract_geometry_measurements, quantity_report_table, read_quantity_report,
+    table_to_worksheet_spec, write_quantity_report, CellValue, QuantityDiagnostic, QuantityInput,
+    QuantityKind, QuantityReport, QuantitySource, ValidationStatus, WorkbookSpec,
 };
 use cemp_geometry::{GeometryEntity, GeometryModel, LineSegment2, Point2};
 use cemp_project::{Project, UnitSystemPreset};
@@ -131,6 +132,21 @@ fn detects_invalid_missing_and_stale_sources() {
         stale_error,
         QuantityDiagnostic::StaleRevision { .. }
     ));
+
+    let mismatched_source = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::Formwork {
+            element_id: "F-EXPECTED".into(),
+            length: LengthMeter::new(1.0),
+            width: LengthMeter::new(2.0),
+            source: source(&project, "F-OTHER"),
+        }],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        mismatched_source,
+        QuantityDiagnostic::InvalidInput { .. }
+    ));
 }
 
 #[test]
@@ -160,11 +176,35 @@ fn aggregates_and_reconciles_totals() {
         QuantityValue::new(9.0, EngineeringUnit::M2).unwrap(),
     );
     assert!(report.reconcile(&expected).is_consistent);
+    let missing = report.reconcile(&BTreeMap::new());
+    assert!(!missing.is_consistent);
+    assert!(missing.diagnostics.iter().any(|diagnostic| {
+        diagnostic.issue == cemp_excel::ReconciliationIssue::MissingIndependentTotal
+    }));
     expected.insert(
         QuantityKind::FormworkArea,
         QuantityValue::new(8.0, EngineeringUnit::M2).unwrap(),
     );
     assert!(!report.reconcile(&expected).is_consistent);
+
+    expected.insert(
+        QuantityKind::FormworkArea,
+        QuantityValue::new(9.0, EngineeringUnit::M3).unwrap(),
+    );
+    let unit_mismatch = report.reconcile(&expected);
+    assert!(!unit_mismatch.is_consistent);
+    assert!(unit_mismatch.diagnostics.iter().any(|diagnostic| {
+        diagnostic.issue == cemp_excel::ReconciliationIssue::IncompatibleUnit
+    }));
+
+    expected.insert(
+        QuantityKind::FormworkArea,
+        QuantityValue::new(9.0 + 5e-10, EngineeringUnit::M2).unwrap(),
+    );
+    assert!(report.reconcile(&expected).is_consistent);
+
+    assert!(QuantityValue::new(f64::NAN, EngineeringUnit::M2).is_err());
+    assert!(QuantityValue::new(f64::INFINITY, EngineeringUnit::M2).is_err());
 }
 
 #[test]
@@ -222,4 +262,58 @@ fn creates_deterministic_excel_report_and_reads_it_back() {
     let path = directory.path().join("quantities.xlsx");
     let readback = write_quantity_report(&path, &first).unwrap();
     assert_eq!(readback, first);
+}
+
+#[test]
+fn rejects_tampered_excel_unit_provenance_and_rows() {
+    let project = project();
+    let report = QuantityReport::from_project(
+        &project,
+        &[QuantityInput::Formwork {
+            element_id: "F-01".into(),
+            length: LengthMeter::new(2.0),
+            width: LengthMeter::new(3.0),
+            source: source(&project, "F-01"),
+        }],
+    )
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+
+    let mut unit_spec = table_to_worksheet_spec(&quantity_report_table(&report)).unwrap();
+    unit_spec.rows[2][5] = CellValue::Text("m³".into());
+    let unit_path = directory.path().join("wrong-unit.xlsx");
+    create_workbook(
+        &unit_path,
+        &WorkbookSpec {
+            worksheets: vec![unit_spec],
+        },
+    )
+    .unwrap();
+    assert!(read_quantity_report(&unit_path, &report).is_err());
+
+    let mut provenance_spec = table_to_worksheet_spec(&quantity_report_table(&report)).unwrap();
+    provenance_spec.rows[0][1] = CellValue::Text(
+        r#"{"id":"quantity-takeoff","name":"Quantity Takeoff Report","worksheet":"Quantities","provenance":{"project_id":"OTHER","project_revision":4},"sources":{}}"#.into(),
+    );
+    let provenance_path = directory.path().join("wrong-provenance.xlsx");
+    create_workbook(
+        &provenance_path,
+        &WorkbookSpec {
+            worksheets: vec![provenance_spec],
+        },
+    )
+    .unwrap();
+    assert!(read_quantity_report(&provenance_path, &report).is_err());
+
+    let mut rows_spec = table_to_worksheet_spec(&quantity_report_table(&report)).unwrap();
+    rows_spec.rows.pop();
+    let rows_path = directory.path().join("missing-row.xlsx");
+    create_workbook(
+        &rows_path,
+        &WorkbookSpec {
+            worksheets: vec![rows_spec],
+        },
+    )
+    .unwrap();
+    assert!(read_quantity_report(&rows_path, &report).is_err());
 }

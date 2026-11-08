@@ -151,11 +151,21 @@ pub enum QuantityDiagnostic {
     Arithmetic { element_id: String, message: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReconciliationIssue {
+    InvalidCalculatedTotal,
+    MissingIndependentTotal,
+    InvalidIndependentTotal,
+    IncompatibleUnit,
+    Mismatch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationDiagnostic {
     pub quantity_type: QuantityKind,
     pub expected: String,
     pub actual: String,
+    pub issue: ReconciliationIssue,
     pub message: String,
 }
 
@@ -188,6 +198,9 @@ pub enum GeometryDiagnostic {
 }
 
 impl QuantityReport {
+    pub const RECONCILIATION_ABSOLUTE_TOLERANCE: f64 = 1e-9;
+    pub const RECONCILIATION_RELATIVE_TOLERANCE: f64 = 1e-9;
+
     pub fn from_project(
         project: &Project,
         inputs: &[QuantityInput],
@@ -237,6 +250,7 @@ impl QuantityReport {
                         quantity_type: QuantityKind::ConcreteVolume,
                         expected: "finite aggregate".into(),
                         actual: error.to_string(),
+                        issue: ReconciliationIssue::InvalidCalculatedTotal,
                         message: "calculated aggregate is invalid".into(),
                     }],
                     is_consistent: false,
@@ -249,19 +263,52 @@ impl QuantityReport {
             QuantityKind::ReinforcementMass,
             QuantityKind::FormworkArea,
         ] {
-            let expected = independent
+            let actual_value = calculated
                 .get(&kind)
-                .map(QuantityValue::value)
-                .unwrap_or(0.0);
-            let actual = calculated
-                .get(&kind)
-                .map(QuantityValue::value)
-                .unwrap_or(0.0);
-            if expected != actual {
+                .cloned()
+                .unwrap_or_else(|| QuantityValue::new(0.0, kind.unit()).unwrap());
+            let Some(expected_value) = independent.get(&kind) else {
+                if actual_value.value() != 0.0 {
+                    diagnostics.push(ReconciliationDiagnostic {
+                        quantity_type: kind,
+                        expected: "missing (interpreted as zero)".into(),
+                        actual: actual_value.value().to_string(),
+                        issue: ReconciliationIssue::MissingIndependentTotal,
+                        message: "missing independent total is interpreted as zero".into(),
+                    });
+                }
+                continue;
+            };
+            if !expected_value.value().is_finite() {
                 diagnostics.push(ReconciliationDiagnostic {
                     quantity_type: kind,
-                    expected: expected.to_string(),
-                    actual: actual.to_string(),
+                    expected: expected_value.value().to_string(),
+                    actual: actual_value.value().to_string(),
+                    issue: ReconciliationIssue::InvalidIndependentTotal,
+                    message: "independent total must be finite".into(),
+                });
+                continue;
+            }
+            if expected_value.unit() != kind.unit() {
+                diagnostics.push(ReconciliationDiagnostic {
+                    quantity_type: kind,
+                    expected: expected_value.unit().symbol().into(),
+                    actual: kind.unit().symbol().into(),
+                    issue: ReconciliationIssue::IncompatibleUnit,
+                    message: "independent total unit does not match quantity kind".into(),
+                });
+                continue;
+            }
+            let difference = (expected_value.value() - actual_value.value()).abs();
+            let scale = expected_value.value().abs().max(actual_value.value().abs());
+            let tolerance = Self::RECONCILIATION_ABSOLUTE_TOLERANCE
+                + Self::RECONCILIATION_RELATIVE_TOLERANCE * scale;
+            if difference > tolerance {
+                diagnostics.push(ReconciliationDiagnostic {
+                    quantity_type: kind,
+                    expected: expected_value.value().to_string(),
+                    actual: actual_value.value().to_string(),
+                    issue: ReconciliationIssue::Mismatch,
                     message: "independent total does not match calculated total".into(),
                 });
             }
@@ -415,6 +462,12 @@ fn validate_source(
             element_id: element_id.into(),
         })?;
     source.validate()?;
+    if source.element_id != element_id {
+        return Err(QuantityDiagnostic::InvalidInput {
+            element_id: element_id.into(),
+            message: "source element_id does not match calculated element".into(),
+        });
+    }
     if source.project_id != project_id || source.project_revision != project_revision {
         return Err(QuantityDiagnostic::StaleRevision {
             element_id: element_id.into(),
@@ -581,8 +634,28 @@ pub fn write_quantity_report(
             worksheets: vec![worksheet],
         },
     )?;
+    read_quantity_report(path, report)
+}
+
+pub fn read_quantity_report(
+    path: impl AsRef<Path>,
+    report: &QuantityReport,
+) -> Result<QuantityReport, ExcelError> {
     let inspection = inspect_workbook(path)?;
-    let imported = table_from_inspection(&inspection.worksheets[0])?;
+    let worksheet = inspection.worksheets.first().ok_or_else(|| {
+        ExcelError::TableMapping("quantity report workbook has no worksheet".into())
+    })?;
+    let imported = table_from_inspection(worksheet)?;
+    if imported.definition.provenance
+        != Some(TableProvenance {
+            project_id: Some(report.project_id.clone()),
+            project_revision: Some(report.project_revision),
+        })
+    {
+        return Err(ExcelError::TableMapping(
+            "quantity report provenance readback does not match source report".into(),
+        ));
+    }
     let mut rows = Vec::new();
     for row in imported.rows {
         let cells = row.cells;
@@ -595,6 +668,21 @@ pub fn write_quantity_report(
             }
         })
         .ok_or_else(|| ExcelError::TableMapping("quantity type readback failed".into()))?;
+        let unit = match &cells[4].value {
+            TableCellValue::Text(value) => EngineeringUnit::parse(value).ok_or_else(|| {
+                ExcelError::TableMapping("quantity unit readback is invalid".into())
+            })?,
+            _ => {
+                return Err(ExcelError::TableMapping(
+                    "quantity unit readback is missing".into(),
+                ))
+            }
+        };
+        if unit != quantity_type.unit() {
+            return Err(ExcelError::TableMapping(
+                "quantity unit does not match quantity type".into(),
+            ));
+        }
         let quantity = match &cells[3].value {
             TableCellValue::Number(value) => QuantityValue::new(*value, quantity_type.unit())
                 .map_err(|error| {
@@ -651,9 +739,15 @@ pub fn write_quantity_report(
             },
         });
     }
-    Ok(QuantityReport {
+    let readback = QuantityReport {
         project_id: report.project_id.clone(),
         project_revision: report.project_revision,
         rows,
-    })
+    };
+    if readback != *report {
+        return Err(ExcelError::TableMapping(
+            "quantity report readback does not semantically match source report".into(),
+        ));
+    }
+    Ok(readback)
 }
