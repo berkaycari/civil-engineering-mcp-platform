@@ -72,6 +72,7 @@ pub trait ExcelFileSystem {
         directory: &Path,
         prefix: &str,
     ) -> Result<(PathBuf, Box<dyn Write>), String>;
+    fn backup_file(&mut self, source: &Path, prefix: &str) -> Result<PathBuf, String>;
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String>;
     fn remove_file(&mut self, path: &Path) -> Result<(), String>;
     fn inspect_workbook(&self, path: &Path) -> Result<cemp_excel::WorkbookInspection, String>;
@@ -107,6 +108,48 @@ impl ExcelFileSystem for StandardExcelFileSystem {
                 Err(error) => return Err(format!("temporary file creation failed: {error}")),
             }
         }
+    }
+
+    fn backup_file(&mut self, source: &Path, prefix: &str) -> Result<PathBuf, String> {
+        let directory = source
+            .parent()
+            .ok_or_else(|| "source path has no parent directory".to_string())?;
+        let file_stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file");
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+
+        for _ in 0..100 {
+            let sequence = EXCEL_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let nonce = uuid::Uuid::new_v4();
+            let backup_path = directory.join(format!(
+                ".{file_stem}.{prefix}-{}-{sequence}-{nonce}{ext}",
+                std::process::id()
+            ));
+
+            if backup_path.exists() {
+                continue;
+            }
+
+            match fs::rename(source, &backup_path) {
+                Ok(()) => return Ok(backup_path),
+                Err(error) => {
+                    if backup_path.exists() {
+                        continue;
+                    }
+                    return Err(format!(
+                        "failed to move target to backup '{}': {error}",
+                        backup_path.display()
+                    ));
+                }
+            }
+        }
+        Err("failed to reserve collision-free backup path after 100 attempts".into())
     }
 
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String> {
@@ -670,6 +713,10 @@ pub struct ExcelTablePreview {
     pub preservation_safe: bool,
     pub preservation_issues: Vec<String>,
     pub columns: Vec<String>,
+    pub added_rows: usize,
+    pub modified_rows: usize,
+    pub unchanged_rows: usize,
+    pub deleted_rows: usize,
     pub added_or_modified_rows: usize,
     pub existing_sha256: Option<String>,
     pub project_id: Option<String>,
@@ -688,6 +735,9 @@ pub struct ExcelApplyReport {
     pub size_bytes: u64,
     pub readback_verified: bool,
     pub manifest_registered: bool,
+    pub committed: bool,
+    pub warnings: Vec<String>,
+    pub recovery_artifacts: Vec<String>,
 }
 
 fn file_digest(path: &Path) -> Result<(String, u64), String> {
@@ -899,6 +949,53 @@ pub fn handle_excel_table_preview(
         .map(|col| col.name.clone())
         .collect();
 
+    let (added_rows, modified_rows, unchanged_rows, deleted_rows) = if output.exists() {
+        if let Ok(inspection) = inspect_workbook(&output) {
+            if let Some(existing_sheet) = inspection
+                .worksheets
+                .iter()
+                .find(|s| s.name == params.worksheet)
+            {
+                if let Ok(existing_table) = table_from_inspection(existing_sheet) {
+                    let existing_map: std::collections::BTreeMap<_, _> =
+                        existing_table.rows.iter().map(|r| (&r.id, r)).collect();
+                    let new_ids: std::collections::BTreeSet<_> =
+                        params.table.rows.iter().map(|r| &r.id).collect();
+
+                    let mut added = 0;
+                    let mut modified = 0;
+                    let mut unchanged = 0;
+                    for row in &params.table.rows {
+                        if let Some(existing_row) = existing_map.get(&row.id) {
+                            if *existing_row == row {
+                                unchanged += 1;
+                            } else {
+                                modified += 1;
+                            }
+                        } else {
+                            added += 1;
+                        }
+                    }
+                    let deleted = existing_table
+                        .rows
+                        .iter()
+                        .filter(|r| !new_ids.contains(&r.id))
+                        .count();
+                    (added, modified, unchanged, deleted)
+                } else {
+                    (params.table.rows.len(), 0, 0, 0)
+                }
+            } else {
+                (params.table.rows.len(), 0, 0, 0)
+            }
+        } else {
+            (params.table.rows.len(), 0, 0, 0)
+        }
+    } else {
+        (params.table.rows.len(), 0, 0, 0)
+    };
+    let added_or_modified_rows = added_rows + modified_rows;
+
     Ok(ExcelTablePreview {
         preview_token: token,
         output_file: params.output_file.clone(),
@@ -911,7 +1008,11 @@ pub fn handle_excel_table_preview(
         preservation_safe,
         preservation_issues,
         columns,
-        added_or_modified_rows: params.table.rows.len(),
+        added_rows,
+        modified_rows,
+        unchanged_rows,
+        deleted_rows,
+        added_or_modified_rows,
         existing_sha256,
         project_id,
         project_revision,
@@ -919,17 +1020,6 @@ pub fn handle_excel_table_preview(
         columns_to_write: params.table.definition.columns.len(),
         changes_file: true,
     })
-}
-
-fn reserve_backup_path(
-    filesystem: &mut dyn ExcelFileSystem,
-    directory: &Path,
-    label: &str,
-) -> Result<PathBuf, String> {
-    let (backup_path, backup_file) = filesystem.create_temp(directory, label)?;
-    drop(backup_file);
-    filesystem.remove_file(&backup_path)?;
-    Ok(backup_path)
 }
 
 fn build_workbook_spec(
@@ -975,49 +1065,93 @@ fn build_workbook_spec(
     Ok(WorkbookSpec { worksheets })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestUpdateResult {
+    Committed,
+    CommittedWithCleanupWarning {
+        warning: String,
+        backup_path: PathBuf,
+    },
+    RolledBack {
+        reason: String,
+    },
+    RecoveryRequired {
+        reason: String,
+        backup_path: PathBuf,
+    },
+}
+
 fn write_manifest_atomically_with_filesystem(
     workspace: &Path,
     manifest: &ArtifactManifest,
     filesystem: &mut dyn ExcelFileSystem,
-) -> Result<(), String> {
+) -> ManifestUpdateResult {
     let manifest_path = workspace.join("manifest.json");
-    let content = serde_json::to_string_pretty(manifest)
-        .map_err(|error| format!("manifest serialization failed: {error}"))?;
-    let (temporary_path, mut temp_file) = filesystem.create_temp(workspace, "manifest")?;
+    let content = match serde_json::to_string_pretty(manifest) {
+        Ok(c) => c,
+        Err(error) => {
+            return ManifestUpdateResult::RolledBack {
+                reason: format!("manifest serialization failed: {error}"),
+            }
+        }
+    };
+    let (temporary_path, mut temp_file) = match filesystem.create_temp(workspace, "manifest") {
+        Ok(v) => v,
+        Err(error) => {
+            return ManifestUpdateResult::RolledBack {
+                reason: format!("manifest temporary file creation failed: {error}"),
+            }
+        }
+    };
     if let Err(error) = temp_file.write_all(content.as_bytes()) {
         let _ = filesystem.remove_file(&temporary_path);
-        return Err(format!("manifest temporary file write failed: {error}"));
+        return ManifestUpdateResult::RolledBack {
+            reason: format!("manifest temporary file write failed: {error}"),
+        };
     }
     drop(temp_file);
 
-    let backup_path = reserve_backup_path(filesystem, workspace, "manifest-backup")?;
-    if let Err(error) = filesystem.rename(&manifest_path, &backup_path) {
-        let _ = filesystem.remove_file(&temporary_path);
-        return Err(format!("manifest backup failed: {error}"));
-    }
+    let backup_path = match filesystem.backup_file(&manifest_path, "manifest-backup") {
+        Ok(p) => p,
+        Err(error) => {
+            let _ = filesystem.remove_file(&temporary_path);
+            return ManifestUpdateResult::RolledBack {
+                reason: format!("manifest backup failed: {error}"),
+            };
+        }
+    };
 
     if let Err(replace_error) = filesystem.rename(&temporary_path, &manifest_path) {
         if let Err(restore_error) = filesystem.rename(&backup_path, &manifest_path) {
-            return Err(format!(
-                "manifest replacement failed: {replace_error}; recovery artifact preserved at '{}'; temporary artifact preserved at '{}'; restoration failed: {restore_error}",
-                backup_path.display(),
-                temporary_path.display()
-            ));
+            return ManifestUpdateResult::RecoveryRequired {
+                reason: format!(
+                    "manifest replacement failed: {replace_error}; temporary artifact preserved at '{}'; restoration failed: {restore_error}",
+                    temporary_path.display()
+                ),
+                backup_path,
+            };
         }
         let _ = filesystem.remove_file(&temporary_path);
-        return Err(format!(
-            "manifest replacement failed; previous manifest restored: {replace_error}"
-        ));
+        return ManifestUpdateResult::RolledBack {
+            reason: format!(
+                "manifest replacement failed; previous manifest restored: {replace_error}"
+            ),
+        };
     }
 
+    // COMMIT POINT: manifest.json is successfully replaced and committed!
+    let _ = filesystem.remove_file(&temporary_path);
     if let Err(cleanup_error) = filesystem.remove_file(&backup_path) {
-        return Err(format!(
-            "manifest replacement succeeded but recovery artifact is preserved at '{}': {cleanup_error}",
-            backup_path.display()
-        ));
+        ManifestUpdateResult::CommittedWithCleanupWarning {
+            warning: format!(
+                "manifest replacement committed but backup cleanup failed; recovery artifact preserved at '{}': {cleanup_error}",
+                backup_path.display()
+            ),
+            backup_path,
+        }
+    } else {
+        ManifestUpdateResult::Committed
     }
-
-    Ok(())
 }
 
 pub fn handle_excel_table_apply(
@@ -1131,6 +1265,15 @@ pub fn handle_excel_table_apply_with_filesystem(
         return Err("generated workbook failed semantic table readback verification".into());
     }
 
+    // TOCTOU & containment re-verification immediately before backup
+    let rechecked_output =
+        cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.output_file)
+            .map_err(|error| error.to_string())?;
+    if rechecked_output != output {
+        let _ = filesystem.remove_file(&temporary_path);
+        return Err("target output path resolved inconsistently before replacement; aborting to prevent unsafe write".into());
+    }
+
     let pre_replace_hash = if output.is_file() {
         Some(file_digest(&output)?.0)
     } else {
@@ -1142,12 +1285,23 @@ pub fn handle_excel_table_apply_with_filesystem(
     }
 
     let backup_path = if output.exists() {
-        let backup = reserve_backup_path(filesystem, directory, "workbook-backup")?;
-        if let Err(error) = filesystem.rename(&output, &backup) {
-            let _ = filesystem.remove_file(&temporary_path);
-            return Err(format!(
-                "could not protect existing workbook before replacement: {error}"
-            ));
+        let backup = match filesystem.backup_file(&output, "workbook-backup") {
+            Ok(p) => p,
+            Err(error) => {
+                let _ = filesystem.remove_file(&temporary_path);
+                return Err(format!(
+                    "could not protect existing workbook before replacement: {error}"
+                ));
+            }
+        };
+
+        if let Some(ref expected_hash) = pre_replace_hash {
+            if let Ok((backup_hash, _)) = file_digest(&backup) {
+                if backup_hash != *expected_hash {
+                    let _ = filesystem.remove_file(&temporary_path);
+                    return Err("workbook backup verification failed; aborting replacement".into());
+                }
+            }
         }
         Some(backup)
     } else {
@@ -1174,43 +1328,89 @@ pub fn handle_excel_table_apply_with_filesystem(
     }
 
     let mut registered = false;
+    let mut warnings = Vec::new();
+    let mut recovery_artifacts = Vec::new();
+
     if let Some(mut manifest) = manifest {
-        let registration_result = match manifest.add_artifact_from_file(
+        match manifest.add_artifact_from_file(
             workspace,
             &params.output_file,
             cemp_project::manifest::ArtifactType::ScheduleXlsx,
         ) {
-            Ok(_) => write_manifest_atomically_with_filesystem(workspace, &manifest, filesystem),
-            Err(error) => Err(error.to_string()),
-        };
-
-        if let Err(error) = registration_result {
-            let _ = filesystem.remove_file(&output);
-            if let Some(backup) = &backup_path {
-                if let Err(restore_error) = filesystem.rename(backup, &output) {
+            Ok(_) => {
+                match write_manifest_atomically_with_filesystem(workspace, &manifest, filesystem) {
+                    ManifestUpdateResult::Committed => {
+                        registered = true;
+                    }
+                    ManifestUpdateResult::CommittedWithCleanupWarning {
+                        warning,
+                        backup_path: p,
+                    } => {
+                        registered = true;
+                        warnings.push(warning);
+                        recovery_artifacts.push(p.display().to_string());
+                    }
+                    ManifestUpdateResult::RolledBack { reason } => {
+                        // Manifest safely rolled back to original content.
+                        // Now restore original workbook!
+                        let _ = filesystem.remove_file(&output);
+                        if let Some(backup) = &backup_path {
+                            if let Err(restore_error) = filesystem.rename(backup, &output) {
+                                return Err(format!(
+                                    "manifest registration failed: {reason}; recovery artifact preserved at '{}'; workbook restoration failed: {restore_error}",
+                                    backup.display()
+                                ));
+                            }
+                            return Err(format!(
+                                "manifest registration failed: {reason}; previous workbook restored"
+                            ));
+                        } else {
+                            return Err(format!(
+                                "manifest registration failed: {reason}; created workbook removed"
+                            ));
+                        }
+                    }
+                    ManifestUpdateResult::RecoveryRequired {
+                        reason,
+                        backup_path: manifest_backup,
+                    } => {
+                        return Err(format!(
+                            "manifest registration failed: {reason}; manifest recovery artifact preserved at '{}'; workbook replacement at '{}'",
+                            manifest_backup.display(),
+                            output.display()
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = filesystem.remove_file(&output);
+                if let Some(backup) = &backup_path {
+                    if let Err(restore_error) = filesystem.rename(backup, &output) {
+                        return Err(format!(
+                            "manifest registration failed: {error}; recovery artifact preserved at '{}'; restoration failed: {restore_error}",
+                            backup.display()
+                        ));
+                    }
                     return Err(format!(
-                        "manifest registration failed: {error}; recovery artifact preserved at '{}'; restoration failed: {restore_error}",
-                        backup.display()
+                        "manifest registration failed: {error}; previous workbook restored"
+                    ));
+                } else {
+                    return Err(format!(
+                        "manifest registration failed: {error}; created workbook removed"
                     ));
                 }
-                return Err(format!(
-                    "manifest registration failed: {error}; previous workbook restored"
-                ));
-            } else {
-                return Err(format!(
-                    "manifest registration failed: {error}; created workbook removed"
-                ));
             }
         }
-        registered = true;
     }
 
     if let Some(backup) = backup_path {
         if let Err(cleanup_error) = filesystem.remove_file(&backup) {
-            return Err(format!(
-                "workbook replacement succeeded but backup cleanup failed; recovery artifact preserved at '{}': {cleanup_error}",
+            // DO NOT roll back! Transaction is already committed.
+            warnings.push(format!(
+                "workbook replacement committed but backup cleanup failed; recovery artifact preserved at '{}': {cleanup_error}",
                 backup.display()
             ));
+            recovery_artifacts.push(backup.display().to_string());
         }
     }
 
@@ -1223,6 +1423,9 @@ pub fn handle_excel_table_apply_with_filesystem(
         size_bytes,
         readback_verified: true,
         manifest_registered: registered,
+        committed: true,
+        warnings,
+        recovery_artifacts,
     })
 }
 
@@ -1314,10 +1517,20 @@ mod excel_tests {
         fail_restore_rename: bool,
         fail_manifest_replace: bool,
         fail_manifest_restore: bool,
+        fail_manifest_cleanup: bool,
+        fail_workbook_backup_cleanup: bool,
+        fail_backup: bool,
         fail_readback: bool,
     }
 
     impl ExcelFileSystem for InjectedExcelFileSystem {
+        fn backup_file(&mut self, source: &Path, prefix: &str) -> Result<PathBuf, String> {
+            if self.fail_backup {
+                return Err("injected backup creation failure".into());
+            }
+            self.base.backup_file(source, prefix)
+        }
+
         fn create_temp(
             &mut self,
             directory: &Path,
@@ -1341,7 +1554,7 @@ mod excel_tests {
             }
 
             if self.fail_manifest_replace
-                && from_str.contains("manifest")
+                && from_str.contains(".manifest.cemp-tmp-")
                 && to_str.ends_with("manifest.json")
             {
                 return Err("injected manifest replacement failure".into());
@@ -1365,6 +1578,13 @@ mod excel_tests {
         }
 
         fn remove_file(&mut self, path: &Path) -> Result<(), String> {
+            let path_str = path.to_string_lossy();
+            if self.fail_manifest_cleanup && path_str.contains("manifest-backup") {
+                return Err("injected manifest backup cleanup failure".into());
+            }
+            if self.fail_workbook_backup_cleanup && path_str.contains("workbook-backup") {
+                return Err("injected workbook backup cleanup failure".into());
+            }
             self.base.remove_file(path)
         }
 
@@ -1959,6 +2179,333 @@ mod excel_tests {
         assert_eq!(
             initial_digest, post_digest,
             "workbook was not restored after manifest failure!"
+        );
+    }
+
+    #[test]
+    fn manifest_replace_success_backup_cleanup_fail_stays_committed() {
+        let directory = tempfile::tempdir().unwrap();
+        handle_project_init(directory.path(), "TestProject", None).unwrap();
+
+        let target_file = "schedule_manifest_cleanup.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+
+        let mut updated = table();
+        updated.rows.push(TableRow {
+            id: "R-2".into(),
+            cells: vec![TableCell {
+                value: TableCellValue::Integer(42),
+                source: None,
+            }],
+        });
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: updated.clone(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        let mut filesystem = InjectedExcelFileSystem {
+            fail_manifest_cleanup: true,
+            ..Default::default()
+        };
+
+        let report = handle_excel_table_apply_with_filesystem(
+            directory.path(),
+            &ExcelTableApplyParams {
+                output_file: params.output_file,
+                worksheet: params.worksheet,
+                table: params.table,
+                preview_token: preview.preview_token,
+                approved: true,
+                expected_project_revision: None,
+            },
+            &mut filesystem,
+        )
+        .unwrap();
+
+        // Transaction is committed, not rolled back!
+        assert!(report.committed);
+        assert!(report.manifest_registered);
+        assert!(!report.warnings.is_empty());
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("backup cleanup failed")));
+        assert!(!report.recovery_artifacts.is_empty());
+
+        // Target workbook has the updated table!
+        let read = handle_excel_read_table(
+            directory.path(),
+            &ExcelReadTableParams {
+                input_file: target_file.into(),
+                worksheet: Some("Schedule".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(read, updated);
+
+        // Manifest artifact SHA-256 matches target file on disk!
+        let (current_digest, _) = file_digest(&target_path).unwrap();
+        let manifest_content = fs::read_to_string(directory.path().join("manifest.json")).unwrap();
+        let manifest: cemp_project::manifest::ArtifactManifest =
+            serde_json::from_str(&manifest_content).unwrap();
+        let artifact = manifest
+            .artifacts
+            .iter()
+            .find(|a| a.path == target_file)
+            .unwrap();
+        assert_eq!(artifact.sha256, current_digest);
+    }
+
+    #[test]
+    fn workbook_backup_cleanup_fail_stays_committed() {
+        let directory = tempfile::tempdir().unwrap();
+        handle_project_init(directory.path(), "TestProject", None).unwrap();
+
+        let target_file = "schedule_wb_cleanup.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+
+        let mut updated = table();
+        updated.rows.push(TableRow {
+            id: "R-2".into(),
+            cells: vec![TableCell {
+                value: TableCellValue::Integer(77),
+                source: None,
+            }],
+        });
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: updated.clone(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        let mut filesystem = InjectedExcelFileSystem {
+            fail_workbook_backup_cleanup: true,
+            ..Default::default()
+        };
+
+        let report = handle_excel_table_apply_with_filesystem(
+            directory.path(),
+            &ExcelTableApplyParams {
+                output_file: params.output_file,
+                worksheet: params.worksheet,
+                table: params.table,
+                preview_token: preview.preview_token,
+                approved: true,
+                expected_project_revision: None,
+            },
+            &mut filesystem,
+        )
+        .unwrap();
+
+        // Transaction is committed, not rolled back!
+        assert!(report.committed);
+        assert!(!report.warnings.is_empty());
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("backup cleanup failed")));
+        assert!(!report.recovery_artifacts.is_empty());
+
+        // Target workbook has the updated table!
+        let read = handle_excel_read_table(
+            directory.path(),
+            &ExcelReadTableParams {
+                input_file: target_file.into(),
+                worksheet: Some("Schedule".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(read, updated);
+    }
+
+    #[test]
+    fn backup_path_collision_protection_no_clobber() {
+        let directory = tempfile::tempdir().unwrap();
+        let source_path = directory.path().join("data.xlsx");
+        fs::write(&source_path, b"original-content").unwrap();
+
+        let mut fs = StandardExcelFileSystem;
+        let backup1 = fs.backup_file(&source_path, "backup").unwrap();
+        assert!(backup1.exists());
+        assert_eq!(fs::read(&backup1).unwrap(), b"original-content");
+
+        // Recreate data.xlsx
+        fs::write(&source_path, b"modified-content").unwrap();
+
+        // Perform another backup - must produce a new unique file without clobbering backup1
+        let backup2 = fs.backup_file(&source_path, "backup").unwrap();
+        assert_ne!(backup1, backup2);
+        assert!(backup1.exists());
+        assert!(backup2.exists());
+        assert_eq!(fs::read(&backup1).unwrap(), b"original-content");
+        assert_eq!(fs::read(&backup2).unwrap(), b"modified-content");
+    }
+
+    #[test]
+    fn preview_calculates_real_row_diff() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "diff.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_table = EngineeringTable {
+            definition: TableDefinition {
+                id: "schedule".into(),
+                name: "Schedule".into(),
+                worksheet: "Schedule".into(),
+                columns: vec![TableColumn {
+                    id: "count".into(),
+                    name: "Count".into(),
+                    data_type: TableDataType::Integer,
+                    required: true,
+                }],
+                provenance: None,
+            },
+            rows: vec![
+                TableRow {
+                    id: "R-1".into(),
+                    cells: vec![TableCell {
+                        value: TableCellValue::Integer(10),
+                        source: None,
+                    }],
+                },
+                TableRow {
+                    id: "R-2".into(),
+                    cells: vec![TableCell {
+                        value: TableCellValue::Integer(20),
+                        source: None,
+                    }],
+                },
+                TableRow {
+                    id: "R-3".into(),
+                    cells: vec![TableCell {
+                        value: TableCellValue::Integer(30),
+                        source: None,
+                    }],
+                },
+            ],
+        };
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&initial_table).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+
+        // New table:
+        // R-1 -> count=10 (unchanged)
+        // R-2 -> count=25 (modified)
+        // R-4 -> count=40 (added)
+        // R-3 -> deleted (not present)
+        let updated_table = EngineeringTable {
+            definition: initial_table.definition.clone(),
+            rows: vec![
+                TableRow {
+                    id: "R-1".into(),
+                    cells: vec![TableCell {
+                        value: TableCellValue::Integer(10),
+                        source: None,
+                    }],
+                },
+                TableRow {
+                    id: "R-2".into(),
+                    cells: vec![TableCell {
+                        value: TableCellValue::Integer(25),
+                        source: None,
+                    }],
+                },
+                TableRow {
+                    id: "R-4".into(),
+                    cells: vec![TableCell {
+                        value: TableCellValue::Integer(40),
+                        source: None,
+                    }],
+                },
+            ],
+        };
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: updated_table,
+        };
+
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+        assert_eq!(preview.operation, "Update");
+        assert_eq!(preview.unchanged_rows, 1);
+        assert_eq!(preview.modified_rows, 1);
+        assert_eq!(preview.added_rows, 1);
+        assert_eq!(preview.deleted_rows, 1);
+        assert_eq!(preview.added_or_modified_rows, 2);
+    }
+
+    #[test]
+    fn toctou_pre_replacement_modification_aborts() {
+        let directory = tempfile::tempdir().unwrap();
+        let target_file = "schedule_toctou.xlsx";
+        let target_path = directory.path().join(target_file);
+
+        let initial_spec = WorkbookSpec {
+            worksheets: vec![table_to_worksheet_spec(&table()).unwrap()],
+        };
+        fs::write(
+            &target_path,
+            cemp_excel::workbook_to_buffer(&initial_spec).unwrap(),
+        )
+        .unwrap();
+
+        let params = ExcelTablePreviewParams {
+            output_file: target_file.into(),
+            worksheet: "Schedule".into(),
+            table: table(),
+        };
+        let preview = handle_excel_table_preview(directory.path(), &params).unwrap();
+
+        // Concurrently modify target file before apply
+        fs::write(&target_path, b"malicious concurrent edit").unwrap();
+
+        let error = handle_excel_table_apply(
+            directory.path(),
+            &ExcelTableApplyParams {
+                output_file: params.output_file,
+                worksheet: params.worksheet,
+                table: params.table,
+                preview_token: preview.preview_token,
+                approved: true,
+                expected_project_revision: None,
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.contains("preview token"));
+        assert_eq!(
+            fs::read(&target_path).unwrap(),
+            b"malicious concurrent edit"
         );
     }
 }

@@ -28,3 +28,7 @@ Thumbs.db
 Desktop.ini
 .idea/
 .vscode/
+
+# Local-only Graphify files
+/graphify-out/
+/.agents/

@@ -135,6 +135,7 @@ dependencies = [
  "cemp-geometry",
  "cemp-project",
  "cemp-units",
+ "quick-xml",
  "rust_xlsxwriter",
  "schemars",
  "serde",

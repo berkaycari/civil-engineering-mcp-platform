@@ -468,22 +468,25 @@ workspace quality gates, and MCP regression tests.
 
 #### M3.4.1 — Excel transaction, preservation & recovery hardening
 
-**Status:** Completed
+**Status:** Completed (including M3.4.1.1 corrections)
 
-- Enforce a strict fail-closed update policy for existing workbooks: reject updates if the workbook contains unsupported features (formulas, custom styles, number formats, merged cells, drawings, charts, hidden sheets, named ranges, hyperlinks, unmanaged sheets) and keep original files untouched with identical SHA-256.
+- Enforce a strict fail-closed update policy for existing workbooks using event-driven XML parsing (`quick-xml`): reject updates if the workbook package contains unknown parts or unsupported features (formulas including namespace-prefixed `<x:f>`, custom styles, number formats, merged cells, drawings, charts, hidden sheets, named ranges, hyperlinks, unmanaged sheets) and keep original files untouched with identical SHA-256.
 - Separate temporary file reservation and exclusive creation: hold exclusive file ownership throughout write and avoid pre-release race windows.
+- Decouple commit point from backup cleanup: manifest replacement is the commit point; backup cleanup failures emit warnings (`CommittedWithCleanupWarning`) without causing destructive rollbacks that would desynchronize manifest and workbook hashes.
+- Collision-proof no-clobber backup paths (`backup_file`) with process ID, sequence numbers, and UUID nonces.
 - Transactional workbook replacement and rollback: preserve backups in the target directory, execute atomic replacement, and roll back on error.
 - Restore failures during rollback preserve recovery artifacts and report their exact paths.
 - Concurrency locking: in-process per-workbook RAII locking prevents concurrent conflicting mutations.
-- TOCTOU guard: re-verify target file digest immediately before replacement to prevent overwriting concurrent external modifications.
-- Meaningful preview output: reports operation (`Create`/`Update`), preservation safety status, issues list, affected columns, and rows to write.
+- TOCTOU & containment guard: re-validate safe workspace path containment and target file digest immediately before replacement to prevent overwriting concurrent external modifications.
+- Genuine row diffs in preview: reports operation (`Create`/`Update`), preservation safety status, issues list, affected columns, and exact `added_rows`, `modified_rows`, `unchanged_rows`, `deleted_rows`, and `added_or_modified_rows`.
 
 **Acceptance criteria**
 
 - Non-CEMP and unmanaged workbook features are never silently overwritten or destroyed.
 - Atomic replacement and manifest registration roll back cleanly on failure.
+- Commit-point semantics prevent desynchronization between manifest and workbook digests.
 - Restoration failure explicitly reports recovery artifact paths.
-- Deterministic failure-injection tests verify temp creation, write, readback, replacement, restoration, manifest update, and concurrency behavior.
+- Deterministic failure-injection tests verify temp creation, write, readback, replacement, restoration, manifest update, backup cleanup, and concurrency behavior.
 - All workspace quality gates pass deterministically.
 
 **Evidence:** [M3.4.1 acceptance record](docs/milestones/M3.4.1-acceptance-record.md), unit and failure-injection tests, and workspace quality gates.
