@@ -1199,3 +1199,588 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
         !BTreeMap::<QuantityKind, QuantityValue>::new().contains_key(&QuantityKind::ConcreteVolume)
     );
 }
+
+// =============================================================================
+// M3.5.4 — Transaction Hardening, Failure Injection, and Preservation Tests
+// =============================================================================
+
+struct FailingWorkbookTempWriter;
+
+impl std::io::Write for FailingWorkbookTempWriter {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("injected temporary file write error"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct InjectedDxfExcelFileSystem {
+    base: cemp_mcp::tools::StandardExcelFileSystem,
+    fail_create_temp_label: Option<String>,
+    fail_temp_write_label: Option<String>,
+    fail_create_workbook_bytes: bool,
+    corrupt_readback_quantity_value: bool,
+    fail_readback_inspect: bool,
+    fail_backup: bool,
+    fail_backup_digest: bool,
+    corrupt_backup_digest: bool,
+    fail_replace_rename: bool,
+    fail_restore_rename: bool,
+    fail_manifest_replace: bool,
+    fail_manifest_restore: bool,
+    fail_manifest_cleanup: bool,
+    fail_workbook_backup_cleanup: bool,
+}
+
+impl cemp_mcp::tools::ExcelFileSystem for InjectedDxfExcelFileSystem {
+    fn create_temp(
+        &mut self,
+        directory: &Path,
+        prefix: &str,
+    ) -> Result<(std::path::PathBuf, Box<dyn std::io::Write>), String> {
+        if let Some(ref label) = self.fail_create_temp_label {
+            if prefix.contains(label) {
+                return Err(format!("injected temp creation failure for {prefix}"));
+            }
+        }
+        let (path, real_writer) = self.base.create_temp(directory, prefix)?;
+        if let Some(ref label) = self.fail_temp_write_label {
+            if prefix.contains(label) {
+                drop(real_writer);
+                return Ok((path, Box::new(FailingWorkbookTempWriter)));
+            }
+        }
+        Ok((path, real_writer))
+    }
+
+    fn backup_file(&mut self, source: &Path, prefix: &str) -> Result<std::path::PathBuf, String> {
+        if self.fail_backup {
+            return Err("injected backup creation failure".into());
+        }
+        self.base.backup_file(source, prefix)
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        let from_str = from.to_string_lossy();
+        let to_str = to.to_string_lossy();
+
+        if self.fail_restore_rename && from_str.contains("backup") && to_str.ends_with(".xlsx") {
+            return Err("injected workbook restore failure".into());
+        }
+        if self.fail_manifest_replace
+            && from_str.contains(".manifest.cemp-tmp-")
+            && to_str.ends_with("manifest.json")
+        {
+            return Err("injected manifest replacement failure".into());
+        }
+        if self.fail_manifest_restore
+            && from_str.contains("manifest-backup")
+            && to_str.ends_with("manifest.json")
+        {
+            return Err("injected manifest restoration failure".into());
+        }
+        if self.fail_replace_rename
+            && from_str.contains(".workbook.cemp-tmp-")
+            && to_str.ends_with(".xlsx")
+        {
+            return Err("injected workbook replacement failure".into());
+        }
+        self.base.rename(from, to)
+    }
+
+    fn remove_file(&mut self, path: &Path) -> Result<(), String> {
+        let path_str = path.to_string_lossy();
+        if self.fail_manifest_cleanup && path_str.contains("manifest-backup") {
+            return Err("injected manifest backup cleanup failure".into());
+        }
+        if self.fail_workbook_backup_cleanup && path_str.contains("workbook-backup") {
+            return Err("injected workbook backup cleanup failure".into());
+        }
+        self.base.remove_file(path)
+    }
+
+    fn inspect_workbook(&self, path: &Path) -> Result<cemp_excel::WorkbookInspection, String> {
+        let path_str = path.to_string_lossy();
+        if self.fail_readback_inspect && path_str.contains(".workbook.cemp-tmp-") {
+            return Err("injected readback inspection failure".into());
+        }
+        let mut inspection = self.base.inspect_workbook(path)?;
+        if self.corrupt_readback_quantity_value && path_str.contains(".workbook.cemp-tmp-") {
+            for sheet in &mut inspection.worksheets {
+                for cell in &mut sheet.cells {
+                    if cell.row >= 2 && matches!(cell.value, cemp_excel::CellValue::Number(_)) {
+                        cell.value = cemp_excel::CellValue::Number(99999.0);
+                    }
+                }
+            }
+        }
+        Ok(inspection)
+    }
+
+    fn assess_preservation(
+        &self,
+        path: &Path,
+    ) -> Result<cemp_excel::WorkbookPreservationReport, String> {
+        self.base.assess_preservation(path)
+    }
+
+    fn create_workbook_bytes(&self, spec: &cemp_excel::WorkbookSpec) -> Result<Vec<u8>, String> {
+        if self.fail_create_workbook_bytes {
+            return Err("injected workbook serialization failure".into());
+        }
+        self.base.create_workbook_bytes(spec)
+    }
+
+    fn file_digest(&self, path: &Path) -> Result<(String, u64), String> {
+        let path_str = path.to_string_lossy();
+        if self.fail_backup_digest && path_str.contains("backup") {
+            return Err("injected backup digest failure".into());
+        }
+        if self.corrupt_backup_digest && path_str.contains("backup") {
+            return Ok(("0".repeat(64), 1234));
+        }
+        self.base.file_digest(path)
+    }
+}
+
+#[test]
+fn test_m3_5_4_apply_preconditions_stale_state_and_path_safety() {
+    let dir = setup_workspace();
+    let dxf_path = dir.path().join("plan.dxf");
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Millimeters);
+
+    let req = DxfQuantityRequest::new(
+        "plan.dxf",
+        "schedule.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+
+    // 1. Apply without approved=true
+    assert!(apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req.clone(),
+            preview_token: preview.preview_token.clone(),
+            approved: false,
+            allow_partial_results: false,
+        }
+    )
+    .unwrap_err()
+    .contains("approved=true"));
+
+    // 2. Apply with changed recipe / output_file / worksheet
+    let mut modified_recipe_req = req.clone();
+    modified_recipe_req.selected_layers = vec!["WALLS".into()];
+    modified_recipe_req.recipes = vec![LayerTakeoffRecipe::new(
+        "WALLS",
+        LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+    )];
+    assert!(apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: modified_recipe_req,
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        }
+    )
+    .unwrap_err()
+    .contains("preview token is invalid or stale"));
+
+    let mut modified_out_req = req.clone();
+    modified_out_req.output_file = "other.xlsx".into();
+    assert!(apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: modified_out_req,
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        }
+    )
+    .unwrap_err()
+    .contains("preview token is invalid or stale"));
+
+    let mut modified_ws_req = req.clone();
+    modified_ws_req.worksheet = "OtherSheet".into();
+    assert!(apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: modified_ws_req,
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        }
+    )
+    .unwrap_err()
+    .contains("preview token is invalid or stale"));
+
+    // 3. Stale source DXF modified after preview
+    fs::write(
+        &dxf_path,
+        format!("{}\n", fs::read_to_string(&dxf_path).unwrap()),
+    )
+    .unwrap();
+    assert!(apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req.clone(),
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        }
+    )
+    .unwrap_err()
+    .contains("preview token is invalid or stale"));
+
+    // Refresh preview and test stale project revision modified after preview
+    let fresh_preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+    let proj_path = dir.path().join("cemp_project.json");
+    let man_path = dir.path().join("manifest.json");
+    let orig_proj_bytes = fs::read(&proj_path).unwrap();
+    let orig_man_bytes = fs::read(&man_path).unwrap();
+    let mut proj: cemp_project::Project = serde_json::from_slice(&orig_proj_bytes).unwrap();
+    let mut man: cemp_project::manifest::ArtifactManifest =
+        serde_json::from_slice(&orig_man_bytes).unwrap();
+    proj.revision += 1;
+    man.project_revision += 1;
+    fs::write(&proj_path, serde_json::to_vec_pretty(&proj).unwrap()).unwrap();
+    fs::write(&man_path, serde_json::to_vec_pretty(&man).unwrap()).unwrap();
+    assert!(apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req.clone(),
+            preview_token: fresh_preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        }
+    )
+    .unwrap_err()
+    .contains("preview token is invalid or stale"));
+    fs::write(&proj_path, orig_proj_bytes).unwrap();
+    fs::write(&man_path, orig_man_bytes).unwrap();
+
+    // 4. Path safety: traversal, absolute path, source/output collision
+    let mut traversal_in = req.clone();
+    traversal_in.input_file = "../escape.dxf".into();
+    assert!(preview_dxf_quantity(dir.path(), &traversal_in).is_err());
+
+    let mut traversal_out = req.clone();
+    traversal_out.output_file = "../escape.xlsx".into();
+    assert!(preview_dxf_quantity(dir.path(), &traversal_out).is_err());
+
+    let mut abs_out = req.clone();
+    abs_out.output_file = if cfg!(windows) {
+        r"C:\Windows\Temp\escape.xlsx".into()
+    } else {
+        "/tmp/escape.xlsx".into()
+    };
+    assert!(preview_dxf_quantity(dir.path(), &abs_out).is_err());
+
+    let mut collision = req;
+    collision.output_file = "plan.dxf".into();
+    assert!(preview_dxf_quantity(dir.path(), &collision)
+        .unwrap_err()
+        .contains("cannot be identical"));
+}
+
+#[test]
+fn test_m3_5_4_fail_closed_preservation_for_unmanaged_workbooks_and_formulas() {
+    use cemp_excel::{create_workbook, CellValue, WorkbookSpec, WorksheetSpec};
+    use cemp_mcp::tools::file_digest;
+
+    let dir = setup_workspace();
+    let dxf_path = dir.path().join("plan.dxf");
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Millimeters);
+
+    // Create an unmanaged XLSX workbook (has worksheet "UnmanagedSheet" without __CEMP_METADATA__)
+    let unmanaged_xlsx = dir.path().join("unmanaged.xlsx");
+    create_workbook(
+        &unmanaged_xlsx,
+        &WorkbookSpec {
+            worksheets: vec![WorksheetSpec {
+                name: "UnmanagedSheet".into(),
+                rows: vec![vec![CellValue::Text("User Manual Data".into())]],
+            }],
+        },
+    )
+    .unwrap();
+    let (orig_unmanaged_sha, _) = file_digest(&unmanaged_xlsx).unwrap();
+
+    let req = DxfQuantityRequest::new(
+        "plan.dxf",
+        "unmanaged.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+    let preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+    assert!(!preview.excel_preview.preservation_safe);
+    assert!(!preview.can_apply);
+    assert!(!preview.apply_blockers.is_empty());
+
+    let apply_err = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req,
+            preview_token: preview.preview_token,
+            approved: true,
+            allow_partial_results: false,
+        },
+    )
+    .unwrap_err();
+    assert!(apply_err.contains("preservation"));
+
+    // Original unmanaged workbook SHA-256 is completely untouched
+    let (after_unmanaged_sha, _) = file_digest(&unmanaged_xlsx).unwrap();
+    assert_eq!(orig_unmanaged_sha, after_unmanaged_sha);
+}
+
+#[test]
+fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
+    use cemp_mcp::tools::{acquire_workbook_lock, file_digest, handle_manifest_verify};
+    use cemp_mcp::workflows::dxf_quantity::apply_dxf_quantity_with_filesystem;
+
+    let dir = setup_workspace();
+    let dxf_path = dir.path().join("plan.dxf");
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Millimeters);
+
+    let req = DxfQuantityRequest::new(
+        "plan.dxf",
+        "takeoff.xlsx",
+        "Quantities",
+        vec!["BEAMS".into()],
+        vec![LayerTakeoffRecipe::new(
+            "BEAMS",
+            LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+        )],
+    );
+
+    // First create an initial valid takeoff workbook on disk so we can test both initial creation and existing-file replacement/backup/rollback!
+    let initial_preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+    let initial_apply = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req.clone(),
+            preview_token: initial_preview.preview_token,
+            approved: true,
+            allow_partial_results: false,
+        },
+    )
+    .unwrap();
+    assert!(initial_apply.committed);
+    let xlsx_path = dir.path().join("takeoff.xlsx");
+    let manifest_path = dir.path().join("manifest.json");
+    let (baseline_xlsx_sha, _) = file_digest(&xlsx_path).unwrap();
+    let (baseline_manifest_sha, _) = file_digest(&manifest_path).unwrap();
+
+    // Now prepare an updated takeoff request (BEAMS + WALLS) against the existing takeoff.xlsx
+    let update_req = DxfQuantityRequest::new(
+        "plan.dxf",
+        "takeoff.xlsx",
+        "Quantities",
+        vec!["BEAMS".into(), "WALLS".into()],
+        vec![
+            LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+            LayerTakeoffRecipe::new(
+                "WALLS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+        ],
+    );
+    let update_preview = preview_dxf_quantity(dir.path(), &update_req).unwrap();
+    let apply_req = DxfQuantityApplyRequest {
+        request: update_req,
+        preview_token: update_preview.preview_token,
+        approved: true,
+        allow_partial_results: false,
+    };
+
+    // 1. Workbook temp creation failure -> preserves original workbook and manifest
+    {
+        let mut fs_inj = InjectedDxfExcelFileSystem {
+            fail_create_temp_label: Some("workbook".into()),
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_inj).unwrap_err();
+        assert!(err.contains("injected temp creation failure"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+        assert_eq!(
+            file_digest(&manifest_path).unwrap().0,
+            baseline_manifest_sha
+        );
+    }
+
+    // 2. Workbook write failure (create_workbook_bytes and temp write failure) -> preserves original workbook
+    {
+        let mut fs_inj = InjectedDxfExcelFileSystem {
+            fail_create_workbook_bytes: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_inj).unwrap_err();
+        assert!(err.contains("injected workbook serialization failure"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+
+        let mut fs_write_inj = InjectedDxfExcelFileSystem {
+            fail_temp_write_label: Some("workbook".into()),
+            ..Default::default()
+        };
+        let err_w = apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_write_inj)
+            .unwrap_err();
+        assert!(err_w.contains("failed to write temporary workbook"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    }
+
+    // 3. Readback failure (inspection error AND semantic QuantityReport mismatch) -> cleans temp and preserves original workbook
+    {
+        let mut fs_insp = InjectedDxfExcelFileSystem {
+            fail_readback_inspect: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_insp).unwrap_err();
+        assert!(err.contains("failed to inspect generated temporary workbook"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+
+        let mut fs_sem = InjectedDxfExcelFileSystem {
+            corrupt_readback_quantity_value: true,
+            ..Default::default()
+        };
+        let err_sem =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_sem).unwrap_err();
+        assert!(err_sem.contains("readback verification"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    }
+
+    // 4. Backup creation failure -> preserves original workbook
+    {
+        let mut fs_bak = InjectedDxfExcelFileSystem {
+            fail_backup: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_bak).unwrap_err();
+        assert!(err.contains("injected backup creation failure"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    }
+
+    // 5. Backup digest calculation failure & backup digest mismatch -> restores original workbook
+    {
+        let mut fs_dig = InjectedDxfExcelFileSystem {
+            fail_backup_digest: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_dig).unwrap_err();
+        assert!(err.contains("backup digest calculation failed"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+
+        let mut fs_corrupt_dig = InjectedDxfExcelFileSystem {
+            corrupt_backup_digest: true,
+            ..Default::default()
+        };
+        let err_mismatch =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_corrupt_dig)
+                .unwrap_err();
+        assert!(err_mismatch.contains("backup digest mismatch"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    }
+
+    // 6. Replacement failure -> restores original workbook
+    {
+        let mut fs_rep = InjectedDxfExcelFileSystem {
+            fail_replace_rename: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_rep).unwrap_err();
+        assert!(err.contains("previous output restored"));
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    }
+
+    // 7. Manifest update failure -> rolls back workbook to original state
+    {
+        let mut fs_man = InjectedDxfExcelFileSystem {
+            fail_manifest_replace: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_man).unwrap_err();
+        assert!(
+            err.contains("manifest registration failed")
+                && err.contains("previous workbook restored")
+        );
+        assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+        assert_eq!(
+            file_digest(&manifest_path).unwrap().0,
+            baseline_manifest_sha
+        );
+    }
+
+    // 8. Concurrent apply attempts blocked by in-process workbook lock
+    {
+        let _lock = acquire_workbook_lock(&xlsx_path).unwrap();
+        let err = apply_dxf_quantity(dir.path(), &apply_req).unwrap_err();
+        assert!(err.contains("currently locked by another in-progress operation"));
+    }
+
+    // 9. Backup cleanup failures (both manifest and workbook) -> transaction stays committed with warnings & recovery_artifacts
+    {
+        let mut fs_clean = InjectedDxfExcelFileSystem {
+            fail_manifest_cleanup: true,
+            fail_workbook_backup_cleanup: true,
+            ..Default::default()
+        };
+        let report =
+            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_clean).unwrap();
+        assert!(report.committed);
+        assert!(report.readback_verified);
+        assert!(report.quantity_report_readback_verified);
+        assert!(report.manifest_registered);
+        assert_eq!(report.warnings.len(), 2);
+        assert_eq!(report.recovery_artifacts.len(), 2);
+        assert_ne!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+        assert!(
+            handle_manifest_verify(dir.path(), None)
+                .unwrap()
+                .is_all_valid
+        );
+    }
+
+    // 10. Replacement + restoration failure -> preserves recovery artifact and reports its path
+    {
+        let second_preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+        let second_apply_req = DxfQuantityApplyRequest {
+            request: req,
+            preview_token: second_preview.preview_token,
+            approved: true,
+            allow_partial_results: false,
+        };
+        let mut fs_double_fail = InjectedDxfExcelFileSystem {
+            fail_replace_rename: true,
+            fail_restore_rename: true,
+            ..Default::default()
+        };
+        let err =
+            apply_dxf_quantity_with_filesystem(dir.path(), &second_apply_req, &mut fs_double_fail)
+                .unwrap_err();
+        assert!(err.contains("recovery artifact preserved at"));
+        assert!(err.contains("restoration failed"));
+    }
+}

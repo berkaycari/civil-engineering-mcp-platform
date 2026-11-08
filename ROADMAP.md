@@ -3,7 +3,7 @@
 **Project:** Civil Engineering MCP Platform (CEMP)
 **Repository:** `berkaycari/civil-engineering-mcp-platform`
 **Primary branch:** `main`
-**Last roadmap review:** 2026-11-08
+**Last roadmap review:** 2026-11-09
 
 This is the single source of truth for project progress. Detailed implementation
 evidence remains in the linked architecture, ADR, and milestone documents.
@@ -40,20 +40,21 @@ authority.
 
 ## Current status
 
-**M3 is In Progress.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
-M3.4, and M3.4.1 (including M3.4.1.1 and M3.4.1.2 hardening)
-are implemented and locally verified. M2.4 is complete for the bounded headless
-DXF workflow; advanced DXF editing and preview/apply remain future work. M3.1
-establishes the isolated XLSX foundation, M3.2 establishes the engineering table
-and unit-aware quantity model, and M3.3 establishes deterministic takeoff and
-reporting. M3.5 is in progress, structured into four verified sub-milestones
-(M3.5.1 to M3.5.4) covering core measurements, workflow orchestration, MCP tools,
-and failure injection.
+**M3 is Completed.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
+M3.4, M3.4.1 (including M3.4.1.1 and M3.4.1.2 hardening), and M3.5
+(M3.5.1, M3.5.1.1, M3.5.2, M3.5.3, and M3.5.4) are implemented and locally
+verified. M2.4 is complete for the bounded headless DXF workflow; advanced DXF
+editing and preview/apply remain future work. M3.1 establishes the isolated XLSX
+foundation, M3.2 establishes the engineering table and unit-aware quantity model,
+M3.3 establishes deterministic takeoff and reporting, M3.4 establishes safe
+preview/apply workbook mutations, and M3.5 completes the end-to-end headless
+DXF-to-quantity workflow (`cemp_dxf_quantity_preview` and `cemp_dxf_quantity_apply`)
+with transactional XLSX readback verification and manifest registration.
 
-Latest completed implementation commit:
+Latest completed implementation commits:
 
-`0f27822325328386a384178079b6973639b0c732`
-`feat(excel): M3.4.1.1 final transaction, preservation & recovery hardening`
+- `9290d50620fbbba4063006276fbf4de71a4a1b4e` — `feat(workflow): implement M3.5.2 DXF quantity orchestration`
+- `850449a8c13451cc5db239d94831cde0130da440` — `feat(mcp): implement M3.5.3 DXF quantity preview and apply`
 
 Verification status for that commit:
 
@@ -350,7 +351,7 @@ and the workspace quality gates.
 
 ### M3 — Excel and engineering quantity system
 
-**Status:** In Progress
+**Status:** Completed
 
 **Objective:** Generate reliable Excel tables, quantities, and reports from the
 shared engineering project model while keeping formulas, units, provenance, and
@@ -497,7 +498,7 @@ workspace quality gates, and MCP regression tests.
 
 #### M3.5 — Geometry/DXF quantity integration
 
-**Status:** In Progress (Architecture reviewed and corrected; implementation breakdown established)
+**Status:** Completed
 
 The M3.5 milestone connects the existing geometry and DXF capabilities with the existing engineering quantity and Excel reporting infrastructure without coupling `cemp-excel` to the DXF format. Application orchestration lives in `apps/cemp-mcp/src/workflows/dxf_quantity.rs`.
 
@@ -538,11 +539,11 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Add MCP protocol and handler integration tests in `apps/cemp-mcp/tests/mcp_protocol_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`.
 
 ##### M3.5.4 — Transaction hardening, failure injection & full acceptance
-**Status:** Planned
+**Status:** Completed
 - Reuse existing M3.4 transactional replacement, in-process workbook locking, fail-closed preservation assessment, exclusive temporary files, reopen readback verification, and backup SHA-256 verification.
 - Register verified reports in `manifest.json` under `ArtifactType::ScheduleXlsx`.
-- Add deterministic failure-injection tests for temporary creation, write, readback, replacement, backup restoration, and manifest commit.
-- Produce `docs/milestones/M3.5-acceptance-record.md`.
+- Add deterministic failure-injection tests for temporary creation, write, readback, replacement, backup restoration, and manifest commit in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs`.
+- Produce [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md).
 - Pass full quality gate: `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo test --workspace --all-targets`, `cargo test --workspace --release`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`.
 
 **Acceptance criteria**
@@ -551,6 +552,8 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Imported DXF geometry, drawing units, and generated quantity rows are traceable to source entities.
 - Report artifacts are reopened, semantically checked, and registered in the artifact manifest under `ScheduleXlsx`.
 - Existing workbooks with unmanaged styles or formulas are protected by fail-closed preservation.
+
+**Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), commits `9290d50` and `850449a`, and workspace quality gates.
 
 ### M4 — Worker runtime and process infrastructure
 
@@ -682,10 +685,10 @@ Python must use the same adapter contract without changing the Rust domain model
 ## Completed versus pending task summary
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
-M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, and M3.4
-implementation and verification.
-**Pending:** M3.5 and M4 through M9, including
-full DXF-to-quantity integration, worker infrastructure, AutoCAD, SAP2000,
+M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
+and M3.5 (M3.5.1 through M3.5.4) implementation and verification.
+**Pending:** M4 through M9, including
+worker infrastructure, AutoCAD, SAP2000,
 Python, cross-application workflows, and production hardening.
 **Blocked:** None currently recorded.
 
