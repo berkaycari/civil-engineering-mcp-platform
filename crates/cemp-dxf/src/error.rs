@@ -37,6 +37,9 @@ pub enum DxfError {
 
     #[error("DXF export failed: {0}")]
     ExportError(String),
+
+    #[error("DXF export readback verification failed: {0}")]
+    ExportVerificationFailed(String),
 }
 
 impl From<dxf::DxfError> for DxfError {

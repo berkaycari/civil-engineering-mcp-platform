@@ -115,6 +115,8 @@ name = "cemp-mcp"
 version = "0.1.0"
 dependencies = [
  "cemp-adapter-api",
+ "cemp-dxf",
+ "cemp-geometry",
  "cemp-project",
  "cemp-units",
  "chrono",

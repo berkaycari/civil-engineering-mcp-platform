@@ -90,6 +90,54 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_dxf_inspect",
+        description = "Inspect a workspace-contained DXF, report supported entity counts/layers, and return explicit unsupported-entity diagnostics."
+    )]
+    pub async fn cemp_dxf_inspect(
+        &self,
+        params: Parameters<tools::DxfInspectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_inspect(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF inspection serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF inspection failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dxf_workflow",
+        description = "Import, validate, export, and reopen-verify supported geometry in workspace-contained DXF files."
+    )]
+    pub async fn cemp_dxf_workflow(
+        &self,
+        params: Parameters<tools::DxfWorkflowParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_workflow(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF workflow serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF workflow failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

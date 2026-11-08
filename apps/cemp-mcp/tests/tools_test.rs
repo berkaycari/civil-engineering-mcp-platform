@@ -171,3 +171,67 @@ fn test_project_init_validation_and_overwrite_protection() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+fn test_dxf_workflow_rejects_escape_and_existing_output() {
+    let workspace =
+        std::env::temp_dir().join(format!("cemp_dxf_mcp_test_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&workspace).unwrap();
+    let invalid = tools::handle_dxf_inspect(
+        &workspace,
+        &tools::DxfInspectParams {
+            input_file: "../outside.dxf".into(),
+            layer: None,
+            policy: None,
+            unit_override: None,
+        },
+    );
+    assert!(invalid.is_err());
+
+    fs::write(workspace.join("input.dxf"), b"not a DXF").unwrap();
+    fs::write(workspace.join("output.dxf"), b"existing").unwrap();
+    let existing = tools::handle_dxf_workflow(
+        &workspace,
+        &tools::DxfWorkflowParams {
+            input_file: "input.dxf".into(),
+            output_file: "output.dxf".into(),
+            policy: None,
+            unit_override: None,
+            export_units: None,
+            overwrite: Some(false),
+        },
+    );
+    assert!(existing.unwrap_err().contains("already exists"));
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_dxf_workflow_registers_verified_artifact_in_project_manifest() {
+    let workspace =
+        std::env::temp_dir().join(format!("cemp_dxf_manifest_test_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "DXF Workflow", None).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
+    fs::copy(fixture, workspace.join("input.dxf")).unwrap();
+    let report = tools::handle_dxf_workflow(
+        &workspace,
+        &tools::DxfWorkflowParams {
+            input_file: "input.dxf".into(),
+            output_file: "output.dxf".into(),
+            policy: None,
+            unit_override: None,
+            export_units: Some("meters".into()),
+            overwrite: Some(false),
+        },
+    )
+    .unwrap();
+    assert!(report.readback_verified);
+    let manifest: cemp_project::ArtifactManifest =
+        serde_json::from_str(&fs::read_to_string(workspace.join("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest.artifacts.len(), 1);
+    assert_eq!(manifest.artifacts[0].path, "output.dxf");
+    assert!(!manifest.artifacts[0].sha256.is_empty());
+    let _ = fs::remove_dir_all(workspace);
+}

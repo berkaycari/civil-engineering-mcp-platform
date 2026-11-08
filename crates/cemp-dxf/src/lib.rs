@@ -10,15 +10,24 @@
 //!    Unitless drawings require an explicit caller-provided override.
 //! 3. **Non-Silent Diagnostics:** Unsupported entities and tilted 3D coordinates produce
 //!    structured diagnostics rather than being silently discarded or flattened.
+//!
+//! The [`DxfWorkflow`] facade provides deterministic inspection and an
+//! import -> validate -> export -> reopen/readback path. Supported geometry is
+//! LINE, CIRCLE, ARC, LWPOLYLINE, and planar legacy 2D POLYLINE. Unsupported
+//! entities remain explicit strict errors or permissive warnings.
 
 pub mod error;
 pub mod reader;
 pub mod units;
+pub mod workflow;
 pub mod writer;
 
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;
+pub use workflow::{
+    DxfInspectionReport, DxfWorkflow, DxfWorkflowOptions, DxfWorkflowReport, EntityTypeCount,
+};
 pub use writer::{DxfExportOptions, DxfPolylineEncoding, DxfWriter};
 
 /// Convenience function to import DXF from file.

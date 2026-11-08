@@ -5,15 +5,16 @@ use crate::intersection::{
 use crate::polyline::PolylineSegment2;
 use crate::tolerance::GeometricTolerance;
 use cemp_units::LengthMeter;
+use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum DiagnosticSeverity {
     Info,
     Warning,
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ValidationDiagnostic {
     pub code: &'static str,
     pub severity: DiagnosticSeverity,
@@ -25,7 +26,7 @@ pub struct ValidationDiagnostic {
     pub tolerance: LengthMeter,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct ValidationReport {
     pub diagnostics: Vec<ValidationDiagnostic>,
 }

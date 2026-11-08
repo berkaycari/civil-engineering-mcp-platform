@@ -3,12 +3,126 @@
 //! Provides platform-abstracted environment detection, atomic project initialization
 //! with overwrite protection, and secure manifest verification.
 
+use cemp_dxf::{DxfDrawingUnits, DxfImportOptions, DxfWorkflow, DxfWorkflowOptions, ImportPolicy};
 use cemp_project::manifest::{ArtifactManifest, ManifestVerificationReport};
 use cemp_project::{Project, UnitSystemPreset};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct DxfInspectParams {
+    pub input_file: String,
+    pub layer: Option<String>,
+    pub policy: Option<String>,
+    pub unit_override: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct DxfWorkflowParams {
+    pub input_file: String,
+    pub output_file: String,
+    pub policy: Option<String>,
+    pub unit_override: Option<String>,
+    pub export_units: Option<String>,
+    pub overwrite: Option<bool>,
+}
+
+fn parse_dxf_units(value: Option<&str>) -> Result<Option<DxfDrawingUnits>, String> {
+    value
+        .map(|raw| match raw.to_ascii_lowercase().as_str() {
+            "unitless" => Ok(DxfDrawingUnits::Unitless),
+            "inches" | "inch" => Ok(DxfDrawingUnits::Inches),
+            "feet" | "foot" => Ok(DxfDrawingUnits::Feet),
+            "millimeters" | "mm" => Ok(DxfDrawingUnits::Millimeters),
+            "centimeters" | "cm" => Ok(DxfDrawingUnits::Centimeters),
+            "meters" | "m" => Ok(DxfDrawingUnits::Meters),
+            _ => Err(format!("unsupported DXF unit '{raw}'")),
+        })
+        .transpose()
+}
+
+fn parse_import_options(
+    policy: Option<&str>,
+    unit_override: Option<&str>,
+) -> Result<DxfImportOptions, String> {
+    let policy = match policy.unwrap_or("strict").to_ascii_lowercase().as_str() {
+        "strict" => ImportPolicy::Strict,
+        "permissive" => ImportPolicy::Permissive,
+        value => return Err(format!("unsupported DXF import policy '{value}'")),
+    };
+    Ok(DxfImportOptions {
+        policy,
+        unit_override: parse_dxf_units(unit_override)?,
+        ..DxfImportOptions::default()
+    })
+}
+
+pub fn handle_dxf_inspect(
+    workspace: &Path,
+    params: &DxfInspectParams,
+) -> Result<cemp_dxf::DxfInspectionReport, String> {
+    let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
+        .map_err(|error| error.to_string())?;
+    let options = parse_import_options(params.policy.as_deref(), params.unit_override.as_deref())?;
+    DxfWorkflow::inspect(input, &options, params.layer.as_deref())
+        .map_err(|error| error.to_string())
+}
+
+pub fn handle_dxf_workflow(
+    workspace: &Path,
+    params: &DxfWorkflowParams,
+) -> Result<cemp_dxf::DxfWorkflowReport, String> {
+    let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
+        .map_err(|error| error.to_string())?;
+    let output =
+        cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.output_file)
+            .map_err(|error| error.to_string())?;
+    if output.exists() && !params.overwrite.unwrap_or(false) {
+        return Err(format!(
+            "output file already exists; set overwrite=true to replace '{}'",
+            params.output_file
+        ));
+    }
+    let import = parse_import_options(params.policy.as_deref(), params.unit_override.as_deref())?;
+    let export_units =
+        parse_dxf_units(params.export_units.as_deref())?.unwrap_or(DxfDrawingUnits::Millimeters);
+    let report = DxfWorkflow::execute(
+        input,
+        output,
+        &DxfWorkflowOptions {
+            import,
+            export_units,
+            ..DxfWorkflowOptions::default()
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    register_verified_dxf_artifact(workspace, &params.output_file)?;
+    Ok(report)
+}
+
+fn register_verified_dxf_artifact(workspace: &Path, output_file: &str) -> Result<(), String> {
+    let manifest_path = workspace.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Ok(());
+    }
+    let content = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("could not read manifest: {error}"))?;
+    let mut manifest: ArtifactManifest =
+        serde_json::from_str(&content).map_err(|error| format!("manifest parse error: {error}"))?;
+    manifest
+        .add_artifact_from_file(
+            workspace,
+            output_file,
+            cemp_project::manifest::ArtifactType::DrawingDxf,
+        )
+        .map_err(|error| format!("DXF artifact registration failed: {error}"))?;
+    let updated = serde_json::to_string_pretty(&manifest)
+        .map_err(|error| format!("manifest serialization failed: {error}"))?;
+    fs::write(manifest_path, updated).map_err(|error| format!("manifest write failed: {error}"))
+}
 
 // -----------------------------------------------------------------------------
 // Environment & Software Detection Abstraction

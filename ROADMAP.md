@@ -40,11 +40,9 @@ authority.
 
 ## Current status
 
-**M2 is In Progress.** M2.1 and M2.2 are completed. M2.3 is in correctness
-hardening and must not be treated as accepted yet. The next recommended task is:
-
-> **Complete M2.3.1: harden geometry validation correctness and expand regression
-> coverage before starting M2.4.**
+**M2 is In Progress.** M2.1, M2.2, M2.3, and M2.4 are implemented and locally
+verified. M2.4 is complete for the bounded headless DXF workflow; advanced DXF
+editing, preview/apply, and manifest registration remain future work.
 
 Latest completed implementation commit:
 
@@ -292,22 +290,28 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 ### M2.4 — DXF workflow integration and evidence
 
-**Status:** Planned
+**Status:** Completed
 
 **Objectives and deliverables**
 
-- Add drawing inspection, entity query/filtering, DXF creation, and controlled
-  editing operations.
-- Add preview/diff and revision-aware apply with explicit approval gates.
-- Expose controlled DXF operations through typed MCP contracts.
-- Reopen and verify exports, then register artifacts with manifests and hashes.
+- Add drawing inspection, entity query/filtering, DXF creation, and a bounded
+  import/validate/export workflow.
+- Expose controlled DXF operations through typed MCP contracts with workspace
+  containment and overwrite gates.
+- Reopen and verify exports before reporting success.
 
 **Acceptance criteria**
 
-- Every operation has typed inputs/outputs, units, permissions, side effects,
-  failure behavior, and readback verification.
+- Every implemented operation has typed inputs/outputs, explicit units, bounded
+  paths, failure behavior, and readback verification.
 - No DXF library type leaks through public domain or MCP contracts.
-- Cross-platform headless tests and security tests pass.
+- Cross-platform headless tests and path/overwrite security tests pass.
+
+**Evidence:** [M2.4 acceptance record](docs/milestones/M2.4-acceptance-record.md).
+
+Preview/diff/apply, revision-aware mutations, and manifest registration are
+explicitly deferred because this bounded milestone does not mutate an existing
+engineering model or project revision.
 
 ### M3 — Excel and engineering quantity system
 
@@ -507,7 +511,7 @@ Python must use the same adapter contract without changing the Rust domain model
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, and M2.2 implementation and
 verification.
 **Completed:** M2.3, M2.3.1, and M2.3.2 implementation and verification.
-**Pending:** M2.4 through M9, including MCP workflow integration, Excel, worker
+**Pending:** M3 through M9, including Excel, worker
 infrastructure, AutoCAD, SAP2000, Python, cross-application workflows, and
 production hardening.
 **Blocked:** None currently recorded.
@@ -529,8 +533,8 @@ production hardening.
   POLYLINE, and bulge support. OCS/UCS transformations remain deferred.
 - Arbitrary OCS/UCS transformations, 3D geometry, blocks, styles, and custom DXF
   data are not yet modeled losslessly.
-- Advanced DXF entities, drawing validation, preview/diff/apply, MCP geometry tools,
-  and full artifact workflow integration are not implemented.
+- Advanced DXF entities, topology repair, preview/diff/apply, and full artifact
+  manifest registration are not implemented.
 - SAP2000 compatibility is version- and Windows-dependent and requires a future
   installed-version spike.
 - Excel formula recalculation, live AutoCAD/SAP2000 bridges, worker runtime
