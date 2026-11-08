@@ -227,11 +227,50 @@ fn test_dxf_workflow_registers_verified_artifact_in_project_manifest() {
     )
     .unwrap();
     assert!(report.readback_verified);
+    assert!(matches!(
+        report.manifest_registration,
+        cemp_dxf::ManifestRegistrationStatus::Succeeded
+    ));
     let manifest: cemp_project::ArtifactManifest =
         serde_json::from_str(&fs::read_to_string(workspace.join("manifest.json")).unwrap())
             .unwrap();
     assert_eq!(manifest.artifacts.len(), 1);
     assert_eq!(manifest.artifacts[0].path, "output.dxf");
     assert!(!manifest.artifacts[0].sha256.is_empty());
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_failed_manifest_update_preserves_previous_manifest_and_reports_failure() {
+    let workspace = std::env::temp_dir().join(format!(
+        "cemp_dxf_manifest_failure_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "DXF Workflow", None).unwrap();
+    let manifest_path = workspace.join("manifest.json");
+    let previous_manifest = fs::read(&manifest_path).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/cemp-dxf/tests/fixtures/minimal_line_mm.dxf");
+    fs::copy(fixture, workspace.join("input.dxf")).unwrap();
+    fs::write(&manifest_path, b"{ invalid manifest").unwrap();
+    let result = tools::handle_dxf_workflow(
+        &workspace,
+        &tools::DxfWorkflowParams {
+            input_file: "input.dxf".into(),
+            output_file: "output.dxf".into(),
+            policy: None,
+            unit_override: None,
+            export_units: None,
+            overwrite: Some(false),
+        },
+    );
+    let report = result.unwrap();
+    assert!(matches!(
+        report.manifest_registration,
+        cemp_dxf::ManifestRegistrationStatus::Failed { .. }
+    ));
+    assert_eq!(fs::read(manifest_path).unwrap(), b"{ invalid manifest");
+    assert_ne!(previous_manifest, b"{ invalid manifest");
     let _ = fs::remove_dir_all(workspace);
 }

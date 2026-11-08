@@ -24,6 +24,31 @@ fn inspection_is_filtered_and_deterministic() {
 }
 
 #[test]
+fn inspection_filter_keeps_counts_layers_and_warnings_consistent() {
+    let options = DxfImportOptions {
+        policy: ImportPolicy::Permissive,
+        ..Default::default()
+    };
+    let polyline = DxfWorkflow::inspect(
+        fixture("unsupported_lwpolyline.dxf"),
+        &options,
+        Some("SLAB_OUTLINE"),
+    )
+    .unwrap();
+    assert_eq!(polyline.entity_count, 1);
+    assert_eq!(polyline.layers, vec!["SLAB_OUTLINE"]);
+    assert_eq!(polyline.entity_types[0].entity_type, "LWPOLYLINE");
+    assert!(polyline.warnings.is_empty());
+
+    let line =
+        DxfWorkflow::inspect(fixture("unsupported_lwpolyline.dxf"), &options, Some("0")).unwrap();
+    assert_eq!(line.entity_count, 1);
+    assert_eq!(line.layers, vec!["0"]);
+    assert_eq!(line.entity_types[0].entity_type, "LINE");
+    assert!(line.warnings.is_empty());
+}
+
+#[test]
 fn workflow_exports_and_verifies_readback() {
     let output =
         std::env::temp_dir().join(format!("cemp_dxf_workflow_{}.dxf", uuid::Uuid::new_v4()));
@@ -70,4 +95,20 @@ fn permissive_workflow_reports_unsupported_entities() {
     assert_eq!(report.warnings[0].entity_type, "LINE");
     assert!(report.readback_verified);
     let _ = std::fs::remove_file(output);
+}
+
+#[test]
+fn failed_replacement_preserves_existing_target() {
+    let directory = std::env::temp_dir().join(format!("cemp_dxf_replace_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let target = directory.join("output.dxf");
+    std::fs::create_dir(&target).unwrap();
+    let result = DxfWorkflow::execute(
+        fixture("minimal_line_mm.dxf"),
+        &target,
+        &DxfWorkflowOptions::default(),
+    );
+    assert!(result.is_err());
+    assert!(target.is_dir());
+    let _ = std::fs::remove_dir_all(directory);
 }

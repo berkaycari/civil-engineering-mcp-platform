@@ -5,7 +5,11 @@ use crate::{
 use cemp_geometry::{validate_model, GeometricTolerance, GeometryModel, ValidationReport};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DxfWorkflowOptions {
@@ -49,6 +53,14 @@ pub struct DxfWorkflowReport {
     pub validation: ValidationReport,
     pub exported: bool,
     pub readback_verified: bool,
+    pub manifest_registration: ManifestRegistrationStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ManifestRegistrationStatus {
+    NotAttempted,
+    Succeeded,
+    Failed { reason: String },
 }
 
 pub struct DxfWorkflow;
@@ -74,13 +86,26 @@ impl DxfWorkflow {
             .into_iter()
             .map(|(entity_type, count)| EntityTypeCount { entity_type, count })
             .collect();
-        let layers = imported.model.layers();
+        let layers = imported
+            .model
+            .entities()
+            .iter()
+            .filter(|entity| layer.is_none_or(|value| entity.layer() == value))
+            .map(|entity| entity.layer().to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let warnings = imported
+            .warnings
+            .into_iter()
+            .filter(|warning| layer.is_none_or(|value| warning.layer == value))
+            .collect();
         Ok(DxfInspectionReport {
             units: imported.units,
             entity_count,
             layers,
             entity_types,
-            warnings: imported.warnings,
+            warnings,
         })
     }
 
@@ -92,29 +117,21 @@ impl DxfWorkflow {
         let imported = import_dxf_file(input_path, &options.import)?;
         let validation = validate_model(&imported.model, &options.import.tolerance);
         let layers = imported.model.layers();
-        export_dxf_file(
+        let output_path = output_path.as_ref();
+        let temporary_path = temporary_output_path(output_path)?;
+        if let Err(error) = export_dxf_file(
             &imported.model,
-            &output_path,
+            &temporary_path,
             &DxfExportOptions {
                 units: options.export_units,
                 polyline_encoding: options.polyline_encoding,
             },
-        )?;
-        let readback = import_dxf_file(
-            &output_path,
-            &DxfImportOptions {
-                policy: ImportPolicy::Strict,
-                unit_override: None,
-                tolerance: options.import.tolerance,
-            },
-        )?;
-        let readback_verified =
-            models_equivalent(&imported.model, &readback.model, &options.import.tolerance);
-        if !readback_verified {
-            return Err(DxfError::ExportVerificationFailed(
-                "exported DXF did not preserve supported geometry or metadata".into(),
-            ));
+        ) {
+            let _ = fs::remove_file(&temporary_path);
+            return Err(error);
         }
+        verify_readback(&temporary_path, &imported.model, &options.import.tolerance)?;
+        replace_verified_output(&temporary_path, output_path)?;
         Ok(DxfWorkflowReport {
             source_units: imported.units,
             export_units: options.export_units,
@@ -123,9 +140,90 @@ impl DxfWorkflow {
             warnings: imported.warnings,
             validation,
             exported: true,
-            readback_verified,
+            readback_verified: true,
+            manifest_registration: ManifestRegistrationStatus::NotAttempted,
         })
     }
+}
+
+fn verify_readback(
+    temporary_path: &Path,
+    expected: &GeometryModel,
+    tolerance: &GeometricTolerance,
+) -> Result<(), DxfError> {
+    let readback = import_dxf_file(
+        temporary_path,
+        &DxfImportOptions {
+            policy: ImportPolicy::Strict,
+            unit_override: None,
+            tolerance: *tolerance,
+        },
+    );
+    let verified = readback
+        .map(|result| models_equivalent(expected, &result.model, tolerance))
+        .unwrap_or(false);
+    if !verified {
+        let _ = fs::remove_file(temporary_path);
+        return Err(DxfError::ExportVerificationFailed(
+            "exported DXF did not preserve supported geometry or metadata".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn temporary_output_path(output_path: &Path) -> Result<std::path::PathBuf, DxfError> {
+    let parent = output_path
+        .parent()
+        .ok_or_else(|| DxfError::ExportError("output path has no parent directory".into()))?;
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(
+        ".{}.cemp-tmp-{}-{}",
+        output_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("dxf"),
+        std::process::id(),
+        sequence
+    )))
+}
+
+fn replace_verified_output(temporary_path: &Path, output_path: &Path) -> Result<(), DxfError> {
+    let backup_path = output_path.with_extension(format!(
+        "cemp-backup-{}",
+        TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let had_existing = output_path.exists();
+    if had_existing {
+        if let Err(error) = fs::rename(output_path, &backup_path) {
+            let _ = fs::remove_file(temporary_path);
+            return Err(DxfError::ExportError(format!(
+                "could not stage existing output: {error}"
+            )));
+        }
+    }
+    if let Err(error) = fs::rename(temporary_path, output_path) {
+        if had_existing {
+            let _ = fs::rename(&backup_path, output_path);
+        }
+        let _ = fs::remove_file(temporary_path);
+        return Err(DxfError::ExportError(format!(
+            "could not replace output after verification: {error}"
+        )));
+    }
+    if had_existing {
+        if let Err(error) = fs::remove_file(&backup_path) {
+            let _ = fs::remove_file(output_path);
+            let restored = fs::rename(&backup_path, output_path);
+            let detail = match restored {
+                Ok(()) => format!("could not remove output backup: {error}"),
+                Err(restore_error) => format!(
+                    "could not remove output backup: {error}; restoring previous output failed: {restore_error}"
+                ),
+            };
+            return Err(DxfError::ExportError(detail));
+        }
+    }
+    Ok(())
 }
 
 fn models_equivalent(
@@ -154,6 +252,7 @@ fn primitives_equivalent(
         (GeometryPrimitive::Line(a), GeometryPrimitive::Line(b)) => {
             a.start.approx_eq(&b.start, tolerance) && a.end.approx_eq(&b.end, tolerance)
         }
+
         (GeometryPrimitive::Circle(a), GeometryPrimitive::Circle(b)) => {
             a.center.approx_eq(&b.center, tolerance)
                 && tolerance.approx_eq(a.radius.value(), b.radius.value())
@@ -173,5 +272,32 @@ fn primitives_equivalent(
                 })
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_readback;
+    use cemp_geometry::{GeometricTolerance, GeometryModel};
+    use std::fs;
+
+    #[test]
+    fn failed_readback_does_not_touch_existing_target() {
+        let directory = std::env::temp_dir().join(format!("cemp_readback_{}", std::process::id()));
+        let _ = fs::create_dir_all(&directory);
+        let temporary = directory.join("temporary.dxf");
+        let target = directory.join("target.dxf");
+        fs::write(&temporary, b"invalid dxf").unwrap();
+        fs::write(&target, b"previous target").unwrap();
+
+        assert!(verify_readback(
+            &temporary,
+            &GeometryModel::new(),
+            &GeometricTolerance::default()
+        )
+        .is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"previous target");
+        assert!(!temporary.exists());
+        let _ = fs::remove_dir_all(directory);
     }
 }

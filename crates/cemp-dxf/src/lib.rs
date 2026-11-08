@@ -27,6 +27,7 @@ pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;
 pub use workflow::{
     DxfInspectionReport, DxfWorkflow, DxfWorkflowOptions, DxfWorkflowReport, EntityTypeCount,
+    ManifestRegistrationStatus,
 };
 pub use writer::{DxfExportOptions, DxfPolylineEncoding, DxfWriter};
 

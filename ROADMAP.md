@@ -42,12 +42,13 @@ authority.
 
 **M2 is In Progress.** M2.1, M2.2, M2.3, and M2.4 are implemented and locally
 verified. M2.4 is complete for the bounded headless DXF workflow; advanced DXF
-editing, preview/apply, and manifest registration remain future work.
+editing and preview/apply remain future work. Manifest registration is atomic and
+reported by the workflow when a project manifest is present.
 
 Latest completed implementation commit:
 
-`de498659e1ea57c31965b4b9a41940fd34af5c52`
-`feat(geometry): add tolerance-aware intersections and validation`
+`d3b5831cf2a71b321f214aaf3fe72321640f76b6`
+`feat(dxf): integrate end-to-end DXF workflow`
 
 Verification status for that commit:
 
@@ -309,9 +310,9 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 **Evidence:** [M2.4 acceptance record](docs/milestones/M2.4-acceptance-record.md).
 
-Preview/diff/apply, revision-aware mutations, and manifest registration are
-explicitly deferred because this bounded milestone does not mutate an existing
-engineering model or project revision.
+Preview/diff/apply and revision-aware mutations remain deferred. When a project
+manifest exists, verified DXF exports are registered through an atomic update and
+the result is included in the workflow report.
 
 ### M3 — Excel and engineering quantity system
 
@@ -533,8 +534,8 @@ production hardening.
   POLYLINE, and bulge support. OCS/UCS transformations remain deferred.
 - Arbitrary OCS/UCS transformations, 3D geometry, blocks, styles, and custom DXF
   data are not yet modeled losslessly.
-- Advanced DXF entities, topology repair, preview/diff/apply, and full artifact
-  manifest registration are not implemented.
+- Advanced DXF entities, topology repair, and preview/diff/apply are not
+  implemented.
 - SAP2000 compatibility is version- and Windows-dependent and requires a future
   installed-version spike.
 - Excel formula recalculation, live AutoCAD/SAP2000 bridges, worker runtime

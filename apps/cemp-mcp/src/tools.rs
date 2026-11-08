@@ -3,14 +3,21 @@
 //! Provides platform-abstracted environment detection, atomic project initialization
 //! with overwrite protection, and secure manifest verification.
 
-use cemp_dxf::{DxfDrawingUnits, DxfImportOptions, DxfWorkflow, DxfWorkflowOptions, ImportPolicy};
+use cemp_dxf::{
+    DxfDrawingUnits, DxfImportOptions, DxfWorkflow, DxfWorkflowOptions, ImportPolicy,
+    ManifestRegistrationStatus,
+};
 use cemp_project::manifest::{ArtifactManifest, ManifestVerificationReport};
 use cemp_project::{Project, UnitSystemPreset};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static MANIFEST_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct DxfInspectParams {
@@ -89,7 +96,7 @@ pub fn handle_dxf_workflow(
     let import = parse_import_options(params.policy.as_deref(), params.unit_override.as_deref())?;
     let export_units =
         parse_dxf_units(params.export_units.as_deref())?.unwrap_or(DxfDrawingUnits::Millimeters);
-    let report = DxfWorkflow::execute(
+    let mut report = DxfWorkflow::execute(
         input,
         output,
         &DxfWorkflowOptions {
@@ -99,14 +106,21 @@ pub fn handle_dxf_workflow(
         },
     )
     .map_err(|error| error.to_string())?;
-    register_verified_dxf_artifact(workspace, &params.output_file)?;
+    report.manifest_registration =
+        match register_verified_dxf_artifact(workspace, &params.output_file) {
+            Ok(status) => status,
+            Err(reason) => ManifestRegistrationStatus::Failed { reason },
+        };
     Ok(report)
 }
 
-fn register_verified_dxf_artifact(workspace: &Path, output_file: &str) -> Result<(), String> {
+fn register_verified_dxf_artifact(
+    workspace: &Path,
+    output_file: &str,
+) -> Result<ManifestRegistrationStatus, String> {
     let manifest_path = workspace.join("manifest.json");
     if !manifest_path.is_file() {
-        return Ok(());
+        return Ok(ManifestRegistrationStatus::NotAttempted);
     }
     let content = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("could not read manifest: {error}"))?;
@@ -121,7 +135,44 @@ fn register_verified_dxf_artifact(workspace: &Path, output_file: &str) -> Result
         .map_err(|error| format!("DXF artifact registration failed: {error}"))?;
     let updated = serde_json::to_string_pretty(&manifest)
         .map_err(|error| format!("manifest serialization failed: {error}"))?;
-    fs::write(manifest_path, updated).map_err(|error| format!("manifest write failed: {error}"))
+    let sequence = MANIFEST_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary_path = workspace.join(format!(
+        ".manifest.json.cemp-tmp-{}-{sequence}",
+        std::process::id()
+    ));
+    let write_result = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_path)
+            .map_err(|error| format!("manifest temporary file creation failed: {error}"))?;
+        file.write_all(updated.as_bytes())
+            .map_err(|error| format!("manifest temporary file write failed: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("manifest temporary file sync failed: {error}"))?;
+        drop(file);
+        let backup_path = workspace.join(format!(
+            ".manifest.json.cemp-backup-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::rename(&manifest_path, &backup_path)
+            .map_err(|error| format!("manifest staging failed: {error}"))?;
+        if let Err(error) = fs::rename(&temporary_path, &manifest_path) {
+            let _ = fs::rename(&backup_path, &manifest_path);
+            return Err(format!("manifest replacement failed: {error}"));
+        }
+        if let Err(error) = fs::remove_file(&backup_path) {
+            let _ = fs::remove_file(&manifest_path);
+            let _ = fs::rename(&backup_path, &manifest_path);
+            return Err(format!("manifest backup cleanup failed: {error}"));
+        }
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error);
+    }
+    Ok(ManifestRegistrationStatus::Succeeded)
 }
 
 // -----------------------------------------------------------------------------
