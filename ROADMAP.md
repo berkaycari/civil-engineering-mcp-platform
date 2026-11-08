@@ -48,8 +48,8 @@ unit-aware quantity model; takeoff and Excel mutations remain future work.
 
 Latest completed implementation commit:
 
-`6f363b9`
-`feat(excel): add typed XLSX foundation`
+`e5e1300`
+`feat(units): add engineering quantity tables`
 
 Verification status for that commit:
 
