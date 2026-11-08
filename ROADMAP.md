@@ -1,0 +1,505 @@
+# CEMP Roadmap
+
+**Project:** Civil Engineering MCP Platform (CEMP)
+**Repository:** `berkaycari/civil-engineering-mcp-platform`
+**Primary branch:** `main`
+**Last roadmap review:** 2026-11-08
+
+This is the single source of truth for project progress. Detailed implementation
+evidence remains in the linked architecture, ADR, and milestone documents.
+
+## Vision
+
+CEMP is a Rust-first, cross-platform Model Context Protocol platform for civil and
+structural engineering workflows. It provides bounded, typed, auditable operations
+for project models, geometry, quantities, validation, application adapters, and
+artifact verification without making GUI automation or an AI model the engineering
+authority.
+
+## Architectural principles
+
+1. Rust owns the shared project model, engineering types, units, deterministic
+   calculations, geometry, validation, revisions, permissions, manifests, and MCP
+   contracts.
+2. Application-specific SDKs, COM, .NET, Python compatibility, and OS-specific
+   behavior stay behind versioned adapter/worker contracts.
+3. Physical quantities have explicit dimensions and units; adapter boundaries never
+   pass unexplained engineering numbers.
+4. Engineering logic is deterministic and testable. AI agents orchestrate bounded
+   operations but do not silently replace solvers or professional judgment.
+5. Mutations use preview/diff, revision preconditions, explicit approval, and
+   readback verification where applicable.
+6. Core capabilities are cross-platform by default; platform-specific integrations
+   advertise their prerequisites accurately.
+7. Artifacts are verified through reopen/readback, semantic comparison, hashes, and
+   manifests. A successful API response alone is not engineering evidence.
+8. CEMP never claims professional certification, code compliance, or design safety
+   without independent engineering review.
+9. No arbitrary shell, script, Python `exec`/`eval`, or unbounded application API
+   execution is exposed as a normal MCP operation.
+
+## Current status
+
+**M2 is In Progress.** M2.1 is completed and verified. The exact next recommended
+task is:
+
+> **Implement M2.2: add LWPOLYLINE and bulge support in `cemp-dxf`, with explicit
+> planar/OCS handling, strict/permissive diagnostics, fixtures, round-trip tests,
+> and updated acceptance evidence.**
+
+Latest completed implementation commit:
+
+`581801ad600642d918a2baf84f8e4ef0da6b7b2a`
+`feat(geometry): add headless geometry and DXF vertical slice`
+
+Verification status for that commit:
+
+- `cargo fmt --check` — passed
+- `cargo check --workspace --all-targets` — passed
+- `cargo test --workspace --all-targets` — passed
+- `cargo test --workspace --release` — passed
+- `cargo clippy --workspace --all-targets -- -D warnings` — passed
+- `git diff --check` — passed
+- GitHub Actions Rust CI — Windows, Ubuntu, and macOS passed
+
+## Milestones
+
+Status values are `Completed`, `In Progress`, `Planned`, or `Blocked`. A milestone
+is only `Completed` when implementation and verification evidence are available.
+
+### M0 — Reconnaissance and architecture decisions
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Establish CEMP identity, repository conventions, reference policy, and the
+  Rust-first multi-language architecture.
+- Define boundaries for project models, adapters, MCP, units, manifests, and
+  engineering verification.
+- Record selected AutoCAD/DXF and SAP2000 research references.
+
+**Acceptance criteria**
+
+- Architecture and reference constraints are documented.
+- The repository has an actionable implementation baseline.
+
+**Evidence:** historical planning material consolidated here; detailed baseline
+history is retained in [M1 acceptance](docs/milestones/M1-acceptance-record.md).
+
+### M1 — Rust core and MCP foundation
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Establish the Rust workspace and `cemp-units`, `cemp-project`,
+  `cemp-adapter-api`, and `cemp-mcp`.
+- Implement dimension-safe quantities, project identity/revisions, artifact
+  manifests, worker contracts, and the initial MCP server.
+- Implement `cemp_system_info`, `cemp_project_init`, and
+  `cemp_manifest_verify`.
+
+**Acceptance criteria**
+
+- Workspace compiles and foundation tests pass.
+- MCP stdio JSON-RPC lifecycle and initial tools are integration-tested.
+- Project artifacts and hashes are deterministic and typed.
+
+**Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
+commit `0b108c871f398434e04c418d6b0241a2b4d9a6ea`.
+
+### M1.1 — Type safety, containment, and overwrite hardening
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Add compile-time dimension safety and validated unit presets/project names.
+- Prevent accidental project/manifest overwrites.
+- Separate artifact integrity from revision freshness.
+- Add canonical hashing and workspace path containment.
+- Remove environment-detection false positives.
+
+**Acceptance criteria**
+
+- Invalid dimensions fail at compile time.
+- Traversal, absolute, UNC, and invalid workspace paths are rejected.
+- Existing artifacts are preserved on collisions and deterministic hashes remain
+  stable.
+
+**Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
+commit `6caf1d575df1ee7fe699d2ff90333d02636b0487`.
+
+### M1.1.1 — Resilience and filesystem seam hardening
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Introduce a filesystem test seam and deterministic failure injection.
+- Guarantee rollback and ownership preservation during partial project creation.
+- Resolve existing ancestors for safe containment checks.
+- Verify Windows junction escape rejection.
+
+**Acceptance criteria**
+
+- Partial writes roll back without deleting pre-existing files.
+- Cleanup failures preserve the original error.
+- Junction/symlink escapes are rejected on the supported CI matrix.
+
+**Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
+commit `4338ec538fcdc9efa203e7a8db48a7b70dd12567`, and the documented 3-platform
+CI verification.
+
+### M1.2 — Architecture audit and engineering baseline
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Audit the repository against the architecture and security boundaries.
+- Record implementation status separately from planned or researched capabilities.
+- Establish the headless DXF decision record and engineering safety boundaries.
+
+**Acceptance criteria**
+
+- Audit findings and known risks are documented.
+- The next milestone has explicit scope and acceptance boundaries.
+
+**Evidence:** [system audit](docs/architecture/system-audit.md), [M1 acceptance
+record](docs/milestones/M1-acceptance-record.md), and
+[ADR-001](docs/adr/ADR-001-headless-dxf-geometry-engine.md).
+
+### M2.1 — Headless geometry core and DXF vertical slice
+
+**Status:** Completed
+
+**Objectives and deliverables**
+
+- Implement `cemp-geometry` with validated `Point2`, `Vector2`, `LineSegment2`,
+  `Circle2`, `Arc2`, `BoundingBox2`, entities, metadata, and models.
+- Keep canonical coordinates in meter-based, dimension-safe quantities.
+- Implement `cemp-dxf` using `dxf` 0.6.2 for planar LINE, CIRCLE, and ARC import/export.
+- Support explicit drawing units, unitless overrides, layer/handle metadata,
+  structured warnings, strict/permissive import policy, and planar checks.
+- Verify an actual DXF export/readback semantic round trip.
+
+**Acceptance criteria**
+
+- Geometry rejects non-finite coordinates, invalid radii, and degenerate geometry.
+- Supported units are converted correctly; unknown and unitless cases are explicit.
+- Unsupported entities and non-planar/tilted geometry never disappear silently.
+- Unit, geometry, adapter, malformed-input, metadata, and round-trip tests pass.
+- Windows, Ubuntu, and macOS CI pass.
+
+**Evidence:** [M2.1 acceptance record](docs/milestones/M2.1-acceptance-record.md),
+[ADR-001](docs/adr/ADR-001-headless-dxf-geometry-engine.md), commit
+`581801ad600642d918a2baf84f8e4ef0da6b7b2a`.
+
+### M2.2 — LWPOLYLINE and bulge support
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Import and export LWPOLYLINE and POLYLINE entities.
+- Model line, bulge, arc, and curve segments without leaking DXF structs into the
+  domain.
+- Add layer and block management, text/dimensions where required by the supported
+  workflow, and entity handle/metadata mapping.
+- Preserve closed/open state and supported planar extrusion semantics.
+- Keep unsupported entities behind the existing controlled strict/permissive policy.
+
+**Acceptance criteria**
+
+- Straight, bulged, and supported curve segments round-trip semantically within
+  documented tolerance.
+- Unsupported OCS, non-planar, malformed, and invalid bulge inputs produce explicit
+  errors or structured warnings.
+- Fixtures and strict/permissive tests cover all supported behavior.
+
+### M2.3 — Geometry validation and measurement
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Formalize the geometric tolerance system and measurement operations.
+- Add bounding boxes, intersections, overlap checks, gap and duplicate detection.
+- Detect closed/open polyline issues and validate geometry topology.
+- Produce deterministic, typed validation reports tied to entity metadata.
+
+**Acceptance criteria**
+
+- Measurements and validations are deterministic and tolerance-aware.
+- Every diagnostic identifies affected entities and relevant metadata.
+- Fixtures cover valid, invalid, duplicate, overlapping, gapped, and open geometry.
+
+### M2.4 — DXF workflow integration and evidence
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Add drawing inspection, entity query/filtering, DXF creation, and controlled
+  editing operations.
+- Add preview/diff and revision-aware apply with explicit approval gates.
+- Expose controlled DXF operations through typed MCP contracts.
+- Reopen and verify exports, then register artifacts with manifests and hashes.
+
+**Acceptance criteria**
+
+- Every operation has typed inputs/outputs, units, permissions, side effects,
+  failure behavior, and readback verification.
+- No DXF library type leaks through public domain or MCP contracts.
+- Cross-platform headless tests and security tests pass.
+
+### M3 — Excel and engineering quantity system
+
+**Status:** Planned
+
+**Objective:** Generate reliable Excel tables, quantities, and reports from the
+shared engineering project model.
+
+#### M3.1 — XLSX engine selection and basic I/O
+
+**Status:** Planned
+
+- Select and document a Rust XLSX library.
+- Read workbooks, worksheets, cell values, and data types.
+- Create and write XLSX files.
+- Define formula and style preservation/recalculation boundaries.
+
+**Acceptance criteria**
+
+- The selected library and license are recorded in an ADR or equivalent decision.
+- Basic read/write fixtures pass on supported platforms.
+- Formula, style, and recalculation limitations are explicit.
+
+#### M3.2 — Engineering tables and quantity model
+
+**Status:** Planned
+
+- Implement typed engineering tables and length, area, volume, and weight models.
+- Enforce unit and precision rules.
+- Import project data from Excel and generate quantities from the shared model.
+
+**Acceptance criteria**
+
+- Quantities retain dimension and unit metadata through import/export.
+- Invalid units, precision, and table schemas fail explicitly.
+- Deterministic table fixtures and reconciliation tests pass.
+
+#### M3.3 — Quantity takeoff and reporting
+
+**Status:** Planned
+
+- Extract basic quantities from DXF geometry.
+- Produce element-level concrete, steel, and formwork quantity tables through
+  extensible models.
+- Add Excel report templates and report formula/recalculation status.
+- Add quantity reconciliation tests.
+
+**Acceptance criteria**
+
+- Takeoffs can be traced to source entities and project revisions.
+- Independent reconciliation catches mismatches and stale inputs.
+- Report outputs are read back and verified.
+
+#### M3.4 — Excel MCP integration
+
+**Status:** Planned
+
+- Add Excel inspection and typed data-read operations.
+- Add controlled table creation/update with preview and apply.
+- Integrate manifests, artifact verification, and common project revisions with DXF.
+
+**Acceptance criteria**
+
+- Excel mutations require preview, approval, and revision preconditions.
+- Outputs are reopened/read back and linked to artifact evidence.
+- No arbitrary spreadsheet code or unbounded application execution is exposed.
+
+### M4 — Worker runtime and process infrastructure
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Implement versioned JSON worker contracts, lifecycle management, process discovery,
+  capability negotiation, and stdio IPC.
+- Validate requests/responses and enforce operation ID, correlation ID, permission
+  scope, timeout, cancellation, and uncertain-outcome reconciliation semantics.
+- Add structured logging, audit, crash handling, restart behavior, and core tests on
+  Windows, macOS, and Linux.
+
+**Acceptance criteria**
+
+- Worker failures, crashes, timeouts, cancellations, and uncertain outcomes are
+  explicit and testable.
+- The MCP surface never exposes arbitrary Python `exec`, `eval`, or unrestricted
+  shell execution.
+- Worker compatibility is versioned and capability-driven.
+
+### M5 — AutoCAD native integration
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Research the AutoCAD .NET API and complete a compatibility spike.
+- Implement a C#/.NET Windows worker with version and capability detection.
+- Support running-instance lifecycle, drawing inspection, layer/block/entity
+  operations, controlled creation/modification, preview/diff, apply, and readback.
+- Compare native AutoCAD results with headless DXF outputs.
+
+Headless DXF remains the default. Native AutoCAD is only for capabilities that
+require the installed application.
+
+**Acceptance criteria**
+
+- The worker is isolated behind the versioned contract and advertises Windows and
+  AutoCAD prerequisites.
+- Native mutations require explicit approval and readback verification.
+- Compatibility and consistency tests are version-scoped.
+
+### M6 — SAP2000 structural analysis integration
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Complete an installed-version CSI OAPI compatibility spike, prioritizing a
+  C#/.NET 8 worker and evaluating Python `comtypes` as an alternative.
+- Implement application lifecycle, model inspection, unit detection, joints/frames,
+  materials/sections, supports/restraints, loads, analysis status, and result
+  extraction.
+- Add save/reopen/readback verification, revision-aware modification, and structural
+  result evidence/audit.
+
+The first release will provide small, verifiable engineering operations rather than
+a complete SAP2000 API copy.
+
+**Acceptance criteria**
+
+- The worker is isolated behind the versioned adapter contract.
+- Supported SAP2000 versions and Windows prerequisites are explicit.
+- Model changes and analyses are safely bounded, revision-aware, and independently
+  verified.
+
+### M7 — Python engineering worker runtime
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Add Python worker bootstrap, versioned JSON IPC, health, and capability reporting.
+- Add allowlisted typed NumPy/SciPy, pandas, Shapely, and parametric-modeling
+  operations.
+- Enforce resource limits, process isolation, and integration tests.
+- Add a SAP2000 `comtypes` compatibility worker only if the M6 spike requires it.
+
+Python must use the same adapter contract without changing the Rust domain model.
+
+**Acceptance criteria**
+
+- Only allowlisted typed operations are callable through MCP.
+- Resource, timeout, crash, and isolation behavior is tested.
+- Python workers interoperate without leaking Python objects into Rust.
+
+### M8 — Cross-application engineering workflow
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Maintain one project model and revision graph across DXF, XLSX, and SAP2000.
+- Map common element IDs and metadata between artifacts.
+- Generate structural models from DXF, drawings from structural models, and Excel
+  quantities from the same source model.
+- Import SAP2000 results, detect revision mismatches, and validate cross-artifact
+  consistency.
+- Orchestrate preview, approval, apply, hashes, and verification through one bounded
+  MCP workflow.
+
+**Acceptance criteria**
+
+- Cross-application mappings are typed, revision-aware, and auditable.
+- Inconsistent or stale artifacts are detected before mutation or delivery.
+- Every workflow produces traceable verification evidence.
+
+### M9 — Production readiness and platform hardening
+
+**Status:** Planned
+
+**Objectives and deliverables**
+
+- Complete the security threat model, permissions, approvals, workspace/process
+  isolation, and cross-platform packaging.
+- Add worker installation/version management, configuration/profiles, diagnostics,
+  performance benchmarks, reliability/recovery tests, and a developer SDK.
+- Publish compatibility matrices and end-to-end engineering acceptance tests.
+
+**Acceptance criteria**
+
+- Security, reliability, performance, compatibility, and migration risks have
+  documented dispositions.
+- Release artifacts are reproducible and verified on supported platforms.
+- Documentation and acceptance claims remain evidence-based.
+
+## Completed versus pending task summary
+
+**Completed:** M0, M1, M1.1, M1.1.1, M1.2, and M2.1 implementation and verification.
+**Pending:** M2.2 through M9, including advanced DXF entities, validation, MCP
+workflow integration, Excel, worker infrastructure, AutoCAD, SAP2000, Python,
+cross-application workflows, and production hardening.
+**Blocked:** None currently recorded.
+
+## Technical decisions and detailed documentation
+
+- [ADR-001: Headless DXF and Geometry Engine](docs/adr/ADR-001-headless-dxf-geometry-engine.md)
+  selects the MIT `dxf` 0.6.2 crate and defines the geometry/adapter boundary.
+- [System architecture audit](docs/architecture/system-audit.md) records the
+  baseline architecture, risks, and integration status.
+- [M1 acceptance record](docs/milestones/M1-acceptance-record.md) records M1 through
+  M1.1.1 implementation and CI evidence.
+- [M2.1 acceptance record](docs/milestones/M2.1-acceptance-record.md) records the
+  geometry/DXF slice, tests, limitations, and verification.
+
+## Known limitations and unresolved risks
+
+- M2.1 supports planar XY LINE/CIRCLE/ARC only; LWPOLYLINE and bulges are pending.
+- Arbitrary OCS/UCS transformations, 3D geometry, blocks, styles, and custom DXF
+  data are not yet modeled losslessly.
+- Advanced DXF entities, drawing validation, preview/diff/apply, MCP geometry tools,
+  and full artifact workflow integration are not implemented.
+- SAP2000 compatibility is version- and Windows-dependent and requires a future
+  installed-version spike.
+- Excel formula recalculation, live AutoCAD/SAP2000 bridges, worker runtime
+  infrastructure, and cross-application orchestration are future capabilities.
+- Engineering outputs require independent professional review; CEMP is not a
+  certification authority.
+
+## Long-term product goals
+
+As the milestones mature, CEMP should enable:
+
+1. AI agents to translate natural-language engineering tasks into typed MCP
+   operations.
+2. DXF drawings and Excel quantities to be generated from one engineering model.
+3. Controlled SAP2000 model creation, analysis, and result extraction.
+4. Consistent model and revision state across all integrated applications.
+5. Preview, approval, execution, and verification for every consequential operation.
+6. Traceable hashes, revisions, and audit evidence for important engineering
+   artifacts.
+
+## Change-control rule
+
+Update this file whenever milestone status, acceptance evidence, technical decisions,
+risks, or the next recommended task changes. Do not mark a milestone `Completed`
+without implementation and verification evidence. Keep detailed implementation
+records in `docs/` and link them here rather than creating another roadmap.
+After M2.1 and after every later milestone, reassess scope and ordering against
+technical findings; this roadmap may change without marking unimplemented work as
+complete.

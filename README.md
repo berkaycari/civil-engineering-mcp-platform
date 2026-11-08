@@ -37,14 +37,12 @@ civil-engineering-mcp-platform/
 │   └── cemp-adapter-api/      # Multi-language worker contracts & 7-level verification
 └── docs/
     ├── milestones/
-    │   └── M1-acceptance-record.md  # Official M1/M1.1/M1.1.1 verification record
+    │   ├── M1-acceptance-record.md  # Official M1/M1.1/M1.1.1 verification record
+    │   └── M2.1-acceptance-record.md
     ├── architecture/
     │   └── system-audit.md          # In-depth architectural audit & risk inventory
     └── adr/
         └── ADR-001-headless-dxf-geometry-engine.md  # DXF library and boundary decision
-    └── milestones/
-        ├── M1-acceptance-record.md
-        └── M2.1-acceptance-record.md                 # M2.1 verification record
 ```
 
 ### Implemented MCP Tools
@@ -83,8 +81,8 @@ cargo run -p cemp-mcp -- --system-info
 
 ## Project Documentation
 
-- [Project Roadmap & Plan](PROJECT_PLAN.md)
-- [Codex Start Prompt](CODEX_START_PROMPT.md)
+- [Unified Project Roadmap](ROADMAP.md)
+- [Project plan redirect](PROJECT_PLAN.md)
 - [M1 Milestone Acceptance Record](docs/milestones/M1-acceptance-record.md)
 - [System Architecture Audit & Risk Inventory](docs/architecture/system-audit.md)
 - [M2.1 Acceptance Record](docs/milestones/M2.1-acceptance-record.md)
