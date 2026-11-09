@@ -568,7 +568,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 ### M4 — Worker runtime and process infrastructure
 
-**Status:** Planned
+**Status:** In Progress
 
 **Objectives and deliverables**
 
@@ -578,6 +578,15 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
   scope, timeout, cancellation, and uncertain-outcome reconciliation semantics.
 - Add structured logging, audit, crash handling, restart behavior, and core tests on
   Windows, macOS, and Linux.
+
+#### M4.1 — Versioned adapter contract and worker protocol
+
+**Status:** Completed
+
+- Formalize `ProtocolVersion`, `ProtocolVersionRange`, and `negotiate_protocol_version` (`cemp.worker.ipc` v1.0) in `cemp-adapter-api::protocol`.
+- Implement `WorkerDescriptor`, `PlatformConstraint`, `CapabilityContract`, `IdempotencyClassification`, `RetryClassification`, and `negotiate_capabilities` with strict host allowlist intersection and anti-escalation validation.
+- Implement `WorkerMessageEnvelope` and `WorkerMessage` JSON Lines framing with distinct `operation_id` and `correlation_id` validation, `#[serde(deny_unknown_fields)]`, and `OperationState` (`Accepted`, `Running`, `Succeeded`, `Failed`, `CancellationRequested`, `Cancelled`, `TimedOut`, `Uncertain`, `ReconciliationRequired`).
+- Preserve M1 baseline contracts (`AdapterContract`, `Capability`, `WorkerRequest`, `WorkerResponse`, `OperationStatus`) for backward serialized compatibility.
 
 **Acceptance criteria**
 

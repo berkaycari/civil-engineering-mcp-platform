@@ -2,7 +2,22 @@
 //!
 //! Formal contracts, capability definitions, permission scopes, worker IPC protocol,
 //! and the 7-level evidence-based verification model for CEMP multi-language workers.
+//!
+//! ## Protocol Versioning and Migration (M4.1)
+//!
+//! M4.1 introduces the formally versioned JSON Lines worker protocol in [`protocol`]
+//! ([`WorkerMessageEnvelope`], [`WorkerDescriptor`], [`CapabilityContract`],
+//! [`VersionedOperationRequest`], [`VersionedOperationResponse`], [`OperationState`]).
+//!
+//! The M1 baseline types ([`AdapterContract`], [`Capability`], [`WorkerRequest`],
+//! [`WorkerResponse`], [`OperationStatus`]) are preserved unchanged for backward
+//! serialized payload compatibility with existing M1–M3 contract tests. All live M4+
+//! worker processes and the host runtime in `apps/cemp-mcp/src/workers/` use the
+//! versioned [`protocol`] envelopes exclusively.
 
+pub mod protocol;
+
+pub use protocol::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
