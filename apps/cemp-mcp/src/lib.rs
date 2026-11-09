@@ -1,4 +1,5 @@
 pub mod tools;
+pub mod workers;
 pub mod workflows;
 
 use rmcp::{

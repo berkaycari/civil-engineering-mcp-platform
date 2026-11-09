@@ -4,6 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Official Model Context Protocol (MCP) stdio server for CEMP"
+default-run = "cemp-mcp"
+
+[[bin]]
+name = "cemp-mcp"
+path = "src/main.rs"
+
+[[bin]]
+name = "cemp-test-worker"
+path = "src/workers/test_worker_bin.rs"
 
 [dependencies]
 cemp-units = { path = "../../crates/cemp-units" }

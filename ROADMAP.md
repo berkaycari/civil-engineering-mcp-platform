@@ -588,6 +588,15 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Implement `WorkerMessageEnvelope` and `WorkerMessage` JSON Lines framing with distinct `operation_id` and `correlation_id` validation, `#[serde(deny_unknown_fields)]`, and `OperationState` (`Accepted`, `Running`, `Succeeded`, `Failed`, `CancellationRequested`, `Cancelled`, `TimedOut`, `Uncertain`, `ReconciliationRequired`).
 - Preserve M1 baseline contracts (`AdapterContract`, `Capability`, `WorkerRequest`, `WorkerResponse`, `OperationStatus`) for backward serialized compatibility.
 
+#### M4.2 — Trusted worker registry, discovery, and process launcher
+
+**Status:** Completed
+
+- Implement `WorkerRegistry`, `RegisteredWorkerSpec`, `EnvironmentPolicy`, `WorkerConcurrencyPolicy`, `WorkerRestartPolicy`, and `WorkerAvailabilityReport` in `apps/cemp-mcp/src/workers/registry.rs`.
+- Enforce canonical trusted executable root and working directory containment, symlink/junction escape rejection, shell/script execution prohibition, argument allowlisting, and `env_clear()` environment isolation with value redaction.
+- Implement `ManagedWorkerProcess` in `apps/cemp-mcp/src/workers/process.rs` with bounded JSON Lines stdout framing, bounded stderr ring-buffer draining, graceful shutdown, forced termination, and exit-status capture.
+- Add deterministic cross-platform `cemp-test-worker` fixture binary and integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
+
 **Acceptance criteria**
 
 - Worker failures, crashes, timeouts, cancellations, and uncertain outcomes are
