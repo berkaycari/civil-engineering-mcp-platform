@@ -10,6 +10,7 @@ use cemp_mcp::workflows::autocad::{
     get_autocad_status_workflow, run_autocad_preflight_diagnostics, AutocadStatusParams,
     AutocadWorkflowError,
 };
+#[cfg(windows)]
 use std::path::PathBuf;
 
 #[test]
@@ -116,28 +117,54 @@ fn test_powershell_dryrun_installation_script() {
         .expect("repo root");
 
     let install_script = repo_root.join("workers/autocad-dotnet/scripts/Install-CempAutoCad.ps1");
-    if install_script.is_file() {
-        let output = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                install_script.to_str().unwrap(),
-                "-DryRun",
-            ])
-            .output();
-
-        if let Ok(out) = output {
-            assert!(
-                out.status.success(),
-                "Install-CempAutoCad.ps1 -DryRun failed (code {:?}): stdout: {}, stderr: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+    if !install_script.is_file() {
+        return;
     }
+
+    let dist_bundle_dll = repo_root.join(
+        "workers/autocad-dotnet/dist/CEMP.AutoCad.bundle/Contents/Win64/Cemp.AutoCad.Plugin.dll",
+    );
+    let repo_bundle_dll = repo_root.join(
+        "workers/autocad-dotnet/bundle/CEMP.AutoCad.bundle/Contents/Win64/Cemp.AutoCad.Plugin.dll",
+    );
+
+    let _temp_dir_holder;
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        install_script.to_str().unwrap(),
+        "-DryRun",
+    ]);
+
+    if !dist_bundle_dll.is_file() && !repo_bundle_dll.is_file() {
+        let temp_dir = tempfile::tempdir().expect("tempdir failed");
+        let bundle_dir = temp_dir.path().join("CEMP.AutoCad.bundle");
+        let win64_dir = bundle_dir.join("Contents/Win64");
+        std::fs::create_dir_all(&win64_dir).expect("create_dir_all");
+        std::fs::write(
+            bundle_dir.join("PackageContents.xml"),
+            r#"<?xml version="1.0" encoding="utf-8"?><ApplicationPackage ProductCode="{7C39D64D-1D9E-464B-AD7E-2D04A95B1027}" />"#,
+        )
+        .expect("write xml");
+        std::fs::write(win64_dir.join("Cemp.AutoCad.Plugin.dll"), b"mock").expect("write dll");
+        std::fs::write(win64_dir.join("Cemp.AutoCad.Core.dll"), b"mock").expect("write dll");
+        std::fs::write(win64_dir.join("Cemp.AutoCad.Contracts.dll"), b"mock").expect("write dll");
+
+        cmd.args(["-BundleSourcePath", bundle_dir.to_str().unwrap()]);
+        _temp_dir_holder = Some(temp_dir);
+    }
+
+    let output = cmd.output().expect("execute powershell");
+    assert!(
+        output.status.success(),
+        "Install-CempAutoCad.ps1 -DryRun failed (code {:?}): stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
