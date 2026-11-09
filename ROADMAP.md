@@ -597,6 +597,15 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Implement `ManagedWorkerProcess` in `apps/cemp-mcp/src/workers/process.rs` with bounded JSON Lines stdout framing, bounded stderr ring-buffer draining, graceful shutdown, forced termination, and exit-status capture.
 - Add deterministic cross-platform `cemp-test-worker` fixture binary and integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
 
+#### M4.3 — Worker IPC, lifecycle, and operation runtime
+
+**Status:** Completed
+
+- Implement `WorkerRuntime`, `WorkerLifecycleState`, `WorkerExecutionRequest`, `WorkerExecutionOutcome`, `OperationLedgerEntry`, and `OperationReconciliationReport` in `apps/cemp-mcp/src/workers/runtime.rs`.
+- Enforce startup handshake protocol negotiation, worker identity verification, capability allowlist intersection, and anti-escalation checks before transitioning to `Ready`.
+- Enforce host-side permission scopes, mandatory human approval (`approved = true`), and workspace project/revision preconditions before dispatching operation requests.
+- Implement strict correlation ID and operation ID routing, duplicate/mismatched response rejection, bounded operation timeouts, cancellation requests with grace periods, `Uncertain` / `ReconciliationRequired` classification for interrupted mutations/analyses, and `reconcile_operation` verification.
+
 **Acceptance criteria**
 
 - Worker failures, crashes, timeouts, cancellations, and uncertain outcomes are

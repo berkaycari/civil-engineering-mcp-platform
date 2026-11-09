@@ -133,6 +133,7 @@ fn main() -> io::Result<()> {
     }
 
     let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
     let mut stdout = io::stdout();
     let mut recorded_ops: BTreeMap<String, RecordedOperation> = BTreeMap::new();
 
@@ -141,7 +142,7 @@ fn main() -> io::Result<()> {
         stdout.flush()?;
     }
 
-    for line_res in stdin.lock().lines() {
+    while let Some(line_res) = lines.next() {
         let line = match line_res {
             Ok(l) => l,
             Err(_) => break,
@@ -450,7 +451,7 @@ fn main() -> io::Result<()> {
                             },
                         );
                         // Wait for next line on stdin (expected to be CancellationRequest)
-                        if let Some(Ok(cancel_line)) = stdin.lock().lines().next() {
+                        if let Some(Ok(cancel_line)) = lines.next() {
                             if let Ok(cancel_env) = WorkerMessageEnvelope::from_jsonl_frame(
                                 &cancel_line,
                                 DEFAULT_MAX_IPC_FRAME_BYTES,
@@ -498,7 +499,7 @@ fn main() -> io::Result<()> {
                             },
                         );
                         // Wait for CancellationRequest and reply Uncertain so the operation stays alive in worker for reconciliation!
-                        if let Some(Ok(cancel_line)) = stdin.lock().lines().next() {
+                        if let Some(Ok(cancel_line)) = lines.next() {
                             if let Ok(cancel_env) = WorkerMessageEnvelope::from_jsonl_frame(
                                 &cancel_line,
                                 DEFAULT_MAX_IPC_FRAME_BYTES,

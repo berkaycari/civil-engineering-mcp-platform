@@ -1,14 +1,17 @@
 use cemp_adapter_api::{
     ApplicationTarget, CapabilityContract, HostHandshakePayload, IdempotencyClassification,
-    OperationContext, OperationDeadline, PermissionContext, PermissionScope, PlatformConstraint,
-    ProtocolVersionRange, RetryClassification, SupportedArch, SupportedOs,
-    VersionedOperationRequest, WorkerMessage, WorkerMessageEnvelope, WorkerRuntime,
-    DEFAULT_MAX_IPC_FRAME_BYTES,
+    OperationContext, OperationDeadline, OperationState, PermissionContext, PermissionScope,
+    PlatformConstraint, ProtocolVersionRange, RetryClassification, SupportedArch, SupportedOs,
+    VerificationLevel, VersionedOperationRequest, WorkerHealthStatus, WorkerMessage,
+    WorkerMessageEnvelope, WorkerRuntime, DEFAULT_MAX_IPC_FRAME_BYTES,
 };
+use cemp_mcp::tools::handle_project_init;
 use cemp_mcp::workers::{
     default_registered_worker_spec, EnvironmentPolicy, ManagedWorkerProcess, RegisteredWorkerSpec,
     RuntimePrerequisiteChecker, StdoutFrameEvent, WorkerAuditEventKind, WorkerAuditLog,
-    WorkerConcurrencyPolicy, WorkerRegistry, WorkerRegistryError, WorkerRestartPolicy,
+    WorkerConcurrencyPolicy, WorkerExecutionRequest, WorkerLifecycleState, WorkerRegistry,
+    WorkerRegistryError, WorkerRestartPolicy, WorkerRuntime as HostWorkerRuntime,
+    WorkerRuntimeError,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -683,4 +686,492 @@ async fn test_process_launcher_enforces_environment_isolation_and_resource_bound
     }
 
     let _ = proc.graceful_shutdown("corr-stop-env", "done").await;
+}
+
+// =============================================================================
+// M4.3 — Worker IPC, Handshake, Lifecycle, Timeout, Cancellation & Reconciliation
+// =============================================================================
+
+#[tokio::test]
+async fn test_handshake_and_capability_negotiation_matrix() {
+    let temp = tempfile::tempdir().unwrap();
+
+    // 1. Valid handshake transitions to Ready and negotiates capabilities
+    let (reg_valid, _) = build_test_registry_and_spec(temp.path(), "valid");
+    let mut rt_valid = HostWorkerRuntime::new(reg_valid, Some(temp.path().to_path_buf()));
+    let snap = rt_valid.start_worker("cemp-test-worker").await.unwrap();
+    assert_eq!(snap.state, WorkerLifecycleState::Ready);
+    assert_eq!(
+        snap.negotiated_capabilities,
+        vec![
+            "test.analyze".to_string(),
+            "test.echo".to_string(),
+            "test.mutate".to_string()
+        ]
+    );
+    let health = rt_valid
+        .check_worker_health("cemp-test-worker", false)
+        .await
+        .unwrap();
+    assert!(matches!(health, WorkerHealthStatus::Healthy { .. }));
+    rt_valid.shutdown_all("test complete").await;
+    assert_eq!(
+        rt_valid.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Stopped
+    );
+
+    // 2. Negative handshake modes must all fail before Ready and leave worker Faulted/Crashed
+    let failure_modes = [
+        "incompatible_major",
+        "incompatible_minor",
+        "wrong_worker_id",
+        "wrong_runtime_target",
+        "duplicate_capability",
+        "unregistered_capability",
+        "permission_escalation",
+        "unknown_required_feature",
+        "invalid_handshake_json",
+        "oversized_handshake",
+        "unexpected_stdout",
+        "startup_crash",
+    ];
+
+    for mode in failure_modes {
+        let (reg, _) = build_test_registry_and_spec(temp.path(), mode);
+        let mut rt = HostWorkerRuntime::new(reg, None);
+        let err = rt
+            .start_worker("cemp-test-worker")
+            .await
+            .expect_err(&format!("handshake mode '{mode}' must be rejected"));
+        let state = rt.worker_state("cemp-test-worker").unwrap();
+        assert!(
+            matches!(
+                state,
+                WorkerLifecycleState::Faulted | WorkerLifecycleState::Crashed
+            ),
+            "mode '{mode}' produced unexpected state {state:?} (err={err})"
+        );
+    }
+
+    // 3. Startup hang timeout
+    let exe = test_worker_exe();
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+    let mut reg_hang = WorkerRegistry::new(
+        vec![exe_dir],
+        vec![temp.path().to_path_buf()],
+        WorkerAuditLog::default(),
+    )
+    .unwrap();
+    let mut hang_spec = default_registered_worker_spec(
+        "hang-worker",
+        "Hang Worker",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    hang_spec.fixed_args = vec!["--mode".into(), "startup_hang".into()];
+    hang_spec.startup_timeout_ms = 150;
+    reg_hang.register(hang_spec).unwrap();
+
+    let mut rt_hang = HostWorkerRuntime::new(reg_hang, None);
+    let hang_err = rt_hang.start_worker("hang-worker").await.unwrap_err();
+    assert!(matches!(
+        hang_err,
+        WorkerRuntimeError::HandshakeTimeout { .. }
+    ));
+    assert_eq!(
+        rt_hang.worker_state("hang-worker").unwrap(),
+        WorkerLifecycleState::Faulted
+    );
+}
+
+#[tokio::test]
+async fn test_operation_execution_permissions_approvals_revisions_and_correlation() {
+    let temp = tempfile::tempdir().unwrap();
+    let proj_init = handle_project_init(temp.path(), "RuntimeTestProject", None).unwrap();
+
+    let (reg, _) = build_test_registry_and_spec(temp.path(), "valid");
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    // 1. Read-only echo with progress event
+    let echo_outcome = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-echo-1".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext {
+                project_id: Some(proj_init.project_id.clone()),
+                expected_revision: Some(1),
+                preview_token: None,
+                target_artifact_path: None,
+            },
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "emit_progress": true, "beam": "B1" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(echo_outcome.state, OperationState::Succeeded);
+    assert_eq!(echo_outcome.progress_events.len(), 1);
+    assert_eq!(echo_outcome.progress_events[0].percent_complete, Some(50));
+    assert_eq!(
+        echo_outcome.verification_level,
+        VerificationLevel::ContractVerified
+    );
+
+    // 2. Duplicate operation_id is rejected
+    let dup_op_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-echo-1".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({}),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        dup_op_err,
+        WorkerRuntimeError::DuplicateOperationId("op-echo-1".into())
+    );
+
+    // 3. Insufficient permission for mutation (ReadOnly granted, MutationApply required)
+    let perm_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-denied".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: true,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({}),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        perm_err,
+        WorkerRuntimeError::PermissionDenied {
+            capability_id: "test.mutate".into(),
+            required: PermissionScope::MutationApply,
+            granted: PermissionScope::ReadOnly,
+        }
+    );
+
+    // 4. Missing approval for mutation (approved = false)
+    let approval_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-unapproved".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({}),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        approval_err,
+        WorkerRuntimeError::ApprovalRequired {
+            capability_id: "test.mutate".into(),
+        }
+    );
+
+    // 5. Revision precondition mismatch
+    let rev_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-stale-rev".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext {
+                project_id: Some(proj_init.project_id.clone()),
+                expected_revision: Some(99),
+                preview_token: None,
+                target_artifact_path: None,
+            },
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({}),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        rev_err,
+        WorkerRuntimeError::RevisionMismatch {
+            expected: 99,
+            actual: 1,
+        }
+    );
+
+    // 6. Approved mutation with valid revision precondition succeeds
+    let mut_outcome = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-valid".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext {
+                project_id: Some(proj_init.project_id),
+                expected_revision: Some(1),
+                preview_token: Some("sha256:token".into()),
+                target_artifact_path: None,
+            },
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: Some("human-signoff-001".into()),
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "create_beam": "B2" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(mut_outcome.state, OperationState::Succeeded);
+    assert!(mut_outcome.evidence_sha256.is_some());
+
+    // 7. Worker-reported structured error
+    let fail_outcome = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-worker-err".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "behavior": "worker_error" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(fail_outcome.state, OperationState::Failed);
+    assert_eq!(
+        fail_outcome.error.as_ref().unwrap().code,
+        "ERR_DOMAIN_VALIDATION"
+    );
+
+    // 8. Mismatched correlation ID is rejected and faults worker
+    let mismatch_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-bad-corr".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "behavior": "wrong_correlation_id" }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        mismatch_err,
+        WorkerRuntimeError::MismatchedCorrelationId { .. }
+    ));
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Faulted
+    );
+
+    // Reset faulted worker, restart, and test duplicate response rejection
+    rt.reset_faulted_worker("cemp-test-worker").unwrap();
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    let dup_resp_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-dup-resp".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "behavior": "duplicate_response" }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        dup_resp_err,
+        WorkerRuntimeError::DuplicateResponse { .. }
+    ));
+}
+
+#[tokio::test]
+async fn test_timeout_cancellation_uncertainty_and_reconciliation_lifecycle() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = test_worker_exe();
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+
+    let mut reg = WorkerRegistry::new(
+        vec![exe_dir],
+        vec![temp.path().to_path_buf()],
+        WorkerAuditLog::default(),
+    )
+    .unwrap();
+    let mut spec = default_registered_worker_spec(
+        "cemp-test-worker",
+        "Test Worker",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    spec.cancellation_grace_timeout_ms = 250;
+    reg.register(spec).unwrap();
+
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    // 1. Read-only timeout with acknowledged cancellation -> Cancelled, worker stays Ready
+    let ro_cancel = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-ro-cancel".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 100,
+            payload: serde_json::json!({ "behavior": "delay_ack_cancel" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ro_cancel.state, OperationState::Cancelled);
+    assert!(ro_cancel.cancellation_acknowledged);
+    assert!(!ro_cancel.reconciliation_required);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Ready
+    );
+
+    // 2. Mutation timeout where worker acknowledges uncertain state, followed by live reconciliation!
+    let mut_uncertain = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-reconcile-1".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: None,
+            },
+            timeout_ms: 100,
+            payload: serde_json::json!({ "behavior": "reconcile_preset_succeeded" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(mut_uncertain.state, OperationState::Uncertain);
+    assert!(mut_uncertain.reconciliation_required);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::ReconciliationRequired
+    );
+
+    // Subsequent operation while in ReconciliationRequired must be blocked!
+    let blocked_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-blocked".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 500,
+            payload: serde_json::json!({}),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        blocked_err,
+        WorkerRuntimeError::WorkerReconciliationRequired {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-reconcile-1".into(),
+        }
+    );
+
+    // Reconcile operation with the running worker -> resolves to Succeeded with SHA-256 evidence and restores Ready!
+    let rec_report = rt
+        .reconcile_operation("cemp-test-worker", "op-mut-reconcile-1")
+        .await
+        .unwrap();
+    assert!(rec_report.resolved);
+    assert_eq!(rec_report.state, OperationState::Succeeded);
+    assert!(rec_report.evidence_sha256.is_some());
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Ready
+    );
+
+    // 3. Mutation timeout where worker ignores cancellation -> force-killed, Uncertain, reconciliation unavailable
+    let mut_killed = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-ignore-cancel".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: None,
+            },
+            timeout_ms: 100,
+            payload: serde_json::json!({ "behavior": "delay_ignore_cancel" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(mut_killed.state, OperationState::Uncertain);
+    assert!(!mut_killed.cancellation_acknowledged);
+    assert!(mut_killed.reconciliation_required);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::ReconciliationRequired
+    );
+
+    // Reconciling after worker was killed preserves uncertainty (resolved = false)
+    let dead_rec = rt
+        .reconcile_operation("cemp-test-worker", "op-mut-ignore-cancel")
+        .await
+        .unwrap();
+    assert!(!dead_rec.resolved);
+    assert_eq!(dead_rec.state, OperationState::Uncertain);
 }

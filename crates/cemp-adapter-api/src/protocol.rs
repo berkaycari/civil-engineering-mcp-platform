@@ -100,16 +100,15 @@ pub enum ProtocolValidationError {
     },
 
     #[error(
-        "Worker identity mismatch: expected '{expected_id}' ({expected_runtime:?} -> {expected_target:?}), got '{actual_id}' ({actual_runtime:?} -> {actual_target:?})"
+        "Worker identity mismatch: expected '{}' ({:?} -> {:?}), got '{}' ({:?} -> {:?})",
+        .0.expected_id,
+        .0.expected_runtime,
+        .0.expected_target,
+        .0.actual_id,
+        .0.actual_runtime,
+        .0.actual_target
     )]
-    WorkerIdentityMismatch {
-        expected_id: String,
-        expected_runtime: WorkerRuntime,
-        expected_target: ApplicationTarget,
-        actual_id: String,
-        actual_runtime: WorkerRuntime,
-        actual_target: ApplicationTarget,
-    },
+    WorkerIdentityMismatch(Box<WorkerIdentityMismatchDetails>),
 
     #[error("Platform '{os}/{arch}' is not supported by worker '{worker_id}'")]
     UnsupportedPlatform {
@@ -135,6 +134,17 @@ pub enum ProtocolValidationError {
 
     #[error("Invalid operation response: {0}")]
     InvalidOperationResponse(String),
+}
+
+/// Boxed payload for `ProtocolValidationError::WorkerIdentityMismatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerIdentityMismatchDetails {
+    pub expected_id: String,
+    pub expected_runtime: WorkerRuntime,
+    pub expected_target: ApplicationTarget,
+    pub actual_id: String,
+    pub actual_runtime: WorkerRuntime,
+    pub actual_target: ApplicationTarget,
 }
 
 // -----------------------------------------------------------------------------
