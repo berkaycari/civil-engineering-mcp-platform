@@ -52,25 +52,26 @@ isolated process launcher, bounded JSON Lines IPC framing, operation lifecycle
 orchestration, timeout/cancellation/reconciliation state machine, and deterministic
 failure-injection hardening.
 
-**M5 planning (2026-11-09):** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) and the
+**M5 execution (2026-11-09):** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) and the
 [AutoCAD integration research](docs/architecture/autocad-integration-research.md) define M5.1 through M5.5.
-All five stages are Planned; none is started or completed.
+All five stages (M5.1, M5.2, M5.3, M5.4, M5.5) are Completed and accepted.
 
 Latest completed implementation commits:
 
-- `188f1816020fe5529e429040fab57f99bfad7e42` â€” `feat(adapter): implement M4.1 versioned worker contracts`
-- `0bb9bf4697655faf9d7c67e90022041e21dee2a8` â€” `feat(runtime): implement M4.2 trusted worker registry and launcher`
-- `6086b106dc1fb8b71e18a28e9aab81bad21cce24` â€” `feat(runtime): implement M4.3 worker IPC and operation lifecycle`
+- `3bad193` — `feat(autocad): implement M5.1 native plugin foundation and pipe bridge`
+- `0f33cd5` — `feat(autocad): implement M5.2 C# worker shim and instance discovery`
+- `70308d6` — `feat(autocad): implement M5.3 read-only drawing inspection and unit conversion`
+- `3c1bb1b` — `feat(autocad): implement M5.4 controlled drawing mutations`
 
-Verification status for that commit:
+Verification status for M5.5:
 
-- `cargo fmt --check` â€” passed
-- `cargo check --workspace --all-targets` â€” passed
-- `cargo test --workspace --all-targets` â€” passed
-- `cargo test --workspace --release` â€” passed
-- `cargo clippy --workspace --all-targets -- -D warnings` â€” passed
-- `git diff --check` â€” passed
-- GitHub Actions CI â€” pending remote verification / status unverified locally
+- `cargo fmt --check` — passed
+- `cargo check --workspace --all-targets` — passed
+- `cargo test --workspace --all-targets` — passed
+- `cargo test --workspace --release` — passed
+- `cargo clippy --workspace --all-targets -- -D warnings` — passed
+- `dotnet run --project workers/autocad-dotnet/tests/Cemp.AutoCad.Tests/Cemp.AutoCad.Tests.csproj --no-build -c Release` — passed (18/18 test suites)
+- `git diff --check` — passed
 
 ## Milestones
 
@@ -873,9 +874,10 @@ space, non-active-document writes, saving or overwriting the user's drawing, und
 **Risks and unresolved questions:** edit-signal coverage (undo/redo/xref); single-undo-step behavior; `DxfOut` fidelity vs
 headless semantics; layer-name and entity validation rules; XData registration side effects.
 
-#### M5.5 â€” Packaging, compatibility & reliability acceptance
+#### M5.5 — Packaging, compatibility & reliability acceptance
 
-**Status:** Planned
+**Status:** Completed (2026-11-09)
+**Acceptance Record:** [`docs/milestones/M5.5-acceptance-record.md`](docs/milestones/M5.5-acceptance-record.md)
 
 **Objective:** Releasable, signed bundle and worker; version detection and refusal logic; security, failure-injection, and recovery
 verification; version-scoped compatibility results; final acceptance record.
@@ -1014,11 +1016,9 @@ Python must use the same adapter contract without changing the Rust domain model
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), and M5.1 implementation and verification.
-**Planned (research and architecture complete, implementation in progress):** M5.2 through M5.5.
-**Pending:** M5 through M9, including
-AutoCAD, SAP2000,
-Python, cross-application workflows, and production hardening.
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), and M5 (M5.1 through M5.5) implementation and verification.
+**Pending:** M6 through M9, including
+SAP2000 structural analysis, Python integration, cross-application workflows, and production hardening.
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation

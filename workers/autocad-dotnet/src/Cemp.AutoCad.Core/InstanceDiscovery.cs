@@ -95,7 +95,8 @@ public static class InstanceDiscovery
 
     public static (List<AutoCadInstanceRecord> ValidRecords, List<SkippedInstanceDiagnostic> Skipped) DiscoverValidRecords(
         string? overrideDirectory = null,
-        bool allowTestHostProcess = false)
+        bool allowTestHostProcess = false,
+        bool cleanupStaleRecords = false)
     {
         string dir = GetInstanceDirectory(overrideDirectory);
         var valid = new List<AutoCadInstanceRecord>();
@@ -165,6 +166,10 @@ public static class InstanceDiscovery
 
             if (!VerifyLiveProcessIdentity(record, allowTestHost, out string? pidCode, out string? pidMessage))
             {
+                if (cleanupStaleRecords && pidCode == "PROCESS_NOT_RUNNING")
+                {
+                    DeleteInstanceRecord(file);
+                }
                 skipped.Add(new SkippedInstanceDiagnostic
                 {
                     RecordFile = fileName,

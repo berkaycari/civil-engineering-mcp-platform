@@ -993,37 +993,31 @@ pub fn locate_autocad_worker_exe() -> Option<PathBuf> {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        let rel_release = repo_root.join(
+        let candidates = [
+            repo_root.join("workers/autocad-dotnet/dist/worker/Cemp.AutoCad.Worker.exe"),
+            repo_root.join("dist/worker/Cemp.AutoCad.Worker.exe"),
+            repo_root.join(
+                "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe",
+            ),
+            repo_root.join(
+                "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Debug/net10.0/Cemp.AutoCad.Worker.exe",
+            ),
+        ];
+        if let Some(cand) = candidates.into_iter().find(|cand| cand.is_file()) {
+            return Some(cand);
+        }
+    }
+
+    let cwd_candidates = [
+        PathBuf::from("workers/autocad-dotnet/dist/worker/Cemp.AutoCad.Worker.exe"),
+        PathBuf::from("dist/worker/Cemp.AutoCad.Worker.exe"),
+        PathBuf::from(
             "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe",
-        );
-        if rel_release.is_file() {
-            return Some(rel_release);
-        }
-        let rel_debug = repo_root.join(
+        ),
+        PathBuf::from(
             "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Debug/net10.0/Cemp.AutoCad.Worker.exe",
-        );
-        if rel_debug.is_file() {
-            return Some(rel_debug);
-        }
-    }
-
-    let cwd_release = PathBuf::from(
-        "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe",
-    );
-    if cwd_release.is_file() {
-        return Some(cwd_release);
-    }
-    let cwd_debug = PathBuf::from(
-        "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Debug/net10.0/Cemp.AutoCad.Worker.exe",
-    );
-    if cwd_debug.is_file() {
-        return Some(cwd_debug);
-    }
-
-    let bare = PathBuf::from("Cemp.AutoCad.Worker.exe");
-    if bare.is_file() {
-        return Some(bare);
-    }
-
-    None
+        ),
+        PathBuf::from("Cemp.AutoCad.Worker.exe"),
+    ];
+    cwd_candidates.into_iter().find(|cand| cand.is_file())
 }

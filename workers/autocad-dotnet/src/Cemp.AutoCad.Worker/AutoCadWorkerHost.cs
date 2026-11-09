@@ -416,7 +416,7 @@ public sealed class AutoCadWorkerHost
                 timeoutMs,
                 linkedCts.Token).ConfigureAwait(false);
 
-            if (opCts.IsCancellationRequested)
+            if (_ledger.IsCancellationAcknowledged(operationId))
             {
                 // Cancellation was requested and acknowledged via HandleCancellationRequestAsync
                 return;
@@ -437,30 +437,36 @@ public sealed class AutoCadWorkerHost
                 Message = WorkerMessageDto.Create("operation_response", response)
             }, hostToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (opCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_ledger.IsCancellationAcknowledged(operationId))
         {
-            // Cancelled via cancellation_request or operation deadline
+            // Cancelled via cancellation_request
             _ledger.CompleteOperation(operationId, "cancelled", "Called", null, "Operation cancelled.");
         }
         catch (HostExecutionException hex)
         {
-            if (opCts.IsCancellationRequested)
+            if (_ledger.IsCancellationAcknowledged(operationId))
             {
                 return;
             }
-            _ledger.CompleteOperation(operationId, "failed", "Called", null, hex.Message);
+            bool isMutation = string.Equals(capabilityId, WorkerProtocolConstants.CapDrawingApplyChange, StringComparison.Ordinal);
+            bool isDisconnectOrTimeout = hex.ErrorCode is "BRIDGE_DISCONNECTED" or "BRIDGE_CONNECT_TIMEOUT" or "BRIDGE_DISPATCH_TIMEOUT";
+            string state = (isMutation && isDisconnectOrTimeout) ? "uncertain" : "failed";
+            bool retryable = (isMutation && isDisconnectOrTimeout) ? false : hex.Retryable;
+
+            _ledger.CompleteOperation(operationId, state, "Called", null, hex.Message);
             await SendOperationFailureAsync(
                 correlationId,
                 operationId,
                 capabilityId,
                 hex.ErrorCode,
                 hex.Message,
-                hex.Retryable,
-                hostToken).ConfigureAwait(false);
+                retryable: retryable,
+                hostToken,
+                state: state).ConfigureAwait(false);
         }
         catch (ProtocolValidationException pve)
         {
-            if (opCts.IsCancellationRequested)
+            if (_ledger.IsCancellationAcknowledged(operationId))
             {
                 return;
             }
@@ -476,11 +482,14 @@ public sealed class AutoCadWorkerHost
         }
         catch (Exception ex)
         {
-            if (opCts.IsCancellationRequested)
+            if (_ledger.IsCancellationAcknowledged(operationId))
             {
                 return;
             }
-            _ledger.CompleteOperation(operationId, "failed", "Called", null, ex.Message);
+            bool isMutation = string.Equals(capabilityId, WorkerProtocolConstants.CapDrawingApplyChange, StringComparison.Ordinal);
+            string state = isMutation ? "uncertain" : "failed";
+
+            _ledger.CompleteOperation(operationId, state, "Called", null, ex.Message);
             await SendOperationFailureAsync(
                 correlationId,
                 operationId,
@@ -488,7 +497,8 @@ public sealed class AutoCadWorkerHost
                 "WORKER_EXECUTION_ERROR",
                 ex.Message,
                 retryable: false,
-                hostToken).ConfigureAwait(false);
+                hostToken,
+                state: state).ConfigureAwait(false);
         }
     }
 
@@ -515,7 +525,7 @@ public sealed class AutoCadWorkerHost
                     throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
                 }
 
-                var (validRecords, skippedRecords) = InstanceDiscovery.DiscoverValidRecords(_instanceDirOverride, _allowTestHostProcess);
+                var (validRecords, skippedRecords) = InstanceDiscovery.DiscoverValidRecords(_instanceDirOverride, _allowTestHostProcess, cleanupStaleRecords: true);
                 var summaries = new List<DiscoveredInstanceSummary>(validRecords.Count);
 
                 foreach (AutoCadInstanceRecord rec in validRecords)
@@ -941,12 +951,13 @@ public sealed class AutoCadWorkerHost
         string errorCode,
         string message,
         bool retryable,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string state = "failed")
     {
         var resp = new VersionedOperationResponseDto
         {
             CapabilityId = capabilityId,
-            State = "failed",
+            State = state,
             Error = StructuredWorkerErrorDto.Create(errorCode, message, retryable),
             VerificationLevel = "Called"
         };

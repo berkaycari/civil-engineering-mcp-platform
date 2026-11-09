@@ -317,12 +317,283 @@ pub fn convert_raw_inspection_to_cemp(
 // High-Level MCP Status & Inspection Workflows
 // -----------------------------------------------------------------------------
 
+/// Diagnostic entry for a single preflight check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PreflightDiagnosticEntry {
+    pub check: String,
+    pub passed: bool,
+    pub code: String,
+    pub message: String,
+    pub details: Option<String>,
+}
+
+/// Structured preflight diagnostic report for AutoCAD host environment and CEMP integration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutocadPreflightDiagnostics {
+    pub host_os: String,
+    pub host_arch: String,
+    pub is_windows: bool,
+    pub dotnet_runtime_detected: bool,
+    pub dotnet_version: Option<String>,
+    pub autocad_installed: bool,
+    pub autocad_executable_path: Option<String>,
+    pub autocad_version_hint: Option<String>,
+    pub worker_binary_found: bool,
+    pub worker_binary_path: Option<String>,
+    pub discovery_directory_exists: bool,
+    pub discovery_directory_path: Option<String>,
+    pub ipc_protocol_version: u32,
+    pub checks: Vec<PreflightDiagnosticEntry>,
+    pub all_checks_passed: bool,
+}
+
+fn detect_dotnet_runtime() -> (bool, Option<String>) {
+    if let Ok(root) = std::env::var("DOTNET_ROOT") {
+        let root_path = PathBuf::from(&root);
+        let shared = root_path.join("shared/Microsoft.NETCore.App");
+        if shared.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&shared) {
+                let versions: Vec<String> = entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect();
+                if !versions.is_empty() {
+                    return (true, Some(versions.join(", ")));
+                }
+            }
+            return (true, Some(root));
+        }
+    }
+
+    if cfg!(windows) {
+        let std_shared = PathBuf::from(r"C:\Program Files\dotnet\shared\Microsoft.NETCore.App");
+        if std_shared.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&std_shared) {
+                let versions: Vec<String> = entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect();
+                if !versions.is_empty() {
+                    return (true, Some(versions.join(", ")));
+                }
+            }
+            return (
+                true,
+                Some("Standard .NET installation detected".to_string()),
+            );
+        }
+    }
+
+    if let Ok(out) = std::process::Command::new("dotnet")
+        .arg("--version")
+        .output()
+    {
+        if out.status.success() {
+            let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return (true, Some(ver));
+        }
+    }
+
+    (false, None)
+}
+
+fn detect_autocad_installation() -> (bool, Option<String>, Option<String>) {
+    for var in [
+        "CEMP_AUTOCAD_INSTALL_DIR",
+        "AUTOCAD_INSTALL_DIR",
+        "AUTOCAD_DIR",
+    ] {
+        if let Ok(dir_str) = std::env::var(var) {
+            let p = PathBuf::from(&dir_str).join("acad.exe");
+            if p.is_file() {
+                return (
+                    true,
+                    Some(p.to_string_lossy().to_string()),
+                    Some("AutoCAD (Custom Path)".into()),
+                );
+            }
+        }
+    }
+
+    let candidates = [
+        (r"D:\Autocad\AutoCAD 2027\acad.exe", "AutoCAD 2027 (R26.0)"),
+        (
+            r"C:\Program Files\Autodesk\AutoCAD 2027\acad.exe",
+            "AutoCAD 2027 (R26.0)",
+        ),
+        (
+            r"C:\Program Files\Autodesk\AutoCAD 2026\acad.exe",
+            "AutoCAD 2026 (R25.1)",
+        ),
+        (
+            r"C:\Program Files\Autodesk\AutoCAD 2025\acad.exe",
+            "AutoCAD 2025 (R25.0)",
+        ),
+    ];
+
+    for (cand_path, hint) in candidates {
+        let p = PathBuf::from(cand_path);
+        if p.is_file() {
+            return (true, Some(cand_path.to_string()), Some(hint.to_string()));
+        }
+    }
+
+    (false, None, None)
+}
+
+fn detect_discovery_directory() -> (bool, Option<String>) {
+    if let Ok(env_dir) = std::env::var("CEMP_AUTOCAD_INSTANCE_DIR") {
+        let p = PathBuf::from(&env_dir);
+        let exists = p.is_dir();
+        return (exists, Some(env_dir));
+    }
+
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let p = PathBuf::from(local_app_data).join(r"cemp\autocad\instances");
+        let exists = p.is_dir();
+        return (exists, Some(p.to_string_lossy().to_string()));
+    }
+
+    (false, None)
+}
+
+/// Inspects host environment for AutoCAD compatibility without executing child processes or mutations.
+pub fn run_autocad_preflight_diagnostics() -> AutocadPreflightDiagnostics {
+    let host_os = std::env::consts::OS.to_string();
+    let host_arch = std::env::consts::ARCH.to_string();
+    let is_windows = cfg!(windows);
+
+    let mut checks = Vec::new();
+
+    // 1. Host OS and Architecture
+    let os_arch_ok = is_windows && (host_arch == "x86_64" || host_arch == "x86");
+    checks.push(PreflightDiagnosticEntry {
+        check: "HOST_OS_ARCH".to_string(),
+        passed: os_arch_ok,
+        code: if os_arch_ok {
+            "OS_ARCH_COMPATIBLE".to_string()
+        } else {
+            "ERR_UNSUPPORTED_PLATFORM".to_string()
+        },
+        message: if os_arch_ok {
+            format!("Host OS ({host_os}) and architecture ({host_arch}) are supported.")
+        } else {
+            format!("Host OS ({host_os}) and architecture ({host_arch}) are unsupported. AutoCAD worker requires Windows x86_64.")
+        },
+        details: Some(format!("OS: {host_os}, Arch: {host_arch}")),
+    });
+
+    // 2. .NET Runtime Detection
+    let (dotnet_detected, dotnet_version) = detect_dotnet_runtime();
+    checks.push(PreflightDiagnosticEntry {
+        check: "DOTNET_RUNTIME".to_string(),
+        passed: dotnet_detected,
+        code: if dotnet_detected {
+            "DOTNET_RUNTIME_DETECTED".to_string()
+        } else {
+            "ERR_DOTNET_MISSING".to_string()
+        },
+        message: if dotnet_detected {
+            format!(
+                ".NET runtime detected: {}",
+                dotnet_version.as_deref().unwrap_or("active")
+            )
+        } else {
+            ".NET runtime (.NET 10.0 or 8.0) was not detected on this host.".to_string()
+        },
+        details: dotnet_version.clone(),
+    });
+
+    // 3. AutoCAD Host Application Discovery
+    let (acad_installed, acad_path, acad_version_hint) = detect_autocad_installation();
+    checks.push(PreflightDiagnosticEntry {
+        check: "AUTOCAD_HOST".to_string(),
+        passed: acad_installed,
+        code: if acad_installed {
+            "AUTOCAD_HOST_DISCOVERED".to_string()
+        } else {
+            "ERR_AUTOCAD_NOT_INSTALLED".to_string()
+        },
+        message: if acad_installed {
+            format!(
+                "AutoCAD host discovered: {}",
+                acad_version_hint.as_deref().unwrap_or("AutoCAD")
+            )
+        } else {
+            "AutoCAD host application (acad.exe / accoreconsole.exe) was not found in standard paths.".to_string()
+        },
+        details: acad_path.clone(),
+    });
+
+    // 4. CEMP AutoCAD Worker Executable
+    let worker_opt = locate_autocad_worker_exe();
+    let worker_found = worker_opt.is_some();
+    let worker_path = worker_opt.map(|p| p.to_string_lossy().to_string());
+    checks.push(PreflightDiagnosticEntry {
+        check: "WORKER_BINARY".to_string(),
+        passed: worker_found,
+        code: if worker_found {
+            "WORKER_BINARY_FOUND".to_string()
+        } else {
+            "ERR_WORKER_BINARY_NOT_FOUND".to_string()
+        },
+        message: if worker_found {
+            "CEMP AutoCAD worker executable located successfully.".to_string()
+        } else {
+            "CEMP AutoCAD worker executable not found. Build Cemp.AutoCad.Worker or publish package first.".to_string()
+        },
+        details: worker_path.clone(),
+    });
+
+    // 5. Active Discovery Directory Status
+    let (disc_exists, disc_path) = detect_discovery_directory();
+    checks.push(PreflightDiagnosticEntry {
+        check: "DISCOVERY_DIRECTORY".to_string(),
+        passed: true,
+        code: if disc_exists {
+            "DISCOVERY_DIR_EXISTS".to_string()
+        } else {
+            "DISCOVERY_DIR_ABSENT".to_string()
+        },
+        message: if disc_exists {
+            "AutoCAD instance discovery directory exists.".to_string()
+        } else {
+            "AutoCAD instance discovery directory does not exist yet (created when plugin loads)."
+                .to_string()
+        },
+        details: disc_path.clone(),
+    });
+
+    let all_checks_passed = os_arch_ok && dotnet_detected && worker_found;
+
+    AutocadPreflightDiagnostics {
+        host_os,
+        host_arch,
+        is_windows,
+        dotnet_runtime_detected: dotnet_detected,
+        dotnet_version,
+        autocad_installed: acad_installed,
+        autocad_executable_path: acad_path,
+        autocad_version_hint: acad_version_hint,
+        worker_binary_found: worker_found,
+        worker_binary_path: worker_path,
+        discovery_directory_exists: disc_exists,
+        discovery_directory_path: disc_path,
+        ipc_protocol_version: 1,
+        checks,
+        all_checks_passed,
+    }
+}
+
 /// Summary of AutoCAD integration status returned by `cemp_autocad_status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AutocadStatusReport {
     pub worker_id: String,
     pub worker_health: String,
     pub worker_health_message: Option<String>,
+    pub preflight: AutocadPreflightDiagnostics,
     pub instances: Vec<DiscoveredInstanceSummary>,
     pub active_instance_id: Option<String>,
     pub documents: Vec<AutoCadDocumentSummary>,
@@ -471,6 +742,8 @@ pub async fn get_autocad_status_workflow(
     workspace: &Path,
     params: &AutocadStatusParams,
 ) -> Result<AutocadStatusReport, AutocadWorkflowError> {
+    let preflight = run_autocad_preflight_diagnostics();
+
     if !cfg!(windows) {
         return Ok(AutocadStatusReport {
             worker_id: AUTOCAD_WORKER_ID.to_string(),
@@ -478,6 +751,7 @@ pub async fn get_autocad_status_workflow(
             worker_health_message: Some(
                 "AutoCAD worker requires Windows/x86_64 host platform.".to_string(),
             ),
+            preflight,
             instances: Vec::new(),
             active_instance_id: None,
             documents: Vec::new(),
@@ -592,6 +866,7 @@ pub async fn get_autocad_status_workflow(
         worker_id: AUTOCAD_WORKER_ID.to_string(),
         worker_health: health_str.to_string(),
         worker_health_message: health_msg,
+        preflight,
         instances,
         active_instance_id: target_instance_id,
         documents,

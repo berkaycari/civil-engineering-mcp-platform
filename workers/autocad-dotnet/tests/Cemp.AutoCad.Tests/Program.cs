@@ -163,7 +163,11 @@ public static class Program
             ("WorkerHostEndToEndWithFakeBridge", TestWorkerHostEndToEndAsync),
             ("WorkerHostConcurrentOperationsCorrelationDeterministic", TestWorkerHostConcurrentOperationsCorrelationDeterministicAsync),
             ("MutationPlanningTokenBindingAndStaleDetection", TestMutationPlanningTokenBindingAndStaleDetectionAsync),
-            ("WorkerHostEndToEndDrawingMutation", TestWorkerHostEndToEndDrawingMutationAsync)
+            ("WorkerHostEndToEndDrawingMutation", TestWorkerHostEndToEndDrawingMutationAsync),
+            ("StaleInstanceCleanupOnProcessExit", TestStaleInstanceCleanupOnProcessExitAsync),
+            ("MultiInstanceStrictRouting", TestMultiInstanceStrictRoutingAsync),
+            ("WorkerHostDisconnectClassifiesMutationAsUncertain", TestWorkerHostDisconnectClassifiesMutationAsUncertainAsync),
+            ("PackageManifestAndChecksumIntegrity", TestPackageManifestAndChecksumIntegrityAsync)
         };
 
         int passed = 0;
@@ -1343,5 +1347,321 @@ public static class Program
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    private static async Task TestStaleInstanceCleanupOnProcessExitAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cemp-test-stale-clean-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            int deadPid = 9999999;
+            var deadRecord = new AutoCadInstanceRecord
+            {
+                InstanceId = "acad-dead-1",
+                Pid = deadPid,
+                ProcessStartTimeUtcFileTime = 130000000000000000L,
+                ProcessStartTimeUtc = DateTimeOffset.UtcNow.ToString("O"),
+                ExecutablePath = @"D:\Autocad\AutoCAD 2027\acad.exe",
+                ProductName = "AutoCAD 2027",
+                ProductSeries = "R26.0",
+                ProductVersion = "26.0.0.0",
+                HostedRuntime = ".NET 10.0",
+                PipeName = $"cemp-acad-dead-{Guid.NewGuid():N}",
+                HandshakeNonceHex = InstanceDiscovery.GenerateNonceHex()
+            };
+            string writtenPath = InstanceDiscovery.WriteInstanceRecord(deadRecord, tempDir);
+            Assert(File.Exists(writtenPath), "Dead instance record file must exist initially");
+
+            var (valid, skipped) = InstanceDiscovery.DiscoverValidRecords(tempDir, allowTestHostProcess: true, cleanupStaleRecords: true);
+            Assert(valid.Count == 0, "Dead record must not be in valid list");
+            Assert(skipped.Any(s => s.ReasonCode == "PROCESS_NOT_RUNNING"), "Must report PROCESS_NOT_RUNNING in skipped diagnostics");
+            Assert(!File.Exists(writtenPath), "Dead instance record file must be cleaned up (deleted) from disk");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+        await Task.CompletedTask;
+    }
+
+    private static async Task TestMultiInstanceStrictRoutingAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cemp-test-multi-inst-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            string nonce1 = InstanceDiscovery.GenerateNonceHex();
+            string nonce2 = InstanceDiscovery.GenerateNonceHex();
+
+            var inst1 = new AutoCadInstanceRecord
+            {
+                InstanceId = "acad-multi-1",
+                Pid = self.Id,
+                ProcessStartTimeUtcFileTime = self.StartTime.ToFileTimeUtc(),
+                ProcessStartTimeUtc = self.StartTime.ToUniversalTime().ToString("O"),
+                ExecutablePath = Environment.ProcessPath ?? "dotnet.exe",
+                ProductName = "AutoCAD 2027",
+                ProductSeries = "R26.0",
+                ProductVersion = "26.0.0.0",
+                HostedRuntime = ".NET 10.0",
+                PipeName = $"cemp-acad-multi-1-{Guid.NewGuid():N}",
+                HandshakeNonceHex = nonce1
+            };
+            var inst2 = new AutoCadInstanceRecord
+            {
+                InstanceId = "acad-multi-2",
+                Pid = self.Id,
+                ProcessStartTimeUtcFileTime = self.StartTime.ToFileTimeUtc(),
+                ProcessStartTimeUtc = self.StartTime.ToUniversalTime().ToString("O"),
+                ExecutablePath = Environment.ProcessPath ?? "dotnet.exe",
+                ProductName = "AutoCAD 2027",
+                ProductSeries = "R26.0",
+                ProductVersion = "26.0.0.0",
+                HostedRuntime = ".NET 10.0",
+                PipeName = $"cemp-acad-multi-2-{Guid.NewGuid():N}",
+                HandshakeNonceHex = nonce2
+            };
+
+            InstanceDiscovery.WriteInstanceRecord(inst1, tempDir);
+            InstanceDiscovery.WriteInstanceRecord(inst2, tempDir);
+
+            // Ambiguous when instance_id omitted
+            try
+            {
+                InstanceDiscovery.SelectTargetInstance(null, tempDir, allowTestHostProcess: true);
+                Assert(false, "Should throw AMBIGUOUS_INSTANCE when 2 instances active and target omitted");
+            }
+            catch (HostExecutionException ex)
+            {
+                Assert(ex.ErrorCode == "AMBIGUOUS_INSTANCE", $"Expected AMBIGUOUS_INSTANCE, got {ex.ErrorCode}");
+            }
+
+            // Explicit target 1 routes to inst1
+            var target1 = InstanceDiscovery.SelectTargetInstance("acad-multi-1", tempDir, allowTestHostProcess: true);
+            Assert(target1.InstanceId == "acad-multi-1", "Must route to inst1");
+
+            // Explicit target 2 routes to inst2
+            var target2 = InstanceDiscovery.SelectTargetInstance("acad-multi-2", tempDir, allowTestHostProcess: true);
+            Assert(target2.InstanceId == "acad-multi-2", "Must route to inst2");
+
+            // Unknown target throws INSTANCE_NOT_FOUND
+            try
+            {
+                InstanceDiscovery.SelectTargetInstance("acad-nonexistent", tempDir, allowTestHostProcess: true);
+                Assert(false, "Should throw INSTANCE_NOT_FOUND for unknown target");
+            }
+            catch (HostExecutionException ex)
+            {
+                Assert(ex.ErrorCode == "INSTANCE_NOT_FOUND", $"Expected INSTANCE_NOT_FOUND, got {ex.ErrorCode}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+        await Task.CompletedTask;
+    }
+
+    private static async Task TestWorkerHostDisconnectClassifiesMutationAsUncertainAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cemp-test-disconnect-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            string validNonce = InstanceDiscovery.GenerateNonceHex();
+            string deadPipe = $"cemp-dead-pipe-{Guid.NewGuid():N}";
+            var deadPipeRecord = new AutoCadInstanceRecord
+            {
+                InstanceId = "acad-deadpipe-1",
+                Pid = self.Id,
+                ProcessStartTimeUtcFileTime = self.StartTime.ToFileTimeUtc(),
+                ProcessStartTimeUtc = self.StartTime.ToUniversalTime().ToString("O"),
+                ExecutablePath = Environment.ProcessPath ?? "dotnet.exe",
+                ProductName = "AutoCAD 2027",
+                ProductSeries = "R26.0",
+                ProductVersion = "26.0.0.0",
+                HostedRuntime = ".NET 10.0",
+                PipeName = deadPipe,
+                HandshakeNonceHex = validNonce
+            };
+            InstanceDiscovery.WriteInstanceRecord(deadPipeRecord, tempDir);
+
+            // 1. Handshake
+            var hsPayload = new HostHandshakePayload
+            {
+                HostProtocolRange = new ProtocolVersionRange
+                {
+                    ProtocolId = WorkerProtocolConstants.ProtocolId,
+                    Major = WorkerProtocolConstants.CurrentMajor,
+                    MinMinor = 0,
+                    MaxMinor = WorkerProtocolConstants.CurrentMinor
+                },
+                ExpectedWorkerId = WorkerProtocolConstants.WorkerId,
+                MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+            };
+            var hsEnv = new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-hs",
+                Message = WorkerMessageDto.Create("host_handshake", hsPayload)
+            };
+
+            var hsAckEnv = new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-hs-ack",
+                Message = WorkerMessageDto.Create("host_handshake_response", new HostHandshakeResponsePayload
+                {
+                    WorkerId = WorkerProtocolConstants.WorkerId,
+                    EffectiveCapabilities =
+                    [
+                        WorkerProtocolConstants.CapDrawingInspect,
+                        WorkerProtocolConstants.CapDrawingApplyChange
+                    ],
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            };
+
+            // 2. Read-only inspection on dead pipe -> fails with State == "failed", Retryable == true
+            var inspectReq = new VersionedOperationRequestDto
+            {
+                CapabilityId = WorkerProtocolConstants.CapDrawingInspect,
+                Deadline = new OperationDeadlineDto { TimeoutMs = 3000 },
+                Payload = JsonSerializer.SerializeToElement(new DrawingInspectRequest { InstanceId = "acad-deadpipe-1" })
+            };
+            var inspectEnv = new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-dead-inspect",
+                OperationId = "op-dead-inspect",
+                Message = WorkerMessageDto.Create("operation_request", inspectReq)
+            };
+
+            // 3. Mutation apply on dead pipe -> classifies with State == "uncertain", Retryable == false
+            var applyReq = new VersionedOperationRequestDto
+            {
+                CapabilityId = WorkerProtocolConstants.CapDrawingApplyChange,
+                Deadline = new OperationDeadlineDto { TimeoutMs = 3000 },
+                Payload = JsonSerializer.SerializeToElement(new DrawingApplyRequest
+                {
+                    InstanceId = "acad-deadpipe-1",
+                    DocumentId = "doc-1",
+                    PreviewToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    Approved = true,
+                    ApprovalReference = "REF-RELIABILITY-TEST-1",
+                    Batch = new DrawingMutationBatchDto
+                    {
+                        Lines = [new CreateLineMutationDto { Start = [0, 0, 0], End = [1, 1, 0], Layer = "0" }]
+                    }
+                })
+            };
+            var applyEnv = new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-dead-apply",
+                OperationId = "op-dead-apply",
+                Message = WorkerMessageDto.Create("operation_request", applyReq)
+            };
+
+            var inputSb = new StringBuilder();
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(hsEnv, WorkerProtocolConstants.DefaultMaxFrameBytes));
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(hsAckEnv, WorkerProtocolConstants.DefaultMaxFrameBytes));
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(inspectEnv, WorkerProtocolConstants.DefaultMaxFrameBytes));
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(applyEnv, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            byte[] inBytes = Encoding.UTF8.GetBytes(inputSb.ToString());
+            using var inStream = new MemoryStream(inBytes);
+            using var outStream = new MemoryStream();
+            using var errWriter = new StringWriter();
+
+            var host = new AutoCadWorkerHost(inStream, outStream, errWriter, tempDir, allowTestHostProcess: true);
+            int exitCode = await host.RunAsync().ConfigureAwait(false);
+            Assert(exitCode == 0, $"WorkerHost RunAsync should return 0, got {exitCode}. Diagnostic: {errWriter}");
+
+            var sw = Stopwatch.StartNew();
+            string outputText = "";
+            string[] lines = [];
+            while (sw.ElapsedMilliseconds < 10000)
+            {
+                outputText = Encoding.UTF8.GetString(outStream.ToArray());
+                lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length >= 3)
+                {
+                    break;
+                }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+            Assert(lines.Length >= 3, $"Expected at least 3 frames, got {lines.Length}. Output: {outputText}");
+
+            var responses = new Dictionary<string, WorkerMessageEnvelopeDto>();
+            for (int i = 1; i < lines.Length; i++)
+            {
+                var env = JsonFraming.ParseEnvelopeFrame(lines[i], WorkerProtocolConstants.DefaultMaxFrameBytes);
+                responses[env.CorrelationId] = env;
+            }
+
+            // Inspect on dead pipe
+            Assert(responses.ContainsKey("corr-dead-inspect"), "Missing dead inspect response");
+            var inspectResp = responses["corr-dead-inspect"].Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(inspectResp is not null, "Inspect response parsed");
+            Assert(inspectResp.State == "failed", $"Read-only inspect state must be 'failed', got '{inspectResp.State}'");
+            Assert(inspectResp.Error is not null && inspectResp.Error.Retryable, "Read-only inspect error must be retryable");
+
+            // Apply on dead pipe -> MUST BE UNCERTAIN and NOT RETRYABLE
+            Assert(responses.ContainsKey("corr-dead-apply"), "Missing dead apply response");
+            var applyResp = responses["corr-dead-apply"].Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(applyResp is not null, "Apply response parsed");
+            Assert(applyResp.State == "uncertain", $"Mutation apply state must be 'uncertain', got '{applyResp.State}'");
+            Assert(applyResp.Error is not null && !applyResp.Error.Retryable, "Mutation apply error must NOT be retryable");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private static async Task TestPackageManifestAndChecksumIntegrityAsync()
+    {
+        string manifestPath = Path.Combine(AppContext.BaseDirectory, "../../../../../dist/package-manifest.json");
+        if (!File.Exists(manifestPath))
+        {
+            manifestPath = Path.Combine(AppContext.BaseDirectory, "../../../../../../workers/autocad-dotnet/dist/package-manifest.json");
+        }
+
+        if (File.Exists(manifestPath))
+        {
+            string json = await File.ReadAllTextAsync(manifestPath).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert(root.TryGetProperty("package_name", out var pkgName) && pkgName.GetString() == "CEMP.AutoCad.bundle", "package_name must be CEMP.AutoCad.bundle");
+            Assert(root.TryGetProperty("files", out var filesProp) && filesProp.ValueKind == JsonValueKind.Array, "files array must be present");
+
+            string packageDir = Path.GetDirectoryName(manifestPath)!;
+            string bundleDir = Path.Combine(packageDir, "CEMP.AutoCad.bundle");
+            if (Directory.Exists(bundleDir))
+            {
+                foreach (var fileElem in filesProp.EnumerateArray())
+                {
+                    string relPath = fileElem.GetProperty("path").GetString()!;
+                    string expectedSha = fileElem.GetProperty("sha256").GetString()!;
+                    string fullPath = Path.Combine(bundleDir, relPath);
+                    Assert(File.Exists(fullPath), $"Packaged file '{relPath}' must exist on disk");
+
+                    byte[] fileBytes = await File.ReadAllBytesAsync(fullPath).ConfigureAwait(false);
+                    byte[] hashBytes = System.Security.Cryptography.SHA256.HashData(fileBytes);
+                    string actualSha = Convert.ToHexString(hashBytes).ToLowerInvariant();
+                    Assert(string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase), $"SHA256 mismatch for {relPath}: expected {expectedSha}, got {actualSha}");
+                }
+            }
+        }
+        await Task.CompletedTask;
     }
 }

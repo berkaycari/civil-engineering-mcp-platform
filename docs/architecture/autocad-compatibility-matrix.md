@@ -77,3 +77,57 @@ Live testing on AutoCAD 2027 (`R26.0.60.0.0`, default `SECURELOAD = 1`, default 
    - Therefore, read-only inspection (`M5.3`) and mutation preview (`M5.4` `preview_change`) must open all database objects strictly with `OpenMode.ForRead`.
 4. **Live `Database.DxfOut` Verification:**
    - `db.DxfOut(path, 16, DwgVersion.AC1027)` exported an `81,320`-byte ASCII DXF from `acad.exe` containing the modelspace entities (`LWPOLYLINE`, `LINE`, `CIRCLE`), confirming `A5` for host-verified DXF-copy readback in M5.4.
+
+---
+
+## 5. Packaging, Deployment, and Lifecycle Reliability (M5.5 Verification)
+
+### 5.1 Autodesk Autoloader Bundle Layout
+
+The production package `CEMP.AutoCad.bundle` adheres to Autodesk's ApplicationPlugins autoloader specification:
+
+```
+CEMP.AutoCad.bundle/
+├── PackageContents.xml              # Autoloader metadata, Series R25.0-R26.0, ProductCode {7C39D64D-1D9E-464B-AD7E-2D04A95B1027}
+└── Contents/
+    └── Win64/
+        ├── Cemp.AutoCad.Plugin.dll   # In-process AutoCAD extension application
+        ├── Cemp.AutoCad.Core.dll     # Shared core domain, named pipe bridge server, mutation engine
+        └── Cemp.AutoCad.Contracts.dll# Shared protocol and bridge contracts
+```
+
+- **Autodesk Reference Assemblies Excluded:** `acdbmgd.dll`, `accoremgd.dll`, and `acmgd.dll` are never bundled into the deployment package; they are resolved from the host AutoCAD process at runtime (`<Private>false</Private>`).
+- **Debug Symbols Excluded:** `.pdb` files and test assemblies are rejected during staging.
+- **Deterministic Manifest:** `Publish-CempAutoCadPackage.ps1` produces `package-manifest.json` containing SHA-256 hashes and file sizes for every packaged component.
+
+### 5.2 Safe Installation & Uninstallation Tooling
+
+- `Install-CempAutoCad.ps1`:
+  - Validates package manifest and SHA-256 integrity before installation.
+  - Checks .NET 10 runtime and AutoCAD executable presence.
+  - Supports `CurrentUser` (`%APPDATA%\Autodesk\ApplicationPlugins`) and `AllUsers` (`%ProgramFiles%\Autodesk\ApplicationPlugins`).
+  - Safe upgrades via `-Force` create timestamped backups (`CEMP.AutoCad.bundle.bak_<timestamp>`).
+  - Safe non-mutating preview via `-DryRun`.
+- `Uninstall-CempAutoCad.ps1`:
+  - Verifies ownership against ProductCode `{7C39D64D-1D9E-464B-AD7E-2D04A95B1027}` before deleting.
+  - Idempotent and dry-run supported (`-DryRun`).
+- `Test-CempAutoCadInstallation.ps1`:
+  - Inspects bundle presence, manifest checksums, .NET runtime, AutoCAD processes, and discovery directory.
+
+### 5.3 Preflight Diagnostic Matrix
+
+The `run_autocad_preflight_diagnostics()` workflow provides typed preflight validation without side effects:
+
+| Diagnostic Check | Success Code | Failure Code | Action on Failure |
+|---|---|---|---|
+| `HOST_OS_ARCH` | `OS_ARCH_COMPATIBLE` | `ERR_UNSUPPORTED_PLATFORM` | Graceful refusal; informs caller that Windows x86_64 is required. |
+| `DOTNET_RUNTIME` | `DOTNET_RUNTIME_DETECTED` | `ERR_DOTNET_MISSING` | Recommends installing .NET 10 or 8 runtime. |
+| `AUTOCAD_HOST` | `AUTOCAD_HOST_DISCOVERED` | `ERR_AUTOCAD_NOT_INSTALLED` | Informs caller AutoCAD binary was not found in standard paths. |
+| `WORKER_BINARY` | `WORKER_BINARY_FOUND` | `ERR_WORKER_BINARY_NOT_FOUND` | Instructs caller to build or publish `Cemp.AutoCad.Worker.exe`. |
+| `DISCOVERY_DIRECTORY` | `DISCOVERY_DIR_EXISTS` | `DISCOVERY_DIR_ABSENT` | Informational; created automatically when in-process plugin loads. |
+
+### 5.4 Lifecycle Reliability & Failure Recovery
+
+1. **Stale Record Cleanup:** If an AutoCAD process crashes or is killed without graceful shutdown, `InstanceDiscovery` detects `PROCESS_NOT_RUNNING` and automatically removes the stale `instance-<pid>-<guid>.json` file during discovery.
+2. **Disconnect During Mutation:** If named pipe communication breaks down during `CapDrawingApplyChange`, the worker classifies the outcome as `State = "uncertain"`, marks `Retryable = false`, and prevents automatic replay. The Rust MCP workflow maps this to `AutocadWorkflowError::UncertainState`.
+3. **Multi-Instance Isolation:** When multiple AutoCAD instances run concurrently, `SelectTargetInstance` strictly routes requests by `instance_id`. If `instance_id` is omitted when multiple instances exist, it refuses with `AMBIGUOUS_INSTANCE`. The pipe client verifies `GetNamedPipeServerProcessId` matches the instance record PID before exchanging command frames.

@@ -179,4 +179,12 @@ public sealed class OperationLedger
             };
         }
     }
+
+    public bool IsCancellationAcknowledged(string operationId)
+    {
+        lock (_sync)
+        {
+            return _entries.TryGetValue(operationId, out OperationLedgerEntry? entry) && entry.State == "cancelled";
+        }
+    }
 }
