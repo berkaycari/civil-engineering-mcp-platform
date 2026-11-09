@@ -838,16 +838,16 @@ pub async fn preview_drawing_change_workflow(
     workspace: &Path,
     params: &AutocadDrawingPreviewParams,
 ) -> Result<DrawingPreviewResponse, AutocadWorkflowError> {
+    params
+        .batch
+        .validate()
+        .map_err(AutocadWorkflowError::MutationValidation)?;
+
     if !cfg!(windows) {
         return Err(AutocadWorkflowError::UnsupportedPlatform(
             "AutoCAD drawing mutations require Windows/x86_64 host platform.".to_string(),
         ));
     }
-
-    params
-        .batch
-        .validate()
-        .map_err(AutocadWorkflowError::MutationValidation)?;
 
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
@@ -914,12 +914,6 @@ pub async fn apply_drawing_change_workflow(
     workspace: &Path,
     params: &AutocadDrawingApplyParams,
 ) -> Result<DrawingApplyResponse, AutocadWorkflowError> {
-    if !cfg!(windows) {
-        return Err(AutocadWorkflowError::UnsupportedPlatform(
-            "AutoCAD drawing mutations require Windows/x86_64 host platform.".to_string(),
-        ));
-    }
-
     if !params.approved {
         return Err(AutocadWorkflowError::ApprovalRequired(
             "Explicit approval ('approved: true') is mandatory before applying drawing mutations."
@@ -949,6 +943,12 @@ pub async fn apply_drawing_change_workflow(
         .batch
         .validate()
         .map_err(AutocadWorkflowError::MutationValidation)?;
+
+    if !cfg!(windows) {
+        return Err(AutocadWorkflowError::UnsupportedPlatform(
+            "AutoCAD drawing mutations require Windows/x86_64 host platform.".to_string(),
+        ));
+    }
 
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
@@ -1043,12 +1043,6 @@ pub async fn export_dxf_copy_workflow(
     workspace: &Path,
     params: &AutocadExportDxfCopyParams,
 ) -> Result<AutocadExportDxfReport, AutocadWorkflowError> {
-    if !cfg!(windows) {
-        return Err(AutocadWorkflowError::UnsupportedPlatform(
-            "AutoCAD export requires Windows/x86_64 host platform.".to_string(),
-        ));
-    }
-
     if !params.approved {
         return Err(AutocadWorkflowError::ApprovalRequired(
             "Explicit approval ('approved: true') is mandatory before exporting deliverable DXF copy."
@@ -1063,6 +1057,12 @@ pub async fn export_dxf_copy_workflow(
         )
     })?;
 
+    if approval_ref.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty or whitespace.".to_string(),
+        ));
+    }
+
     let target_path = if Path::new(&params.target_path).is_absolute() {
         PathBuf::from(&params.target_path)
     } else {
@@ -1072,6 +1072,12 @@ pub async fn export_dxf_copy_workflow(
     if target_path.extension().and_then(|s| s.to_str()) != Some("dxf") {
         return Err(AutocadWorkflowError::ExportVerification(
             "Export target_path must have a .dxf extension.".to_string(),
+        ));
+    }
+
+    if !cfg!(windows) {
+        return Err(AutocadWorkflowError::UnsupportedPlatform(
+            "AutoCAD export requires Windows/x86_64 host platform.".to_string(),
         ));
     }
 
