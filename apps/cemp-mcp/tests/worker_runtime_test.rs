@@ -1175,3 +1175,335 @@ async fn test_timeout_cancellation_uncertainty_and_reconciliation_lifecycle() {
     assert!(!dead_rec.resolved);
     assert_eq!(dead_rec.state, OperationState::Uncertain);
 }
+
+// =============================================================================
+// M4.4 — Crash/Restart Bounds, Multi-Worker Isolation, Frame Limits & Audit
+// =============================================================================
+
+#[tokio::test]
+async fn test_crash_recovery_bounded_restarts_and_unreconciled_mutation_protection() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = test_worker_exe();
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+
+    let mut reg = WorkerRegistry::new(
+        vec![exe_dir],
+        vec![temp.path().to_path_buf()],
+        WorkerAuditLog::default(),
+    )
+    .unwrap();
+    let mut spec = default_registered_worker_spec(
+        "cemp-test-worker",
+        "Test Worker",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    spec.restart_policy = WorkerRestartPolicy::Bounded {
+        max_restarts: 2,
+        initial_backoff_ms: 10,
+        max_backoff_ms: 40,
+    };
+    reg.register(spec).unwrap();
+
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    // 1. Crash #1 during ReadOnly operation -> Failed, worker Crashed (not automatically replayed)
+    let crash1 = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-ro-crash-1".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "behavior": "crash" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(crash1.state, OperationState::Failed);
+    assert!(!crash1.reconciliation_required);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Crashed
+    );
+
+    // Health check with allow_restart_on_crash=true triggers Restart #1 (backoff = 10ms)
+    let health = rt
+        .check_worker_health("cemp-test-worker", true)
+        .await
+        .unwrap();
+    assert!(matches!(health, WorkerHealthStatus::Healthy { .. }));
+    let snap1 = rt.worker_snapshot("cemp-test-worker").unwrap();
+    assert_eq!(snap1.state, WorkerLifecycleState::Ready);
+    assert_eq!(snap1.restart_count, 1);
+    assert_eq!(snap1.last_backoff_ms, Some(10));
+
+    // 2. Crash #2 during ReadOnly operation -> Restart #2 (backoff = 20ms)
+    let _ = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-ro-crash-2".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "behavior": "crash" }),
+        })
+        .await
+        .unwrap();
+    let snap2 = rt.try_restart_worker("cemp-test-worker").await.unwrap();
+    assert_eq!(snap2.state, WorkerLifecycleState::Ready);
+    assert_eq!(snap2.restart_count, 2);
+    assert_eq!(snap2.last_backoff_ms, Some(20));
+
+    // 3. Crash #3 exceeds max_restarts (2) -> transitions to Faulted!
+    let _ = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-ro-crash-3".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "behavior": "crash" }),
+        })
+        .await
+        .unwrap();
+    let exhausted_err = rt.try_restart_worker("cemp-test-worker").await.unwrap_err();
+    assert_eq!(
+        exhausted_err,
+        WorkerRuntimeError::RestartLimitExhausted {
+            worker_id: "cemp-test-worker".into(),
+            max_restarts: 2,
+        }
+    );
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Faulted
+    );
+
+    // 4. Reset faulted worker, start, and crash during a MUTATION -> Uncertain / ReconciliationRequired
+    rt.reset_faulted_worker("cemp-test-worker").unwrap();
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    let mut_crash = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-crash-1".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "behavior": "crash" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(mut_crash.state, OperationState::Uncertain);
+    assert!(mut_crash.reconciliation_required);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::ReconciliationRequired
+    );
+
+    // Restarting while mutation is unreconciled must be blocked!
+    assert_eq!(
+        rt.try_restart_worker("cemp-test-worker").await.unwrap_err(),
+        WorkerRuntimeError::WorkerReconciliationRequired {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-mut-crash-1".into(),
+        }
+    );
+
+    // Operator acknowledges external reconciliation -> worker transitions to Crashed and can now restart
+    let ack_rec = rt
+        .acknowledge_external_reconciliation(
+            "cemp-test-worker",
+            "op-mut-crash-1",
+            OperationState::Cancelled,
+            None,
+            "Verified external target file was not modified before crash",
+        )
+        .unwrap();
+    assert!(ack_rec.resolved);
+    assert_eq!(ack_rec.state, OperationState::Cancelled);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Crashed
+    );
+
+    let restarted = rt.try_restart_worker("cemp-test-worker").await.unwrap();
+    assert_eq!(restarted.state, WorkerLifecycleState::Ready);
+    rt.shutdown_all("done").await;
+}
+
+#[tokio::test]
+async fn test_multi_worker_supervision_protocol_frame_violations_and_audit_redaction() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = test_worker_exe();
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+
+    let mut reg = WorkerRegistry::new(
+        vec![exe_dir],
+        vec![temp.path().to_path_buf()],
+        WorkerAuditLog::default(),
+    )
+    .unwrap();
+
+    let mut spec_alpha = default_registered_worker_spec(
+        "worker-alpha",
+        "Worker Alpha",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    spec_alpha.fixed_args = vec!["--worker-id".into(), "worker-alpha".into()];
+    reg.register(spec_alpha).unwrap();
+
+    let mut spec_beta = default_registered_worker_spec(
+        "worker-beta",
+        "Worker Beta",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    spec_beta.fixed_args = vec!["--worker-id".into(), "worker-beta".into()];
+    reg.register(spec_beta).unwrap();
+
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("worker-alpha").await.unwrap();
+    rt.start_worker("worker-beta").await.unwrap();
+
+    // Execute operation with sensitive payload on both workers
+    let res_alpha = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "worker-alpha".into(),
+            operation_id: "op-alpha-1".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "secret_payload": "SENSITIVE_ENGINEERING_GEOMETRY_999" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(res_alpha.state, OperationState::Succeeded);
+
+    // Malformed JSON on worker-alpha faults worker-alpha without affecting worker-beta
+    let malformed_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "worker-alpha".into(),
+            operation_id: "op-alpha-malformed".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "behavior": "malformed_json" }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(malformed_err, WorkerRuntimeError::Protocol(_)));
+    assert_eq!(
+        rt.worker_state("worker-alpha").unwrap(),
+        WorkerLifecycleState::Faulted
+    );
+
+    // Worker-beta is still Ready and executes operations normally
+    assert_eq!(
+        rt.worker_state("worker-beta").unwrap(),
+        WorkerLifecycleState::Ready
+    );
+    let res_beta = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "worker-beta".into(),
+            operation_id: "op-beta-1".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "beam": "B-BETA" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(res_beta.state, OperationState::Succeeded);
+
+    // Oversized frame on worker-beta is caught and faults worker-beta
+    let oversized_err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "worker-beta".into(),
+            operation_id: "op-beta-oversized".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "behavior": "oversized_frame" }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(oversized_err, WorkerRuntimeError::Protocol(_)));
+
+    rt.shutdown_all("test complete").await;
+
+    // Verify audit log never leaks raw request payload contents
+    let audit_events = rt.audit_log().snapshot();
+    let serialized_audit = serde_json::to_string(&audit_events).unwrap();
+    assert!(
+        !serialized_audit.contains("SENSITIVE_ENGINEERING_GEOMETRY_999"),
+        "Audit log must never record raw operation payloads"
+    );
+}
+
+#[test]
+fn test_lifecycle_state_machine_transition_matrix() {
+    assert!(WorkerLifecycleState::Stopped.can_transition_to(WorkerLifecycleState::Starting));
+    assert!(!WorkerLifecycleState::Stopped.can_transition_to(WorkerLifecycleState::Ready));
+    assert!(!WorkerLifecycleState::Stopped.can_transition_to(WorkerLifecycleState::Busy));
+    assert!(WorkerLifecycleState::Starting.can_transition_to(WorkerLifecycleState::Handshaking));
+    assert!(WorkerLifecycleState::Handshaking.can_transition_to(WorkerLifecycleState::Ready));
+    assert!(WorkerLifecycleState::Ready.can_transition_to(WorkerLifecycleState::Busy));
+    assert!(WorkerLifecycleState::Busy.can_transition_to(WorkerLifecycleState::Ready));
+    assert!(
+        WorkerLifecycleState::Busy.can_transition_to(WorkerLifecycleState::ReconciliationRequired)
+    );
+    assert!(!WorkerLifecycleState::Faulted.can_transition_to(WorkerLifecycleState::Ready));
+    assert!(WorkerLifecycleState::Faulted.can_transition_to(WorkerLifecycleState::Stopped));
+}

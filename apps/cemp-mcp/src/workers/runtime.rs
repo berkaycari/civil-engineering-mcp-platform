@@ -2004,6 +2004,69 @@ impl WorkerRuntime {
         Ok(report)
     }
 
+    /// Explicitly records an independent host/operator reconciliation decision for an uncertain
+    /// operation (e.g., after inspecting disk artifacts or external model state following a crash).
+    pub fn acknowledge_external_reconciliation(
+        &mut self,
+        worker_id: &str,
+        operation_id: &str,
+        verified_state: OperationState,
+        evidence_sha256: Option<String>,
+        detail: impl Into<String>,
+    ) -> Result<OperationReconciliationReport, WorkerRuntimeError> {
+        if !verified_state.is_terminal_known() {
+            return Err(WorkerRuntimeError::Protocol(
+                ProtocolValidationError::InvalidOperationResponse(format!(
+                    "external reconciliation requires a known terminal state (Succeeded, Failed, or Cancelled), got {verified_state:?}"
+                )),
+            ));
+        }
+
+        let entry = self
+            .operation_ledger
+            .get_mut(operation_id)
+            .ok_or_else(|| WorkerRuntimeError::UnknownOperationId(operation_id.to_string()))?;
+
+        if entry.worker_id != worker_id {
+            return Err(WorkerRuntimeError::UnknownOperationId(format!(
+                "operation '{operation_id}' does not belong to worker '{worker_id}'"
+            )));
+        }
+
+        let detail_str = detail.into();
+        entry.state = verified_state;
+        entry.evidence_sha256 = evidence_sha256.clone();
+        entry.detail = Some(detail_str.clone());
+        let capability_id = entry.capability_id.clone();
+        let verification_level = entry.verification_level;
+
+        if let Some(slot) = self.slots.get_mut(worker_id) {
+            if slot.unreconciled_operation_id.as_deref() == Some(operation_id) {
+                slot.unreconciled_operation_id = None;
+                if slot.state == WorkerLifecycleState::ReconciliationRequired {
+                    if slot.process.is_some() {
+                        let _ = slot.transition_to(WorkerLifecycleState::Ready);
+                    } else {
+                        let _ = slot.transition_to(WorkerLifecycleState::Crashed);
+                    }
+                }
+            }
+        }
+
+        let report = OperationReconciliationReport {
+            worker_id: worker_id.to_string(),
+            operation_id: operation_id.to_string(),
+            capability_id,
+            resolved: true,
+            state: verified_state,
+            verification_level,
+            evidence_sha256,
+            detail: detail_str,
+        };
+        self.record_reconciliation_audit(&report);
+        Ok(report)
+    }
+
     fn record_reconciliation_audit(&self, report: &OperationReconciliationReport) {
         let mut ev = WorkerAuditEvent::new(
             WorkerAuditEventKind::ReconciliationResult,

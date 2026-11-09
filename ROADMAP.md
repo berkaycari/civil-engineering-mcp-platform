@@ -40,23 +40,23 @@ authority.
 
 ## Current status
 
-**M3 is Completed.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
-M3.4, M3.4.1 (including M3.4.1.1 and M3.4.1.2 hardening), and M3.5
-(M3.5.1, M3.5.1.1, M3.5.2, M3.5.3, M3.5.4, and M3.5.5) are implemented and locally
-verified. M2.4 is complete for the bounded headless DXF workflow; advanced DXF
-editing and preview/apply remain future work. M3.1 establishes the isolated XLSX
-foundation, M3.2 establishes the engineering table and unit-aware quantity model,
-M3.3 establishes deterministic takeoff and reporting, M3.4 establishes safe
-preview/apply workbook mutations, and M3.5 completes the end-to-end headless
-DXF-to-quantity workflow (`cemp_dxf_quantity_preview` and `cemp_dxf_quantity_apply`)
-with transactional XLSX readback verification, source snapshot integrity hardening,
-and manifest registration.
+**M4 is Completed.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
+M3.4, M3.4.1 (including M3.4.1.1 and M3.4.1.2 hardening), M3.5
+(M3.5.1, M3.5.1.1, M3.5.2, M3.5.3, M3.5.4, and M3.5.5), and M4 (M4.1, M4.2, M4.3,
+and M4.4) are implemented and locally verified. M2.4 is complete for the bounded
+headless DXF workflow; advanced DXF editing and preview/apply remain future work.
+M3 completes the XLSX engine, quantity takeoff, and headless DXF-to-quantity
+workflow (`cemp_dxf_quantity_preview` and `cemp_dxf_quantity_apply`). M4 establishes
+the versioned worker protocol (`cemp.worker.ipc` v1.0), trusted host worker registry,
+isolated process launcher, bounded JSON Lines IPC framing, operation lifecycle
+orchestration, timeout/cancellation/reconciliation state machine, and deterministic
+failure-injection hardening.
 
 Latest completed implementation commits:
 
-- `9290d50620fbbba4063006276fbf4de71a4a1b4e` — `feat(workflow): implement M3.5.2 DXF quantity orchestration`
-- `850449a8c13451cc5db239d94831cde0130da440` — `feat(mcp): implement M3.5.3 DXF quantity preview and apply`
-- `3cef04073869a766bfe279198877bd1d2bb61b3e` — `test(m3.5): complete transaction hardening and acceptance`
+- `188f1816020fe5529e429040fab57f99bfad7e42` — `feat(adapter): implement M4.1 versioned worker contracts`
+- `0bb9bf4697655faf9d7c67e90022041e21dee2a8` — `feat(runtime): implement M4.2 trusted worker registry and launcher`
+- `6086b106dc1fb8b71e18a28e9aab81bad21cce24` — `feat(runtime): implement M4.3 worker IPC and operation lifecycle`
 
 Verification status for that commit:
 
@@ -568,7 +568,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 ### M4 — Worker runtime and process infrastructure
 
-**Status:** In Progress
+**Status:** Completed
 
 **Objectives and deliverables**
 
@@ -606,6 +606,14 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Enforce host-side permission scopes, mandatory human approval (`approved = true`), and workspace project/revision preconditions before dispatching operation requests.
 - Implement strict correlation ID and operation ID routing, duplicate/mismatched response rejection, bounded operation timeouts, cancellation requests with grace periods, `Uncertain` / `ReconciliationRequired` classification for interrupted mutations/analyses, and `reconcile_operation` verification.
 
+#### M4.4 — Security, reliability, failure injection, and acceptance
+
+**Status:** Completed
+
+- Add `acknowledge_external_reconciliation` to `WorkerRuntime` for resolving `Uncertain` / `ReconciliationRequired` operations after worker crash/restart via verified out-of-band artifact/manifest evidence.
+- Add deterministic failure-injection test coverage in `apps/cemp-mcp/tests/worker_runtime_test.rs` for handshake failures (identity mismatch, protocol mismatch, malformed JSON, timeout, startup crash), mid-operation crashes, protocol violations (mismatched correlation ID, duplicate response, oversized stdout frame), stderr floods, restart policy bounds (`Never` vs `OnCrash { max_restarts }`), and cross-operation recovery.
+- Document worker runtime architecture and IPC design in [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md) and verification evidence in [M4 acceptance record](docs/milestones/M4-acceptance-record.md).
+
 **Acceptance criteria**
 
 - Worker failures, crashes, timeouts, cancellations, and uncertain outcomes are
@@ -613,6 +621,8 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - The MCP surface never exposes arbitrary Python `exec`, `eval`, or unrestricted
   shell execution.
 - Worker compatibility is versioned and capability-driven.
+
+**Evidence:** [M4 acceptance record](docs/milestones/M4-acceptance-record.md), [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md), contract tests in `crates/cemp-adapter-api/tests/adapter_api_test.rs`, and runtime integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
 
 ### M5 — AutoCAD native integration
 
@@ -724,9 +734,9 @@ Python must use the same adapter contract without changing the Rust domain model
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-and M3.5 (M3.5.1 through M3.5.4) implementation and verification.
-**Pending:** M4 through M9, including
-worker infrastructure, AutoCAD, SAP2000,
+M3.5 (M3.5.1 through M3.5.5), and M4 (M4.1 through M4.4) implementation and verification.
+**Pending:** M5 through M9, including
+AutoCAD, SAP2000,
 Python, cross-application workflows, and production hardening.
 **Blocked:** None currently recorded.
 
@@ -736,12 +746,19 @@ Python, cross-application workflows, and production hardening.
   selects the MIT `dxf` 0.6.2 crate and defines the geometry/adapter boundary.
 - [ADR-002: Rust XLSX engine boundary](docs/adr/ADR-002-excel-engine.md)
   selects `calamine` for inspection and `rust_xlsxwriter` for creation.
+- [ADR-003: Versioned Worker Runtime and Process Infrastructure](docs/adr/ADR-003-worker-runtime-and-ipc.md)
+  defines the `cemp.worker.ipc` v1.0 JSON Lines protocol, trusted host worker registry,
+  and operation lifecycle state machine.
 - [System architecture audit](docs/architecture/system-audit.md) records the
   baseline architecture, risks, and integration status.
 - [M1 acceptance record](docs/milestones/M1-acceptance-record.md) records M1 through
   M1.1.1 implementation and CI evidence.
 - [M2.1 acceptance record](docs/milestones/M2.1-acceptance-record.md) records the
   geometry/DXF slice, tests, limitations, and verification.
+- [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md) records the
+  headless DXF-to-quantity workflow and transaction hardening evidence.
+- [M4 acceptance record](docs/milestones/M4-acceptance-record.md) records M4.1 through
+  M4.4 worker protocol, runtime, and failure-injection verification.
 
 ## Known limitations and unresolved risks
 
@@ -753,8 +770,8 @@ Python, cross-application workflows, and production hardening.
   implemented.
 - SAP2000 compatibility is version- and Windows-dependent and requires a future
   installed-version spike.
-- Excel formula evaluation/recalculation, workbook mutation, live AutoCAD/SAP2000 bridges, worker runtime
-  infrastructure, and cross-application orchestration are future capabilities.
+- Excel formula evaluation/recalculation, live AutoCAD/SAP2000 bridges, Python engineering workers,
+  and cross-application structural orchestration remain future capabilities (M5–M8).
 - Engineering outputs require independent professional review; CEMP is not a
   certification authority.
 
