@@ -803,11 +803,20 @@ public static class Program
             int exitCode = await host.RunAsync().ConfigureAwait(false);
             Assert(exitCode == 0, $"WorkerHost RunAsync should return 0 on EOF, got {exitCode}");
 
-            // Wait briefly for async operation task if needed
-            await Task.Delay(250).ConfigureAwait(false);
-
-            string outputText = Encoding.UTF8.GetString(outStream.ToArray());
-            string[] lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            // Wait for all expected frames to be written to outStream
+            var sw = Stopwatch.StartNew();
+            string outputText = "";
+            string[] lines = [];
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                outputText = Encoding.UTF8.GetString(outStream.ToArray());
+                lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length >= 3)
+                {
+                    break;
+                }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
             Assert(lines.Length >= 3, $"Expected at least 3 output frames (worker_hello + 2 operation_responses), got {lines.Length}");
 
             WorkerMessageEnvelopeDto helloEnv = JsonFraming.ParseEnvelopeFrame(lines[0], WorkerProtocolConstants.DefaultMaxFrameBytes);
@@ -939,10 +948,19 @@ public static class Program
             int exitCode = await host.RunAsync().ConfigureAwait(false);
             Assert(exitCode == 0, $"WorkerHost RunAsync should return 0 on EOF, got {exitCode}");
 
-            await Task.Delay(350).ConfigureAwait(false);
-
-            string outputText = Encoding.UTF8.GetString(outStream.ToArray());
-            string[] lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var sw = Stopwatch.StartNew();
+            string outputText = "";
+            string[] lines = [];
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                outputText = Encoding.UTF8.GetString(outStream.ToArray());
+                lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length >= batchCount + 1)
+                {
+                    break;
+                }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
             Assert(lines.Length >= batchCount + 1, $"Expected at least {batchCount + 1} frames, got {lines.Length}");
 
             WorkerMessageEnvelopeDto helloEnv = JsonFraming.ParseEnvelopeFrame(lines[0], WorkerProtocolConstants.DefaultMaxFrameBytes);
