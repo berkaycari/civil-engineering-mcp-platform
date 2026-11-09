@@ -7,15 +7,20 @@
 
 ## 1. Host Product & Runtime Matrix
 
-| Product & Release | Series | Managed Assemblies (`acdbmgd`, `accoremgd`, `acmgd`) | Hosted .NET Runtime | Target Framework (`TFM`) | Verification Level | Evidence Summary |
+| AutoCAD release | Update level | .NET runtime | Required CEMP assembly | Package discovery | Runtime tested | Status |
 |---|---|---|---|---|---|---|
-| **AutoCAD 2024 and earlier** | `R24.x` | `24.x` (`.NET Framework 4.8`) | CLR v4 (`net48`) | Unsupported in M5 | `Documented` (1) | Out of scope; binary-incompatible with modern `.NET 8` / `.NET 10`. |
-| **AutoCAD 2025 (Base to 2025.1.3)** | `R25.0` | `25.0.116.0.0` (`.NETCoreApp,Version=v8.0`) | `.NET 8.0` (`net8.0`) | `net8.0-windows` | `Discovered` (2) | Static assembly & `acdbmgd.runtimeconfig.json` inspection recorded during pre-M5 research; installation replaced by AutoCAD 2027 before live runtime tests. |
-| **AutoCAD 2025.1.4+** | `R25.0` | `25.0.x` (`.NETCoreApp,Version=v10.0`) | `.NET 10.0` (`net10.0`) | `net10.0-windows` | `Documented` (1) | Verified in Autodesk AutoCAD 2025.1.4 Release Notes; not installed locally. |
-| **AutoCAD 2026 (Base to 2026.1.1)** | `R25.1` | `25.1.x` (`.NETCoreApp,Version=v8.0`) | `.NET 8.0` (`net8.0`) | `net8.0-windows` | `Documented` (1) | Verified in Autodesk 2026 Compatibility Matrix; not installed locally. |
-| **AutoCAD 2026 (Update 2026.1.2+)** | `R25.1` | `25.1.x` (`.NETCoreApp,Version=v10.0`) | `.NET 10.0` (`net10.0`) | `net10.0-windows` | `Documented` (1) | Verified in Autodesk 2026 Compatibility Matrix; not installed locally. |
-| **AutoCAD 2027** | `R26.0` | `26.0.60.0.0` (`AssemblyVersion=26.0.0.0`, `.NETCoreApp,Version=v10.0`) | `.NET 10.0.14` (`net10.0`) | `net10.0-windows` | `ContractVerified` (5) / `WorkflowVerified` (6) | **Verified live** in `D:\Autocad\AutoCAD 2027\acad.exe` (PID 24132) and `accoreconsole.exe` (PIDs 3652, 12948). |
-| **AutoCAD LT / Verticals (Civil 3D, Mechanical, MEP, etc.)** | All | Product-specific | Product-specific | Refused by version/product guard | `Documented` (1) | Explicitly out of M5 scope; refused with typed `UNSUPPORTED_HOST_PRODUCT` error. |
+| **AutoCAD 2024 and earlier** | All | CLR v4 (`net48`) | `net48` (unsupported) | Out of series; ignored | No | **Unsupported** |
+| **AutoCAD 2025** | Base to 2025.1.3 | `.NET 8.0` (`net8.0`) | `net8.0-windows` (`Acdbmgd 25.0.x`) | Ignored (`SeriesMin="R26.0"`) | No | **Unsupported** |
+| **AutoCAD 2025** | Update 2025.1.4+ | `.NET 10.0` (`net10.0`) | `net10.0-windows` (`Acdbmgd 25.0.x`) | Ignored (`SeriesMin="R26.0"`) | No | **Not tested** |
+| **AutoCAD 2026** | Base to 2026.1.1 | `.NET 8.0` (`net8.0`) | `net8.0-windows` (`Acdbmgd 25.1.x`) | Ignored (`SeriesMin="R26.0"`) | No | **Unsupported** |
+| **AutoCAD 2026** | Update 2026.1.2+ | `.NET 10.0` (`net10.0`) | `net10.0-windows` (`Acdbmgd 25.1.x`) | Ignored (`SeriesMin="R26.0"`) | No | **Not tested** |
+| **AutoCAD 2027** | Base (`26.0.60.0.0`) | `.NET 10.0.14` (`net10.0`) | `net10.0-windows` (`Acdbmgd 26.0.0.0`) | Discovered via Autoloader bundle | **Yes** (`acad.exe` & `accoreconsole.exe`) | **Verified** |
+| **AutoCAD LT / Verticals** | All | Product-specific | Refused by version/product guard | Refused | No | **Unsupported** |
+
+> **Technical Compatibility Note (Single Target Assembly vs Multi-Targeting):**
+> 1. Prior to Microsoft's end-of-support on November 10, 2026, base AutoCAD 2025 and 2026 hosted the .NET 8.0 runtime. Assemblies compiled for `net10.0-windows` cannot be loaded by a .NET 8.0 host CLR (`BadImageFormatException` / missing host).
+> 2. Although Autodesk released .NET 10 transition updates for AutoCAD 2025 (Update 2025.1.4+) and 2026 (Update 2026.1.2+), the Autodesk API assembly identities in those releases remain in the `25.x` series (`AssemblyVersion=25.0.0.0` and `25.1.0.0`). .NET Core does not perform cross-major assembly binding unification. Because CEMP's current Release artifact references `Acdbmgd, Version=26.0.0.0` (AutoCAD 2027), loading it in AutoCAD 2025/2026 would fail with `FileNotFoundException`.
+> 3. Consequently, the autoloader package manifest `PackageContents.xml` has been strictly narrowed to `SeriesMin="R26.0" SeriesMax="R26.0"` so that unsupported/untested host versions do not attempt to load a binary-incompatible assembly. Broadening support to AutoCAD 2025/2026 in the future would require multi-targeting (`<TargetFrameworks>net10.0-windows;net8.0-windows</TargetFrameworks>`) and distinct Series component entries in `PackageContents.xml`.
 
 ---
 

@@ -877,7 +877,7 @@ headless semantics; layer-name and entity validation rules; XData registration s
 #### M5.5 — Packaging, compatibility & reliability acceptance
 
 **Status:** Completed (2026-11-09)
-**Acceptance Record:** [`docs/milestones/M5.5-acceptance-record.md`](docs/milestones/M5.5-acceptance-record.md)
+**Acceptance Records:** [`docs/milestones/M5.5-acceptance-record.md`](docs/milestones/M5.5-acceptance-record.md), [`docs/milestones/M5.5.1-acceptance-record.md`](docs/milestones/M5.5.1-acceptance-record.md)
 
 **Objective:** Releasable, signed bundle and worker; version detection and refusal logic; security, failure-injection, and recovery
 verification; version-scoped compatibility results; final acceptance record.

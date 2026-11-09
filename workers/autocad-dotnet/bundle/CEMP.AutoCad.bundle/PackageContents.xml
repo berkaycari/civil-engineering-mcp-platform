@@ -15,13 +15,13 @@
   <RuntimeRequirements
       OS="Win64"
       Platform="AutoCAD"
-      SeriesMin="R25.0"
+      SeriesMin="R26.0"
       SeriesMax="R26.0" />
-  <Components Description="AutoCAD 2025-2027 (.NET 8 / .NET 10) Managed Plugin">
+  <Components Description="AutoCAD 2027 (.NET 10) Managed Plugin">
     <RuntimeRequirements
         OS="Win64"
         Platform="AutoCAD"
-        SeriesMin="R25.0"
+        SeriesMin="R26.0"
         SeriesMax="R26.0" />
     <ComponentEntry
         AppName="CempAutoCadPlugin"
