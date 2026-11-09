@@ -953,21 +953,23 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 - Inspected workstation environment: RFEM 6.16 (`6.16.0006.370`, build `93dd93a295a`, Trial license) at `D:\Dlubal\RFEM 6.16\`,
   bundled with Python 3.12.2 and `dlubal.api 2.16.6.370`.
-- Evaluated official Dlubal MCP (`dlubal-mcp`, module `dlubal_mcp`) over stdio vs direct Python gRPC API (`127.0.0.1:9000`).
-- Discovered Dlubal licensing and metering boundary: RFEM software license decoupled from API subscription (Free tier: 500 requests/month;
-  each gRPC call counts as 1 request).
-- Adopted Hybrid Architecture (ADR-005): CEMP-owned Python worker under `cemp.worker.ipc` v1.0 wrapping `dlubal.api` as authoritative core,
-  with mandatory batched mutations (`create_object_list`) to respect API quotas, while treating official `dlubal-mcp` as optional external discovery.
-- Confirmed DASK Maket structural workflow is 100% solvable with RFEM 6 Base Program without paid add-ons.
+- Evaluated official Dlubal MCP (`dlubal-mcp`, module `dlubal_mcp`) over stdio in separate virtual environment vs direct Python gRPC API (`127.0.0.1:9000`).
+- Discovered Dlubal licensing and metering boundary: Service methods (non-billable diagnostics) vs Core methods (metered against monthly quota:
+  Free 500, Basic 3,000, Pro 10,000, Premium 25,000 Core requests/month).
+- Adopted Hybrid Architecture (ADR-005: ACCEPTED): CEMP-owned Python worker under `cemp.worker.ipc` v1.0 wrapping `dlubal.api` as authoritative core,
+  with mandatory batched mutations (`create_object_list`) to respect Core API quotas, while treating official `dlubal-mcp` as optional external discovery.
+- Evaluated DASK Maket (2026 specification): Preliminary static sizing is available in RFEM Base Program; mandatory KYH1/KYH2 time-history dynamic
+  predictions under ground-motion accelerograms require Time History Analysis and Modal Analysis add-ons (enabled in local Trial license).
 
 #### M6.1 — RFEM environment and API connectivity PoC
 
 **Status:** Planned
 
-- Implement Python worker bootstrap in `workers/rfem-python/` targeting bundled Python 3.12 (`D:\Dlubal\RFEM 6.16\bin\python.exe`).
+- Evaluate worker execution runtime (testing bundled Python 3.12 at `D:\Dlubal\RFEM 6.16\bin\python.exe` vs a dedicated virtual environment).
 - Implement `cemp.worker.ipc` v1.0 JSON Lines communication framing, handshake, and health monitoring.
-- Connect to local RFEM gRPC server (`127.0.0.1:9000`) and implement non-mutating `rfem.health` and `rfem.application_info` operations.
-- Graceful detection of closed RFEM application and missing API key without exposing secrets.
+- Implement non-mutating CEMP worker diagnostic operation `rfem.health` (process check, port 9000 reachability, API key presence without secret leakage).
+- Implement CEMP worker operation `rfem.application_info` mapping to Dlubal's `get_application_info()` Service method (non-billable, zero Core request quota impact).
+- Keep M6.1 strictly non-mutating (no model creation, modification, deletion, calculation, or result extraction Core calls).
 
 #### M6.2 — RFEM model inspection adapter
 
@@ -985,7 +987,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - Implement 2-phase mutation lifecycle (`cemp_model_preview` -> user approval -> `cemp_model_apply`).
 - Support isolated model creation and entity batch generation: nodes, members, materials, sections, supports, and hinges.
 - Apply static loads: self-weight, nodal forces/moments, and member uniform loads.
-- Enforce strict mutation batching (`create_object_list`) to consume only 1 API request per model creation.
+- Enforce strict mutation batching (`create_object_list`) to consume only 1 Core API request for batch entity creation (total complete workflow budgeted at ~6-8 Core requests).
 - Closed-loop readback verification against approved diff.
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
@@ -1012,8 +1014,8 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 **Status:** Planned
 
 - Generate complete 3D multi-story building model for DASK competition from CEMP project parameters.
-- Apply dead loads, superimposed mass, and equivalent lateral seismic force profiles.
-- Run linear static analysis and compute story drifts, inter-story drift ratios, and base shear.
+- Apply dead loads, superimposed mass, and static/dynamic seismic load profiles.
+- Run linear static analysis for preliminary sizing and time-history dynamic analysis for KYH1/KYH2 accelerogram predictions (using Time History Analysis add-on).
 - Independent engineering verification: hand-calculation equilibrium checks ($\sum F = 0, \sum M = 0$).
 - Establish Verification Level 7 (`EngineeringChecked`).
 
@@ -1147,13 +1149,13 @@ M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), an
 - Advanced DXF entities, topology repair, and preview/diff/apply are not implemented.
 - AutoCAD native integration (M5) is verified for AutoCAD 2025; 2026/2027 remain unverified.
 - RFEM 6 integration requires a configured Dlubal API key for gRPC calls; Free API subscription
-  is limited to 500 requests/month, necessitating strict mutation batching.
+  is limited to 500 Core requests/month, necessitating strict mutation batching.
+- Time History Analysis under earthquake accelerograms requires the Time History Analysis and
+  Modal Analysis add-ons (enabled in the local Trial license; requires explicit entitlements for student/commercial).
 - SAP2000 compatibility is version- and Windows-dependent and requires a future installed-version spike (M7).
-- Engineering outputs require independent professional review; CEMP is not a certification authority.
 - Excel formula evaluation/recalculation, live AutoCAD/SAP2000 bridges, Python engineering workers,
-  and cross-application structural orchestration remain future capabilities (M5â€“M8).
-- Engineering outputs require independent professional review; CEMP is not a
-  certification authority.
+  and cross-application structural orchestration remain future capabilities (M6–M9).
+- Engineering outputs require independent professional review; CEMP is not a certification authority.
 
 ## Long-term product goals
 

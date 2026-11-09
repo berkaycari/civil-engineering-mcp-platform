@@ -72,11 +72,14 @@
 | **P-Delta / 2nd Order Analysis** | Base Program | Yes (`StaticAnalysisSettings.ANALYSIS_TYPE_SECOND_ORDER_P_DELTA`) | Unverified | None | **Verified Local** | `Simple-Beam.py:91` |
 | **Large Deformations (3rd Order)** | Base Program | Yes (`ANALYSIS_TYPE_LARGE_DEFORMATIONS`) | Unverified | None | **Verified Local** | `Simple-Beam.py:95` |
 | **Calculation Status & HasResults** | Base Program | Yes (`has_results`) | Yes | None | **Verified Local** | `application.proto:101` |
-| **Modal Analysis (Eigenmodes)** | **Add-on** | Yes (`rfem.dynamic_loads`) | Unverified | **Modal Analysis** | **Verified Doc** | Official API docs & Proto schemas |
-| **Response Spectrum (Earthquake)** | **Add-on** | Yes (`rfem.dynamic_loads`) | Unverified | **Response Spectrum** | **Verified Doc** | Official API docs & Proto schemas |
-| **Time History Analysis** | **Add-on** | Yes (`rfem.dynamic_loads`) | Unverified | **Time History** | **Verified Doc** | Official API docs & Proto schemas |
-| **Structural Stability (Buckling)**| **Add-on** | Yes (`rfem.structure_advanced`) | Unverified | **Structure Stability** | **Verified Doc** | Official API docs & Proto schemas |
-| **Nonlinear Material Behavior** | **Add-on** | Yes (`rfem.structure_core`) | Unverified | **Nonlinear Material** | **Verified Doc** | Official API docs & Proto schemas |
+| **Modal Analysis (Natural Periods & Modes)**| **Add-on** | Yes (`rfem.loading.ModalAnalysisSettings`) | Unverified | **Modal Analysis** | **Verified Local** | `loading/modal_analysis_settings.proto` |
+| **Response Spectrum (Earthquake Spectrum)**| **Add-on** | Yes (`rfem.dynamic_loads.ResponseSpectrum`) | Unverified | **Response Spectrum** | **Verified Local** | `dynamic_loads/response_spectrum.proto` |
+| **Time History Analysis (Accelerograms)**| **Add-on** | Yes (`rfem.dynamic_loads.Accelerogram`, `TimeHistoryAnalysisSettings`)| Unverified | **Time History Analysis** (requires Modal Analysis for modal solver) | **Verified Local** | `dynamic_loads/accelerogram.proto`, `loading/time_history_analysis_settings.proto` |
+| **Structural Stability (Buckling)**| **Add-on** | Yes (`rfem.structure_advanced`) | Unverified | **Structure Stability** | **Verified Local** | `structure_modification.proto` |
+| **Nonlinear Material Behavior** | **Add-on** | Yes (`rfem.structure_core`) | Unverified | **Nonlinear Material** | **Verified Local** | `structure_core/material.proto` |
+
+> [!NOTE]
+> All dynamic and design add-ons listed above are fully defined in the local protobuf contracts on the developer machine (`D:\Dlubal\RFEM 6.16\tools\WebServiceGrpc\proto`). The installed 90-day Trial license on this machine activates all add-ons for evaluation; under student or commercial licenses, these add-ons require explicit entitlements.
 
 ---
 
@@ -90,6 +93,8 @@
 | **Member Internal Forces ($N, V, M$)**| Base Program | Yes (`STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES`) | Yes | None | **Verified Local** | `results/result_table.proto`, `Simple-Beam.py:142` |
 | **Member Strains & Deformations** | Base Program | Yes (`STATIC_ANALYSIS_MEMBERS_STRAINS`) | Unverified | None | **Verified Local** | `results/result_table.proto`, `Simple-Beam.py:151` |
 | **Surface Internal Forces ($m_x, n_x$)**| Base Program | Yes (`STATIC_ANALYSIS_SURFACES_INTERNAL_FORCES`) | Unverified | None | **Verified Local** | `results/result_table.proto` |
+| **Time History Results (Displacements)**| **Add-on** | Yes (`TIME_HISTORY_ANALYSIS_NODES_*`) | Unverified | **Time History Analysis** | **Verified Local** | `results/results_type.proto` |
+| **Time History Results (Accelerations)**| **Add-on** | Yes (`TIME_HISTORY_ANALYSIS_NODES_*_ACCELERATION`)| Unverified | **Time History Analysis** | **Verified Local** | `results/results_type.proto` |
 | **Result Filtering & Queries** | Base Program | Yes (`rfem.results.ResultsFilter`, `ResultsQuery`) | Yes | None | **Verified Local** | `Simple-Beam.py:125`, `results/results_query.proto` |
 | **Tabular Pandas DataFrames** | Base Program | Yes (`rfem_app.get_results(...).data`) | Yes | None | **Verified Local** | `Simple-Beam.py:136` |
 | **Graphic Export (PNG / JPG / PDF)**| Base Program | Yes (`print_graphics_to_file`) | Unverified | None | **Verified Local** | `application.proto:151` |
@@ -101,21 +106,26 @@
 
 ## 6. DASK Maket Competition Suitability Evaluation
 
-| Competition Requirement | Required in Workflow? | Available in RFEM Base? | API Function | CEMP Status |
-|---|---|---|---|---|
-| 3D Multi-story Frame Geometry | **Essential** | **Yes** | `Node`, `Line`, `Member` | Planned M6.3 |
-| Timber/Balsa Elastic Material | **Essential** | **Yes** | `Material(name="...")` | Planned M6.3 |
-| Thin Strips / Custom Cross-Sections | **Essential** | **Yes** | `CrossSection(name="...")` | Planned M6.3 |
-| Fixed Base Plate Anchor Supports | **Essential** | **Yes** | `NodalSupport` | Planned M6.3 |
-| Self-weight Calculation | **Essential** | **Yes** | `LoadCase(self_weight=True)` | Planned M6.3 |
-| Story Mass / Floor Dead Loads | **Essential** | **Yes** | `NodalLoad` / `MemberLoad` | Planned M6.3 |
-| Equivalent Lateral Seismic Forces | **Essential** | **Yes** | `NodalLoad(magnitude=F_i, dir=X)` | Planned M6.3 |
-| Linear Static Solver Run | **Essential** | **Yes** | `calculate_all()` | Planned M6.4 |
-| Floor Horizontal Displacements | **Essential** | **Yes** | `get_results(STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS)` | Planned M6.5 |
-| Base Shear Reaction Equilibrium | **Essential** | **Yes** | `get_results(STATIC_ANALYSIS_NODES_SUPPORT_REACTIONS)` | Planned M6.5 |
-| Column Axial & Bending Forces | **Essential** | **Yes** | `get_results(STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES)` | Planned M6.5 |
-| Independent Hand-Calc Verification | **Essential** | **Yes** | CEMP verification engine ($\sum F = 0, \sum M = 0$) | Planned M6.6 |
-| Dynamic Response Spectrum Analysis | Optional (Advanced) | Add-on Required | `rfem.dynamic_loads` | Deferred post-M6.6 |
-| Physical Shake-table Acceleration | Optional (Advanced) | Add-on Required | `rfem.dynamic_loads.TimeHistory` | Deferred post-M6.6 |
+Baseline Specification: **DASK 2026 Depreme Dayanıklı Bina Tasarımı Yarışması Teknik Şartnamesi** (`https://binatasarimi.dask.gov.tr/Files/2026-Teknik-Sartname.pdf`). Note that future competition editions (2027+) may introduce modified technical requirements.
 
-**Conclusion:** 100% of the minimum viable structural workflow for the DASK Maket competition can be executed using the **RFEM 6 Base Program** without requiring any paid add-on licenses.
+| Competition Requirement | Required in Workflow? | Available in RFEM Base? | Add-on Dependency | API Function | CEMP Status |
+|---|---|---|---|---|---|
+| **3D Multi-story Frame Geometry** | **Essential** | **Yes** | None | `Node`, `Line`, `Member` | Planned M6.3 |
+| **Timber/Balsa Elastic Material** | **Essential** | **Yes** | None | `Material(name="...")` | Planned M6.3 |
+| **Thin Strips / Custom Cross-Sections** | **Essential** | **Yes** | None | `CrossSection(name="...")` | Planned M6.3 |
+| **Fixed Base Plate Anchor Supports** | **Essential** | **Yes** | None | `NodalSupport` | Planned M6.3 |
+| **Self-weight & Floor Mass Setup** | **Essential** | **Yes** | None | `LoadCase`, `NodalLoad` | Planned M6.3 |
+| **Preliminary Static Lateral Sizing** | **Essential** | **Yes** | None | `MemberLoad` / `NodalLoad` | Planned M6.3 |
+| **Linear Static Analysis & Verification**| **Essential** | **Yes** | None | `calculate_all()` | Planned M6.4 |
+| **Static Equilibrium Hand Calculations** | **Essential** | **Yes** | None | CEMP verification engine | Planned M6.6 |
+| **Natural Frequencies & Mode Shapes** | **Essential** | No | **Modal Analysis** | `rfem.loading.ModalAnalysisSettings` | Planned M6.6 |
+| **Accelerogram Definition (KYH1 & KYH2)** | **Essential** | No | **Time History** | `rfem.dynamic_loads.Accelerogram` | Planned M6.6 |
+| **Time-Domain Dynamic Solver Run** | **Essential** | No | **Time History** | `rfem.loading.TimeHistoryAnalysisSettings`| Planned M6.6 |
+| **Predicted Max Relative Roof Displacement**| **Essential** | No | **Time History** | `get_results(TIME_HISTORY_ANALYSIS_...)` | Planned M6.6 |
+| **Predicted Max Absolute Acceleration** | **Essential** | No | **Time History** | `get_results(TIME_HISTORY_ANALYSIS_...)` | Planned M6.6 |
+
+### Engineering Assessment Conclusion
+1. **Preliminary Sizing & Static Validation:** 100% executable within the **RFEM 6 Base Program** (frame topology, timber/balsa material, custom thin sections, self-weight, equivalent lateral static forces, static drift, and base shear equilibrium).
+2. **Mandatory Competition Behavior Predictions:** Official DASK competition scoring directly benchmarks predicted peak responses under two earthquake levels (KYH1 serviceability and KYH2 design earthquakes) against actual shake-table sensor data. Generating the required **maximum relative roof displacement** and **maximum absolute floor acceleration** time-history predictions requires the **Time History Analysis** and **Modal Analysis** add-ons.
+3. **Licensing Status:** These dynamic capabilities are fully available under the installed 90-day RFEM 6 Trial license. For student or commercial deployments, these specific add-ons must be licensed.
+4. **Future Rule Changes:** Future competition specifications (e.g. 2027+) must be audited upon release to verify whether displacement or acceleration prediction formulas have changed.
