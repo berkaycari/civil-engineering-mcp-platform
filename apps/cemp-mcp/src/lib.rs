@@ -452,6 +452,30 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_rfem_inspect_model",
+        description = "Inspect the active RFEM 6 finite-element model and return normalized, dimension-safe CEMP structural domain representation (nodes, lines, members, materials, cross-sections, supports, and loading)."
+    )]
+    pub async fn cemp_rfem_inspect_model(
+        &self,
+        params: Parameters<tools::RfemInspectModelParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_model_inspect(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("RFEM model inspection serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM model inspection failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

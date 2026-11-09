@@ -21,6 +21,7 @@ cemp-adapter-api = { path = "../../crates/cemp-adapter-api" }
 cemp-dxf = { path = "../../crates/cemp-dxf" }
 cemp-geometry = { path = "../../crates/cemp-geometry" }
 cemp-excel = { path = "../../crates/cemp-excel" }
+cemp-structural = { path = "../../crates/cemp-structural" }
 
 tokio = { workspace = true }
 serde = { workspace = true }

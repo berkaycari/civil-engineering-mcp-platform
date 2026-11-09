@@ -45,6 +45,20 @@ def get_worker_capabilities() -> List[Dict[str, Any]]:
                 {"os": "windows", "arch": "x86_64"}
             ],
         },
+        {
+            "id": "rfem.model.inspect",
+            "description": "Inspect active RFEM 6 structural model: metadata, nodes, lines, members, materials, cross-sections, supports, hinges, and load cases.",
+            "required_permission": "ReadOnly",
+            "requires_approval": False,
+            "supports_preview": False,
+            "input_schema_id": "cemp.rfem.model.inspect.in.v1",
+            "output_schema_id": "cemp.rfem.model.inspect.out.v1",
+            "idempotency": "idempotent_read_only",
+            "retry_policy": "safe_read_only_retry",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
     ]
 
 
@@ -106,7 +120,7 @@ def make_envelope(
 
 def send_frame(envelope: Dict[str, Any], out_stream=sys.stdout) -> None:
     """Serializes envelope to a single JSON line and flushes stdout."""
-    line = json.dumps(envelope, ensure_ascii=False)
+    line = json.dumps(envelope, ensure_ascii=True)
     out_stream.write(line + "\n")
     out_stream.flush()
 

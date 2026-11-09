@@ -5,7 +5,8 @@ use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
     locate_rfem_python_exe, locate_rfem_worker_script, register_rfem_worker,
     RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
-    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, RFEM_WORKER_ID,
+    RfemInspectModelParams, RfemInspectModelReport, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
+    CAP_RFEM_MODEL_INSPECT, RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
@@ -190,6 +191,84 @@ pub async fn get_rfem_application_info_workflow(
             cemp_adapter_api::StructuredWorkerError::new(
                 "ERR_OPERATION_FAILED",
                 "get_application_info failed without error details",
+            )
+        });
+        Err(RfemWorkflowError::OperationFailed {
+            code: err.code,
+            message: err.message,
+        })
+    }
+}
+
+/// Orchestrates the `cemp_rfem_inspect_model` workflow.
+pub async fn inspect_rfem_model_workflow(
+    workspace: &Path,
+    params: &RfemInspectModelParams,
+) -> Result<RfemInspectModelReport, RfemWorkflowError> {
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
+    let worker_script =
+        locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
+
+    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
+    runtime
+        .start_worker(RFEM_WORKER_ID)
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let payload = serde_json::to_value(params)
+        .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: RFEM_WORKER_ID.to_string(),
+            operation_id: format!("op-rfem-inspect-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_RFEM_MODEL_INSPECT.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 30_000,
+            payload,
+        })
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(RFEM_WORKER_ID, "workflow completed")
+        .await;
+
+    if outcome.state == OperationState::Succeeded {
+        let model: cemp_structural::StructuralModel =
+            serde_json::from_value(outcome.data.unwrap_or_default())
+                .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
+
+        let summary = model.summary();
+        let validation_res = model.validate();
+        let validation_passed = validation_res.is_ok();
+        let diagnostics = match validation_res {
+            Ok(()) => Vec::new(),
+            Err(e) => vec![e.to_string()],
+        };
+
+        Ok(RfemInspectModelReport {
+            model,
+            summary,
+            validation_passed,
+            diagnostics,
+        })
+    } else {
+        let err = outcome.error.unwrap_or_else(|| {
+            cemp_adapter_api::StructuredWorkerError::new(
+                "ERR_OPERATION_FAILED",
+                "inspect_model failed without error details",
             )
         });
         Err(RfemWorkflowError::OperationFailed {

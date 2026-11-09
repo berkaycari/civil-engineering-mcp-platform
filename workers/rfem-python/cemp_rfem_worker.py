@@ -63,6 +63,31 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
             }
             return "failed", None, err, "Called"
 
+    if capability_id == "rfem.model.inspect":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        client = RfemClient(host=host, port=port)
+        try:
+            model_data = client.inspect_model()
+            return "succeeded", model_data, None, "ContractVerified"
+        except RfemClientError as exc:
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": exc.details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during inspect_model: {err_msg}",
+                "retryable": False,
+                "details": {"exception_type": type(exc).__name__},
+            }
+            return "failed", None, err, "Called"
+
     err = {
         "code": "ERR_UNKNOWN_CAPABILITY",
         "message": f"Worker '{WORKER_ID}' does not support capability '{capability_id}'",

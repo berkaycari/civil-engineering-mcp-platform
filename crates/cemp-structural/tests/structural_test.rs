@@ -1,0 +1,310 @@
+use cemp_structural::*;
+use cemp_units::{Area, Length, SecondMomentOfArea, Stress};
+
+fn create_valid_test_model() -> StructuralModel {
+    StructuralModel {
+        metadata: StructuralModelMetadata {
+            model_name: "2D Portal Frame".to_string(),
+            model_id: Some("PORTAL-001".to_string()),
+            unit_system: "MetricSI".to_string(),
+            coordinate_system: "cartesian_z_up".to_string(),
+            gravity_direction: [0.0, 0.0, -1.0],
+            software_source: Some("RFEM 6.16".to_string()),
+            comment: Some("Test frame model".to_string()),
+        },
+        nodes: vec![
+            StructuralNode {
+                id: 1,
+                x: Length::meters(0.0),
+                y: Length::meters(0.0),
+                z: Length::meters(0.0),
+                support_id: Some(1),
+                comment: None,
+            },
+            StructuralNode {
+                id: 2,
+                x: Length::meters(0.0),
+                y: Length::meters(0.0),
+                z: Length::meters(4.0),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 3,
+                x: Length::meters(6.0),
+                y: Length::meters(0.0),
+                z: Length::meters(4.0),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 4,
+                x: Length::meters(6.0),
+                y: Length::meters(0.0),
+                z: Length::meters(0.0),
+                support_id: Some(2),
+                comment: None,
+            },
+        ],
+        lines: vec![
+            StructuralLine {
+                id: 1,
+                line_type: LineType::Line,
+                node_ids: vec![1, 2],
+                comment: None,
+            },
+            StructuralLine {
+                id: 2,
+                line_type: LineType::Line,
+                node_ids: vec![2, 3],
+                comment: None,
+            },
+            StructuralLine {
+                id: 3,
+                line_type: LineType::Line,
+                node_ids: vec![3, 4],
+                comment: None,
+            },
+        ],
+        materials: vec![StructuralMaterial {
+            id: 1,
+            name: "S235".to_string(),
+            category: MaterialCategory::Steel,
+            elastic_modulus: Stress::pascals(2.1e11),
+            shear_modulus: Some(Stress::pascals(8.1e10)),
+            poisson_ratio: 0.3,
+            unit_weight: 78500.0,
+            thermal_expansion_coefficient: Some(1.2e-5),
+            yield_strength: Some(Stress::pascals(2.35e8)),
+            ultimate_strength: Some(Stress::pascals(3.6e8)),
+            comment: None,
+        }],
+        cross_sections: vec![StructuralCrossSection {
+            id: 1,
+            name: "IPE 300".to_string(),
+            shape_type: "I-Section".to_string(),
+            material_id: 1,
+            area: Area::square_meters(0.00538),
+            shear_area_y: Some(Area::square_meters(0.0025)),
+            shear_area_z: Some(Area::square_meters(0.0028)),
+            moment_of_inertia_y: SecondMomentOfArea::meters4(8.356e-5),
+            moment_of_inertia_z: SecondMomentOfArea::meters4(6.038e-6),
+            torsion_constant: SecondMomentOfArea::meters4(2.01e-7),
+            comment: None,
+        }],
+        member_hinges: vec![StructuralMemberHinge {
+            id: 1,
+            axial_x: HingeRelease::Fixed,
+            shear_y: HingeRelease::Fixed,
+            shear_z: HingeRelease::Fixed,
+            torsion_x: HingeRelease::Fixed,
+            bending_y: HingeRelease::Free,
+            bending_z: HingeRelease::Free,
+            comment: None,
+        }],
+        members: vec![
+            StructuralMember {
+                id: 1,
+                line_id: 1,
+                member_type: MemberType::Column,
+                section_id: 1,
+                start_hinge_id: None,
+                end_hinge_id: None,
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+            StructuralMember {
+                id: 2,
+                line_id: 2,
+                member_type: MemberType::Beam,
+                section_id: 1,
+                start_hinge_id: Some(1),
+                end_hinge_id: Some(1),
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+            StructuralMember {
+                id: 3,
+                line_id: 3,
+                member_type: MemberType::Column,
+                section_id: 1,
+                start_hinge_id: None,
+                end_hinge_id: None,
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+        ],
+        nodal_supports: vec![
+            StructuralNodalSupport {
+                id: 1,
+                node_ids: vec![1],
+                translation_x: SupportSpring::Fixed,
+                translation_y: SupportSpring::Fixed,
+                translation_z: SupportSpring::Fixed,
+                rotation_x: SupportSpring::Fixed,
+                rotation_y: SupportSpring::Fixed,
+                rotation_z: SupportSpring::Fixed,
+                comment: None,
+            },
+            StructuralNodalSupport {
+                id: 2,
+                node_ids: vec![4],
+                translation_x: SupportSpring::Fixed,
+                translation_y: SupportSpring::Fixed,
+                translation_z: SupportSpring::Fixed,
+                rotation_x: SupportSpring::Fixed,
+                rotation_y: SupportSpring::Fixed,
+                rotation_z: SupportSpring::Fixed,
+                comment: None,
+            },
+        ],
+        static_analysis_settings: vec![StructuralStaticAnalysisSettings {
+            id: 1,
+            name: "Geometrically Linear".to_string(),
+            analysis_type: StaticAnalysisType::GeometricallyLinear,
+            max_iterations: 100,
+            comment: None,
+        }],
+        load_cases: vec![
+            StructuralLoadCase {
+                id: 1,
+                name: "Self-weight".to_string(),
+                action_category: LoadActionCategory::Permanent,
+                self_weight_active: true,
+                self_weight_factor: [0.0, 0.0, -1.0],
+                static_analysis_setting_id: Some(1),
+                comment: None,
+            },
+            StructuralLoadCase {
+                id: 2,
+                name: "Imposed Load".to_string(),
+                action_category: LoadActionCategory::Variable,
+                self_weight_active: false,
+                self_weight_factor: [0.0, 0.0, 0.0],
+                static_analysis_setting_id: Some(1),
+                comment: None,
+            },
+        ],
+        load_combinations: vec![StructuralLoadCombination {
+            id: 1,
+            name: "ULS Combination 1".to_string(),
+            combination_type: CombinationType::Uls,
+            items: vec![
+                LoadCombinationItem {
+                    load_case_id: 1,
+                    factor: 1.35,
+                },
+                LoadCombinationItem {
+                    load_case_id: 2,
+                    factor: 1.5,
+                },
+            ],
+            comment: None,
+        }],
+    }
+}
+
+#[test]
+fn test_valid_model_validates_cleanly() {
+    let model = create_valid_test_model();
+    assert!(model.validate().is_ok());
+
+    let summary = model.summary();
+    assert_eq!(summary.node_count, 4);
+    assert_eq!(summary.line_count, 3);
+    assert_eq!(summary.member_count, 3);
+    assert_eq!(summary.material_count, 1);
+    assert_eq!(summary.cross_section_count, 1);
+    assert_eq!(summary.load_case_count, 2);
+    assert_eq!(summary.load_combination_count, 1);
+
+    let bbox = summary.bounding_box_meters.unwrap();
+    assert_eq!(bbox, [0.0, 0.0, 0.0, 6.0, 0.0, 4.0]);
+}
+
+#[test]
+fn test_duplicate_node_id_rejected() {
+    let mut model = create_valid_test_model();
+    model.nodes[1].id = 1; // Duplicate of node 1
+    let err = model.validate().unwrap_err();
+    assert_eq!(
+        err,
+        StructuralValidationError::DuplicateId {
+            entity: "node",
+            id: 1,
+        }
+    );
+}
+
+#[test]
+fn test_missing_line_node_reference_rejected() {
+    let mut model = create_valid_test_model();
+    model.lines[0].node_ids = vec![1, 99]; // Node 99 does not exist
+    let err = model.validate().unwrap_err();
+    assert_eq!(
+        err,
+        StructuralValidationError::MissingReference {
+            entity: "line",
+            id: 1,
+            target: "node",
+            target_id: 99,
+        }
+    );
+}
+
+#[test]
+fn test_missing_member_section_reference_rejected() {
+    let mut model = create_valid_test_model();
+    model.members[0].section_id = 99; // Section 99 does not exist
+    let err = model.validate().unwrap_err();
+    assert_eq!(
+        err,
+        StructuralValidationError::MissingReference {
+            entity: "member",
+            id: 1,
+            target: "cross_section",
+            target_id: 99,
+        }
+    );
+}
+
+#[test]
+fn test_missing_section_material_reference_rejected() {
+    let mut model = create_valid_test_model();
+    model.cross_sections[0].material_id = 99; // Material 99 does not exist
+    let err = model.validate().unwrap_err();
+    assert_eq!(
+        err,
+        StructuralValidationError::MissingReference {
+            entity: "cross_section",
+            id: 1,
+            target: "material",
+            target_id: 99,
+        }
+    );
+}
+
+#[test]
+fn test_missing_load_case_reference_in_combination_rejected() {
+    let mut model = create_valid_test_model();
+    model.load_combinations[0].items[1].load_case_id = 99; // LC 99 does not exist
+    let err = model.validate().unwrap_err();
+    assert_eq!(
+        err,
+        StructuralValidationError::MissingReference {
+            entity: "load_combination",
+            id: 1,
+            target: "load_case",
+            target_id: 99,
+        }
+    );
+}
+
+#[test]
+fn test_serialization_roundtrip_preserves_model() {
+    let model = create_valid_test_model();
+    let json = serde_json::to_string_pretty(&model).unwrap();
+    let deserialized: StructuralModel = serde_json::from_str(&json).unwrap();
+    assert_eq!(deserialized, model);
+    assert!(deserialized.validate().is_ok());
+}

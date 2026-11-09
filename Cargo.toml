@@ -6,6 +6,7 @@ members = [
     "crates/cemp-dxf",
     "crates/cemp-excel",
     "crates/cemp-project",
+    "crates/cemp-structural",
     "crates/cemp-adapter-api",
     "apps/cemp-mcp",
 ]

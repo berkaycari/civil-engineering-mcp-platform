@@ -257,3 +257,24 @@ fn test_table_validation_reports_invalid_numeric_cells() {
         TableDiagnosticCode::NonFiniteNumber
     );
 }
+
+#[test]
+fn test_second_moment_of_area_conversion_and_schema() {
+    let iy_m4 = SecondMomentOfArea::meters4(0.0001);
+    let iy_mm4: SecondMomentOfAreaMm4 = iy_m4.to();
+    assert!((iy_mm4.value() - 100_000_000.0).abs() < 1e-6);
+
+    let iz_mm4 = SecondMomentOfArea::millimeters4(80_000_000.0);
+    let iz_m4: SecondMomentOfAreaM4 = iz_mm4.to();
+    assert!((iz_m4.value() - 0.00008).abs() < 1e-12);
+
+    let serialized = serde_json::to_string(&iy_m4).unwrap();
+    assert_eq!(serialized, r#"{"value":0.0001,"unit":"m⁴"}"#);
+
+    let deserialized: SecondMomentOfAreaM4 = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(deserialized, iy_m4);
+
+    let schema = schemars::schema_for!(SecondMomentOfAreaM4);
+    let schema_json = serde_json::to_string(&schema).unwrap();
+    assert!(schema_json.contains("Quantity_m4"));
+}

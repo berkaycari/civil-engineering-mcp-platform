@@ -1,0 +1,17 @@
+[package]
+name = "cemp-structural"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Vendor-neutral structural analysis domain representations and validation for CEMP"
+
+[dependencies]
+cemp-units = { path = "../cemp-units" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+schemars = { workspace = true }
+
+[dev-dependencies]
+

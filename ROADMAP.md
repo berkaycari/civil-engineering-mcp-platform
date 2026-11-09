@@ -60,9 +60,9 @@ All five stages (M5.1, M5.2, M5.3, M5.4, M5.5) are Completed and accepted.
 [RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md), and the
 [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) define the M6 structural
 analysis integration track. Stage M6.0 (RFEM 6 Integration Research, Architecture Decision, and
-Roadmap Planning) and M6.1 (RFEM Environment & API Connectivity PoC) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md)).
+Roadmap Planning), M6.1 (RFEM Environment & API Connectivity PoC), and M6.2 (RFEM Model Inspection Adapter) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
-and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.2 through M6.7 are planned.
+and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.3 through M6.7 are planned.
 
 Latest completed implementation commits:
 
@@ -974,12 +974,15 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.2 — RFEM model inspection adapter
 
-**Status:** Planned
+**Status:** Completed ([Acceptance Record](docs/milestones/M6.2-acceptance-record.md))
 
-- Read model metadata, active model name, units, and coordinate systems.
-- Query structural entities: nodes, lines, members, cross-sections, and materials.
-- Query loading entities: load cases, combinations, and static analysis settings.
-- Normalize RFEM entities into CEMP typed representations with dimension-safe quantities (`cemp-units`).
+- Established vendor-neutral structural analysis domain model crate `crates/cemp-structural` (`StructuralModel`, topology, properties, boundaries, loading).
+- Added `SecondMomentOfAreaDimension` ($m^4$, $mm^4$, $cm^4$) and `JsonSchema` support to `crates/cemp-units`.
+- Implemented read-only model inspection capability `rfem.model.inspect` in `workers/rfem-python/` querying Dlubal API objects with safe ASCII framing.
+- Implemented `StructuralModel::validate` enforcing referential and geometric integrity (uniqueness, node/section/material/load case references).
+- Implemented MCP workflow and registered tool `cemp_rfem_inspect_model`.
+- Strictly read-only and non-mutating (zero model creation, modification, or solve calls; budgeted at <= 12 Core requests per inspection).
+- Verified cross-platform compatibility across Windows, Linux, and macOS runners.
 
 #### M6.3 — Controlled model creation and batch mutation
 
@@ -1111,8 +1114,8 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, and M6.1 (RFEM environment & API connectivity PoC).
-**Pending:** M6.2 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), and M6.2 (RFEM model inspection adapter).
+**Pending:** M6.3 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation

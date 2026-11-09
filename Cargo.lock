@@ -166,6 +166,7 @@ dependencies = [
  "cemp-excel",
  "cemp-geometry",
  "cemp-project",
+ "cemp-structural",
  "cemp-units",
  "chrono",
  "hex",
@@ -192,6 +193,17 @@ dependencies = [
  "sha2",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "cemp-structural"
+version = "0.1.0"
+dependencies = [
+ "cemp-units",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

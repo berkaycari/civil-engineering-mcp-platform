@@ -1872,8 +1872,9 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
 }
 
 pub use crate::workflows::rfem::{
-    get_rfem_application_info_workflow, get_rfem_health_workflow, RfemApplicationInfoParams,
-    RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
+    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
+    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
+    RfemInspectModelParams, RfemInspectModelReport,
 };
 
 pub async fn handle_rfem_health(
@@ -1890,6 +1891,15 @@ pub async fn handle_rfem_application_info(
     params: &RfemApplicationInfoParams,
 ) -> Result<RfemApplicationInfoReport, String> {
     get_rfem_application_info_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_model_inspect(
+    workspace: &Path,
+    params: &RfemInspectModelParams,
+) -> Result<RfemInspectModelReport, String> {
+    inspect_rfem_model_workflow(workspace, params)
         .await
         .map_err(|e| e.to_string())
 }

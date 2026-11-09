@@ -2,26 +2,20 @@
 
 use cemp_mcp::workers::rfem::{
     build_rfem_worker_spec, locate_rfem_python_exe, locate_rfem_worker_script,
-    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, RFEM_WORKER_ID,
+    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
-    get_rfem_application_info_workflow, get_rfem_health_workflow, RfemApplicationInfoParams,
-    RfemHealthParams, RfemWorkflowError,
+    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
+    RfemApplicationInfoParams, RfemHealthParams, RfemInspectModelParams, RfemWorkflowError,
 };
+use std::path::PathBuf;
 use tempfile::tempdir;
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
 fn test_locate_python_and_worker_script() {
-    let python_exe = locate_rfem_python_exe();
-    assert!(
-        python_exe.is_some(),
-        "Python interpreter should be located (either bundled RFEM or system python)"
-    );
-    let p = python_exe.unwrap();
-    assert!(p.is_file(), "Located python path must be an existing file");
-
     let worker_script = locate_rfem_worker_script();
     assert!(
         worker_script.is_some(),
@@ -32,6 +26,19 @@ fn test_locate_python_and_worker_script() {
         s.is_file(),
         "Located worker script must be an existing file"
     );
+
+    if !cfg!(windows) {
+        // RFEM 6 installation and bundled python are Windows-specific.
+        return;
+    }
+
+    let python_exe = locate_rfem_python_exe();
+    assert!(
+        python_exe.is_some(),
+        "Python interpreter should be located on Windows (either bundled RFEM or system python)"
+    );
+    let p = python_exe.unwrap();
+    assert!(p.is_file(), "Located python path must be an existing file");
 }
 
 #[test]
@@ -45,17 +52,28 @@ fn test_parse_python_operation_response() {
         Err(e) => println!("OP ERROR: {e:?}"),
     }
     assert!(res.is_ok(), "Operation response failed: {res:?}");
+
+    let inspect_resp = r#"{"protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0}, "correlation_id": "c-1", "message": {"kind": "operation_response", "body": {"capability_id": "rfem.model.inspect", "state": "succeeded", "verification_level": "ContractVerified", "data": {"metadata": {"model_name": "RFEM Test Frame", "model_id": "MOCK-001", "unit_system": "MetricSI", "coordinate_system": "cartesian_z_up", "gravity_direction": [0.0, 0.0, -1.0], "software_source": "RFEM 6.16 (Mock)", "comment": "Mock model for automated verification"}, "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}, "support_id": 1}, {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}}, {"id": 3, "x": {"value": 5.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}}, {"id": 4, "x": {"value": 5.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}, "support_id": 2}], "lines": [{"id": 1, "line_type": "line", "node_ids": [1, 2]}, {"id": 2, "line_type": "line", "node_ids": [2, 3]}, {"id": 3, "line_type": "line", "node_ids": [3, 4]}], "materials": [{"id": 1, "name": "S235", "category": "steel", "elastic_modulus": {"value": 210000000000.0, "unit": "Pa"}, "shear_modulus": {"value": 81000000000.0, "unit": "Pa"}, "poisson_ratio": 0.3, "unit_weight": 78500.0, "yield_strength": {"value": 235000000.0, "unit": "Pa"}, "ultimate_strength": {"value": 360000000.0, "unit": "Pa"}}], "cross_sections": [{"id": 1, "name": "HEB 200", "shape_type": "I-Section", "material_id": 1, "area": {"value": 0.00781, "unit": "m\u00b2"}, "moment_of_inertia_y": {"value": 5.696e-05, "unit": "m\u2074"}, "moment_of_inertia_z": {"value": 2.003e-05, "unit": "m\u2074"}, "torsion_constant": {"value": 5.928e-07, "unit": "m\u2074"}}], "members": [{"id": 1, "line_id": 1, "member_type": "column", "section_id": 1, "rotation_angle_rad": 0.0}, {"id": 2, "line_id": 2, "member_type": "beam", "section_id": 1, "rotation_angle_rad": 0.0}, {"id": 3, "line_id": 3, "member_type": "column", "section_id": 1, "rotation_angle_rad": 0.0}], "nodal_supports": [{"id": 1, "node_ids": [1], "translation_x": {"type": "fixed"}, "translation_y": {"type": "fixed"}, "translation_z": {"type": "fixed"}, "rotation_x": {"type": "fixed"}, "rotation_y": {"type": "fixed"}, "rotation_z": {"type": "fixed"}}, {"id": 2, "node_ids": [4], "translation_x": {"type": "fixed"}, "translation_y": {"type": "fixed"}, "translation_z": {"type": "fixed"}, "rotation_x": {"type": "fixed"}, "rotation_y": {"type": "fixed"}, "rotation_z": {"type": "fixed"}}], "member_hinges": [], "static_analysis_settings": [{"id": 1, "name": "Linear Static", "analysis_type": "geometrically_linear", "max_iterations": 100}], "load_cases": [{"id": 1, "name": "Self-weight", "action_category": "permanent", "self_weight_active": true, "self_weight_factor": [0.0, 0.0, -1.0], "static_analysis_setting_id": 1}], "load_combinations": [{"id": 1, "name": "ULS 1", "combination_type": "uls", "items": [{"load_case_id": 1, "factor": 1.35}]}]}}}, "operation_id": "op-1"}"#;
+
+    let res_inspect: Result<cemp_adapter_api::WorkerMessageEnvelope, _> =
+        cemp_adapter_api::WorkerMessageEnvelope::from_jsonl_frame(inspect_resp, 1024 * 1024, &[]);
+    assert!(
+        res_inspect.is_ok(),
+        "Inspect response envelope parse failed: {res_inspect:?}"
+    );
 }
 
 #[test]
 fn test_rfem_worker_spec_validation() {
     let td = tempdir().expect("tempdir");
-    let python_exe = locate_rfem_python_exe().expect("python exe");
-    let worker_script = locate_rfem_worker_script().expect("worker script");
+    let python_exe =
+        locate_rfem_python_exe().unwrap_or_else(|| PathBuf::from(DEFAULT_RFEM_6_16_PYTHON_EXE));
+    let worker_script = locate_rfem_worker_script()
+        .unwrap_or_else(|| PathBuf::from("workers/rfem-python/cemp_rfem_worker.py"));
 
     let spec = build_rfem_worker_spec(&python_exe, &worker_script, td.path());
     assert_eq!(spec.worker_id, RFEM_WORKER_ID);
-    assert_eq!(spec.allowed_capabilities.len(), 2);
+    assert_eq!(spec.allowed_capabilities.len(), 3);
 
     let cap_ids: Vec<&str> = spec
         .allowed_capabilities
@@ -64,6 +82,7 @@ fn test_rfem_worker_spec_validation() {
         .collect();
     assert!(cap_ids.contains(&CAP_RFEM_HEALTH));
     assert!(cap_ids.contains(&CAP_RFEM_APPLICATION_INFO));
+    assert!(cap_ids.contains(&CAP_RFEM_MODEL_INSPECT));
 
     assert!(
         spec.validate().is_ok(),
@@ -185,4 +204,70 @@ async fn test_rfem_secret_redaction_in_health_report() {
         !serialized.contains(secret),
         "Secret API key value must never appear in serialized health report"
     );
+}
+
+#[tokio::test]
+async fn test_rfem_inspect_model_mock_workflow() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let td = tempdir().expect("tempdir");
+    std::env::set_var("CEMP_TEST_MOCK_MODEL_INSPECT", "1");
+
+    let params = RfemInspectModelParams::default();
+    let result = inspect_rfem_model_workflow(td.path(), &params).await;
+    std::env::remove_var("CEMP_TEST_MOCK_MODEL_INSPECT");
+
+    assert!(
+        result.is_ok(),
+        "Model inspect mock workflow should succeed: {result:?}"
+    );
+    let report = result.unwrap();
+    assert_eq!(report.model.metadata.model_name, "RFEM Test Frame");
+    assert_eq!(report.summary.node_count, 4);
+    assert_eq!(report.summary.line_count, 3);
+    assert_eq!(report.summary.member_count, 3);
+    assert_eq!(report.summary.material_count, 1);
+    assert_eq!(report.summary.cross_section_count, 1);
+    assert_eq!(report.summary.nodal_support_count, 2);
+    assert_eq!(report.summary.load_case_count, 1);
+    assert!(report.validation_passed);
+    assert!(report.diagnostics.is_empty());
+
+    let bbox = report.summary.bounding_box_meters.unwrap();
+    assert_eq!(bbox, [0.0, 0.0, 0.0, 5.0, 0.0, 3.5]);
+}
+
+#[tokio::test]
+async fn test_rfem_inspect_model_unreachable_when_not_running() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let td = tempdir().expect("tempdir");
+    std::env::remove_var("CEMP_TEST_MOCK_MODEL_INSPECT");
+
+    let params = RfemInspectModelParams::default();
+    let result = inspect_rfem_model_workflow(td.path(), &params).await;
+
+    match result {
+        Ok(report) => {
+            // If RFEM is live with an open model
+            assert!(!report.model.metadata.model_name.is_empty());
+        }
+        Err(RfemWorkflowError::OperationFailed { code, message }) => {
+            assert!(
+                code == "ERR_PROCESS_NOT_RUNNING"
+                    || code == "ERR_GRPC_PORT_UNREACHABLE"
+                    || code == "ERR_API_KEY_MISSING"
+                    || code == "ERR_NO_ACTIVE_MODEL"
+                    || code == "ERR_MODEL_INSPECT_FAILED"
+                    || code == "ERR_NOT_INSTALLED",
+                "Error code '{code}' must be one of the typed diagnostic failure codes"
+            );
+            assert!(!message.is_empty());
+        }
+        Err(other) => panic!("Unexpected workflow error: {other:?}"),
+    }
 }

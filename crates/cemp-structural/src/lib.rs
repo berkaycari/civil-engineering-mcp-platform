@@ -1,0 +1,731 @@
+//! # CEMP Structural Domain
+//!
+//! Strongly typed, vendor-neutral structural analysis domain representations and
+//! verification for CEMP. Shared across structural software adapters including
+//! Dlubal RFEM 6, CSI SAP2000, and CSI ETABS.
+//!
+//! All physical dimensions are bound to `cemp-units` quantities to prevent raw
+//! dimensionless numbers across solver and MCP boundaries.
+
+use cemp_units::{AreaM2, LengthMeter, SecondMomentOfAreaM4, StressPa};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use thiserror::Error;
+
+/// Validation error during model consistency and reference integrity checks.
+#[derive(Error, Debug, PartialEq, Eq, Clone, Serialize, Deserialize, JsonSchema)]
+pub enum StructuralValidationError {
+    #[error("Duplicate ID {id} found in {entity}")]
+    DuplicateId { entity: &'static str, id: u32 },
+
+    #[error("Reference error in {entity} {id}: target {target} {target_id} does not exist")]
+    MissingReference {
+        entity: &'static str,
+        id: u32,
+        target: &'static str,
+        target_id: u32,
+    },
+
+    #[error("Non-finite value found in {entity} {id} field '{field}'")]
+    NonFiniteValue {
+        entity: &'static str,
+        id: u32,
+        field: &'static str,
+    },
+
+    #[error("Invalid geometry in {entity} {id}: {reason}")]
+    InvalidGeometry {
+        entity: &'static str,
+        id: u32,
+        reason: String,
+    },
+
+    #[error("Empty line definition: line {id} has fewer than 2 nodes")]
+    LineFewerThanTwoNodes { id: u32 },
+}
+
+/// Global model metadata and coordinate system definitions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralModelMetadata {
+    /// Model name or file title.
+    pub model_name: String,
+    /// Optional unique identifier or model GUID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// Unit system (e.g., "MetricSI").
+    pub unit_system: String,
+    /// Coordinate system identifier (e.g., "cartesian_z_up", "cartesian_z_down").
+    pub coordinate_system: String,
+    /// Global gravity acceleration vector unit direction (e.g. [0.0, 0.0, -1.0]).
+    pub gravity_direction: [f64; 3],
+    /// Originating software adapter name and version (e.g., "RFEM 6.16.0006").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub software_source: Option<String>,
+    /// User or project comments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+impl Default for StructuralModelMetadata {
+    fn default() -> Self {
+        Self {
+            model_name: "Untitled Model".to_string(),
+            model_id: None,
+            unit_system: "MetricSI".to_string(),
+            coordinate_system: "cartesian_z_up".to_string(),
+            gravity_direction: [0.0, 0.0, -1.0],
+            software_source: None,
+            comment: None,
+        }
+    }
+}
+
+/// A 3D structural node with canonical SI coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralNode {
+    pub id: u32,
+    pub x: LengthMeter,
+    pub y: LengthMeter,
+    pub z: LengthMeter,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub support_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Supported structural line types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineType {
+    Polyline,
+    Line,
+    Arc,
+    Circle,
+    Spline,
+    Other,
+}
+
+/// A line defined by an ordered list of node IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralLine {
+    pub id: u32,
+    pub line_type: LineType,
+    pub node_ids: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Supported 1D member behavior types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberType {
+    Beam,
+    Column,
+    Truss,
+    TensionOnly,
+    CompressionOnly,
+    Rib,
+    Buckling,
+    Other,
+}
+
+/// A 1D structural member mapped to an underlying line geometry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralMember {
+    pub id: u32,
+    pub line_id: u32,
+    pub member_type: MemberType,
+    pub section_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_hinge_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_hinge_id: Option<u32>,
+    /// Member rotation angle around longitudinal axis in radians.
+    pub rotation_angle_rad: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Material category for classification and design checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialCategory {
+    Steel,
+    Concrete,
+    Timber,
+    Masonry,
+    Aluminum,
+    Other,
+}
+
+/// Physical material properties with dimension-safe quantities.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralMaterial {
+    pub id: u32,
+    pub name: String,
+    pub category: MaterialCategory,
+    /// Young's modulus of elasticity E.
+    pub elastic_modulus: StressPa,
+    /// Shear modulus G.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shear_modulus: Option<StressPa>,
+    /// Poisson's ratio ν.
+    pub poisson_ratio: f64,
+    /// Specific weight γ in N/m³.
+    pub unit_weight: f64,
+    /// Thermal expansion coefficient α (1/K).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal_expansion_coefficient: Option<f64>,
+    /// Yield strength fy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yield_strength: Option<StressPa>,
+    /// Ultimate tensile strength fu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ultimate_strength: Option<StressPa>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// 1D cross-section geometric properties with dimension-safe quantities.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralCrossSection {
+    pub id: u32,
+    pub name: String,
+    pub shape_type: String,
+    pub material_id: u32,
+    /// Cross-sectional area A.
+    pub area: AreaM2,
+    /// Effective shear area in local y direction Ay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shear_area_y: Option<AreaM2>,
+    /// Effective shear area in local z direction Az.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shear_area_z: Option<AreaM2>,
+    /// Second moment of area around local y axis Iy.
+    pub moment_of_inertia_y: SecondMomentOfAreaM4,
+    /// Second moment of area around local z axis Iz.
+    pub moment_of_inertia_z: SecondMomentOfAreaM4,
+    /// Torsional constant J.
+    pub torsion_constant: SecondMomentOfAreaM4,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Support restraint condition for translational or rotational degrees of freedom.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
+pub enum SupportSpring {
+    Fixed,
+    Free,
+    Spring(f64),
+}
+
+/// Nodal boundary support definitions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralNodalSupport {
+    pub id: u32,
+    pub node_ids: Vec<u32>,
+    pub translation_x: SupportSpring,
+    pub translation_y: SupportSpring,
+    pub translation_z: SupportSpring,
+    pub rotation_x: SupportSpring,
+    pub rotation_y: SupportSpring,
+    pub rotation_z: SupportSpring,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Member end release condition.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
+pub enum HingeRelease {
+    Fixed,
+    Free,
+    Spring(f64),
+}
+
+/// Member start/end hinge releases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralMemberHinge {
+    pub id: u32,
+    pub axial_x: HingeRelease,
+    pub shear_y: HingeRelease,
+    pub shear_z: HingeRelease,
+    pub torsion_x: HingeRelease,
+    pub bending_y: HingeRelease,
+    pub bending_z: HingeRelease,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Action classification for load cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadActionCategory {
+    Permanent,
+    Variable,
+    Wind,
+    Seismic,
+    Snow,
+    Temperature,
+    Accidental,
+    Other,
+}
+
+/// A structural load case definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralLoadCase {
+    pub id: u32,
+    pub name: String,
+    pub action_category: LoadActionCategory,
+    pub self_weight_active: bool,
+    /// Acceleration multiplier vector for self-weight (e.g. [0.0, 0.0, -1.0]).
+    pub self_weight_factor: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub static_analysis_setting_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Combination type classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CombinationType {
+    Uls,
+    Sls,
+    Accidental,
+    Seismic,
+}
+
+/// Individual item in a load combination factoring a load case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LoadCombinationItem {
+    pub load_case_id: u32,
+    pub factor: f64,
+}
+
+/// A structural load combination.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralLoadCombination {
+    pub id: u32,
+    pub name: String,
+    pub combination_type: CombinationType,
+    pub items: Vec<LoadCombinationItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Static analysis solver formulation type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StaticAnalysisType {
+    /// 1st order geometrically linear analysis.
+    GeometricallyLinear,
+    /// 2nd order P-Delta geometric non-linear analysis.
+    SecondOrderPDelta,
+    /// 3rd order large deformation cable/membrane analysis.
+    LargeDeformation,
+}
+
+/// Static analysis solver settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralStaticAnalysisSettings {
+    pub id: u32,
+    pub name: String,
+    pub analysis_type: StaticAnalysisType,
+    pub max_iterations: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Summary counts and bounding box of a structural model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralModelSummary {
+    pub node_count: usize,
+    pub line_count: usize,
+    pub member_count: usize,
+    pub material_count: usize,
+    pub cross_section_count: usize,
+    pub nodal_support_count: usize,
+    pub member_hinge_count: usize,
+    pub load_case_count: usize,
+    pub load_combination_count: usize,
+    pub static_analysis_settings_count: usize,
+    /// [min_x, min_y, min_z, max_x, max_y, max_z] in meters.
+    pub bounding_box_meters: Option<[f64; 6]>,
+}
+
+/// A complete, typed structural model representing geometry, properties, and loading.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralModel {
+    pub metadata: StructuralModelMetadata,
+    #[serde(default)]
+    pub nodes: Vec<StructuralNode>,
+    #[serde(default)]
+    pub lines: Vec<StructuralLine>,
+    #[serde(default)]
+    pub members: Vec<StructuralMember>,
+    #[serde(default)]
+    pub materials: Vec<StructuralMaterial>,
+    #[serde(default)]
+    pub cross_sections: Vec<StructuralCrossSection>,
+    #[serde(default)]
+    pub nodal_supports: Vec<StructuralNodalSupport>,
+    #[serde(default)]
+    pub member_hinges: Vec<StructuralMemberHinge>,
+    #[serde(default)]
+    pub load_cases: Vec<StructuralLoadCase>,
+    #[serde(default)]
+    pub load_combinations: Vec<StructuralLoadCombination>,
+    #[serde(default)]
+    pub static_analysis_settings: Vec<StructuralStaticAnalysisSettings>,
+}
+
+impl StructuralModel {
+    /// Validates the internal consistency and referential integrity of the model.
+    pub fn validate(&self) -> Result<(), StructuralValidationError> {
+        // 1. Validate Node IDs uniqueness and coordinates
+        let mut node_set = BTreeSet::new();
+        for node in &self.nodes {
+            if !node_set.insert(node.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "node",
+                    id: node.id,
+                });
+            }
+            if !node.x.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "node",
+                    id: node.id,
+                    field: "x",
+                });
+            }
+            if !node.y.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "node",
+                    id: node.id,
+                    field: "y",
+                });
+            }
+            if !node.z.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "node",
+                    id: node.id,
+                    field: "z",
+                });
+            }
+        }
+
+        // 2. Validate Lines
+        let mut line_set = BTreeSet::new();
+        for line in &self.lines {
+            if !line_set.insert(line.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "line",
+                    id: line.id,
+                });
+            }
+            if line.node_ids.len() < 2 {
+                return Err(StructuralValidationError::LineFewerThanTwoNodes { id: line.id });
+            }
+            for &nid in &line.node_ids {
+                if !node_set.contains(&nid) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "line",
+                        id: line.id,
+                        target: "node",
+                        target_id: nid,
+                    });
+                }
+            }
+        }
+
+        // 3. Validate Materials
+        let mut material_set = BTreeSet::new();
+        for mat in &self.materials {
+            if !material_set.insert(mat.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "material",
+                    id: mat.id,
+                });
+            }
+            if !mat.elastic_modulus.is_finite() || mat.elastic_modulus.value() <= 0.0 {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "material",
+                    id: mat.id,
+                    field: "elastic_modulus",
+                });
+            }
+            if !mat.poisson_ratio.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "material",
+                    id: mat.id,
+                    field: "poisson_ratio",
+                });
+            }
+            if !mat.unit_weight.is_finite() || mat.unit_weight < 0.0 {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "material",
+                    id: mat.id,
+                    field: "unit_weight",
+                });
+            }
+        }
+
+        // 4. Validate Cross Sections
+        let mut section_set = BTreeSet::new();
+        for sec in &self.cross_sections {
+            if !section_set.insert(sec.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "cross_section",
+                    id: sec.id,
+                });
+            }
+            if !material_set.contains(&sec.material_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "cross_section",
+                    id: sec.id,
+                    target: "material",
+                    target_id: sec.material_id,
+                });
+            }
+            if !sec.area.is_finite() || sec.area.value() <= 0.0 {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "cross_section",
+                    id: sec.id,
+                    field: "area",
+                });
+            }
+            if !sec.moment_of_inertia_y.is_finite() || sec.moment_of_inertia_y.value() <= 0.0 {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "cross_section",
+                    id: sec.id,
+                    field: "moment_of_inertia_y",
+                });
+            }
+            if !sec.moment_of_inertia_z.is_finite() || sec.moment_of_inertia_z.value() <= 0.0 {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "cross_section",
+                    id: sec.id,
+                    field: "moment_of_inertia_z",
+                });
+            }
+        }
+
+        // 5. Validate Hinges
+        let mut hinge_set = BTreeSet::new();
+        for hinge in &self.member_hinges {
+            if !hinge_set.insert(hinge.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "member_hinge",
+                    id: hinge.id,
+                });
+            }
+        }
+
+        // 6. Validate Members
+        let mut member_set = BTreeSet::new();
+        for member in &self.members {
+            if !member_set.insert(member.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "member",
+                    id: member.id,
+                });
+            }
+            if !line_set.contains(&member.line_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "member",
+                    id: member.id,
+                    target: "line",
+                    target_id: member.line_id,
+                });
+            }
+            if !section_set.contains(&member.section_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "member",
+                    id: member.id,
+                    target: "cross_section",
+                    target_id: member.section_id,
+                });
+            }
+            if let Some(hid) = member.start_hinge_id {
+                if !hinge_set.contains(&hid) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "member",
+                        id: member.id,
+                        target: "member_hinge",
+                        target_id: hid,
+                    });
+                }
+            }
+            if let Some(hid) = member.end_hinge_id {
+                if !hinge_set.contains(&hid) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "member",
+                        id: member.id,
+                        target: "member_hinge",
+                        target_id: hid,
+                    });
+                }
+            }
+            if !member.rotation_angle_rad.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "member",
+                    id: member.id,
+                    field: "rotation_angle_rad",
+                });
+            }
+        }
+
+        // 7. Validate Nodal Supports
+        let mut support_set = BTreeSet::new();
+        for sup in &self.nodal_supports {
+            if !support_set.insert(sup.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "nodal_support",
+                    id: sup.id,
+                });
+            }
+            for &nid in &sup.node_ids {
+                if !node_set.contains(&nid) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "nodal_support",
+                        id: sup.id,
+                        target: "node",
+                        target_id: nid,
+                    });
+                }
+            }
+        }
+
+        // 8. Validate Static Analysis Settings
+        let mut setting_set = BTreeSet::new();
+        for setting in &self.static_analysis_settings {
+            if !setting_set.insert(setting.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "static_analysis_setting",
+                    id: setting.id,
+                });
+            }
+        }
+
+        // 9. Validate Load Cases
+        let mut lc_set = BTreeSet::new();
+        for lc in &self.load_cases {
+            if !lc_set.insert(lc.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "load_case",
+                    id: lc.id,
+                });
+            }
+            if let Some(sid) = lc.static_analysis_setting_id {
+                if !setting_set.contains(&sid) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "load_case",
+                        id: lc.id,
+                        target: "static_analysis_setting",
+                        target_id: sid,
+                    });
+                }
+            }
+            for (idx, &factor) in lc.self_weight_factor.iter().enumerate() {
+                if !factor.is_finite() {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "load_case",
+                        id: lc.id,
+                        field: match idx {
+                            0 => "self_weight_factor_x",
+                            1 => "self_weight_factor_y",
+                            _ => "self_weight_factor_z",
+                        },
+                    });
+                }
+            }
+        }
+
+        // 10. Validate Load Combinations
+        let mut combo_set = BTreeSet::new();
+        for combo in &self.load_combinations {
+            if !combo_set.insert(combo.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "load_combination",
+                    id: combo.id,
+                });
+            }
+            for item in &combo.items {
+                if !lc_set.contains(&item.load_case_id) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "load_combination",
+                        id: combo.id,
+                        target: "load_case",
+                        target_id: item.load_case_id,
+                    });
+                }
+                if !item.factor.is_finite() {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "load_combination",
+                        id: combo.id,
+                        field: "item_factor",
+                    });
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Computes summary statistics including bounding box for the model.
+    pub fn summary(&self) -> StructuralModelSummary {
+        let bounding_box_meters = if self.nodes.is_empty() {
+            None
+        } else {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut min_z = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut max_z = f64::NEG_INFINITY;
+
+            for node in &self.nodes {
+                let x = node.x.value();
+                let y = node.y.value();
+                let z = node.z.value();
+                if x < min_x {
+                    min_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if z < min_z {
+                    min_z = z;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+                if z > max_z {
+                    max_z = z;
+                }
+            }
+
+            Some([min_x, min_y, min_z, max_x, max_y, max_z])
+        };
+
+        StructuralModelSummary {
+            node_count: self.nodes.len(),
+            line_count: self.lines.len(),
+            member_count: self.members.len(),
+            material_count: self.materials.len(),
+            cross_section_count: self.cross_sections.len(),
+            nodal_support_count: self.nodal_supports.len(),
+            member_hinge_count: self.member_hinges.len(),
+            load_case_count: self.load_cases.len(),
+            load_combination_count: self.load_combinations.len(),
+            static_analysis_settings_count: self.static_analysis_settings.len(),
+            bounding_box_meters,
+        }
+    }
+}

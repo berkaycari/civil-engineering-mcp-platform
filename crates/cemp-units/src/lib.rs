@@ -48,6 +48,7 @@ pub enum Dimension {
     Force,
     Moment,
     Stress,
+    SecondMomentOfArea,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -130,6 +131,17 @@ impl PhysicalDimension for StressDimension {
     }
     fn dimension_name() -> &'static str {
         "Stress"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SecondMomentOfAreaDimension;
+impl PhysicalDimension for SecondMomentOfAreaDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::SecondMomentOfArea
+    }
+    fn dimension_name() -> &'static str {
+        "SecondMomentOfArea"
     }
 }
 
@@ -411,6 +423,46 @@ impl Unit for MegaPascal {
     }
     fn to_base_factor() -> f64 {
         1_000_000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Second Moment of Area Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Meter4;
+impl Unit for Meter4 {
+    type Dimension = SecondMomentOfAreaDimension;
+    fn symbol() -> &'static str {
+        "m⁴"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Millimeter4;
+impl Unit for Millimeter4 {
+    type Dimension = SecondMomentOfAreaDimension;
+    fn symbol() -> &'static str {
+        "mm⁴"
+    }
+    fn to_base_factor() -> f64 {
+        1e-12
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Centimeter4;
+impl Unit for Centimeter4 {
+    type Dimension = SecondMomentOfAreaDimension;
+    fn symbol() -> &'static str {
+        "cm⁴"
+    }
+    fn to_base_factor() -> f64 {
+        1e-8
     }
 }
 
@@ -901,6 +953,30 @@ impl<'de, U: Unit> Deserialize<'de> for Quantity<U> {
     }
 }
 
+#[derive(schemars::JsonSchema)]
+#[allow(dead_code)]
+struct QuantitySchema {
+    value: f64,
+    unit: String,
+}
+
+impl<U: Unit> schemars::JsonSchema for Quantity<U> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Owned(format!(
+            "Quantity_{}",
+            U::symbol()
+                .replace('²', "2")
+                .replace('³', "3")
+                .replace('⁴', "4")
+                .replace('·', "_")
+        ))
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        QuantitySchema::json_schema(generator)
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Convenient Type Aliases
 // -----------------------------------------------------------------------------
@@ -925,6 +1001,9 @@ pub type VolumeMm3 = Quantity<CubicMillimeter>;
 pub type MassG = Quantity<Gram>;
 pub type MassKg = Quantity<Kilogram>;
 pub type MassTonne = Quantity<Tonne>;
+pub type SecondMomentOfAreaM4 = Quantity<Meter4>;
+pub type SecondMomentOfAreaMm4 = Quantity<Millimeter4>;
+pub type SecondMomentOfAreaCm4 = Quantity<Centimeter4>;
 
 // Helper Constructors
 pub struct Length;
@@ -1012,5 +1091,18 @@ impl Mass {
     }
     pub const fn tonnes(v: f64) -> MassTonne {
         MassTonne::new(v)
+    }
+}
+
+pub struct SecondMomentOfArea;
+impl SecondMomentOfArea {
+    pub const fn meters4(v: f64) -> SecondMomentOfAreaM4 {
+        SecondMomentOfAreaM4::new(v)
+    }
+    pub const fn millimeters4(v: f64) -> SecondMomentOfAreaMm4 {
+        SecondMomentOfAreaMm4::new(v)
+    }
+    pub const fn centimeters4(v: f64) -> SecondMomentOfAreaCm4 {
+        SecondMomentOfAreaCm4::new(v)
     }
 }

@@ -231,6 +231,52 @@ class TestRfemWorker(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
 
+    def test_inspect_model_mock_mode(self):
+        """Model inspection in mock mode must return a fully compliant structural model structure."""
+        os.environ["CEMP_TEST_MOCK_MODEL_INSPECT"] = "1"
+        try:
+            state, data, error, vlevel = handle_operation("rfem.model.inspect", {})
+            self.assertEqual(state, "succeeded")
+            self.assertIsNone(error)
+            self.assertEqual(vlevel, "ContractVerified")
+            self.assertIsNotNone(data)
+
+            self.assertEqual(data["metadata"]["model_name"], "RFEM Test Frame")
+            self.assertEqual(len(data["nodes"]), 4)
+            self.assertEqual(len(data["lines"]), 3)
+            self.assertEqual(len(data["members"]), 3)
+            self.assertEqual(len(data["materials"]), 1)
+            self.assertEqual(len(data["cross_sections"]), 1)
+            self.assertEqual(len(data["nodal_supports"]), 2)
+            self.assertEqual(len(data["load_cases"]), 1)
+
+            # Node 1 coordinate units
+            node1 = data["nodes"][0]
+            self.assertEqual(node1["x"]["unit"], "m")
+            self.assertEqual(node1["x"]["value"], 0.0)
+
+            # Material properties
+            mat = data["materials"][0]
+            self.assertEqual(mat["category"], "steel")
+            self.assertEqual(mat["elastic_modulus"]["unit"], "Pa")
+            self.assertEqual(mat["elastic_modulus"]["value"], 2.1e11)
+
+            # Section properties
+            sec = data["cross_sections"][0]
+            self.assertEqual(sec["area"]["unit"], "m²")
+            self.assertEqual(sec["moment_of_inertia_y"]["unit"], "m⁴")
+        finally:
+            del os.environ["CEMP_TEST_MOCK_MODEL_INSPECT"]
+
+    def test_inspect_model_unreachable_error_mapping(self):
+        """Model inspection against an unreachable gRPC port must return structured error."""
+        state, data, error, vlevel = handle_operation("rfem.model.inspect", {"host": "127.0.0.1", "port": 54321})
+        self.assertEqual(state, "failed")
+        self.assertIsNone(data)
+        self.assertIsNotNone(error)
+        self.assertIn(error["code"], ["ERR_PROCESS_NOT_RUNNING", "ERR_GRPC_PORT_UNREACHABLE", "ERR_API_KEY_MISSING"])
+        self.assertEqual(vlevel, "Called")
+
 
 if __name__ == "__main__":
     unittest.main()

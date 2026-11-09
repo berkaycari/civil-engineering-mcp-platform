@@ -24,6 +24,9 @@ pub const CAP_RFEM_HEALTH: &str = "rfem.health";
 /// M6.1 capability: call official Dlubal Service method `get_application_info()` (0 Core quota cost).
 pub const CAP_RFEM_APPLICATION_INFO: &str = "rfem.application_info";
 
+/// M6.2 capability: inspect active RFEM 6 structural model and map into CEMP structural domain.
+pub const CAP_RFEM_MODEL_INSPECT: &str = "rfem.model.inspect";
+
 /// Standard installation paths for RFEM 6 on Windows.
 pub const DEFAULT_RFEM_6_16_PYTHON_EXE: &str = r"D:\Dlubal\RFEM 6.16\bin\python.exe";
 pub const DEFAULT_PROGRAMFILES_RFEM_PYTHON_EXE: &str =
@@ -99,6 +102,30 @@ pub struct RfemApplicationInfoReport {
     pub options: Vec<String>,
 }
 
+/// Parameters for `cemp_rfem_inspect_model`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemInspectModelParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    pub port: Option<u16>,
+}
+
+/// Report returned by `cemp_rfem_inspect_model`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemInspectModelReport {
+    /// Complete structural model normalized to CEMP domain representation.
+    pub model: cemp_structural::StructuralModel,
+    /// High-level entity counts and bounding box summary.
+    pub summary: cemp_structural::StructuralModelSummary,
+    /// Whether internal reference and geometric consistency checks passed.
+    pub validation_passed: bool,
+    /// Diagnostics if validation failed or produced warnings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+}
+
 // -----------------------------------------------------------------------------
 // Prerequisite Checker & Environment Policy
 // -----------------------------------------------------------------------------
@@ -147,6 +174,7 @@ pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
             "CEMP_RFEM_EXE".to_string(),
             "CEMP_RFEM_DIR".to_string(),
             "CEMP_TEST_MOCK_APPLICATION_INFO".to_string(),
+            "CEMP_TEST_MOCK_MODEL_INSPECT".to_string(),
             "CEMP_TEST_MOCK_PROCESS_RUNNING".to_string(),
             "CEMP_TEST_MOCK_PORT_REACHABLE".to_string(),
         ],
@@ -154,8 +182,8 @@ pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
     }
 }
 
-/// Returns the capability contracts advertised and allowed for the RFEM worker in M6.1.
-pub fn rfem_m6_1_capabilities() -> Vec<CapabilityContract> {
+/// Returns the capability contracts advertised and allowed for the RFEM worker.
+pub fn rfem_capabilities() -> Vec<CapabilityContract> {
     vec![
         CapabilityContract {
             id: CAP_RFEM_HEALTH.to_string(),
@@ -187,7 +215,27 @@ pub fn rfem_m6_1_capabilities() -> Vec<CapabilityContract> {
                 SupportedArch::X86_64,
             )],
         },
+        CapabilityContract {
+            id: CAP_RFEM_MODEL_INSPECT.to_string(),
+            description: "Inspect active RFEM 6 structural model: metadata, nodes, lines, members, materials, cross-sections, supports, hinges, and load cases.".into(),
+            required_permission: PermissionScope::ReadOnly,
+            requires_approval: false,
+            supports_preview: false,
+            input_schema_id: "cemp.rfem.model.inspect.in.v1".into(),
+            output_schema_id: "cemp.rfem.model.inspect.out.v1".into(),
+            idempotency: IdempotencyClassification::IdempotentReadOnly,
+            retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
     ]
+}
+
+/// Backward compatibility alias for M6.1.
+pub fn rfem_m6_1_capabilities() -> Vec<CapabilityContract> {
+    rfem_capabilities()
 }
 
 /// Helper to locate the compatible Python interpreter for RFEM 6.
@@ -211,12 +259,14 @@ pub fn locate_rfem_python_exe() -> Option<PathBuf> {
         }
     }
 
-    // Fallback: check if python.exe is on PATH
+    // Fallback: check if python / python3 is on PATH
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("python.exe");
-            if cand.is_file() {
-                return Some(cand);
+            for name in &["python.exe", "python3.exe", "python3", "python"] {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
     }
@@ -272,7 +322,7 @@ pub fn build_rfem_worker_spec(
             SupportedOs::Windows,
             SupportedArch::X86_64,
         )],
-        allowed_capabilities: rfem_m6_1_capabilities(),
+        allowed_capabilities: rfem_capabilities(),
         environment_policy: default_rfem_environment_policy(),
         startup_timeout_ms: DEFAULT_STARTUP_TIMEOUT_MS,
         graceful_shutdown_timeout_ms: DEFAULT_SHUTDOWN_TIMEOUT_MS,

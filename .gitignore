@@ -24,6 +24,14 @@ workers/autocad-dotnet/dist/
 *.log
 scratch/
 
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+env/
+
 # Operating System & IDEs
 .DS_Store
 Thumbs.db
