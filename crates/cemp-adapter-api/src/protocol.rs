@@ -521,17 +521,19 @@ impl WorkerDescriptor {
         }
 
         // Application target vs runtime & platform sanity rules:
-        // Live AutoCAD and SAP2000 workers require Windows.
+        // Live AutoCAD, SAP2000, and RFEM workers require Windows.
         if matches!(
             &self.target,
-            ApplicationTarget::AutoCad { .. } | ApplicationTarget::Sap2000 { .. }
+            ApplicationTarget::AutoCad { .. }
+                | ApplicationTarget::Sap2000 { .. }
+                | ApplicationTarget::Rfem { .. }
         ) && self
             .supported_platforms
             .iter()
             .any(|p| p.os != SupportedOs::Windows)
         {
             return Err(ProtocolValidationError::InvalidWorkerDescriptor(
-                "Live AutoCAD and SAP2000 application targets are Windows-only".into(),
+                "Live AutoCAD, SAP2000, and RFEM application targets are Windows-only".into(),
             ));
         }
 

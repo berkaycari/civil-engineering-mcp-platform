@@ -404,6 +404,54 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_rfem_health",
+        description = "Inspect local Dlubal RFEM 6 installation, RFEM6.exe process running state, gRPC port 9000 reachability, and API key configuration (strictly non-mutating)."
+    )]
+    pub async fn cemp_rfem_health(
+        &self,
+        params: Parameters<tools::RfemHealthParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_health(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("RFEM health serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM health query failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_application_info",
+        description = "Query RFEM 6 application metadata via official Dlubal Service method get_application_info() (tracked in API session, 0 Core request quota cost)."
+    )]
+    pub async fn cemp_rfem_application_info(
+        &self,
+        params: Parameters<tools::RfemApplicationInfoParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_application_info(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("RFEM application info serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM get_application_info failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

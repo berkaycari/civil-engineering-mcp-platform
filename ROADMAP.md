@@ -60,9 +60,9 @@ All five stages (M5.1, M5.2, M5.3, M5.4, M5.5) are Completed and accepted.
 [RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md), and the
 [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) define the M6 structural
 analysis integration track. Stage M6.0 (RFEM 6 Integration Research, Architecture Decision, and
-Roadmap Planning) is Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md)).
+Roadmap Planning) and M6.1 (RFEM Environment & API Connectivity PoC) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
-and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.1 through M6.7 are planned.
+and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.2 through M6.7 are planned.
 
 Latest completed implementation commits:
 
@@ -963,13 +963,14 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.1 — RFEM environment and API connectivity PoC
 
-**Status:** Planned
+**Status:** Completed ([Acceptance Record](docs/milestones/M6.1-acceptance-record.md))
 
-- Evaluate worker execution runtime (testing bundled Python 3.12 at `D:\Dlubal\RFEM 6.16\bin\python.exe` vs a dedicated virtual environment).
-- Implement `cemp.worker.ipc` v1.0 JSON Lines communication framing, handshake, and health monitoring.
-- Implement non-mutating CEMP worker diagnostic operation `rfem.health` (process check, port 9000 reachability, API key presence without secret leakage).
-- Implement CEMP worker operation `rfem.application_info` mapping to Dlubal's `get_application_info()` Service method (non-billable, zero Core request quota impact).
-- Keep M6.1 strictly non-mutating (no model creation, modification, deletion, calculation, or result extraction Core calls).
+- Evaluated worker execution runtime: verified bundled Python 3.12 at `D:\Dlubal\RFEM 6.16\bin\python.exe` operates cleanly with `dlubal.api` 2.16.6.370 without altering the RFEM installation.
+- Implemented `cemp.worker.ipc` v1.0 JSON Lines communication framing, handshake, and health monitoring in `workers/rfem-python/`.
+- Implemented non-mutating CEMP worker diagnostic operation `rfem.health` (Toolhelp32 process check, port 9000 reachability, API key presence without secret leakage).
+- Implemented CEMP worker operation `rfem.application_info` mapping to Dlubal's `get_application_info()` Service method (non-billable, zero Core request quota impact).
+- Kept M6.1 strictly non-mutating (zero model creation, modification, deletion, calculation, or result extraction Core calls).
+- Registered CEMP MCP tools: `cemp_rfem_health` and `cemp_rfem_application_info`.
 
 #### M6.2 — RFEM model inspection adapter
 
@@ -1110,8 +1111,8 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), and M6.0 research and architecture acceptance.
-**Pending:** M6.1 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, and M6.1 (RFEM environment & API connectivity PoC).
+**Pending:** M6.2 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation

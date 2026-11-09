@@ -1871,6 +1871,29 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
         .map_err(|e| e.to_string())
 }
 
+pub use crate::workflows::rfem::{
+    get_rfem_application_info_workflow, get_rfem_health_workflow, RfemApplicationInfoParams,
+    RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
+};
+
+pub async fn handle_rfem_health(
+    workspace: &Path,
+    params: &RfemHealthParams,
+) -> Result<RfemHealthReport, String> {
+    get_rfem_health_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_application_info(
+    workspace: &Path,
+    params: &RfemApplicationInfoParams,
+) -> Result<RfemApplicationInfoReport, String> {
+    get_rfem_application_info_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod excel_tests {
     use super::*;

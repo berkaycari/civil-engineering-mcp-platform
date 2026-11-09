@@ -92,6 +92,7 @@ pub enum ApplicationTarget {
     AutoCad { version_hint: Option<String> },
     HeadlessDxf,
     Sap2000 { version_hint: Option<String> },
+    Rfem { version_hint: Option<String> },
     Excel,
     Generic,
 }

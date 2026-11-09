@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""CEMP Dlubal RFEM 6 Python Worker Host.
+
+Communicates with CEMP MCP host over stdio using cemp.worker.ipc v1.0.
+Strictly non-mutating and read-only.
+"""
+
+import os
+import sys
+
+# Ensure local worker directory is in sys.path
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from client import RfemClient, RfemClientError
+from diagnostics import diagnose_health, redact_secrets
+from protocol import (
+    DEFAULT_MAX_FRAME_BYTES,
+    WORKER_ID,
+    build_worker_descriptor,
+    make_envelope,
+    parse_frame,
+    send_frame,
+)
+
+
+def handle_operation(capability_id: str, payload: dict) -> tuple:
+    """
+    Executes a requested capability.
+
+    Returns:
+        (state: str, data: dict | None, error: dict | None, verification_level: str)
+    """
+    if capability_id == "rfem.health":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        diag = diagnose_health(host=host, port=port)
+        return "succeeded", diag, None, "ContractVerified"
+
+    if capability_id == "rfem.application_info":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        client = RfemClient(host=host, port=port)
+        try:
+            info = client.get_application_info()
+            return "succeeded", info, None, "ApiSuccess"
+        except RfemClientError as exc:
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": exc.details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during get_application_info: {err_msg}",
+                "retryable": False,
+                "details": {"exception_type": type(exc).__name__},
+            }
+            return "failed", None, err, "Called"
+
+    err = {
+        "code": "ERR_UNKNOWN_CAPABILITY",
+        "message": f"Worker '{WORKER_ID}' does not support capability '{capability_id}'",
+        "retryable": False,
+        "details": None,
+    }
+    return "failed", None, err, "Documented"
+
+
+def run_worker_loop():
+    """Main event loop over stdio JSON Lines."""
+    # Ensure stdout line buffering
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+
+    sys.stderr.write(f"[{WORKER_ID}] starting worker process (pid={os.getpid()})\n")
+    sys.stderr.flush()
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+
+        try:
+            envelope = parse_frame(line, DEFAULT_MAX_FRAME_BYTES)
+        except Exception as exc:
+            sys.stderr.write(f"[{WORKER_ID}] malformed frame rejected: {exc}\n")
+            sys.stderr.flush()
+            err_env = make_envelope(
+                correlation_id="corr-proto-err",
+                message={
+                    "kind": "protocol_error",
+                    "body": {
+                        "code": "ERR_PROTOCOL_VALIDATION",
+                        "message": str(exc),
+                        "retryable": False,
+                    },
+                },
+            )
+            send_frame(err_env)
+            continue
+
+        corr_id = envelope.get("correlation_id", "unknown-corr")
+        op_id = envelope.get("operation_id")
+        msg = envelope.get("message", {})
+        kind = msg.get("kind")
+        body = msg.get("body", {})
+
+        if kind == "host_handshake":
+            sys.stderr.write(f"[{WORKER_ID}] received host_handshake (corr={corr_id})\n")
+            sys.stderr.flush()
+            hello_body = {
+                "descriptor": build_worker_descriptor(),
+                "required_features": [],
+            }
+            resp_env = make_envelope(
+                correlation_id=corr_id,
+                message={
+                    "kind": "worker_hello",
+                    "body": hello_body,
+                },
+            )
+            send_frame(resp_env)
+
+        elif kind == "host_handshake_response":
+            sys.stderr.write(f"[{WORKER_ID}] handshake confirmed by host\n")
+            sys.stderr.flush()
+
+        elif kind == "health_query":
+            diag = diagnose_health()
+            status = diag["status"]
+            if status == "READY":
+                health_status = {"state": "healthy", "detail": "RFEM environment ready"}
+            elif status == "NOT_INSTALLED":
+                health_status = {"state": "unavailable", "reason": diag["details"]}
+            else:
+                health_status = {"state": "degraded", "reason": diag["details"]}
+
+            resp_env = make_envelope(
+                correlation_id=corr_id,
+                message={
+                    "kind": "health_response",
+                    "body": {
+                        "worker_id": WORKER_ID,
+                        "health": health_status,
+                        "active_operations": 0,
+                    },
+                },
+            )
+            send_frame(resp_env)
+
+        elif kind == "operation_request":
+            cap_id = body.get("capability_id", "")
+            payload = body.get("payload", {}) or {}
+            sys.stderr.write(f"[{WORKER_ID}] executing op={op_id} cap={cap_id}\n")
+            sys.stderr.flush()
+
+            state, data, error, vlevel = handle_operation(cap_id, payload)
+            resp_body = {
+                "capability_id": cap_id,
+                "state": state,
+                "verification_level": vlevel,
+            }
+            if data is not None:
+                resp_body["data"] = data
+            if error is not None:
+                resp_body["error"] = error
+
+            resp_env = make_envelope(
+                correlation_id=corr_id,
+                operation_id=op_id,
+                message={
+                    "kind": "operation_response",
+                    "body": resp_body,
+                },
+            )
+            send_frame(resp_env)
+
+        elif kind == "shutdown_request":
+            sys.stderr.write(f"[{WORKER_ID}] received shutdown_request, acknowledging and exiting\n")
+            sys.stderr.flush()
+            resp_env = make_envelope(
+                correlation_id=corr_id,
+                message={
+                    "kind": "shutdown_ack",
+                    "body": {
+                        "worker_id": WORKER_ID,
+                        "clean_exit": True,
+                    },
+                },
+            )
+            send_frame(resp_env)
+            break
+
+        else:
+            sys.stderr.write(f"[{WORKER_ID}] unhandled message kind: {kind}\n")
+            sys.stderr.flush()
+
+    sys.stderr.write(f"[{WORKER_ID}] worker loop terminated cleanly\n")
+    sys.stderr.flush()
+
+
+if __name__ == "__main__":
+    run_worker_loop()

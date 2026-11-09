@@ -9,10 +9,12 @@ pub mod audit;
 pub mod autocad;
 pub mod process;
 pub mod registry;
+pub mod rfem;
 pub mod runtime;
 
 pub use audit::*;
 pub use autocad::*;
 pub use process::*;
 pub use registry::*;
+pub use rfem::*;
 pub use runtime::*;

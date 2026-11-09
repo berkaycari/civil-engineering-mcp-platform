@@ -425,17 +425,19 @@ impl RegisteredWorkerSpec {
             ));
         }
 
-        // Live AutoCAD and SAP2000 targets are Windows-only
+        // Live AutoCAD, SAP2000, and RFEM targets are Windows-only
         if matches!(
             &self.target,
-            ApplicationTarget::AutoCad { .. } | ApplicationTarget::Sap2000 { .. }
+            ApplicationTarget::AutoCad { .. }
+                | ApplicationTarget::Sap2000 { .. }
+                | ApplicationTarget::Rfem { .. }
         ) && self
             .supported_platforms
             .iter()
             .any(|p| p.os != SupportedOs::Windows)
         {
             return Err(WorkerRegistryError::InvalidResourcePolicy(
-                "Live AutoCAD and SAP2000 targets are Windows-only".into(),
+                "Live AutoCAD, SAP2000, and RFEM targets are Windows-only".into(),
             ));
         }
 
