@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Core.Inspection;
 using Cemp.AutoCad.Worker;
 
 namespace Cemp.AutoCad.Tests;
@@ -12,6 +13,7 @@ internal sealed class FakeDrawingSession : IDrawingSession
     public string InstanceId { get; init; } = "acad-fake-1";
     public List<AutoCadDocumentSummary> Documents { get; init; } = [];
     public string? ActiveDocumentId { get; init; }
+    public DrawingInspectResponse? InspectResponse { get; init; }
 
     public DocumentListResponse ListDocuments() => new()
     {
@@ -19,6 +21,51 @@ internal sealed class FakeDrawingSession : IDrawingSession
         ActiveDocumentId = ActiveDocumentId,
         Documents = Documents
     };
+
+    public DrawingInspectResponse InspectDrawing(DrawingInspectRequest request) =>
+        InspectResponse ?? new DrawingInspectResponse
+        {
+            ProductName = "AutoCAD Fake",
+            ProductVersion = "26.0.0",
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DocumentName = "test.dwg",
+            IsActive = true,
+            IsReadOnly = false,
+            InsunitsCode = 4,
+            InsunitsName = "Millimeters",
+            UnitSource = "INSUNITS",
+            CoordinateSystem = "WCS",
+            Dbmod = 0,
+            EditCounter = 0,
+            DrawingStateDigest = "testdigest123456",
+            Layers = [new AutoCadLayerSummary { Name = "0", ColorIndex = 7, Linetype = "Continuous" }],
+            Counts = new InspectionEntityCounts
+            {
+                TotalEntities = 1,
+                SupportedEntities = 1,
+                UnsupportedEntities = 0,
+                SkippedEntities = 0,
+                CountsByType = new Dictionary<string, int> { ["LINE"] = 1 }
+            },
+            Entities =
+            [
+                new RawAutoCadEntityDto
+                {
+                    Handle = "1A",
+                    Type = "LINE",
+                    Layer = "0",
+                    Line = new RawLineEntityDto
+                    {
+                        Start = [0.0, 0.0, 0.0],
+                        End = [100.0, 0.0, 0.0]
+                    }
+                }
+            ],
+            UnsupportedEntities = [],
+            HasMore = false,
+            ContinuationToken = null
+        };
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -56,6 +103,10 @@ public static class Program
             ("NamedPipeBridgeAuthAndCommands", TestNamedPipeBridgeAuthAndCommandsAsync),
             ("NamedPipeBridgeBusyAndTimeout", TestNamedPipeBridgeBusyAndTimeoutAsync),
             ("OperationLedgerLifecycle", TestOperationLedgerLifecycleAsync),
+            ("InspectionDtoRoundTripAndStrictValidation", TestInspectionDtoRoundTripAndStrictValidationAsync),
+            ("ContinuationTokenAndStaleDetection", TestContinuationTokenAndStaleDetectionAsync),
+            ("InspectionCountsReconciliation", TestInspectionCountsReconciliationAsync),
+            ("DrawingStateDigestDeterminism", TestDrawingStateDigestDeterminismAsync),
             ("WorkerHostEndToEndWithFakeBridge", TestWorkerHostEndToEndAsync)
         };
 
@@ -466,6 +517,191 @@ public static class Program
         return Task.CompletedTask;
     }
 
+    private static Task TestInspectionDtoRoundTripAndStrictValidationAsync()
+    {
+        var req = new DrawingInspectRequest
+        {
+            InstanceId = "acad-test-1",
+            DocumentId = "doc-test-1",
+            PageSize = 250,
+            ContinuationToken = "test_token",
+            EntityCap = 5000,
+            UnitOverride = "Millimeters"
+        };
+        string reqJson = JsonSerializer.Serialize(req, JsonFraming.DefaultOptions);
+        var reqRoundTrip = JsonSerializer.Deserialize<DrawingInspectRequest>(reqJson, JsonFraming.DefaultOptions);
+        Assert(reqRoundTrip != null && reqRoundTrip.PageSize == 250, "DrawingInspectRequest round-trip failed.");
+
+        bool rejectedUnknown = false;
+        try
+        {
+            string badJson = "{\"instance_id\":\"acad-1\",\"unknown_field\":\"surprise\"}";
+            _ = JsonSerializer.Deserialize<DrawingInspectRequest>(badJson, JsonFraming.DefaultOptions);
+        }
+        catch (JsonException)
+        {
+            rejectedUnknown = true;
+        }
+        Assert(rejectedUnknown, "DrawingInspectRequest must reject unknown fields.");
+
+        var resp = new DrawingInspectResponse
+        {
+            ProductName = "AutoCAD 2027",
+            ProductVersion = "26.0.0",
+            InstanceId = "acad-test-1",
+            DocumentId = "doc-1",
+            DocumentName = "site.dwg",
+            IsActive = true,
+            IsReadOnly = false,
+            InsunitsCode = 4,
+            InsunitsName = "Millimeters",
+            UnitSource = "INSUNITS",
+            CoordinateSystem = "WCS",
+            Dbmod = 0,
+            EditCounter = 42,
+            DrawingStateDigest = "abcdef123456",
+            Layers = [new AutoCadLayerSummary { Name = "FOUNDATIONS", ColorIndex = 1, Linetype = "Continuous", IsOff = false, IsFrozen = false, IsLocked = false }],
+            Counts = new InspectionEntityCounts
+            {
+                TotalEntities = 4,
+                SupportedEntities = 3,
+                UnsupportedEntities = 1,
+                SkippedEntities = 0,
+                CountsByType = new Dictionary<string, int> { ["LINE"] = 1, ["CIRCLE"] = 1, ["ARC"] = 1, ["TEXT"] = 1 }
+            },
+            Entities =
+            [
+                new RawAutoCadEntityDto
+                {
+                    Handle = "10",
+                    Type = "LINE",
+                    Layer = "FOUNDATIONS",
+                    CoordinateSpace = "WCS",
+                    Line = new RawLineEntityDto { Start = [0.0, 0.0, 0.0], End = [10.0, 0.0, 0.0] }
+                },
+                new RawAutoCadEntityDto
+                {
+                    Handle = "11",
+                    Type = "CIRCLE",
+                    Layer = "FOUNDATIONS",
+                    CoordinateSpace = "WCS",
+                    Circle = new RawCircleEntityDto { Center = [5.0, 5.0, 0.0], Radius = 2.5, Normal = [0.0, 0.0, 1.0] }
+                },
+                new RawAutoCadEntityDto
+                {
+                    Handle = "12",
+                    Type = "ARC",
+                    Layer = "FOUNDATIONS",
+                    CoordinateSpace = "WCS",
+                    Arc = new RawArcEntityDto
+                    {
+                        Center = [0.0, 0.0, 0.0],
+                        Radius = 5.0,
+                        StartAngleRad = 0.0,
+                        EndAngleRad = 1.57079632679,
+                        StartPoint = [5.0, 0.0, 0.0],
+                        EndPoint = [0.0, 5.0, 0.0],
+                        Normal = [0.0, 0.0, 1.0]
+                    }
+                }
+            ],
+            UnsupportedEntities =
+            [
+                new UnsupportedEntityDiagnosticDto
+                {
+                    Handle = "13",
+                    Type = "TEXT",
+                    Layer = "FOUNDATIONS",
+                    ReasonCode = "UNSUPPORTED_ENTITY_TYPE",
+                    Message = "Text not supported"
+                }
+            ],
+            HasMore = false
+        };
+
+        string respJson = JsonSerializer.Serialize(resp, JsonFraming.DefaultOptions);
+        var respRoundTrip = JsonSerializer.Deserialize<DrawingInspectResponse>(respJson, JsonFraming.DefaultOptions);
+        Assert(respRoundTrip != null && respRoundTrip.Entities.Count == 3, "DrawingInspectResponse round-trip failed.");
+        Assert(respRoundTrip!.Counts.Reconciles(), "Counts must reconcile.");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestContinuationTokenAndStaleDetectionAsync()
+    {
+        string token = ContinuationTokenHelper.Encode("acad-1", "doc-1", 0, 5, 100);
+        var payload = ContinuationTokenHelper.Decode(token, "acad-1", "doc-1", 0, 5);
+        Assert(payload.Offset == 100, "ContinuationToken offset mismatch");
+
+        bool instanceMismatch = false;
+        try { ContinuationTokenHelper.Decode(token, "acad-2", "doc-1", 0, 5); }
+        catch (HostExecutionException ex) when (ex.ErrorCode == "STALE_CONTINUATION_TOKEN") { instanceMismatch = true; }
+        Assert(instanceMismatch, "Must throw STALE_CONTINUATION_TOKEN on instance mismatch");
+
+        bool docMismatch = false;
+        try { ContinuationTokenHelper.Decode(token, "acad-1", "doc-2", 0, 5); }
+        catch (HostExecutionException ex) when (ex.ErrorCode == "STALE_CONTINUATION_TOKEN") { docMismatch = true; }
+        Assert(docMismatch, "Must throw STALE_CONTINUATION_TOKEN on doc mismatch");
+
+        bool dbmodMismatch = false;
+        try { ContinuationTokenHelper.Decode(token, "acad-1", "doc-1", 1, 5); }
+        catch (HostExecutionException ex) when (ex.ErrorCode == "STALE_CONTINUATION_TOKEN") { dbmodMismatch = true; }
+        Assert(dbmodMismatch, "Must throw STALE_CONTINUATION_TOKEN on dbmod mismatch");
+
+        bool editCounterMismatch = false;
+        try { ContinuationTokenHelper.Decode(token, "acad-1", "doc-1", 0, 6); }
+        catch (HostExecutionException ex) when (ex.ErrorCode == "STALE_CONTINUATION_TOKEN") { editCounterMismatch = true; }
+        Assert(editCounterMismatch, "Must throw STALE_CONTINUATION_TOKEN on edit counter mismatch");
+
+        bool invalidToken = false;
+        try { ContinuationTokenHelper.Decode("not_base64_json", "acad-1", "doc-1", 0, 5); }
+        catch (HostExecutionException ex) when (ex.ErrorCode == "INVALID_CONTINUATION_TOKEN") { invalidToken = true; }
+        Assert(invalidToken, "Must throw INVALID_CONTINUATION_TOKEN on garbage input");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestInspectionCountsReconciliationAsync()
+    {
+        var countsValid = new InspectionEntityCounts
+        {
+            TotalEntities = 15,
+            SupportedEntities = 10,
+            UnsupportedEntities = 4,
+            SkippedEntities = 1
+        };
+        Assert(countsValid.Reconciles(), "10 + 4 + 1 == 15 must reconcile.");
+
+        var countsInvalid = new InspectionEntityCounts
+        {
+            TotalEntities = 15,
+            SupportedEntities = 10,
+            UnsupportedEntities = 4,
+            SkippedEntities = 0
+        };
+        Assert(!countsInvalid.Reconciles(), "10 + 4 + 0 != 15 must NOT reconcile.");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestDrawingStateDigestDeterminismAsync()
+    {
+        string d1 = DrawingStateDigest.ComputeDigest("doc-1", 0, 10, ["LINE:1:0", "ARC:2:0"]);
+        string d2 = DrawingStateDigest.ComputeDigest("doc-1", 0, 10, ["LINE:1:0", "ARC:2:0"]);
+        Assert(d1 == d2, "Identical inputs must yield identical digest.");
+
+        string d3 = DrawingStateDigest.ComputeDigest("doc-1", 1, 10, ["LINE:1:0", "ARC:2:0"]);
+        Assert(d1 != d3, "Modified dbmod must alter digest.");
+
+        string d4 = DrawingStateDigest.ComputeDigest("doc-1", 0, 11, ["LINE:1:0", "ARC:2:0"]);
+        Assert(d1 != d4, "Modified edit counter must alter digest.");
+
+        string d5 = DrawingStateDigest.ComputeDigest("doc-1", 0, 10, ["LINE:1:0"]);
+        Assert(d1 != d5, "Modified entity signatures must alter digest.");
+
+        return Task.CompletedTask;
+    }
+
     private static async Task TestWorkerHostEndToEndAsync()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"cemp-acad-host-{Guid.NewGuid():N}");
@@ -528,7 +764,7 @@ public static class Program
                 Message = WorkerMessageDto.Create("host_handshake_response", new HostHandshakeResponsePayload
                 {
                     WorkerId = WorkerProtocolConstants.WorkerId,
-                    EffectiveCapabilities = [WorkerProtocolConstants.CapInstanceList, WorkerProtocolConstants.CapDocumentList],
+                    EffectiveCapabilities = [WorkerProtocolConstants.CapInstanceList, WorkerProtocolConstants.CapDocumentList, WorkerProtocolConstants.CapDrawingInspect],
                     MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
                 })
             }, WorkerProtocolConstants.DefaultMaxFrameBytes));
@@ -542,6 +778,18 @@ public static class Program
                     CapabilityId = WorkerProtocolConstants.CapDocumentList,
                     Deadline = new OperationDeadlineDto { TimeoutMs = 3000, CancellationGraceMs = 500 },
                     Payload = JsonSerializer.SerializeToElement(new DocumentListRequest())
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-op-inspect-1",
+                OperationId = "op-inspect-1",
+                Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                {
+                    CapabilityId = WorkerProtocolConstants.CapDrawingInspect,
+                    Deadline = new OperationDeadlineDto { TimeoutMs = 3000, CancellationGraceMs = 500 },
+                    Payload = JsonSerializer.SerializeToElement(new DrawingInspectRequest { PageSize = 100 })
                 })
             }, WorkerProtocolConstants.DefaultMaxFrameBytes));
 
@@ -559,14 +807,18 @@ public static class Program
 
             string outputText = Encoding.UTF8.GetString(outStream.ToArray());
             string[] lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            Assert(lines.Length >= 2, $"Expected at least 2 output frames (worker_hello + operation_response), got {lines.Length}");
+            Assert(lines.Length >= 3, $"Expected at least 3 output frames (worker_hello + 2 operation_responses), got {lines.Length}");
 
             WorkerMessageEnvelopeDto helloEnv = JsonFraming.ParseEnvelopeFrame(lines[0], WorkerProtocolConstants.DefaultMaxFrameBytes);
             Assert(helloEnv.Message.Kind == "worker_hello", "First frame must be worker_hello");
 
-            WorkerMessageEnvelopeDto opEnv = JsonFraming.ParseEnvelopeFrame(lines[1], WorkerProtocolConstants.DefaultMaxFrameBytes);
-            Assert(opEnv.Message.Kind == "operation_response", "Second frame must be operation_response");
-            Assert(opEnv.CorrelationId == "corr-op-doc-1", "CorrelationId must match");
+            WorkerMessageEnvelopeDto opDocEnv = JsonFraming.ParseEnvelopeFrame(lines[1], WorkerProtocolConstants.DefaultMaxFrameBytes);
+            Assert(opDocEnv.Message.Kind == "operation_response", "Second frame must be operation_response");
+            Assert(opDocEnv.CorrelationId == "corr-op-doc-1", "CorrelationId must match");
+
+            WorkerMessageEnvelopeDto opInspectEnv = JsonFraming.ParseEnvelopeFrame(lines[2], WorkerProtocolConstants.DefaultMaxFrameBytes);
+            Assert(opInspectEnv.Message.Kind == "operation_response", "Third frame must be operation_response for inspect");
+            Assert(opInspectEnv.CorrelationId == "corr-op-inspect-1", "CorrelationId must match inspect");
         }
         finally
         {

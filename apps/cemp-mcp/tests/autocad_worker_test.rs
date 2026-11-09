@@ -1,17 +1,21 @@
 //! M5.2 Integration tests for the AutoCAD .NET worker shim, instance discovery,
 //! security guardrails, and M4 `WorkerRuntime` orchestration.
 
-use cemp_adapter_api::{
-    OperationContext, OperationState, PermissionContext, PermissionScope, PlatformConstraint,
-    SupportedArch, SupportedOs, WorkerHealthStatus,
-};
+#[cfg(windows)]
+use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, WorkerHealthStatus};
+use cemp_adapter_api::{PermissionScope, PlatformConstraint, SupportedArch, SupportedOs};
 use cemp_mcp::workers::{
     autocad_m5_2_capabilities, build_autocad_worker_spec, register_autocad_worker,
-    AutoCadInstanceRecord, AutoCadPrerequisiteChecker, DocumentListRequest, InstanceListRequest,
-    InstanceListResponse, RuntimePrerequisiteChecker, WorkerAuditLog, WorkerExecutionRequest,
-    WorkerLifecycleState, WorkerRegistry, WorkerRuntime, AUTOCAD_INSTANCE_DIR_ENV,
-    AUTOCAD_WORKER_ID, CAP_AUTOCAD_DOCUMENT_LIST, CAP_AUTOCAD_INSTANCE_LIST,
+    AutoCadPrerequisiteChecker, RuntimePrerequisiteChecker, WorkerAuditLog, WorkerRegistry,
+    AUTOCAD_INSTANCE_DIR_ENV, AUTOCAD_WORKER_ID,
 };
+#[cfg(windows)]
+use cemp_mcp::workers::{
+    AutoCadInstanceRecord, DocumentListRequest, InstanceListRequest, InstanceListResponse,
+    WorkerExecutionRequest, WorkerLifecycleState, WorkerRuntime, CAP_AUTOCAD_DOCUMENT_LIST,
+    CAP_AUTOCAD_INSTANCE_LIST,
+};
+#[cfg(windows)]
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +29,7 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+#[cfg(windows)]
 fn locate_built_worker_exe() -> Option<PathBuf> {
     let root = workspace_root();
     let release_exe = root.join(
@@ -59,7 +64,7 @@ fn test_autocad_worker_spec_and_prerequisite_validation() {
         .environment_policy
         .allowlisted_parent_vars
         .contains(&AUTOCAD_INSTANCE_DIR_ENV.to_string()));
-    assert_eq!(spec.allowed_capabilities.len(), 2);
+    assert_eq!(spec.allowed_capabilities.len(), 3);
 
     let checker = AutoCadPrerequisiteChecker::new();
     let win_x64 = PlatformConstraint::new(SupportedOs::Windows, SupportedArch::X86_64);
@@ -149,8 +154,19 @@ fn collect_cs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn test_autocad_capabilities_contract_definitions() {
-    let caps = autocad_m5_2_capabilities();
-    assert_eq!(caps.len(), 2);
+    let caps_m5_2 = autocad_m5_2_capabilities();
+    assert_eq!(caps_m5_2.len(), 2);
+    for cap in &caps_m5_2 {
+        assert!(cap.validate().is_ok());
+        assert_eq!(cap.required_permission, PermissionScope::ReadOnly);
+        assert!(!cap.requires_approval);
+    }
+
+    let caps = cemp_mcp::workers::autocad_m5_capabilities();
+    assert_eq!(caps.len(), 3);
+    assert!(caps
+        .iter()
+        .any(|c| c.id == cemp_mcp::workers::CAP_AUTOCAD_DRAWING_INSPECT));
     for cap in &caps {
         assert!(cap.validate().is_ok());
         assert_eq!(cap.required_permission, PermissionScope::ReadOnly);

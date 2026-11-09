@@ -630,7 +630,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 ### M5 â€” AutoCAD native integration
 
-**Status:** Planned (research and architecture complete; no implementation started)
+**Status:** In progress (M5.1, M5.2, M5.3 completed)
 
 **Decision:** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED until the M5.1 spike confirms its assumptions),
 [AutoCAD integration research](docs/architecture/autocad-integration-research.md), and
@@ -769,7 +769,7 @@ when the main thread is busy.
 
 #### M5.3 â€” Read-only drawing inspection
 
-**Status:** Planned
+**Status:** Completed (`docs/milestones/M5.3-acceptance-record.md`)
 
 **Objective:** Typed, bounded, read-only inspection of the active/selected drawing with full provenance and explicit unsupported
 reporting, exposed as MCP tools.

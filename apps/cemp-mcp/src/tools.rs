@@ -1818,6 +1818,29 @@ pub fn handle_dxf_quantity_apply_with_filesystem(
     apply_dxf_quantity_with_filesystem(workspace, &apply_request, filesystem)
 }
 
+pub use crate::workflows::autocad::{
+    get_autocad_status_workflow, inspect_drawing_workflow, AutocadDrawingInspectParams,
+    AutocadInspectionReport, AutocadStatusParams, AutocadStatusReport,
+};
+
+pub async fn handle_autocad_status(
+    workspace: &Path,
+    params: &AutocadStatusParams,
+) -> Result<AutocadStatusReport, String> {
+    get_autocad_status_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_inspect(
+    workspace: &Path,
+    params: &AutocadDrawingInspectParams,
+) -> Result<AutocadInspectionReport, String> {
+    inspect_drawing_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod excel_tests {
     use super::*;

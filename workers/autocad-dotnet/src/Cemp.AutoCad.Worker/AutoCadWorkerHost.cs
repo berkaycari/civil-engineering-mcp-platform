@@ -57,6 +57,18 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.document.list.out.v1",
             Idempotency = "idempotent_read_only",
             RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingInspect,
+            Description = "Perform typed, bounded, read-only inspection of AutoCAD drawing entities and layer state.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.inspect.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.inspect.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
         }
     ];
 
@@ -553,6 +565,74 @@ public sealed class AutoCadWorkerHost
                 {
                     StructuredWorkerErrorDto err = bridgeResp.Error
                         ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", "AutoCAD plugin reported command failure.");
+                    return new VersionedOperationResponseDto
+                    {
+                        CapabilityId = req.CapabilityId,
+                        State = "failed",
+                        Error = err,
+                        Warnings = bridgeResp.Warnings,
+                        VerificationLevel = "Called"
+                    };
+                }
+
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = bridgeResp.Data,
+                    Warnings = bridgeResp.Warnings,
+                    VerificationLevel = "ContractVerified"
+                };
+            }
+
+            case WorkerProtocolConstants.CapDrawingInspect:
+            {
+                DrawingInspectRequest inspectReq;
+                try
+                {
+                    inspectReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DrawingInspectRequest()
+                        : req.Payload.Deserialize<DrawingInspectRequest>(JsonFraming.DefaultOptions) ?? new DrawingInspectRequest();
+                }
+                catch (JsonException ex)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+                }
+
+                if (inspectReq.PageSize.HasValue && (inspectReq.PageSize.Value <= 0 || inspectReq.PageSize.Value > InspectionConstants.MaxPageSize))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAGE_SIZE", $"page_size must be between 1 and {InspectionConstants.MaxPageSize}");
+                }
+                if (inspectReq.EntityCap.HasValue && (inspectReq.EntityCap.Value <= 0 || inspectReq.EntityCap.Value > InspectionConstants.MaxEntityCap))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_ENTITY_CAP", $"entity_cap must be between 1 and {InspectionConstants.MaxEntityCap}");
+                }
+
+                AutoCadInstanceRecord target = InstanceDiscovery.SelectTargetInstance(
+                    inspectReq.InstanceId,
+                    _instanceDirOverride,
+                    _allowTestHostProcess);
+
+                var bridgeReq = new BridgeCommandRequest
+                {
+                    CorrelationId = $"br-{correlationId}",
+                    OperationId = operationId,
+                    Command = BridgeProtocolConstants.CmdDrawingInspect,
+                    TimeoutMs = timeoutMs,
+                    Payload = JsonSerializer.SerializeToElement(inspectReq, JsonFraming.DefaultOptions)
+                };
+
+                BridgeCommandResponse bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                    target,
+                    bridgeReq,
+                    connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
+                    cancellationToken: cancellationToken,
+                    allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+
+                if (!bridgeResp.Succeeded)
+                {
+                    StructuredWorkerErrorDto err = bridgeResp.Error
+                        ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", "AutoCAD plugin reported inspect failure.");
                     return new VersionedOperationResponseDto
                     {
                         CapabilityId = req.CapabilityId,

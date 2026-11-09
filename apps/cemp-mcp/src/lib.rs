@@ -284,6 +284,54 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_autocad_status",
+        description = "Query the status of AutoCAD integration: worker runtime health, discovered running AutoCAD instances with CEMP plugin, and open drawing documents."
+    )]
+    pub async fn cemp_autocad_status(
+        &self,
+        params: Parameters<tools::AutocadStatusParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_status(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD status serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD status failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_drawing_inspect",
+        description = "Perform typed, bounded, read-only inspection of the active or selected AutoCAD drawing: layer table, LINE/CIRCLE/ARC/LWPOLYLINE geometry in canonical SI meters, and diagnostics for unsupported entities."
+    )]
+    pub async fn cemp_autocad_drawing_inspect(
+        &self,
+        params: Parameters<tools::AutocadDrawingInspectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_drawing_inspect(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD drawing inspection serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD drawing inspection failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

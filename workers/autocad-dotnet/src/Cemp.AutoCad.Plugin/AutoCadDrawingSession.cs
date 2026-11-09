@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Plugin.Inspection;
 
 #if AUTOCAD_SDK_AVAILABLE
 using Autodesk.AutoCAD.ApplicationServices;
@@ -109,6 +110,11 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
             Documents = []
         };
 #endif
+    }
+
+    public DrawingInspectResponse InspectDrawing(DrawingInspectRequest request)
+    {
+        return AutoCadInspector.Inspect(_instanceId, request, _editCounters);
     }
 
 #if AUTOCAD_SDK_AVAILABLE

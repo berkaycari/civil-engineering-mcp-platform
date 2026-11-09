@@ -38,4 +38,6 @@ public interface IDrawingSession
     string InstanceId { get; }
 
     DocumentListResponse ListDocuments();
+
+    DrawingInspectResponse InspectDrawing(DrawingInspectRequest request);
 }

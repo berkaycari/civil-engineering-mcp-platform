@@ -12,6 +12,7 @@ public static class BridgeProtocolConstants
 
     public const string CmdPing = "bridge.ping";
     public const string CmdDocumentList = "autocad.document.list";
+    public const string CmdDrawingInspect = "autocad.drawing.inspect";
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -300,7 +301,7 @@ public sealed class BridgeCommandRequest
         {
             throw new ProtocolValidationException("ERR_INVALID_TIMEOUT", "timeout_ms must be > 0");
         }
-        if (Command is not (BridgeProtocolConstants.CmdPing or BridgeProtocolConstants.CmdDocumentList))
+        if (Command is not (BridgeProtocolConstants.CmdPing or BridgeProtocolConstants.CmdDocumentList or BridgeProtocolConstants.CmdDrawingInspect))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_BRIDGE_COMMAND", $"Unsupported or forbidden bridge command '{Command}'");
         }

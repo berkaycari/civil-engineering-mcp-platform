@@ -577,6 +577,32 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 };
             }
 
+            case BridgeProtocolConstants.CmdDrawingInspect:
+            {
+                DrawingInspectRequest inspectReq;
+                try
+                {
+                    inspectReq = request.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DrawingInspectRequest()
+                        : request.Payload.Deserialize<DrawingInspectRequest>(JsonFraming.DefaultOptions) ?? new DrawingInspectRequest();
+                }
+                catch (Exception ex)
+                {
+                    throw new HostExecutionException("ERR_INVALID_INSPECT_PAYLOAD", $"Failed to deserialize inspect request: {ex.Message}");
+                }
+
+                DrawingInspectResponse inspectResp = _session.InspectDrawing(inspectReq);
+                return new BridgeCommandResponse
+                {
+                    CorrelationId = request.CorrelationId,
+                    OperationId = request.OperationId,
+                    Command = request.Command,
+                    Succeeded = true,
+                    Data = JsonSerializer.SerializeToElement(inspectResp, JsonFraming.DefaultOptions),
+                    ExecutedThreadId = threadId
+                };
+            }
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_BRIDGE_COMMAND",
