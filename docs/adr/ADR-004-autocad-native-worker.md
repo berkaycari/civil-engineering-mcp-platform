@@ -1,6 +1,6 @@
-# ADR-004: AutoCAD Native Integration — Stdio Worker Shim + In-Process .NET Plugin
+# ADR-004: AutoCAD Native Integration â€” Stdio Worker Shim + In-Process .NET Plugin
 
-**Status:** PROPOSED for M5 (`M5.1`–`M5.5`). Becomes ACCEPTED only when the M5.1 spike confirms the assumptions listed in §8; any contradicted assumption requires an amendment to this ADR before M5.2 starts.
+**Status:** PROPOSED for M5 (`M5.1`â€“`M5.5`). Becomes ACCEPTED only when the M5.1 spike confirms the assumptions listed in Â§8; any contradicted assumption requires an amendment to this ADR before M5.2 starts.
 **Date:** 2026-11-09
 **Target:** M5 AutoCAD native integration (first compatibility target: AutoCAD 2025, R25.0)
 **Supporting research:** [autocad-integration-research.md](../architecture/autocad-integration-research.md)
@@ -17,94 +17,113 @@ AutoCAD's managed .NET API only executes inside `acad.exe`. The M4 runtime launc
 - coupling `cemp-geometry` or any Rust domain crate to Autodesk types;
 - displacing headless DXF where it already works.
 
-Alternatives and the full comparison are in the research document §4.
+Alternatives and the full comparison are in the research document Â§4.
+
+---
 
 ## 2. Decision
 
 Adopt **Topology C**:
 
 ```
-MCP client ─► cemp-mcp (Rust) ──stdio, cemp.worker.ipc v1.0──► Cemp.AutoCad.Worker.exe (shim, .NET)
-                                                                     │  named pipe, current user only,
-                                                                     │  JSON Lines, typed bridge protocol
-                                                                     ▼
-                                              acad.exe ► Cemp.AutoCad.Plugin.dll (from a .bundle, in-process)
-                                                          main-thread dispatcher ► DocumentLock ► Transaction
+MCP client â”€â–º cemp-mcp (Rust) â”€â”€stdio, cemp.worker.ipc v1.0â”€â”€â–º Cemp.AutoCad.Worker.exe (shim, .NET 10 LTS)
+                                                                     â”‚  named pipe, current user only,
+                                                                     â”‚  JSON Lines, typed bridge protocol
+                                                                     â–¼
+                                              acad.exe â–º Cemp.AutoCad.Plugin.dll (from a .bundle, in-process)
+                                                          main-thread dispatcher â–º DocumentLock â–º Transaction
 ```
 
-1. **Shim** (`Cemp.AutoCad.Worker`): a normal M4 worker registered in `WorkerRegistry` (`worker_id = "cemp-autocad"`, `WorkerRuntime::DotNet`, `ApplicationTarget::AutoCad`). It references **no Autodesk assemblies**. It terminates `cemp.worker.ipc` v1.0 toward the host and translates **only a closed, versioned set of capability ids** into bridge requests.
-2. **Plugin** (`Cemp.AutoCad.Plugin`): a managed assembly deployed as an Autodesk **`.bundle`** (`PackageContents.xml`, loaded at AutoCAD startup). It runs a pipe server on background threads and executes every request on AutoCAD's main thread under an explicit `DocumentLock` and a single database `Transaction` per consequential operation.
-3. **Bridge protocol**: JSON Lines over a Windows named pipe, same framing and size limits as M4 (default 1 MiB frame, 16 MiB hard ceiling), `deny_unknown_fields`, closed command enumeration, typed per-command argument schemas. There is **no** generic "run command/LISP/script/code" message and no code path in the plugin that converts a string into an AutoCAD command.
-4. **AutoCAD is user-owned.** M5 is **attach-only**: CEMP never launches, closes, or kills AutoCAD.
-5. **M4 is unchanged** unless M5.2 proves a minimal additive change necessary (see §8, item A6); any such change is documented in the M5.2 acceptance record.
+1. **Shim** (`Cemp.AutoCad.Worker`): a normal M4 worker registered in `WorkerRegistry` (`worker_id = "cemp-autocad"`, `WorkerRuntime::DotNet`, `ApplicationTarget::AutoCad`). It references **no Autodesk assemblies**. It runs as an independent process managed by M4 over stdio and targets **`.NET 10` LTS (`net10.0`)**, decoupling worker process lifecycle and support longevity (supported through Nov 2028) from the AutoCAD host runtime. It translates **only a closed, versioned set of capability ids** into bridge requests.
+2. **Contracts & Core** (`Cemp.AutoCad.Contracts`, `Cemp.AutoCad.Core`): reference **no Autodesk assemblies**. Target `netstandard2.0` (or multi-target `net8.0;net10.0`), allowing shared consumption across the .NET 10 worker shim and the host-specific plugin.
+3. **Plugin** (`Cemp.AutoCad.Plugin`): a managed assembly deployed as an Autodesk **`.bundle`** (`PackageContents.xml`, loaded at AutoCAD startup). It targets the runtime hosted by AutoCAD (`net8.0-windows` for base/pre-2025.1.4 builds, `net10.0-windows` for 2025.1.4+ and 2026.1.2+). It runs a pipe server on background threads and dispatches every operation to AutoCAD's main execution thread under an explicit `DocumentLock` and a single database `Transaction` per consequential operation.
+4. **Bridge protocol**: JSON Lines over a Windows named pipe, matching M4 framing and size limits (default 1 MiB frame, 16 MiB ceiling), `deny_unknown_fields`, closed command enumeration, typed per-command schemas, and a session handshake nonce. There is **no** generic "run command/LISP/script/code" message and zero code paths in the plugin that convert a string into an AutoCAD command.
+5. **AutoCAD is user-owned.** M5 is **attach-only**: CEMP never launches, closes, or kills AutoCAD.
+6. **M4 host runtime is unchanged** unless M5.2 proves a minimal additive change necessary (see Â§8, item A6); any such change will be documented in the M5.2 acceptance record.
+
+---
 
 ## 3. Rejected alternatives (summary)
 
 | Option | Reason rejected |
 |---|---|
-| A. Plugin-only with the host connecting straight to the pipe | Requires a second, non-spawned worker category in M4; M4's launcher containment, env isolation, restart/kill/reap semantics would not apply to the endpoint. |
-| B1. External COM/ActiveX worker only | COM calls are rejected while AutoCAD is busy or awaiting command input (measured by the reference project); COM event handling destabilized sessions in its measurements; `GetActiveObject` is absent in .NET 8 so ROT access must be hand-written; COM command execution is an arbitrary-command surface; managed API (transactions, `DocumentLock`) is unavailable. |
-| B2. COM discovery/launch + plugin | Adds COM fragility for discovery that a plugin-written instance record does not need; making COM the plugin transport would require COM registration or command strings. |
-| D. `accoreconsole.exe` headless | Not a live-session integration; not present on the verified local install. May be evaluated later as a **separate** capability. |
-| E. Cloud Design Automation | Network/credential dependency contradicts the local deterministic model. |
-| Registry demand-loading / manual `NETLOAD` | Registry writes per version/product id; `NETLOAD` is session-only. Used only inside the M5.1 spike. |
+| A. Plugin-only with host connecting straight to the pipe | Requires a second, non-spawned worker category in M4; M4's launcher containment, env isolation, restart/kill/reap semantics would not apply to the endpoint. |
+| B. External COM/ActiveX worker (`AutoCAD.Application`) | Rejection is **not** due to an absence of typed interfaces (ActiveX exposes typed COM objects), but due to fundamental engineering and safety boundaries: (1) out-of-process COM calls fail with `RPC_E_CALL_REJECTED` whenever AutoCAD is busy, awaiting user command prompt input, or displaying modal dialogs; (2) ActiveX COM lacks `DatabaseServices.TransactionManager` and `DocumentLock` control, preventing atomic multi-entity mutations and clean rollback; (3) subscribing to COM event sinks destabilized AutoCAD sessions in reference benchmarks (`RPC_E_SERVERFAULT` and corrupted `Documents.Add()`); (4) `Marshal.GetActiveObject` is removed in modern .NET, requiring custom ROT P/Invoke. |
+| D. `accoreconsole.exe` headless | Not a live-session integration; not present on the verified local install. May be evaluated later as a separate batch capability. |
+| E. Cloud Design Automation (APS) | Network and credential dependency contradicts the local deterministic platform model. |
+| Registry demand-loading / manual `NETLOAD` | Registry writes per version/product id; `NETLOAD` is session-only. Used only inside the M5.1 throwaway spike. |
+
+---
 
 ## 4. Process ownership, lifecycle, and instance model
 
-- The host owns and supervises the **shim** through the existing `ManagedWorkerProcess`/`WorkerRuntime` (start, handshake, health, restart bounds, graceful shutdown, kill, reap).
-- The shim reaches `Ready` even when **no AutoCAD instance exists**; health reports `Degraded { reason }`/`Healthy { detail }` accordingly (M5.2 confirms host acceptance; §8 A6).
-- **Instance discovery:** at plugin initialization the plugin writes an *instance record* (PID, process start time UTC, `acad.exe` image path, product/series version, hosted runtime, pipe name, plugin and bridge versions) to a per-user directory resolved with the Windows Known Folder API (the host's `env_clear()` removes `LOCALAPPDATA`). The record contains **no secrets**. The shim treats a record as valid only if the PID is alive, its start time matches, the process image path is the expected `acad.exe`, and the pipe server's PID (`GetNamedPipeServerProcessId`) equals the recorded PID. Stale records are ignored and reported, never trusted.
-- **Selection:** operations carry explicit `instance_id` (PID + start time) and `document_id`. With exactly one valid instance the shim may default; with more than one it **refuses** (`AMBIGUOUS_INSTANCE`). It never guesses.
-- Plugin removal/AutoCAD exit ⇒ the pipe closes ⇒ in-flight consequential operations become `Uncertain` (M4 semantics).
+- The host owns and supervises the **worker shim** through `ManagedWorkerProcess`/`WorkerRuntime` (spawn, handshake, health, restart bounds, graceful shutdown, kill, reap).
+- The shim reaches `Ready` even when **no AutoCAD instance exists**; health reports `Degraded { reason }`/`Healthy { detail }` accordingly (M5.2 confirms host acceptance; Â§8 A6).
+- **Instance discovery:** At plugin initialization, the plugin writes an *instance record* (PID, process creation time UTC filetime, `acad.exe` image path, product/series version, hosted runtime, pipe name, plugin/bridge versions, and a 32-byte cryptographically random session handshake nonce) to `%LOCALAPPDATA%\cemp\autocad\instances\` (resolved via Windows Known Folder API). The record contains no credentials.
+- **Identity validation:** The shim treats a record as valid only if: (1) PID is alive; (2) process creation time matches (preventing PID recycling attacks); (3) process image path (`QueryFullProcessImageName`) resolves to a trusted `acad.exe` binary; and (4) the connected named pipe server PID (`GetNamedPipeServerProcessId`) strictly equals the recorded PID.
+- **Selection:** Operations carry explicit `instance_id` (PID + start time) and `document_id`. If more than one AutoCAD instance is running, the shim **refuses** execution (`AMBIGUOUS_INSTANCE`) unless explicitly targeted.
+- AutoCAD termination or plugin unload closes the pipe; in-flight consequential operations transition to `Uncertain` (M4 semantics).
 
-## 5. Security model
+---
 
-1. **Closed command set.** The bridge accepts only enumerated capability ids defined in this ADR's successors (M5.2/M5.3/M5.4 schemas). Unknown ids, unknown fields, oversize frames, and malformed JSON are rejected with typed errors and audited.
-2. **Pipe hardening (required):** per-session random pipe name; current-user-only access control; remote clients rejected; single concurrent client; server verifies the client PID/image path against the shim installed in the CEMP trusted executable root; client verifies the server PID against the instance record; no secrets on disk.
-3. **Defense in depth on approvals.** The host remains authoritative (scope, `approved`, project id/revision). The shim re-checks `approved` for consequential capabilities. The plugin independently re-verifies the **preview token** and the **drawing context** before touching the database.
-4. **No arbitrary execution.** No `SendCommand`/`SendStringToExecute`/`ExecuteCommand`, LISP evaluation, script host, reflection-by-name, shell, Python, or dynamic code loading appears in the shim or plugin. A repository test greps for the forbidden API names (M5.2 negative tests).
-5. **AutoCAD security settings are never modified.** CEMP never changes `SECURELOAD`, `TRUSTEDPATHS`, `DEMANDLOAD`, or registry autoload keys. If AutoCAD blocks the plugin, the failure is reported with guidance.
-6. **Threat model boundary.** Same-user malicious software is out of scope (it can already automate AutoCAD through COM). The bridge defends against other users/sessions, remote access, accidental or malformed clients, and agent-supplied input.
-7. **Supply chain.** Plugin and worker are Authenticode-signed in M5.5; the bundle manifest pins the supported `Series` range; Autodesk assemblies are referenced from a local directory (`CEMP_ACAD_REF_DIR`) and never committed.
+## 5. Security model and threat boundary
+
+1. **Threat Model Boundary:** Malicious software running under the **same user account and same interactive desktop session** is explicitly outside the threat model. On Windows, any process running in the same desktop session has equivalent user privileges: it can send window messages, automate AutoCAD via COM, read user profile files, or attach debuggers. Claiming protection against same-user desktop malware is false security.
+2. **Threat Model Scope:** The bridge defends against remote/network access, other local users or service accounts on multi-user systems, accidental cross-session collisions, stale PID reuse, and unauthorized local processes.
+3. **Pipe Hardening & Authentication:**
+   - Named pipe created with `PipeOptions.CurrentUserOnly` and restrictive Windows security descriptors limiting access to current user SID and Administrators. Remote connections are blocked.
+   - Per-session cryptographically random pipe name (`\\.\pipe\cemp-acad-{guid}`).
+   - Client identity check: plugin calls Win32 `GetNamedPipeClientProcessId` and verifies image path points to the trusted CEMP worker executable in the canonical installation directory. (Image path verification is a sanity check, not a cryptographic boundary).
+   - Handshake nonce: the first frame sent over the pipe must be a `bridge_handshake` presenting the 32-byte session nonce from the instance record.
+4. **Closed Command Set:** The bridge accepts only enumerated capability ids defined in M5.2â€“M5.4 schemas. Unknown ids, unknown fields, oversize frames, and malformed JSON are rejected with typed errors and audited.
+5. **No Arbitrary Execution:** Zero `SendCommand`, `SendStringToExecute`, `ExecuteCommand`, LISP evaluation, script execution, reflection-by-name, shell, Python, or dynamic code loading. A repository test greps for forbidden API names (M5.2 negative tests).
+6. **AutoCAD Security Integrity:** CEMP never modifies `SECURELOAD`, `TRUSTEDPATHS`, `DEMANDLOAD`, or registry autoload keys. If AutoCAD blocks the plugin under strict security settings, the failure is reported with user guidance.
+
+---
 
 ## 6. Correctness and data-integrity rules
 
-1. **Preview → approval → apply → readback** for every consequential operation. Preview is a read-only plan (`MutationPreview`). Apply (`MutationApply`) requires host-verified approval and a preview token that binds: instance identity, document identity, canonical drawing-context hash, canonical operation list, protocol version, and plugin version (same style as the M3.5.2 `sha256:<hex>` tokens).
-2. **Drawing context** replaces "revision" for drawings: `{instance, document_id, full_name, insunits, edit_counter, targeted_entities_digest}`. CEMP project revision/ID preconditions remain enforced by the host exactly as today. Any context mismatch ⇒ `STALE_DRAWING_CONTEXT` with **zero** mutation.
-3. **Write scope:** writes only to the active document that matches the previewed `document_id`; otherwise `ACTIVE_DOCUMENT_CHANGED`, no mutation. Reads may target any open document.
-4. **Transactions:** one `DocumentLock` + one `Transaction` per apply; any exception aborts the transaction; commit is the point of no return; cancellation is honored only before commit begins.
-5. **Readback and evidence:** the plugin re-reads touched entities in a new transaction and compares with the plan (worker may claim at most `ContractVerified`). Host-verified evidence comes from `autocad.drawing.export_dxf_copy`: a DXF copy written to a worker-owned **staging** directory (never over the user's drawing), then hashed and re-imported by `cemp-dxf` and compared against the plan; the **host** may then record `WorkflowVerified`. The user's drawing is **never saved implicitly**.
-6. **Units:** the plugin returns raw coordinates plus declared `INSUNITS`; **unit conversion happens in Rust** using existing `cemp-units`/`cemp-dxf` mappings; unitless drawings need an explicit override; unknown units are errors.
-7. **Geometry scope:** planar LINE, CIRCLE, ARC, LWPOLYLINE (matching headless). Everything else is reported with handle/type/layer as unsupported; nothing is silently flattened or dropped. Model space only until a later milestone.
-8. **Identity:** every reported entity carries `{document_id, handle, type, layer}`; Rust derives collision-resistant source entity ids with the M3.5.1.1 scheme.
-9. **No silent success:** failure to bind, inspect, lock, commit, read back, or export must not return a success state.
+1. **Preview â†’ Approval â†’ Apply â†’ Readback:** Preview is a read-only plan (`MutationPreview`). Apply (`MutationApply`) requires host-verified approval and a cryptographic preview token binding instance identity, document identity, drawing-context hash, canonical operation list, protocol version, and plugin version.
+2. **Drawing Context Freshness:** Drawing context tracks `{instance, document_id, full_name, insunits, edit_counter, targeted_entities_digest}`. CEMP project revision preconditions remain enforced by the host. Any context mismatch rejects apply with `STALE_DRAWING_CONTEXT` and zero mutations.
+3. **Active Document Write Scope:** Writes are accepted only when targeting the currently active document matching the previewed `document_id`. Tab switches between preview and apply abort with `ACTIVE_DOCUMENT_CHANGED`.
+4. **Transaction Rollback:** All mutations execute inside `using (doc.LockDocument())` and a single `using (Transaction tr = db.TransactionManager.StartTransaction())`. Any exception aborts the transaction, leaving drawing state untouched.
+5. **Evidence & Verification Levels:** Plugin in-process readback confirms entity state and claims up to `VerificationLevel::ContractVerified`. For `VerificationLevel::WorkflowVerified`, `autocad.drawing.export_dxf_copy` exports a DXF copy to a worker-owned staging directory; the Rust host re-imports the DXF via `cemp-dxf` and verifies entities against the plan. The user's drawing is **never saved implicitly**.
+6. **Units & Geometry:** Raw coordinates and declared `INSUNITS` are returned to Rust; **unit conversion happens exclusively in Rust**. Supported geometry is restricted to planar LINE, CIRCLE, ARC, and LWPOLYLINE. All unsupported entity types are reported explicitly with handles and layersâ€”never silently dropped.
+
+---
 
 ## 7. Scope boundaries and deferrals
 
-In M5: attach-only; read-only inspection; a bounded set of mutations (create layer, create supported entities, reassign entity layer); host-verified DXF-copy export; bundle deployment; failure injection; compatibility matrix.
+In M5: attach-only; read-only inspection; bounded mutations (create layer, create supported entities, reassign layer); host-verified DXF-copy export; bundle packaging; failure-injection verification; compatibility matrix.
 
-Explicitly **out of M5**: launching or closing AutoCAD; saving or overwriting the user's drawing; erase/purge/delete-layer (Destructive); blocks/xrefs/hatch/text/dimensions/3D/OCS; paper space writes; non-active-document writes; verticals (Civil 3D etc.) and AutoCAD LT; COM automation (any use requires a separate ADR amendment and explicit approval); SAP2000; Python; Core Console; cloud automation; workspace-root protocol changes (v1.1).
+Explicitly **out of M5**: launching or terminating AutoCAD; saving or overwriting the user's drawing file; erase/purge/delete-layer (Destructive); blocks/xrefs/hatch/text/dimensions/3D/OCS; paper space writes; non-active-document writes; verticals (Civil 3D, Mechanical) and AutoCAD LT; COM automation; SAP2000; Python; Core Console; cloud automation.
 
-Windows Job Objects for AutoCAD grandchildren (deferred by ADR-003) are **not needed** while M5 is attach-only and the shim spawns no children; they become mandatory if launch is ever added.
+Windows Job Objects for AutoCAD grandchildren (deferred by ADR-003) are **not needed** while M5 is attach-only; they become mandatory if launching AutoCAD is ever evaluated in future milestones.
+
+---
 
 ## 8. Assumptions that M5.1 must confirm (ADR acceptance gate)
 
 | # | Assumption | Fallback if false |
 |---|---|---|
-| A1 | A `net8.0-windows` plugin loads in the installed AutoCAD 2025 (25.0.116, hosted `net8.0` verified in `acdbmgd.runtimeconfig.json`) from a `.bundle` with default security settings | Document required TRUSTEDPATHS guidance; amend deployment (§5) |
-| A2 | Main-thread execution from a pipe-driven dispatcher is reliable when AutoCAD is idle, and a typed `HOST_BUSY` refusal is achievable while a command/dialog is active | Switch dispatcher mechanism; if neither works, amend ADR (an out-of-process fallback is **not** assumed viable) |
-| A3 | Managed `Database` events provide a sufficient edit signal to detect hand edits between preview and apply | Rely on `targeted_entities_digest` + DBMOD only; tighten write scope |
-| A4 | The hosted runtime stays compatible for the plugin across the 2025 update stream (including a possible .NET 10 move) | Dual-target packaging or refuse-to-start diagnostic; amend ADR |
-| A5 | A DXF copy from the live database imports through `cemp-dxf` with documented tolerance for supported entities | Restrict host-verified readback to entity types proven equivalent |
+| A1 | A managed plugin loads in AutoCAD 2025 (local 25.0.116, hosted `net8.0`) from an Autoloader `.bundle` with default security settings | Document required TRUSTEDPATHS guidance; amend deployment (Â§5) |
+| A2 | Main-thread dispatching is empirically proven: thread identity verified, idle dispatch reliable, and immediate typed `HOST_BUSY` rejection achieved during active commands (`CMDACTIVE > 0`) and modal dialogs; zero API calls on pipe thread | Switch dispatcher to `Application.Idle` queue or Win32 message pump; if all fail, amend ADR |
+| A3 | Managed `Database` events provide a sufficient edit signal to detect user hand edits between preview and apply | Rely on `targeted_entities_digest` + DBMOD only; tighten write scope |
+| A4 | The worker shim targeting independent `.NET 10 LTS` operates cleanly, and the plugin deployment strategy (single `net8.0-windows` vs multi-targeted `net8.0-windows;net10.0-windows`) handles both pre-2025.1.4 and 2025.1.4+ AutoCAD runtimes | Multi-target plugin or version-specific bundle component entries; amend ADR |
+| A5 | A DXF copy exported from the live database re-imports through `cemp-dxf` within documented tolerances for supported entities | Restrict host-verified readback to entity types proven equivalent |
 | A6 | `WorkerRuntime` accepts a worker that is `Ready` with `Degraded` health and zero attached instances | Minimal additive host change, documented in M5.2 |
 | A7 | .NET SDK installation is approved by the user | M5 cannot start implementation; blocked state recorded |
 
+---
+
 ## 9. Consequences
 
-- **Positive:** no change to M4 trust model; AutoCAD never owned or killed by CEMP; no COM and no command strings; testable Core library; clean future path to other AutoCAD versions by swapping the plugin only.
-- **Negative:** two components and one pipe to version, sign, and deploy; extra hop; Windows-only; the plugin cannot be compiled on hosted CI without proprietary Autodesk assemblies (mitigated by the Core/Adapter split in the research document §7: CI builds and tests Contracts, Core, and Worker on `windows-latest`; the Autodesk-facing adapter is built and live-tested locally).
-- **Neutral:** `cemp-adapter-api` and the existing contracts stay unchanged; new capability ids and schemas are additive.
+- **Positive:** M4 trust model preserved unchanged; AutoCAD is never owned or terminated by CEMP; no COM and no command-string execution; independent .NET 10 LTS worker shim avoids .NET 8 support cliff; testable Core library.
+- **Negative:** Two components and one pipe to version, sign, and deploy; extra hop; Windows-only; in-process plugin cannot compile on hosted CI without proprietary Autodesk assemblies (mitigated by Core/Adapter split: CI builds Contracts, Core, and Worker on `windows-latest`; Autodesk-facing plugin is built and tested locally).
+- **Neutral:** `cemp-adapter-api` protocol v1.0 remains unchanged; new capability schemas are additive.
+
+---
 
 ## 10. Verification plan
 
-Per-submilestone tests are listed in [ROADMAP.md](../../ROADMAP.md) (M5.1–M5.5). The ADR is considered accepted only after the M5.1 acceptance record shows A1–A7 resolved with live evidence; M5 is complete only after M5.5 records version-scoped live results and an explicit CI status.
+Per-submilestone tests are defined in [ROADMAP.md](../../ROADMAP.md) (M5.1â€“M5.5). ADR-004 is accepted only after the M5.1 acceptance record confirms assumptions A1â€“A7 with live evidence.

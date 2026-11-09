@@ -58,26 +58,26 @@ All five stages are Planned; none is started or completed.
 
 Latest completed implementation commits:
 
-- `188f1816020fe5529e429040fab57f99bfad7e42` — `feat(adapter): implement M4.1 versioned worker contracts`
-- `0bb9bf4697655faf9d7c67e90022041e21dee2a8` — `feat(runtime): implement M4.2 trusted worker registry and launcher`
-- `6086b106dc1fb8b71e18a28e9aab81bad21cce24` — `feat(runtime): implement M4.3 worker IPC and operation lifecycle`
+- `188f1816020fe5529e429040fab57f99bfad7e42` â€” `feat(adapter): implement M4.1 versioned worker contracts`
+- `0bb9bf4697655faf9d7c67e90022041e21dee2a8` â€” `feat(runtime): implement M4.2 trusted worker registry and launcher`
+- `6086b106dc1fb8b71e18a28e9aab81bad21cce24` â€” `feat(runtime): implement M4.3 worker IPC and operation lifecycle`
 
 Verification status for that commit:
 
-- `cargo fmt --check` — passed
-- `cargo check --workspace --all-targets` — passed
-- `cargo test --workspace --all-targets` — passed
-- `cargo test --workspace --release` — passed
-- `cargo clippy --workspace --all-targets -- -D warnings` — passed
-- `git diff --check` — passed
-- GitHub Actions CI — pending remote verification / status unverified locally
+- `cargo fmt --check` â€” passed
+- `cargo check --workspace --all-targets` â€” passed
+- `cargo test --workspace --all-targets` â€” passed
+- `cargo test --workspace --release` â€” passed
+- `cargo clippy --workspace --all-targets -- -D warnings` â€” passed
+- `git diff --check` â€” passed
+- GitHub Actions CI â€” pending remote verification / status unverified locally
 
 ## Milestones
 
 Status values are `Completed`, `In Progress`, `Planned`, or `Blocked`. A milestone
 is only `Completed` when implementation and verification evidence are available.
 
-### M0 — Reconnaissance and architecture decisions
+### M0 â€” Reconnaissance and architecture decisions
 
 **Status:** Completed
 
@@ -97,7 +97,7 @@ is only `Completed` when implementation and verification evidence are available.
 **Evidence:** historical planning material consolidated here; detailed baseline
 history is retained in [M1 acceptance](docs/milestones/M1-acceptance-record.md).
 
-### M1 — Rust core and MCP foundation
+### M1 â€” Rust core and MCP foundation
 
 **Status:** Completed
 
@@ -119,7 +119,7 @@ history is retained in [M1 acceptance](docs/milestones/M1-acceptance-record.md).
 **Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
 commit `0b108c871f398434e04c418d6b0241a2b4d9a6ea`.
 
-### M1.1 — Type safety, containment, and overwrite hardening
+### M1.1 â€” Type safety, containment, and overwrite hardening
 
 **Status:** Completed
 
@@ -141,7 +141,7 @@ commit `0b108c871f398434e04c418d6b0241a2b4d9a6ea`.
 **Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
 commit `6caf1d575df1ee7fe699d2ff90333d02636b0487`.
 
-### M1.1.1 — Resilience and filesystem seam hardening
+### M1.1.1 â€” Resilience and filesystem seam hardening
 
 **Status:** Completed
 
@@ -162,7 +162,7 @@ commit `6caf1d575df1ee7fe699d2ff90333d02636b0487`.
 commit `4338ec538fcdc9efa203e7a8db48a7b70dd12567`, and the documented 3-platform
 CI verification.
 
-### M1.2 — Architecture audit and engineering baseline
+### M1.2 â€” Architecture audit and engineering baseline
 
 **Status:** Completed
 
@@ -181,7 +181,7 @@ CI verification.
 record](docs/milestones/M1-acceptance-record.md), and
 [ADR-001](docs/adr/ADR-001-headless-dxf-geometry-engine.md).
 
-### M2.1 — Headless geometry core and DXF vertical slice
+### M2.1 â€” Headless geometry core and DXF vertical slice
 
 **Status:** Completed
 
@@ -207,7 +207,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 [ADR-001](docs/adr/ADR-001-headless-dxf-geometry-engine.md), commit
 `581801ad600642d918a2baf84f8e4ef0da6b7b2a`.
 
-### M2.2 — LWPOLYLINE and bulge support
+### M2.2 â€” LWPOLYLINE and bulge support
 
 **Status:** Completed
 
@@ -230,7 +230,7 @@ record](docs/milestones/M1-acceptance-record.md), and
   errors or structured warnings.
 - Fixtures and strict/permissive tests cover all supported behavior.
 
-### M2.3 — Geometry validation and measurement
+### M2.3 â€” Geometry validation and measurement
 
 **Status:** Completed
 
@@ -243,7 +243,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 
 **Evidence:** [M2.3 acceptance record](docs/milestones/M2.3-acceptance-record.md).
 
-### M2.3.1 — Geometry validation correctness and test hardening
+### M2.3.1 â€” Geometry validation correctness and test hardening
 
 **Status:** Completed
 
@@ -263,7 +263,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Custom measurement tolerances are available for closed polyline area.
 - Geometry and workspace quality gates pass with deterministic results.
 
-### M2.3.2 — Final geometry edge-case hardening
+### M2.3.2 â€” Final geometry edge-case hardening
 
 **Status:** Completed
 
@@ -282,7 +282,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Fixtures cover valid, invalid, duplicate, overlapping, gapped, open, and
   endpoint-intersection geometry.
 
-### M2.3.3 — Arc endpoint contact classification
+### M2.3.3 â€” Arc endpoint contact classification
 
 **Status:** Completed
 
@@ -301,7 +301,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Valid adjacent bulge segments do not produce `POLYLINE_SELF_INTERSECTION`.
 - All workspace quality gates pass deterministically.
 
-### M2.4 — DXF workflow integration and evidence
+### M2.4 â€” DXF workflow integration and evidence
 
 **Status:** Completed
 
@@ -326,7 +326,7 @@ Preview/diff/apply and revision-aware mutations remain deferred. When a project
 manifest exists, verified DXF exports are registered through an atomic update and
 the result is included in the workflow report.
 
-### M2.4.1 — DXF workflow reliability hardening
+### M2.4.1 â€” DXF workflow reliability hardening
 
 **Status:** Completed
 
@@ -341,7 +341,7 @@ the result is included in the workflow report.
 **Evidence:** Commit `4637952b38b3e8a75f18794aab28ccd706007876`, the M2.4
 acceptance record, and the workspace quality gates.
 
-### M2.4.2 — Filesystem transaction hardening
+### M2.4.2 â€” Filesystem transaction hardening
 
 **Status:** Completed
 
@@ -355,7 +355,7 @@ acceptance record, and the workspace quality gates.
 **Evidence:** M2.4 acceptance record, deterministic transaction regression tests,
 and the workspace quality gates.
 
-### M3 — Excel and engineering quantity system
+### M3 â€” Excel and engineering quantity system
 
 **Status:** Completed
 
@@ -363,7 +363,7 @@ and the workspace quality gates.
 shared engineering project model while keeping formulas, units, provenance, and
 artifact verification explicit.
 
-#### M3.1 — XLSX engine selection and basic I/O
+#### M3.1 â€” XLSX engine selection and basic I/O
 
 **Status:** Completed
 
@@ -386,7 +386,7 @@ artifact verification explicit.
 **Evidence:** [M3.1 acceptance record](docs/milestones/M3.1-acceptance-record.md),
 [ADR-002](docs/adr/ADR-002-excel-engine.md), and commit `6f363b9`.
 
-#### M3.2 — Engineering tables and quantity model
+#### M3.2 â€” Engineering tables and quantity model
 
 **Status:** Completed
 
@@ -417,7 +417,7 @@ artifact verification explicit.
 **Evidence:** [M3.2 acceptance record](docs/milestones/M3.2-acceptance-record.md),
 unit and Excel integration tests, and workspace quality gates.
 
-#### M3.3 — Quantity takeoff and reporting
+#### M3.3 â€” Quantity takeoff and reporting
 
 **Status:** Completed
 
@@ -444,7 +444,7 @@ mapping, exclusions, entity traceability, and verified DXF quantity workflow.
 **Evidence:** [M3.3 acceptance record](docs/milestones/M3.3-acceptance-record.md),
 quantity and Excel integration tests, and workspace quality gates.
 
-#### M3.3.1 — Quantity correctness and reporting hardening
+#### M3.3.1 â€” Quantity correctness and reporting hardening
 
 **Status:** Completed
 
@@ -458,7 +458,7 @@ quantity and Excel integration tests, and workspace quality gates.
 **Evidence:** [M3.3.1 acceptance record](docs/milestones/M3.3.1-acceptance-record.md),
 hardening regression tests, and workspace quality gates.
 
-#### M3.4 — Excel MCP integration
+#### M3.4 â€” Excel MCP integration
 
 **Status:** Completed
 
@@ -475,7 +475,7 @@ hardening regression tests, and workspace quality gates.
 **Evidence:** [M3.4 acceptance record](docs/milestones/M3.4-acceptance-record.md),
 workspace quality gates, and MCP regression tests.
 
-#### M3.4.1 — Excel transaction, preservation & recovery hardening
+#### M3.4.1 â€” Excel transaction, preservation & recovery hardening
 
 **Status:** Completed (including M3.4.1.1 and M3.4.1.2 reliability hardening)
 
@@ -502,24 +502,24 @@ workspace quality gates, and MCP regression tests.
 
 **Evidence:** [M3.4.1 acceptance record](docs/milestones/M3.4.1-acceptance-record.md), unit and failure-injection tests, and workspace quality gates.
 
-#### M3.5 — Geometry/DXF quantity integration
+#### M3.5 â€” Geometry/DXF quantity integration
 
 **Status:** Completed
 
 The M3.5 milestone connects the existing geometry and DXF capabilities with the existing engineering quantity and Excel reporting infrastructure without coupling `cemp-excel` to the DXF format. Application orchestration lives in `apps/cemp-mcp/src/workflows/dxf_quantity.rs`.
 
-##### M3.5.1 — Core measurement engine, drawing units & provenance
+##### M3.5.1 â€” Core measurement engine, drawing units & provenance
 **Status:** Completed
 - Preserve both declared units (`$INSUNITS`) and effective normalization units in `cemp_dxf::ImportResult`, with full unit override and coordinate scaling matrix tests.
 - Preserve original DXF entity types (`LINE`, `ARC`, `CIRCLE`, `LWPOLYLINE`, `POLYLINE`) in `cemp-geometry::EntityMetadata` and `GeometryEntity`.
 - Extend `cemp-excel::takeoff` with `extract_geometry_measurements_with_policy()`, `GeometryMeasurementReport`, `MeasurementPolicy` (`Strict`/`Permissive`), and permissive completeness tracking (`Complete`, `PartialWithDiagnostics`, `Failed`).
 - Extend `QuantityKind` with type-safe direct geometry variants: `GeometricLength`, `GeometricArea`, `PerimeterLength`, and `CircumferenceLength`, with dimensionally checked reconciliation across all 7 quantity kinds.
-- Implement explicit closed planar area × thickness concrete volume calculation ($V = A \times t$) and direct geometry calculation in `QuantityInput` with checked arithmetic and non-negative finite validation.
+- Implement explicit closed planar area Ã— thickness concrete volume calculation ($V = A \times t$) and direct geometry calculation in `QuantityInput` with checked arithmetic and non-negative finite validation.
 - Extend `QuantitySource` with structured DXF metadata (`SourceArtifactContext`, handle, layer, source entity type, declared/effective units) with lossless round-trip and backward-compatible serialization.
 
 **Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), unit and integration tests in `cemp-dxf` and `cemp-excel`, and workspace quality gates.
 
-##### M3.5.1.1 — Geometry takeoff correctness & provenance hardening
+##### M3.5.1.1 â€” Geometry takeoff correctness & provenance hardening
 **Status:** Completed
 - Implement collision-resistant, delimiter-safe source entity identity (`compute_source_entity_id`) using length-prefixed canonical encoding and SHA-256 (`entity:<sha256_hex>`), discriminating across paths with separators, differing SHA-256 digests without paths, identical handles across drawings, and source entity types while independently preserving human-readable provenance in `QuantitySource`.
 - Restrict `QuantityInput::DirectGeometry` strictly to geometric kinds (`GeometricLength`, `GeometricArea`, `PerimeterLength`, `CircumferenceLength`) and reject bypass of dedicated concrete, reinforcement, or formwork calculation paths.
@@ -529,7 +529,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), regression tests in `crates/cemp-excel/tests/quantity_tests.rs`, and workspace quality gates.
 
-##### M3.5.2 — Application workflow orchestration (DXF → Geometry → Quantity → EngineeringTable)
+##### M3.5.2 â€” Application workflow orchestration (DXF â†’ Geometry â†’ Quantity â†’ EngineeringTable)
 **Status:** Completed
 - Implement `apps/cemp-mcp/src/workflows/dxf_quantity.rs` orchestrating DXF ingestion, layer filtering, permissive/strict measurement extraction, recipe evaluation, and `EngineeringTable` generation.
 - Add typed reconciliation against independent totals using `QuantityValue` and explicit units with $10^{-9}$ tolerances, distinguishing omitted (`None`) from empty (`Some(empty)`).
@@ -537,14 +537,14 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Implement `apply_dxf_quantity` delegating to M3.4 transactional Excel apply with semantic `QuantityReport` readback verification and `ArtifactType::ScheduleXlsx` manifest registration.
 - Add headless workflow integration tests with synthetic DXF fixtures in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs`.
 
-##### M3.5.3 — MCP tool integration (`cemp_dxf_quantity_preview` & `cemp_dxf_quantity_apply`)
+##### M3.5.3 â€” MCP tool integration (`cemp_dxf_quantity_preview` & `cemp_dxf_quantity_apply`)
 **Status:** Completed
 - Expose `cemp_dxf_quantity_preview` (read-only analysis, diagnostics, diff summary, bounded preview rows, preview token) in `apps/cemp-mcp/src/tools.rs`.
 - Expose `cemp_dxf_quantity_apply` (transactional mutation, mandatory explicit approval, partial-approval gate, revision/hash preconditions) in `apps/cemp-mcp/src/tools.rs`.
 - Register both tools on `CempServer` in `apps/cemp-mcp/src/lib.rs`.
 - Add MCP protocol and handler integration tests in `apps/cemp-mcp/tests/mcp_protocol_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`.
 
-##### M3.5.4 — Transaction hardening, failure injection & full acceptance
+##### M3.5.4 â€” Transaction hardening, failure injection & full acceptance
 **Status:** Completed
 - Reuse existing M3.4 transactional replacement, in-process workbook locking, fail-closed preservation assessment, exclusive temporary files, reopen readback verification, and backup SHA-256 verification.
 - Register verified reports in `manifest.json` under `ArtifactType::ScheduleXlsx`.
@@ -561,7 +561,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), commits `9290d50`, `850449a`, and `3cef040`, and workspace quality gates.
 
-##### M3.5.5 — DXF source snapshot integrity hardening
+##### M3.5.5 â€” DXF source snapshot integrity hardening
 **Status:** Completed
 - In `preview_dxf_quantity()`, read source DXF once into an immutable byte snapshot, compute SHA-256 and size from the exact bytes, and parse from cursor memory via `DxfReader::read_from_reader()`.
 - Add an optional pre-replacement validation callback to `handle_excel_table_apply_with_filesystem_and_validators()` executing before target workbook backup and replacement.
@@ -570,7 +570,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), regression tests in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`, and workspace quality gates.
 
-### M4 — Worker runtime and process infrastructure
+### M4 â€” Worker runtime and process infrastructure
 
 **Status:** Completed
 
@@ -583,7 +583,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Add structured logging, audit, crash handling, restart behavior, and core tests on
   Windows, macOS, and Linux.
 
-#### M4.1 — Versioned adapter contract and worker protocol
+#### M4.1 â€” Versioned adapter contract and worker protocol
 
 **Status:** Completed
 
@@ -592,7 +592,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Implement `WorkerMessageEnvelope` and `WorkerMessage` JSON Lines framing with distinct `operation_id` and `correlation_id` validation, `#[serde(deny_unknown_fields)]`, and `OperationState` (`Accepted`, `Running`, `Succeeded`, `Failed`, `CancellationRequested`, `Cancelled`, `TimedOut`, `Uncertain`, `ReconciliationRequired`).
 - Preserve M1 baseline contracts (`AdapterContract`, `Capability`, `WorkerRequest`, `WorkerResponse`, `OperationStatus`) for backward serialized compatibility.
 
-#### M4.2 — Trusted worker registry, discovery, and process launcher
+#### M4.2 â€” Trusted worker registry, discovery, and process launcher
 
 **Status:** Completed
 
@@ -601,7 +601,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Implement `ManagedWorkerProcess` in `apps/cemp-mcp/src/workers/process.rs` with bounded JSON Lines stdout framing, bounded stderr ring-buffer draining, graceful shutdown, forced termination, and exit-status capture.
 - Add deterministic cross-platform `cemp-test-worker` fixture binary and integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
 
-#### M4.3 — Worker IPC, lifecycle, and operation runtime
+#### M4.3 â€” Worker IPC, lifecycle, and operation runtime
 
 **Status:** Completed
 
@@ -610,7 +610,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Enforce host-side permission scopes, mandatory human approval (`approved = true`), and workspace project/revision preconditions before dispatching operation requests.
 - Implement strict correlation ID and operation ID routing, duplicate/mismatched response rejection, bounded operation timeouts, cancellation requests with grace periods, `Uncertain` / `ReconciliationRequired` classification for interrupted mutations/analyses, and `reconcile_operation` verification.
 
-#### M4.4 — Security, reliability, failure injection, and acceptance
+#### M4.4 â€” Security, reliability, failure injection, and acceptance
 
 **Status:** Completed
 
@@ -628,17 +628,17 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Evidence:** [M4 acceptance record](docs/milestones/M4-acceptance-record.md), [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md), contract tests in `crates/cemp-adapter-api/tests/adapter_api_test.rs`, and runtime integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
 
-### M5 — AutoCAD native integration
+### M5 â€” AutoCAD native integration
 
 **Status:** Planned (research and architecture complete; no implementation started)
 
 **Decision:** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED until the M5.1 spike confirms its assumptions) and
 [AutoCAD integration research](docs/architecture/autocad-integration-research.md).
 
-**Architecture:** an M4-launched C# stdio **worker shim** (`cemp.worker.ipc` v1.0, no Autodesk references) bridges to an
-**in-process .NET plugin** (Autodesk `.bundle`) over an authenticated, current-user-only named pipe with a closed typed command
-set. AutoCAD is user-owned and attach-only. First compatibility target: **AutoCAD 2025 (R25.0, .NET 8 host)**. No arbitrary
-command/LISP/script/shell/Python exposure; headless DXF remains the default.
+**Architecture:** an M4-launched C# stdio **worker shim** (`cemp.worker.ipc` v1.0, targeting independent **.NET 10 LTS**, no Autodesk references)
+bridges to an **in-process .NET plugin** (Autodesk `.bundle`) over an authenticated, current-user-only named pipe with a closed typed command
+set. AutoCAD is user-owned and attach-only. First compatibility target: **AutoCAD 2025 (R25.0; .NET 8 host on local build 25.0.116, .NET 10 host on 2025.1.4+)**.
+No arbitrary command/LISP/script/shell/Python exposure; headless DXF remains the default.
 
 **Objectives and deliverables**
 
@@ -657,7 +657,7 @@ command/LISP/script/shell/Python exposure; headless DXF remains the default.
 - No SAP2000, Python, or new Rust crates in M5. Do not add Rust dependencies without evaluation and approval.
 - Tests that need a live AutoCAD are never reported as CI-verified; live results are version-scoped manual evidence.
 
-#### M5.1 — AutoCAD SDK compatibility & integration spike
+#### M5.1 â€” AutoCAD SDK compatibility & integration spike
 
 **Status:** Planned
 
@@ -666,17 +666,24 @@ amended, or rejected, **before** any production bridge code exists.
 
 **Scope**
 
-- Obtain explicit user approval, then install a .NET SDK; decide the worker target framework (`net8.0` vs `net10.0`); record in
-  the matrix. (Currently only runtimes are installed; .NET 8 support ends 2026-11-10.)
+- Obtain explicit user approval, then install a .NET SDK; separate target frameworks: evaluate independent **.NET 10 LTS (`net10.0`)** for
+  the worker shim, `netstandard2.0` (or multi-target) for Contracts/Core, and evaluate single `net8.0-windows` vs multi-target
+  `net8.0-windows;net10.0-windows` for the in-process plugin based on the AutoCAD 2025 update level (base/pre-2025.1.4 vs 2025.1.4+).
+- Reconcile compatibility evidence across official releases: local build 25.0.116 (.NET 8 host), AutoCAD 2025.1.4 (.NET 10 host),
+  AutoCAD 2026 (Update 1.1 on .NET 8 vs Update 1.2+ on .NET 10), and AutoCAD 2027 (.NET 10).
 - Minimal throwaway plugin (`[CommandMethod]` + `IExtensionApplication`) loaded by `NETLOAD`, then from a `.bundle`; report
   `Application.Version`, `Environment.Version`, hosted runtime, active document and units.
 - Confirm exact `TargetFramework` of `acmgd.dll`/`acdbmgd.dll`/`accoremgd.dll` and whether the ObjectARX SDK is required.
-- Pipe round-trip proof: background pipe server ↔ main-thread dispatch; test `ExecuteInApplicationContext` versus an idle
-  pump while idle, while a command waits for input, and with a modal dialog; confirm a typed busy refusal is possible.
+- Main-thread dispatch proof: empirically verify thread identity before and during AutoCAD API calls; test safe dispatch while AutoCAD
+  is idle; prove immediate typed refusal (`HOST_BUSY`) or bounded behavior during active commands awaiting user prompt input (`CMDACTIVE > 0`,
+  `Document.CommandInProgress`) and modal dialogs; ensure zero AutoCAD API calls from background/pipe threads.
+- Pipe authentication & security proof: verify current-user ACLs (`PipeOptions.CurrentUserOnly`), per-session random pipe name, server/client
+  PID and process creation time (UTC) checks, image path validation (`QueryFullProcessImageName`, documenting its limitations), and session
+  handshake nonce exchange. Explicitly document that same-user desktop processes are outside the threat model.
 - Managed `Database` events and `DBMOD` as an edit signal; probe `FingerprintGuid`/`VersionGuid` semantics.
-- `SECURELOAD` 0/1/2 × bundle location (user/all-users) loading matrix; capture current `SECURELOAD`/`TRUSTEDPATHS` values.
+- `SECURELOAD` 0/1/2 Ã— bundle location (user/all-users) loading matrix; capture current `SECURELOAD`/`TRUSTEDPATHS` values.
 - Probe `DxfOut` of a trivial drawing and re-import with `cemp-dxf` (feasibility only).
-- Capture exact Autodesk documentation topic titles/URLs and the two .NET 10 Knowledge Network articles (manual capture).
+- Capture exact Autodesk documentation topic titles/URLs and official .NET support references.
 - Version matrix: 2025 verified live; 2026/2027 marked "Not verified" unless installations are provided.
 
 **Out of scope:** any production capability, MCP tools, host changes, mutations beyond drawing a throwaway circle in a scratch
@@ -693,7 +700,7 @@ document, launching/closing AutoCAD from code, COM automation (a COM probe, if d
 
 **Acceptance criteria**
 
-- Every ADR-004 assumption A1–A7 is marked confirmed, contradicted (with amended decision), or still unresolved with a bounded plan.
+- Every ADR-004 assumption A1â€“A7 is marked confirmed, contradicted (with amended decision), or still unresolved with a bounded plan.
 - Matrix records, with date and product build, what loaded, what did not, and under which security settings.
 - Dispatcher mechanism chosen on evidence; busy/refusal behavior documented.
 - Hosted runtime and TFM stability risk (R1) has a decided mitigation.
@@ -705,12 +712,12 @@ at most `ApiSuccess`); `cargo` quality gate unchanged because no Rust code chang
 **Risks and unresolved questions:** SDK installation approval; interactive-only verification; hosted .NET 10 move; whether the
 bundle is exempt from SECURELOAD prompting.
 
-#### M5.2 — AutoCAD plugin bootstrap & worker bridge
+#### M5.2 â€” AutoCAD plugin bootstrap & worker bridge
 
 **Status:** Planned
 
 **Objective:** Production-quality shim + plugin skeleton integrated with the M4 runtime: handshake, health, lifecycle, instance
-discovery, authenticated pipe, main-thread dispatcher — exposing only instance/document status.
+discovery, authenticated pipe, main-thread dispatcher â€” exposing only instance/document status.
 
 **Scope**
 
@@ -721,7 +728,7 @@ discovery, authenticated pipe, main-thread dispatcher — exposing only instance
 - Instance records, validation (PID, start time, image path, pipe server PID), explicit instance selection, `AMBIGUOUS_INSTANCE`.
 - Pipe hardening (random name, current-user ACL, reject remote, single client, client PID/image checks).
 - Rust registration helper and `RuntimePrerequisiteChecker` (filesystem probing; no new crates); worker spec in registry.
-- Golden JSON fixtures proving C# ↔ Rust protocol conformance.
+- Golden JSON fixtures proving C# â†” Rust protocol conformance.
 - `windows-latest` CI job building/testing Contracts, Core, Worker (not the Autodesk adapter).
 
 **Out of scope:** drawing content access, entity reads, mutations, MCP drawing tools, launching AutoCAD, packaging/signing.
@@ -744,7 +751,7 @@ discovery, authenticated pipe, main-thread dispatcher — exposing only instance
 - Unknown capability ids, unknown fields, oversize/malformed frames are rejected with typed errors; no string-to-command path exists
   (automated repository check for forbidden API names).
 - Pipe rejects unauthorized/remote/second clients; stale instance records ignored and reported.
-- Pipe break while idle ⇒ clean degraded state; shim restart per M4 bounds.
+- Pipe break while idle â‡’ clean degraded state; shim restart per M4 bounds.
 
 **Required tests**
 
@@ -757,7 +764,7 @@ discovery, authenticated pipe, main-thread dispatcher — exposing only instance
 **Risks and unresolved questions:** host handling of `Degraded` health (A6); client-image pinning approach; DTO drift; timeouts
 when the main thread is busy.
 
-#### M5.3 — Read-only drawing inspection
+#### M5.3 â€” Read-only drawing inspection
 
 **Status:** Planned
 
@@ -768,7 +775,7 @@ reporting, exposed as MCP tools.
 
 - Capability `autocad.drawing.inspect` (ReadOnly): application/document status, `INSUNITS`, layers (name, state, color index),
   entity inventory by type, supported entities (LINE, CIRCLE, ARC, planar LWPOLYLINE) with handle, layer, raw coordinates,
-  closed flag and bulges, unsupported entities listed with handle/type/layer/reason (non-planar, OCS, widths, blocks, xrefs, …).
+  closed flag and bulges, unsupported entities listed with handle/type/layer/reason (non-planar, OCS, widths, blocks, xrefs, â€¦).
 - Pagination/entity caps, progress events, bounded responses.
 - Rust: convert raw coordinates with the existing unit mapping into `cemp-geometry` entities (reusing `EntityMetadata`); derive
   source entity identity with the existing scheme; MCP tools `cemp_autocad_status` and `cemp_autocad_drawing_inspect`
@@ -805,7 +812,7 @@ reporting, exposed as MCP tools.
 **Risks and unresolved questions:** main-thread time on large drawings; ARC/LWPOLYLINE semantic mapping vs DXF; OCS detection API;
 handle stability across save/reopen.
 
-#### M5.4 — Controlled drawing mutations
+#### M5.4 â€” Controlled drawing mutations
 
 **Status:** Planned
 
@@ -841,11 +848,11 @@ space, non-active-document writes, saving or overwriting the user's drawing, und
 **Acceptance criteria**
 
 - No mutation without preview, `approved = true`, project revision match, and matching drawing context.
-- Hand edit between preview and apply ⇒ refusal, drawing unchanged (live-verified).
-- Active-document switch between preview and apply ⇒ refusal, nothing written to either document.
+- Hand edit between preview and apply â‡’ refusal, drawing unchanged (live-verified).
+- Active-document switch between preview and apply â‡’ refusal, nothing written to either document.
 - Failure inside the transaction leaves the drawing unchanged; readback mismatch is reported as failure, not success.
 - Host-verified DXF copy equals the approved plan within documented tolerance; worker never self-reports `WorkflowVerified`.
-- Timeout/crash during apply ⇒ `Uncertain` + `ReconciliationRequired`; no automatic replay.
+- Timeout/crash during apply â‡’ `Uncertain` + `ReconciliationRequired`; no automatic replay.
 - Behavior of a CEMP apply with respect to the user's undo stack is documented from observation.
 
 **Required tests**
@@ -861,7 +868,7 @@ space, non-active-document writes, saving or overwriting the user's drawing, und
 **Risks and unresolved questions:** edit-signal coverage (undo/redo/xref); single-undo-step behavior; `DxfOut` fidelity vs
 headless semantics; layer-name and entity validation rules; XData registration side effects.
 
-#### M5.5 — Packaging, compatibility & reliability acceptance
+#### M5.5 â€” Packaging, compatibility & reliability acceptance
 
 **Status:** Planned
 
@@ -889,7 +896,7 @@ installer UX, auto-update, additional capabilities, 2026/2027 support claims wit
 - `docs/milestones/M5-acceptance-record.md`, `docs/architecture/autocad-compatibility-matrix.md` (final), updated ADR-004
 - `.github/workflows/` updates, ROADMAP status update
 
-**Dependencies:** M5.2–M5.4 complete.
+**Dependencies:** M5.2â€“M5.4 complete.
 
 **Acceptance criteria**
 
@@ -902,7 +909,7 @@ installer UX, auto-update, additional capabilities, 2026/2027 support claims wit
   job status and local live-test status reported separately (never conflated).
 
 **Required tests:** security tests, failure injection, install/uninstall verification, version detection, multi-instance and
-multi-document live tests, native-vs-headless comparisons, full regression of M1–M4.
+multi-document live tests, native-vs-headless comparisons, full regression of M1â€“M4.
 
 **Risks and unresolved questions:** signing certificate availability; AutoCAD 2026/2027 test access; Autodesk update-stream
 runtime changes (R1); SECURELOAD behavior across user policies.
@@ -914,7 +921,7 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 - Compatibility and consistency tests are version-scoped and honestly reported.
 - Headless DXF remains the default for everything it already supports.
 
-### M6 — SAP2000 structural analysis integration
+### M6 â€” SAP2000 structural analysis integration
 
 **Status:** Planned
 
@@ -938,7 +945,7 @@ a complete SAP2000 API copy.
 - Model changes and analyses are safely bounded, revision-aware, and independently
   verified.
 
-### M7 — Python engineering worker runtime
+### M7 â€” Python engineering worker runtime
 
 **Status:** Planned
 
@@ -958,7 +965,7 @@ Python must use the same adapter contract without changing the Rust domain model
 - Resource, timeout, crash, and isolation behavior is tested.
 - Python workers interoperate without leaking Python objects into Rust.
 
-### M8 — Cross-application engineering workflow
+### M8 â€” Cross-application engineering workflow
 
 **Status:** Planned
 
@@ -979,7 +986,7 @@ Python must use the same adapter contract without changing the Rust domain model
 - Inconsistent or stale artifacts are detected before mutation or delivery.
 - Every workflow produces traceable verification evidence.
 
-### M9 — Production readiness and platform hardening
+### M9 â€” Production readiness and platform hardening
 
 **Status:** Planned
 
@@ -1049,7 +1056,7 @@ Python, cross-application workflows, and production hardening.
   plugin bundles, main-thread marshalling semantics, and untested 2026/2027 compatibility (see ADR-004 and
   the research document). Only AutoCAD 2025 is installed locally.
 - Excel formula evaluation/recalculation, live AutoCAD/SAP2000 bridges, Python engineering workers,
-  and cross-application structural orchestration remain future capabilities (M5–M8).
+  and cross-application structural orchestration remain future capabilities (M5â€“M8).
 - Engineering outputs require independent professional review; CEMP is not a
   certification authority.
 
