@@ -52,6 +52,10 @@ isolated process launcher, bounded JSON Lines IPC framing, operation lifecycle
 orchestration, timeout/cancellation/reconciliation state machine, and deterministic
 failure-injection hardening.
 
+**M5 planning (2026-11-09):** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) and the
+[AutoCAD integration research](docs/architecture/autocad-integration-research.md) define M5.1 through M5.5.
+All five stages are Planned; none is started or completed.
+
 Latest completed implementation commits:
 
 - `188f1816020fe5529e429040fab57f99bfad7e42` — `feat(adapter): implement M4.1 versioned worker contracts`
@@ -626,25 +630,289 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 ### M5 — AutoCAD native integration
 
-**Status:** Planned
+**Status:** Planned (research and architecture complete; no implementation started)
+
+**Decision:** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED until the M5.1 spike confirms its assumptions) and
+[AutoCAD integration research](docs/architecture/autocad-integration-research.md).
+
+**Architecture:** an M4-launched C# stdio **worker shim** (`cemp.worker.ipc` v1.0, no Autodesk references) bridges to an
+**in-process .NET plugin** (Autodesk `.bundle`) over an authenticated, current-user-only named pipe with a closed typed command
+set. AutoCAD is user-owned and attach-only. First compatibility target: **AutoCAD 2025 (R25.0, .NET 8 host)**. No arbitrary
+command/LISP/script/shell/Python exposure; headless DXF remains the default.
 
 **Objectives and deliverables**
 
-- Research the AutoCAD .NET API and complete a compatibility spike.
-- Implement a C#/.NET Windows worker with version and capability detection.
-- Support running-instance lifecycle, drawing inspection, layer/block/entity
-  operations, controlled creation/modification, preview/diff, apply, and readback.
-- Compare native AutoCAD results with headless DXF outputs.
+- Prove the plugin/bridge architecture on the installed AutoCAD 2025, then deliver read-only drawing inspection, a bounded set
+  of preview/approve/apply/readback mutations, packaging, and version-scoped compatibility evidence.
+- Compare native AutoCAD results with headless DXF outputs through a host-verified DXF copy.
 
-Headless DXF remains the default. Native AutoCAD is only for capabilities that
-require the installed application.
+**Global M5 restrictions** (apply to every submilestone)
+
+- `cemp-geometry` and all Rust domain crates stay free of Autodesk types; AutoCAD code lives only under `workers/autocad-dotnet/`.
+- Reuse `cemp.worker.ipc` v1.0 unchanged unless M5.2 proves a minimal additive host change necessary (documented).
+- No `SendCommand`/`SendStringToExecute`/`ExecuteCommand`, LISP evaluation, script host, shell, Python, COM automation, or
+  dynamic code loading. CEMP never edits `SECURELOAD`, `TRUSTEDPATHS`, `DEMANDLOAD`, or autoload registry keys.
+- Every consequential mutation requires preview, host-verified approval, project revision and drawing-context checks, and readback.
+- No Autodesk binaries are committed; Autodesk assemblies are referenced from `CEMP_ACAD_REF_DIR`.
+- No SAP2000, Python, or new Rust crates in M5. Do not add Rust dependencies without evaluation and approval.
+- Tests that need a live AutoCAD are never reported as CI-verified; live results are version-scoped manual evidence.
+
+#### M5.1 — AutoCAD SDK compatibility & integration spike
+
+**Status:** Planned
+
+**Objective:** Resolve toolchain and platform unknowns with live evidence on AutoCAD 2025 and decide whether ADR-004 is ACCEPTED,
+amended, or rejected, **before** any production bridge code exists.
+
+**Scope**
+
+- Obtain explicit user approval, then install a .NET SDK; decide the worker target framework (`net8.0` vs `net10.0`); record in
+  the matrix. (Currently only runtimes are installed; .NET 8 support ends 2026-11-10.)
+- Minimal throwaway plugin (`[CommandMethod]` + `IExtensionApplication`) loaded by `NETLOAD`, then from a `.bundle`; report
+  `Application.Version`, `Environment.Version`, hosted runtime, active document and units.
+- Confirm exact `TargetFramework` of `acmgd.dll`/`acdbmgd.dll`/`accoremgd.dll` and whether the ObjectARX SDK is required.
+- Pipe round-trip proof: background pipe server ↔ main-thread dispatch; test `ExecuteInApplicationContext` versus an idle
+  pump while idle, while a command waits for input, and with a modal dialog; confirm a typed busy refusal is possible.
+- Managed `Database` events and `DBMOD` as an edit signal; probe `FingerprintGuid`/`VersionGuid` semantics.
+- `SECURELOAD` 0/1/2 × bundle location (user/all-users) loading matrix; capture current `SECURELOAD`/`TRUSTEDPATHS` values.
+- Probe `DxfOut` of a trivial drawing and re-import with `cemp-dxf` (feasibility only).
+- Capture exact Autodesk documentation topic titles/URLs and the two .NET 10 Knowledge Network articles (manual capture).
+- Version matrix: 2025 verified live; 2026/2027 marked "Not verified" unless installations are provided.
+
+**Out of scope:** any production capability, MCP tools, host changes, mutations beyond drawing a throwaway circle in a scratch
+document, launching/closing AutoCAD from code, COM automation (a COM probe, if done at all, is documentation-only and read-only).
+
+**Expected files**
+
+- `docs/architecture/autocad-compatibility-matrix.md` (live evidence, verification levels per `VerificationLevel`)
+- `docs/milestones/M5.1-acceptance-record.md`
+- `docs/adr/ADR-004-autocad-native-worker.md` (status updated to ACCEPTED/amended)
+- `workers/autocad-dotnet/spike/` (throwaway projects; may be deleted or promoted in M5.2; never part of the production solution)
+
+**Dependencies:** user approval to install the SDK; ability to run AutoCAD 2025 interactively; none on earlier M5 stages.
 
 **Acceptance criteria**
 
-- The worker is isolated behind the versioned contract and advertises Windows and
-  AutoCAD prerequisites.
-- Native mutations require explicit approval and readback verification.
-- Compatibility and consistency tests are version-scoped.
+- Every ADR-004 assumption A1–A7 is marked confirmed, contradicted (with amended decision), or still unresolved with a bounded plan.
+- Matrix records, with date and product build, what loaded, what did not, and under which security settings.
+- Dispatcher mechanism chosen on evidence; busy/refusal behavior documented.
+- Hosted runtime and TFM stability risk (R1) has a decided mitigation.
+- No Autodesk binary and no unreviewed generated artifact is committed.
+
+**Required tests:** manual live checklist executed on AutoCAD 2025 with recorded outputs (acceptance: evidence level `Called`,
+at most `ApiSuccess`); `cargo` quality gate unchanged because no Rust code changes.
+
+**Risks and unresolved questions:** SDK installation approval; interactive-only verification; hosted .NET 10 move; whether the
+bundle is exempt from SECURELOAD prompting.
+
+#### M5.2 — AutoCAD plugin bootstrap & worker bridge
+
+**Status:** Planned
+
+**Objective:** Production-quality shim + plugin skeleton integrated with the M4 runtime: handshake, health, lifecycle, instance
+discovery, authenticated pipe, main-thread dispatcher — exposing only instance/document status.
+
+**Scope**
+
+- `Cemp.AutoCad.Contracts` (cemp.worker.ipc DTOs and bridge DTOs, framing, limits), `Cemp.AutoCad.Core` (IDrawingSession,
+  dispatcher abstractions, ledger), `Cemp.AutoCad.Worker` (M4 stdio shim), `Cemp.AutoCad.Plugin` (bundle, pipe server).
+- Capabilities: `autocad.instance.list`, `autocad.document.list` (ReadOnly). Handshake, health (`Degraded` with no instance),
+  cancellation, shutdown, status query, operation ledger.
+- Instance records, validation (PID, start time, image path, pipe server PID), explicit instance selection, `AMBIGUOUS_INSTANCE`.
+- Pipe hardening (random name, current-user ACL, reject remote, single client, client PID/image checks).
+- Rust registration helper and `RuntimePrerequisiteChecker` (filesystem probing; no new crates); worker spec in registry.
+- Golden JSON fixtures proving C# ↔ Rust protocol conformance.
+- `windows-latest` CI job building/testing Contracts, Core, Worker (not the Autodesk adapter).
+
+**Out of scope:** drawing content access, entity reads, mutations, MCP drawing tools, launching AutoCAD, packaging/signing.
+
+**Expected files**
+
+- `workers/autocad-dotnet/Cemp.AutoCad.sln`, `src/Cemp.AutoCad.{Contracts,Core,Worker,Plugin}/`, `tests/Cemp.AutoCad.Tests/`,
+  `bundle/CEMP.AutoCad.bundle/PackageContents.xml`
+- `apps/cemp-mcp/src/workers/autocad.rs`, `apps/cemp-mcp/src/workers/mod.rs` (module export)
+- `apps/cemp-mcp/tests/autocad_worker_test.rs` (against a fake pipe server and the real shim binary)
+- Golden fixtures (path decided in the milestone) and `.github/workflows/` addition
+- `docs/milestones/M5.2-acceptance-record.md`
+
+**Dependencies:** M5.1 accepted ADR; chosen TFMs and dispatcher mechanism.
+
+**Acceptance criteria**
+
+- Shim passes the M4 handshake matrix equivalents (identity, protocol range, capability intersection, platform, anti-escalation).
+- `Ready` with zero instances; correct health reporting; clean attach when AutoCAD starts later.
+- Unknown capability ids, unknown fields, oversize/malformed frames are rejected with typed errors; no string-to-command path exists
+  (automated repository check for forbidden API names).
+- Pipe rejects unauthorized/remote/second clients; stale instance records ignored and reported.
+- Pipe break while idle ⇒ clean degraded state; shim restart per M4 bounds.
+
+**Required tests**
+
+- Rust: spec validation, registry registration, handshake with the real shim, prerequisite checker, lifecycle (start/stop/restart).
+- C#: DTO round-trip against golden fixtures, framing limits, instance-record validation, selection ambiguity, ledger.
+- Negative: forbidden commands, malformed bridge frames, unauthorized client, stale PID reuse (start-time mismatch).
+- Live (manual, AutoCAD 2025): plugin loads from the bundle; `instance.list`/`document.list` correct with 0, 1, and 2 documents and
+  with 2 AutoCAD instances if available.
+
+**Risks and unresolved questions:** host handling of `Degraded` health (A6); client-image pinning approach; DTO drift; timeouts
+when the main thread is busy.
+
+#### M5.3 — Read-only drawing inspection
+
+**Status:** Planned
+
+**Objective:** Typed, bounded, read-only inspection of the active/selected drawing with full provenance and explicit unsupported
+reporting, exposed as MCP tools.
+
+**Scope**
+
+- Capability `autocad.drawing.inspect` (ReadOnly): application/document status, `INSUNITS`, layers (name, state, color index),
+  entity inventory by type, supported entities (LINE, CIRCLE, ARC, planar LWPOLYLINE) with handle, layer, raw coordinates,
+  closed flag and bulges, unsupported entities listed with handle/type/layer/reason (non-planar, OCS, widths, blocks, xrefs, …).
+- Pagination/entity caps, progress events, bounded responses.
+- Rust: convert raw coordinates with the existing unit mapping into `cemp-geometry` entities (reusing `EntityMetadata`); derive
+  source entity identity with the existing scheme; MCP tools `cemp_autocad_status` and `cemp_autocad_drawing_inspect`
+  (names final in the milestone).
+- Comparison helper: inspect result vs headless `cemp-dxf` import of a DXF copy of the same drawing (feasibility harness).
+
+**Out of scope:** paper space, block/xref expansion, text/dimension/hatch/3D, mutations, saving, non-active document writes.
+
+**Expected files**
+
+- `workers/autocad-dotnet/src/Cemp.AutoCad.Plugin/Inspection/*.cs`, `.../Cemp.AutoCad.Core/Inspection/*.cs`
+- `apps/cemp-mcp/src/workflows/autocad.rs`, additions to `apps/cemp-mcp/src/tools.rs`, `apps/cemp-mcp/src/lib.rs`
+- `apps/cemp-mcp/tests/autocad_inspection_test.rs`, `workers/autocad-dotnet/tests/...`
+- `docs/milestones/M5.3-acceptance-record.md`
+
+**Dependencies:** M5.2 (bridge, dispatcher, instance/document identity).
+
+**Acceptance criteria**
+
+- Inspection is read-only: before/after drawing context identical (edit counter, DBMOD, entity digest) in live tests.
+- Units explicit; unitless requires override; unknown units rejected; Rust performs conversion.
+- No supported or unsupported entity disappears silently: counts reconcile (`total = supported + unsupported + skipped_with_reason`).
+- Bounded responses honor caps and report truncation explicitly.
+- Native inspection of a reference drawing matches the headless DXF import within documented tolerance for supported entities.
+
+**Required tests**
+
+- Unit (C# Core with fake `IDrawingSession`): entity classification, non-planar/OCS rejection, pagination, count reconciliation.
+- Rust: unit conversion, geometry mapping, MCP handler tests with a fake worker, error propagation.
+- Live (manual): fixture drawing with every supported and unsupported entity class, unsaved drawing, two documents, units
+  mm/m/in/unitless, read-only invariants, large-drawing cap behavior.
+- Regression: all existing headless DXF/XLSX tests unchanged.
+
+**Risks and unresolved questions:** main-thread time on large drawings; ARC/LWPOLYLINE semantic mapping vs DXF; OCS detection API;
+handle stability across save/reopen.
+
+#### M5.4 — Controlled drawing mutations
+
+**Status:** Planned
+
+**Objective:** Explicit preview/diff/apply with approval, drawing-context and project-revision checks, document locking,
+transaction, in-process readback, and host-verified DXF-copy evidence.
+
+**Scope**
+
+- Capabilities: `autocad.drawing.preview_change` (MutationPreview), `autocad.drawing.apply_change` (MutationApply, approval
+  required, non-idempotent, reconciliation-required retry), `autocad.drawing.export_dxf_copy` (DeliverableExport, approval required).
+- Typed operation set (closed): create layer, create LINE/CIRCLE/ARC/LWPOLYLINE in model space, reassign entity layer (bounded
+  handle count). Optional CEMP provenance XData tag if the spike supports it.
+- Preview token binding (instance, document, drawing context, operations, protocol and plugin version); apply recomputes context;
+  `STALE_DRAWING_CONTEXT` / `ACTIVE_DOCUMENT_CHANGED` refusals with zero mutation.
+- One `DocumentLock` + one `Transaction`; abort on error; cancellation only before commit; operation ledger; reconciliation via
+  `operation_status` and host-verified evidence.
+- DXF copy to worker-owned staging directory; host hashes, re-imports with `cemp-dxf`, compares with plan, then records
+  `WorkflowVerified` host-side.
+- Rust workflow orchestration reusing M3.5-style preview tokens, approval gating, and manifest registration where applicable.
+
+**Out of scope:** erase/purge/delete layer, geometry modification of existing entities, blocks/text/dimensions/hatch/3D, paper
+space, non-active-document writes, saving or overwriting the user's drawing, undo/redo manipulation beyond documented behavior.
+
+**Expected files**
+
+- `workers/autocad-dotnet/src/Cemp.AutoCad.{Core,Plugin}/Mutation/*.cs`
+- `apps/cemp-mcp/src/workflows/autocad.rs` (extended), `apps/cemp-mcp/src/tools.rs` (mutation tools)
+- `apps/cemp-mcp/tests/autocad_mutation_test.rs`, C# mutation tests, `tools/live/` checklists
+- `docs/milestones/M5.4-acceptance-record.md`; ADR-004 amendment if the spike-confirmed assumptions changed
+
+**Dependencies:** M5.3 (identity, inspection, drawing context); M5.1 edit-signal and undo findings.
+
+**Acceptance criteria**
+
+- No mutation without preview, `approved = true`, project revision match, and matching drawing context.
+- Hand edit between preview and apply ⇒ refusal, drawing unchanged (live-verified).
+- Active-document switch between preview and apply ⇒ refusal, nothing written to either document.
+- Failure inside the transaction leaves the drawing unchanged; readback mismatch is reported as failure, not success.
+- Host-verified DXF copy equals the approved plan within documented tolerance; worker never self-reports `WorkflowVerified`.
+- Timeout/crash during apply ⇒ `Uncertain` + `ReconciliationRequired`; no automatic replay.
+- Behavior of a CEMP apply with respect to the user's undo stack is documented from observation.
+
+**Required tests**
+
+- C# Core (fake session): planning/diff determinism, token binding, stale-context detection, bounds, abort-on-error.
+- Rust: preview/apply gating, token mismatch, revision mismatch, missing approval, uncertain/reconcile paths with a fake worker,
+  DXF-copy comparison against `cemp-dxf`.
+- Failure injection (deterministic where possible): pipe break before/after commit, shim kill, plugin exception mid-transaction,
+  stale context, busy host, oversize operation list, invalid entity/layer names.
+- Live (manual): all operations on a scratch drawing in AutoCAD 2025; hand-edit-race; tab-switch race; undo observation.
+- Regression: existing M3/M4 suites unchanged.
+
+**Risks and unresolved questions:** edit-signal coverage (undo/redo/xref); single-undo-step behavior; `DxfOut` fidelity vs
+headless semantics; layer-name and entity validation rules; XData registration side effects.
+
+#### M5.5 — Packaging, compatibility & reliability acceptance
+
+**Status:** Planned
+
+**Objective:** Releasable, signed bundle and worker; version detection and refusal logic; security, failure-injection, and recovery
+verification; version-scoped compatibility results; final acceptance record.
+
+**Scope**
+
+- Bundle layout, `PackageContents.xml` (`Platform="AutoCAD"`, `SeriesMin/SeriesMax` bounded to verified series), install/uninstall
+  documentation and scripts (no registry demand-load keys, no security-variable edits); Authenticode signing process.
+- Product/version/runtime detection and typed refusal for unsupported products (LT, verticals) and unverified series.
+- Security review: pipe ACL, client pinning, forbidden-API repository check, audit log redaction.
+- Reliability: AutoCAD crash/exit during idle and during apply, plugin unload, shim crash/restart, stale instance records,
+  multiple instances/documents, long-running operations, repeated attach/detach.
+- Compatibility matrix finalized (2025 verified; 2026/2027 only if installations are available, otherwise "Not verified").
+- Native-vs-headless consistency suite and final acceptance record; ADR-004 status finalized.
+- Full Rust quality gate and C# build/test on Windows CI; explicit CI status reporting.
+
+**Out of scope:** launching/closing AutoCAD (would require a new ADR amendment, Job Object handling, and Destructive scope),
+installer UX, auto-update, additional capabilities, 2026/2027 support claims without live evidence.
+
+**Expected files**
+
+- `workers/autocad-dotnet/bundle/**`, `workers/autocad-dotnet/tools/{install,uninstall,live}/**`
+- `docs/milestones/M5-acceptance-record.md`, `docs/architecture/autocad-compatibility-matrix.md` (final), updated ADR-004
+- `.github/workflows/` updates, ROADMAP status update
+
+**Dependencies:** M5.2–M5.4 complete.
+
+**Acceptance criteria**
+
+- Clean install/uninstall on a machine with AutoCAD 2025; plugin loads from the bundle without weakening security settings.
+- Unsupported products/series are refused with actionable diagnostics.
+- Failure-injection matrix passes; no scenario produces a silent success or unreported partial state.
+- Compatibility claims are exactly the versions verified live; everything else says "Not verified".
+- `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo test --workspace --all-targets`,
+  `cargo test --workspace --release`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check` pass; C# CI
+  job status and local live-test status reported separately (never conflated).
+
+**Required tests:** security tests, failure injection, install/uninstall verification, version detection, multi-instance and
+multi-document live tests, native-vs-headless comparisons, full regression of M1–M4.
+
+**Risks and unresolved questions:** signing certificate availability; AutoCAD 2026/2027 test access; Autodesk update-stream
+runtime changes (R1); SECURELOAD behavior across user policies.
+
+**Acceptance criteria for M5 as a whole**
+
+- The worker is isolated behind the versioned contract and advertises Windows and AutoCAD prerequisites.
+- Native mutations require explicit approval, context checks, and readback verification.
+- Compatibility and consistency tests are version-scoped and honestly reported.
+- Headless DXF remains the default for everything it already supports.
 
 ### M6 — SAP2000 structural analysis integration
 
@@ -735,6 +1003,7 @@ Python must use the same adapter contract without changing the Rust domain model
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
 M3.5 (M3.5.1 through M3.5.5), and M4 (M4.1 through M4.4) implementation and verification.
+**Planned (research and architecture complete, implementation not started):** M5.1 through M5.5.
 **Pending:** M5 through M9, including
 AutoCAD, SAP2000,
 Python, cross-application workflows, and production hardening.
@@ -759,6 +1028,11 @@ Python, cross-application workflows, and production hardening.
   headless DXF-to-quantity workflow and transaction hardening evidence.
 - [M4 acceptance record](docs/milestones/M4-acceptance-record.md) records M4.1 through
   M4.4 worker protocol, runtime, and failure-injection verification.
+- [ADR-004: AutoCAD Native Worker](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED) selects
+  an M4-launched stdio worker shim plus an in-process .NET plugin over an authenticated local
+  named pipe, attach-only, with a closed typed command set.
+- [AutoCAD integration research](docs/architecture/autocad-integration-research.md) records the
+  2026-11-09 compatibility research, topology comparison, reference evaluation, and risk register.
 
 ## Known limitations and unresolved risks
 
@@ -770,6 +1044,10 @@ Python, cross-application workflows, and production hardening.
   implemented.
 - SAP2000 compatibility is version- and Windows-dependent and requires a future
   installed-version spike.
+- AutoCAD native integration (M5) is unimplemented. Key open risks: no .NET SDK installed locally,
+  Autodesk's reported move of the 2025/2026 update stream from .NET 8 to .NET 10, SECURELOAD behavior for
+  plugin bundles, main-thread marshalling semantics, and untested 2026/2027 compatibility (see ADR-004 and
+  the research document). Only AutoCAD 2025 is installed locally.
 - Excel formula evaluation/recalculation, live AutoCAD/SAP2000 bridges, Python engineering workers,
   and cross-application structural orchestration remain future capabilities (M5–M8).
 - Engineering outputs require independent professional review; CEMP is not a
