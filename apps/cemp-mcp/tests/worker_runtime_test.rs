@@ -166,6 +166,13 @@ fn test_registry_rejects_unknown_worker_missing_exe_and_untrusted_paths() {
     let real_exe = test_worker_exe();
     let copied_exe = trusted_bin.join(real_exe.file_name().unwrap());
     fs::copy(&real_exe, &copied_exe).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&copied_exe).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&copied_exe, perms).unwrap();
+    }
 
     let bad_workdir_spec = default_registered_worker_spec(
         "bad-workdir-worker",
@@ -394,7 +401,7 @@ fn test_symlink_escape_rejected_for_worker_executable_and_working_dir() {
     )
     .unwrap();
 
-    let mut escape_exe_spec = default_registered_worker_spec(
+    let escape_exe_spec = default_registered_worker_spec(
         "escape-exe",
         "Escape Exe",
         PathBuf::from("escape_bin").join(exe.file_name().unwrap()),

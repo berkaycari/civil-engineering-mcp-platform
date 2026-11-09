@@ -107,7 +107,8 @@ public static class Program
             ("ContinuationTokenAndStaleDetection", TestContinuationTokenAndStaleDetectionAsync),
             ("InspectionCountsReconciliation", TestInspectionCountsReconciliationAsync),
             ("DrawingStateDigestDeterminism", TestDrawingStateDigestDeterminismAsync),
-            ("WorkerHostEndToEndWithFakeBridge", TestWorkerHostEndToEndAsync)
+            ("WorkerHostEndToEndWithFakeBridge", TestWorkerHostEndToEndAsync),
+            ("WorkerHostConcurrentOperationsCorrelationDeterministic", TestWorkerHostConcurrentOperationsCorrelationDeterministicAsync)
         };
 
         int passed = 0;
@@ -130,7 +131,7 @@ public static class Program
         return 0;
     }
 
-    private static void Assert(bool condition, string message)
+    private static void Assert([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
     {
         if (!condition)
         {
@@ -812,13 +813,168 @@ public static class Program
             WorkerMessageEnvelopeDto helloEnv = JsonFraming.ParseEnvelopeFrame(lines[0], WorkerProtocolConstants.DefaultMaxFrameBytes);
             Assert(helloEnv.Message.Kind == "worker_hello", "First frame must be worker_hello");
 
-            WorkerMessageEnvelopeDto opDocEnv = JsonFraming.ParseEnvelopeFrame(lines[1], WorkerProtocolConstants.DefaultMaxFrameBytes);
-            Assert(opDocEnv.Message.Kind == "operation_response", "Second frame must be operation_response");
-            Assert(opDocEnv.CorrelationId == "corr-op-doc-1", "CorrelationId must match");
+            var responsesByCorrelation = new Dictionary<string, WorkerMessageEnvelopeDto>();
+            for (int i = 1; i < lines.Length; i++)
+            {
+                WorkerMessageEnvelopeDto env = JsonFraming.ParseEnvelopeFrame(lines[i], WorkerProtocolConstants.DefaultMaxFrameBytes);
+                Assert(env.Message.Kind == "operation_response", $"Frame {i} must be operation_response, got {env.Message.Kind}");
+                Assert(!responsesByCorrelation.ContainsKey(env.CorrelationId), $"Duplicate response received for correlation '{env.CorrelationId}'");
+                responsesByCorrelation[env.CorrelationId] = env;
+            }
 
-            WorkerMessageEnvelopeDto opInspectEnv = JsonFraming.ParseEnvelopeFrame(lines[2], WorkerProtocolConstants.DefaultMaxFrameBytes);
-            Assert(opInspectEnv.Message.Kind == "operation_response", "Third frame must be operation_response for inspect");
-            Assert(opInspectEnv.CorrelationId == "corr-op-inspect-1", "CorrelationId must match inspect");
+            Assert(responsesByCorrelation.ContainsKey("corr-op-doc-1"), "Missing response for corr-op-doc-1");
+            WorkerMessageEnvelopeDto opDocEnv = responsesByCorrelation["corr-op-doc-1"];
+            Assert(opDocEnv.OperationId == "op-doc-1", $"OperationId must match 'op-doc-1', got '{opDocEnv.OperationId}'");
+            var docResp = opDocEnv.Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(docResp is not null, "Document list response body was null");
+            Assert(docResp.State == "succeeded", "Document list operation must succeed");
+            Assert(docResp.CapabilityId == WorkerProtocolConstants.CapDocumentList, $"CapabilityId must match CapDocumentList, got '{docResp.CapabilityId}'");
+
+            Assert(responsesByCorrelation.ContainsKey("corr-op-inspect-1"), "Missing response for corr-op-inspect-1");
+            WorkerMessageEnvelopeDto opInspectEnv = responsesByCorrelation["corr-op-inspect-1"];
+            Assert(opInspectEnv.OperationId == "op-inspect-1", $"OperationId must match 'op-inspect-1', got '{opInspectEnv.OperationId}'");
+            var inspectResp = opInspectEnv.Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(inspectResp is not null, "Drawing inspect response body was null");
+            Assert(inspectResp.State == "succeeded", "Drawing inspect operation must succeed");
+            Assert(inspectResp.CapabilityId == WorkerProtocolConstants.CapDrawingInspect, $"CapabilityId must match CapDrawingInspect, got '{inspectResp.CapabilityId}'");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static async Task TestWorkerHostConcurrentOperationsCorrelationDeterministicAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cemp-acad-conc-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            using Process self = Process.GetCurrentProcess();
+            string pipeName = $"cemp-acad-conc-pipe-{Guid.NewGuid():N}";
+            string nonceHex = InstanceDiscovery.GenerateNonceHex();
+
+            var session = new FakeDrawingSession
+            {
+                InstanceId = "acad-conc-1",
+                ActiveDocumentId = "doc-conc-1",
+                Documents =
+                [
+                    new AutoCadDocumentSummary
+                    {
+                        DocumentId = "doc-conc-1",
+                        Name = "ConcurrentTest.dwg",
+                        IsActive = true,
+                        InsunitsCode = 4,
+                        InsunitsName = "Millimeters",
+                        IsQuiescent = true
+                    }
+                ]
+            };
+            var dispatcher = new ConfigurableDispatcher();
+            await using var server = new NamedPipeBridgeServer(session, dispatcher, pipeName, nonceHex);
+
+            var record = new AutoCadInstanceRecord
+            {
+                InstanceId = session.InstanceId,
+                Pid = self.Id,
+                ProcessStartTimeUtcFileTime = self.StartTime.ToFileTimeUtc(),
+                ProcessStartTimeUtc = self.StartTime.ToUniversalTime().ToString("O"),
+                ExecutablePath = Environment.ProcessPath ?? "dotnet.exe",
+                PipeName = pipeName,
+                HandshakeNonceHex = nonceHex
+            };
+            _ = InstanceDiscovery.WriteInstanceRecord(record, tempDir);
+
+            var inputSb = new StringBuilder();
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-conc-hs",
+                Message = WorkerMessageDto.Create("host_handshake", new HostHandshakePayload
+                {
+                    ExpectedWorkerId = WorkerProtocolConstants.WorkerId,
+                    HostProtocolRange = new ProtocolVersionRange { Major = 1, MinMinor = 0, MaxMinor = 0 },
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-conc-hs-ack",
+                Message = WorkerMessageDto.Create("host_handshake_response", new HostHandshakeResponsePayload
+                {
+                    WorkerId = WorkerProtocolConstants.WorkerId,
+                    EffectiveCapabilities = [WorkerProtocolConstants.CapInstanceList, WorkerProtocolConstants.CapDocumentList, WorkerProtocolConstants.CapDrawingInspect],
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            const int batchCount = 6;
+            for (int i = 0; i < batchCount; i++)
+            {
+                bool isInspect = (i % 2 == 1);
+                string cap = isInspect ? WorkerProtocolConstants.CapDrawingInspect : WorkerProtocolConstants.CapDocumentList;
+                object payload = isInspect ? (object)new DrawingInspectRequest { PageSize = 50 } : new DocumentListRequest();
+
+                inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+                {
+                    CorrelationId = $"corr-batch-{i}",
+                    OperationId = $"op-batch-{i}",
+                    Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                    {
+                        CapabilityId = cap,
+                        Deadline = new OperationDeadlineDto { TimeoutMs = 5000, CancellationGraceMs = 500 },
+                        Payload = JsonSerializer.SerializeToElement(payload)
+                    })
+                }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+            }
+
+            byte[] inBytes = Encoding.UTF8.GetBytes(inputSb.ToString());
+            using var inStream = new MemoryStream(inBytes);
+            using var outStream = new MemoryStream();
+            using var errWriter = new StringWriter();
+
+            var host = new AutoCadWorkerHost(inStream, outStream, errWriter, tempDir, allowTestHostProcess: true);
+            int exitCode = await host.RunAsync().ConfigureAwait(false);
+            Assert(exitCode == 0, $"WorkerHost RunAsync should return 0 on EOF, got {exitCode}");
+
+            await Task.Delay(350).ConfigureAwait(false);
+
+            string outputText = Encoding.UTF8.GetString(outStream.ToArray());
+            string[] lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert(lines.Length >= batchCount + 1, $"Expected at least {batchCount + 1} frames, got {lines.Length}");
+
+            WorkerMessageEnvelopeDto helloEnv = JsonFraming.ParseEnvelopeFrame(lines[0], WorkerProtocolConstants.DefaultMaxFrameBytes);
+            Assert(helloEnv.Message.Kind == "worker_hello", "First frame must be worker_hello");
+
+            var responses = new Dictionary<string, WorkerMessageEnvelopeDto>();
+            for (int i = 1; i < lines.Length; i++)
+            {
+                WorkerMessageEnvelopeDto env = JsonFraming.ParseEnvelopeFrame(lines[i], WorkerProtocolConstants.DefaultMaxFrameBytes);
+                Assert(env.Message.Kind == "operation_response", $"Frame {i} must be operation_response, got {env.Message.Kind}");
+                Assert(!responses.ContainsKey(env.CorrelationId), $"Duplicate response received for correlation '{env.CorrelationId}'");
+                responses[env.CorrelationId] = env;
+            }
+
+            Assert(responses.Count == batchCount, $"Expected exactly {batchCount} operation responses, got {responses.Count}");
+            for (int i = 0; i < batchCount; i++)
+            {
+                string expectedCorr = $"corr-batch-{i}";
+                string expectedOp = $"op-batch-{i}";
+                bool isInspect = (i % 2 == 1);
+                string expectedCap = isInspect ? WorkerProtocolConstants.CapDrawingInspect : WorkerProtocolConstants.CapDocumentList;
+
+                Assert(responses.ContainsKey(expectedCorr), $"Missing response for '{expectedCorr}'");
+                WorkerMessageEnvelopeDto env = responses[expectedCorr];
+                Assert(env.CorrelationId == expectedCorr, $"CorrelationId must match '{expectedCorr}', got '{env.CorrelationId}'");
+                Assert(env.OperationId == expectedOp, $"OperationId must match '{expectedOp}', got '{env.OperationId}'");
+
+                var resp = env.Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+                Assert(resp is not null, $"Response body for '{expectedOp}' was null");
+                Assert(resp.State == "succeeded", $"Response for '{expectedOp}' must succeed, got state '{resp.State}'");
+                Assert(resp.CapabilityId == expectedCap, $"CapabilityId for '{expectedOp}' must be '{expectedCap}', got '{resp.CapabilityId}'");
+            }
         }
         finally
         {

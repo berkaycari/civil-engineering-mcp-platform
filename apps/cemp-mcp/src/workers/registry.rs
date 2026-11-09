@@ -592,6 +592,8 @@ pub struct WorkerAvailabilityReport {
 pub struct WorkerRegistry {
     trusted_executable_roots: Vec<PathBuf>,
     allowed_working_roots: Vec<PathBuf>,
+    configured_executable_roots: Vec<PathBuf>,
+    configured_working_roots: Vec<PathBuf>,
     workers: BTreeMap<String, RegisteredWorkerSpec>,
     host_platform: PlatformConstraint,
     prerequisite_checker: Box<dyn RuntimePrerequisiteChecker>,
@@ -638,6 +640,9 @@ impl WorkerRegistry {
             });
         }
 
+        let configured_executable_roots = trusted_executable_roots.clone();
+        let configured_working_roots = allowed_working_roots.clone();
+
         let mut canonical_exe_roots = Vec::with_capacity(trusted_executable_roots.len());
         for root in trusted_executable_roots {
             let canon =
@@ -675,6 +680,8 @@ impl WorkerRegistry {
         Ok(Self {
             trusted_executable_roots: canonical_exe_roots,
             allowed_working_roots: canonical_work_roots,
+            configured_executable_roots,
+            configured_working_roots,
             workers: BTreeMap::new(),
             host_platform,
             prerequisite_checker,
@@ -834,8 +841,15 @@ impl WorkerRegistry {
 
         let (candidate, matched_lexical_root) = if raw_path.is_absolute() {
             // Check if the path lexically or via canonical ancestor belongs to a trusted root
-            let lexical_match =
-                self.find_matching_root_for_absolute(raw_path, &self.trusted_executable_roots)?;
+            let lexical_match = self
+                .find_matching_root_for_absolute(
+                    raw_path,
+                    &self.trusted_executable_roots,
+                    &self.configured_executable_roots,
+                )
+                .ok_or_else(|| WorkerRegistryError::UntrustedExecutablePath {
+                    path: raw_path.display().to_string(),
+                })?;
             (raw_path.to_path_buf(), lexical_match)
         } else {
             // Relative path: search across configured trusted_executable_roots
@@ -855,7 +869,7 @@ impl WorkerRegistry {
         };
 
         // Check nearest existing ancestor containment first (catches dangling symlinks/junctions to outside)
-        check_ancestor_containment(&candidate, &matched_lexical_root, raw_path)?;
+        check_ancestor_containment(&candidate, &matched_lexical_root, raw_path, true)?;
 
         if !candidate.exists() {
             return Err(WorkerRegistryError::ExecutableNotFound {
@@ -909,15 +923,23 @@ impl WorkerRegistry {
         reject_parent_traversal(raw_dir)?;
 
         let (candidate, matched_root) = if raw_dir.is_absolute() {
-            let root =
-                self.find_matching_root_for_absolute(raw_dir, &self.allowed_working_roots)?;
+            let root = self
+                .find_matching_root_for_absolute(
+                    raw_dir,
+                    &self.allowed_working_roots,
+                    &self.configured_working_roots,
+                )
+                .ok_or_else(|| WorkerRegistryError::InvalidWorkingDirectory {
+                    path: raw_dir.display().to_string(),
+                    reason: "working directory is outside all configured allowed working directory roots".into(),
+                })?;
             (raw_dir.to_path_buf(), root)
         } else {
             let root = self.allowed_working_roots[0].clone();
             (root.join(raw_dir), root)
         };
 
-        check_ancestor_containment(&candidate, &matched_root, raw_dir)?;
+        check_ancestor_containment(&candidate, &matched_root, raw_dir, false)?;
 
         if !candidate.exists() {
             return Err(WorkerRegistryError::InvalidWorkingDirectory {
@@ -958,22 +980,46 @@ impl WorkerRegistry {
     fn find_matching_root_for_absolute(
         &self,
         abs_path: &Path,
-        roots: &[PathBuf],
-    ) -> Result<PathBuf, WorkerRegistryError> {
-        // An absolute path may either be given in canonical form or non-canonical form (e.g. without `\\?\` on Windows).
-        for root in roots {
+        canonical_roots: &[PathBuf],
+        configured_roots: &[PathBuf],
+    ) -> Option<PathBuf> {
+        // 1. Direct lexical prefix match against canonical roots, stripped verbatim roots, and configured roots
+        for (i, root) in canonical_roots.iter().enumerate() {
             if abs_path.starts_with(root) {
-                return Ok(root.clone());
+                return Some(root.clone());
             }
             if let Some(stripped_root) = strip_windows_verbatim_prefix(root) {
                 if abs_path.starts_with(&stripped_root) {
-                    return Ok(root.clone());
+                    return Some(root.clone());
+                }
+            }
+            if let Some(cfg_root) = configured_roots.get(i) {
+                if abs_path.starts_with(cfg_root) {
+                    return Some(root.clone());
                 }
             }
         }
-        Err(WorkerRegistryError::UntrustedExecutablePath {
-            path: abs_path.display().to_string(),
-        })
+
+        // 2. Canonical prefix match: resolve nearest existing ancestor
+        let mut ancestor = abs_path;
+        while !ancestor.exists() {
+            ancestor = ancestor.parent()?;
+        }
+
+        if let Ok(canonical_ancestor) = ancestor.canonicalize() {
+            for root in canonical_roots {
+                if canonical_ancestor.starts_with(root) {
+                    return Some(root.clone());
+                }
+                if let Some(stripped_root) = strip_windows_verbatim_prefix(root) {
+                    if canonical_ancestor.starts_with(&stripped_root) {
+                        return Some(root.clone());
+                    }
+                }
+            }
+        }
+
+        None
     }
 }
 
@@ -1003,22 +1049,35 @@ fn check_ancestor_containment(
     candidate: &Path,
     canonical_root: &Path,
     display_path: &Path,
+    is_executable: bool,
 ) -> Result<(), WorkerRegistryError> {
     let mut ancestor = candidate;
     while !ancestor.exists() {
-        ancestor =
-            ancestor
-                .parent()
-                .ok_or_else(|| WorkerRegistryError::UntrustedExecutablePath {
+        ancestor = ancestor.parent().ok_or_else(|| {
+            if is_executable {
+                WorkerRegistryError::UntrustedExecutablePath {
                     path: display_path.display().to_string(),
-                })?;
+                }
+            } else {
+                WorkerRegistryError::InvalidWorkingDirectory {
+                    path: display_path.display().to_string(),
+                    reason: "working directory does not exist and has no existing ancestor".into(),
+                }
+            }
+        })?;
     }
-    let canonical_ancestor =
-        ancestor
-            .canonicalize()
-            .map_err(|_| WorkerRegistryError::UntrustedExecutablePath {
+    let canonical_ancestor = ancestor.canonicalize().map_err(|e| {
+        if is_executable {
+            WorkerRegistryError::UntrustedExecutablePath {
                 path: display_path.display().to_string(),
-            })?;
+            }
+        } else {
+            WorkerRegistryError::InvalidWorkingDirectory {
+                path: display_path.display().to_string(),
+                reason: format!("canonicalization of ancestor failed: {e}"),
+            }
+        }
+    })?;
     if !canonical_ancestor.starts_with(canonical_root) {
         return Err(WorkerRegistryError::ContainmentEscape {
             path: display_path.display().to_string(),
