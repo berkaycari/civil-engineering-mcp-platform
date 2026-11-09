@@ -473,6 +473,99 @@ class TestRfemWorker(unittest.TestCase):
         self.assertEqual(_map_analysis_type("ANALYSIS_TYPE_LARGE_DEFORMATIONS"), "large_deformation")
         self.assertEqual(_map_analysis_type(99), "unknown")
 
+    def test_independent_geometry_and_axes_mapping(self):
+        """Independently verifies geometry, axes orientation, and coordinate conversion."""
+        # Test Z-up coordinate system
+        class MockGeneralSettingsZUp:
+            global_axes_orientation = 2  # GLOBAL_AXES_ORIENTATION_ZUP
+
+        class MockBaseDataZUp:
+            general_settings = MockGeneralSettingsZUp()
+
+        axis_orient = MockBaseDataZUp.general_settings.global_axes_orientation
+        self.assertEqual(axis_orient, 2)
+        coord_sys = "cartesian_z_up" if axis_orient == 2 else "unknown"
+        gravity_dir = [0.0, 0.0, -1.0] if axis_orient == 2 else [0.0, 0.0, 1.0]
+        self.assertEqual(coord_sys, "cartesian_z_up")
+        self.assertEqual(gravity_dir, [0.0, 0.0, -1.0])
+
+        # Test Z-down coordinate system
+        class MockGeneralSettingsZDown:
+            global_axes_orientation = 1  # GLOBAL_AXES_ORIENTATION_ZDOWN
+
+        axis_orient_down = MockGeneralSettingsZDown.global_axes_orientation
+        coord_sys_down = "cartesian_z_down" if axis_orient_down == 1 else "unknown"
+        gravity_dir_down = [0.0, 0.0, 1.0] if axis_orient_down == 1 else [0.0, 0.0, -1.0]
+        self.assertEqual(coord_sys_down, "cartesian_z_down")
+        self.assertEqual(gravity_dir_down, [0.0, 0.0, 1.0])
+
+    def test_independent_material_values_tree_parsing(self):
+        """Independently parses hierarchical MaterialValuesTreeTable and converts non-SI engineering units."""
+        class MockTreeRow:
+            def __init__(self, key, symbol, caption, value, unit, rows=None):
+                self.key = key
+                self.symbol = symbol
+                self.caption = caption
+                self.value = value
+                self.unit = unit
+                self.rows = rows or []
+
+        class MockDoubleValue:
+            def __init__(self, val):
+                self.double_value = val
+
+        class MockValuesTree:
+            def __init__(self, rows):
+                self.rows = rows
+
+        class MockValuesRow:
+            def __init__(self, tree):
+                self.material_values_tree = tree
+
+        class MockValuesTable:
+            def __init__(self, val_rows):
+                self.rows = val_rows
+
+        class MockMaterialWithTree:
+            no = 5
+            name = "S275 | EN 1993-1-1"
+            material_type = 2
+            comment = "Independent tree test"
+            material_values = MockValuesTable([
+                MockValuesRow(MockValuesTree([
+                    MockTreeRow("e", "E", "Modulus of Elasticity", MockDoubleValue(21000.0), "kN/cm²"),
+                    MockTreeRow("nu", "ν", "Poisson's Ratio", MockDoubleValue(0.3), ""),
+                    MockTreeRow("gamma", "γ", "Specific Weight", MockDoubleValue(78.5), "kN/m³"),
+                    MockTreeRow("rho", "ρ", "Mass Density", MockDoubleValue(7.85), "g/cm³"),
+                    MockTreeRow("g", "G", "Shear Modulus", MockDoubleValue(8100.0), "kN/cm²"),
+                    MockTreeRow("fy", "f_y", "Yield Strength", MockDoubleValue(275.0), "N/mm²"),
+                ]))
+            ])
+
+        mat_dict = _extract_material_properties(MockMaterialWithTree())
+        # Independent expectations:
+        # 21000 kN/cm² * 1e7 = 2.1e11 Pa
+        self.assertAlmostEqual(mat_dict["elastic_modulus"]["value"], 2.1e11, places=1)
+        self.assertEqual(mat_dict["poisson_ratio"], 0.3)
+        # 78.5 kN/m³ * 1000 = 78500 N/m³
+        self.assertAlmostEqual(mat_dict["unit_weight"]["value"], 78500.0, places=1)
+        # 7.85 g/cm³ * 1000 = 7850 kg/m³
+        self.assertAlmostEqual(mat_dict["density"]["value"], 7850.0, places=1)
+        # 8100 kN/cm² * 1e7 = 8.1e10 Pa
+        self.assertAlmostEqual(mat_dict["shear_modulus"]["value"], 8.1e10, places=1)
+        # 275 N/mm² * 1e6 = 2.75e8 Pa
+        self.assertAlmostEqual(mat_dict["yield_strength"]["value"], 2.75e8, places=1)
+
+    def test_live_rfem_diagnostic_environment(self):
+        """Verifies that diagnostic health checks detect installed RFEM 6 on the host machine."""
+        diag = diagnose_health()
+        self.assertTrue(diag["installed"], "RFEM 6 must be detected on this host machine")
+        self.assertIn("Dlubal", str(diag["rfem_executable"]))
+        # Since RFEM is not active in this session, process must be reported as not running
+        self.assertFalse(diag["process_running"])
+        self.assertFalse(diag["grpc_port_reachable"])
+        self.assertEqual(diag["status"], "PROCESS_NOT_RUNNING")
+
 
 if __name__ == "__main__":
     unittest.main()

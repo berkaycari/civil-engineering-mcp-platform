@@ -321,3 +321,66 @@ async fn test_rfem_workflows_reject_non_loopback_endpoints() {
         Err(RfemWorkflowError::EndpointSecurity(_))
     ));
 }
+
+#[tokio::test]
+async fn test_independent_rfem_model_property_verification() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let td = tempdir().expect("tempdir");
+    std::env::set_var("CEMP_TEST_MOCK_MODEL_INSPECT", "1");
+
+    let params = RfemInspectModelParams::default();
+    let result = inspect_rfem_model_workflow(td.path(), &params).await;
+    std::env::remove_var("CEMP_TEST_MOCK_MODEL_INSPECT");
+
+    assert!(result.is_ok(), "Inspect workflow must succeed in mock mode");
+    let report = result.unwrap();
+
+    // 1. Independent Material Property Verification
+    assert_eq!(report.model.materials.len(), 1);
+    let mat = &report.model.materials[0];
+    assert_eq!(mat.name, "S235");
+    assert_eq!(mat.category, cemp_structural::MaterialCategory::Steel);
+    assert!((mat.elastic_modulus.value() - 2.1e11).abs() < 1e-3);
+    assert!((mat.poisson_ratio - 0.3).abs() < 1e-6);
+    assert!((mat.unit_weight.value() - 78500.0).abs() < 1e-3);
+    if let Some(density) = &mat.density {
+        assert!((density.value() - 7850.0).abs() < 1e-3);
+    }
+
+    // 2. Independent Section Property Verification
+    assert_eq!(report.model.cross_sections.len(), 1);
+    let sec = &report.model.cross_sections[0];
+    assert_eq!(sec.name, "HEB 200");
+    assert!((sec.area.value() - 0.00781).abs() < 1e-6);
+    assert!((sec.moment_of_inertia_y.value() - 5.696e-5).abs() < 1e-8);
+    assert!((sec.moment_of_inertia_z.value() - 2.003e-5).abs() < 1e-8);
+    assert!((sec.torsion_constant.value() - 5.928e-7).abs() < 1e-10);
+
+    // 3. Independent Support Verification (Fixed vs Pinned)
+    assert_eq!(report.model.nodal_supports.len(), 2);
+    let sup1 = &report.model.nodal_supports[0]; // Fully fixed
+    assert_eq!(sup1.translation_x, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup1.translation_y, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup1.translation_z, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup1.rotation_x, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup1.rotation_y, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup1.rotation_z, cemp_structural::SupportSpring::Fixed);
+
+    let sup2 = &report.model.nodal_supports[1]; // Pinned (translation fixed, rotation free)
+    assert_eq!(sup2.translation_x, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup2.translation_y, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup2.translation_z, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup2.rotation_x, cemp_structural::SupportSpring::Free);
+    assert_eq!(sup2.rotation_y, cemp_structural::SupportSpring::Free);
+    assert_eq!(sup2.rotation_z, cemp_structural::SupportSpring::Free);
+
+    // 4. Independent Geometry and Bounding Box Verification
+    let bbox = report
+        .summary
+        .bounding_box_meters
+        .expect("Bounding box must be present");
+    assert_eq!(bbox, [0.0, 0.0, 0.0, 5.0, 0.0, 3.5]);
+}
