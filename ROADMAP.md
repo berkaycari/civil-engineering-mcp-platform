@@ -632,8 +632,9 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Status:** Planned (research and architecture complete; no implementation started)
 
-**Decision:** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED until the M5.1 spike confirms its assumptions) and
-[AutoCAD integration research](docs/architecture/autocad-integration-research.md).
+**Decision:** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED until the M5.1 spike confirms its assumptions),
+[AutoCAD integration research](docs/architecture/autocad-integration-research.md), and
+[Autodesk MCP evaluation](docs/research/AUTOCAD-MCP-EVALUATION.md).
 
 **Architecture:** an M4-launched C# stdio **worker shim** (`cemp.worker.ipc` v1.0, targeting independent **.NET 10 LTS**, no Autodesk references)
 bridges to an **in-process .NET plugin** (Autodesk `.bundle`) over an authenticated, current-user-only named pipe with a closed typed command
@@ -1040,6 +1041,10 @@ Python, cross-application workflows, and production hardening.
   named pipe, attach-only, with a closed typed command set.
 - [AutoCAD integration research](docs/architecture/autocad-integration-research.md) records the
   2026-11-09 compatibility research, topology comparison, reference evaluation, and risk register.
+- [Autodesk MCP evaluation](docs/research/AUTOCAD-MCP-EVALUATION.md) records the experimental
+  evaluation of the external Autodesk AutoCAD MCP bundle (`26.0.386.3319` on AutoCAD 2027 `R26.0`),
+  classifying it as an optional external read/query/comparison/canvas provider rather than the
+  CEMP-owned AutoCAD write adapter.
 
 ## Known limitations and unresolved risks
 
