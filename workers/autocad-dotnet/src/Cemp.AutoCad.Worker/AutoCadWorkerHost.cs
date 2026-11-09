@@ -14,6 +14,7 @@ public sealed class AutoCadWorkerHost
     private readonly bool _allowTestHostProcess;
     private readonly OperationLedger _ledger = new();
     private readonly SemaphoreSlim _outputLock = new(1, 1);
+    private readonly SemaphoreSlim _bridgeLock = new(1, 1);
 
     private int _negotiatedMaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes;
     private bool _handshakeCompleted;
@@ -554,12 +555,21 @@ public sealed class AutoCadWorkerHost
                     Payload = JsonSerializer.SerializeToElement(docReq, JsonFraming.DefaultOptions)
                 };
 
-                BridgeCommandResponse bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
-                    target,
-                    bridgeReq,
-                    connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 3000UL),
-                    cancellationToken: cancellationToken,
-                    allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                BridgeCommandResponse bridgeResp;
+                await _bridgeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                        target,
+                        bridgeReq,
+                        connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 3000UL),
+                        cancellationToken: cancellationToken,
+                        allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _bridgeLock.Release();
+                }
 
                 if (!bridgeResp.Succeeded)
                 {
@@ -622,12 +632,21 @@ public sealed class AutoCadWorkerHost
                     Payload = JsonSerializer.SerializeToElement(inspectReq, JsonFraming.DefaultOptions)
                 };
 
-                BridgeCommandResponse bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
-                    target,
-                    bridgeReq,
-                    connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
-                    cancellationToken: cancellationToken,
-                    allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                BridgeCommandResponse bridgeResp;
+                await _bridgeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                        target,
+                        bridgeReq,
+                        connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
+                        cancellationToken: cancellationToken,
+                        allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _bridgeLock.Release();
+                }
 
                 if (!bridgeResp.Succeeded)
                 {
