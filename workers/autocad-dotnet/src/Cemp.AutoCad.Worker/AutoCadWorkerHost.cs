@@ -1,0 +1,686 @@
+using System.Text;
+using System.Text.Json;
+using Cemp.AutoCad.Contracts;
+using Cemp.AutoCad.Core;
+
+namespace Cemp.AutoCad.Worker;
+
+public sealed class AutoCadWorkerHost
+{
+    private readonly Stream _input;
+    private readonly Stream _output;
+    private readonly TextWriter _diagnosticWriter;
+    private readonly string? _instanceDirOverride;
+    private readonly bool _allowTestHostProcess;
+    private readonly OperationLedger _ledger = new();
+    private readonly SemaphoreSlim _outputLock = new(1, 1);
+
+    private int _negotiatedMaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes;
+    private bool _handshakeCompleted;
+
+    public AutoCadWorkerHost(
+        Stream input,
+        Stream output,
+        TextWriter diagnosticWriter,
+        string? instanceDirOverride = null,
+        bool allowTestHostProcess = false)
+    {
+        _input = input ?? throw new ArgumentNullException(nameof(input));
+        _output = output ?? throw new ArgumentNullException(nameof(output));
+        _diagnosticWriter = diagnosticWriter ?? throw new ArgumentNullException(nameof(diagnosticWriter));
+        _instanceDirOverride = instanceDirOverride;
+        _allowTestHostProcess = allowTestHostProcess;
+    }
+
+    public static List<CapabilityContractDto> GetAdvertisedCapabilities() =>
+    [
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapInstanceList,
+            Description = "List running AutoCAD instances with the CEMP in-process plugin loaded.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.instance.list.in.v1",
+            OutputSchemaId = "cemp.autocad.instance.list.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDocumentList,
+            Description = "List open documents and drawing state in a running AutoCAD instance.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.document.list.in.v1",
+            OutputSchemaId = "cemp.autocad.document.list.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
+        }
+    ];
+
+    public async Task<int> RunAsync(CancellationToken cancellationToken = default)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            string? rawLine;
+            try
+            {
+                rawLine = await JsonFraming.ReadBoundedLineAsync(_input, _negotiatedMaxFrameBytes, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ProtocolValidationException pve)
+            {
+                await LogDiagnosticAsync($"frame_error code={pve.ErrorCode} msg={pve.Message}").ConfigureAwait(false);
+                return 2;
+            }
+
+            if (rawLine is null)
+            {
+                break;
+            }
+
+            WorkerMessageEnvelopeDto envelope;
+            try
+            {
+                envelope = JsonFraming.ParseEnvelopeFrame(rawLine, _negotiatedMaxFrameBytes);
+            }
+            catch (ProtocolValidationException pve)
+            {
+                await LogDiagnosticAsync($"envelope_parse_error code={pve.ErrorCode} msg={pve.Message}").ConfigureAwait(false);
+                return 2;
+            }
+
+            switch (envelope.Message.Kind)
+            {
+                case "host_handshake":
+                {
+                    bool ok = await HandleHostHandshakeAsync(envelope, cancellationToken).ConfigureAwait(false);
+                    if (!ok)
+                    {
+                        return 3;
+                    }
+                    break;
+                }
+
+                case "host_handshake_response":
+                {
+                    HostHandshakeResponsePayload? ack = envelope.Message.Body.Deserialize<HostHandshakeResponsePayload>(JsonFraming.DefaultOptions);
+                    if (ack is not null && ack.MaxFrameBytes > 0)
+                    {
+                        _negotiatedMaxFrameBytes = Math.Clamp(ack.MaxFrameBytes, 1024, WorkerProtocolConstants.MaxAllowedFrameBytes);
+                    }
+                    _handshakeCompleted = true;
+                    break;
+                }
+
+                case "handshake_rejection":
+                {
+                    await LogDiagnosticAsync("host rejected handshake; exiting").ConfigureAwait(false);
+                    return 4;
+                }
+
+                case "health_query":
+                {
+                    await HandleHealthQueryAsync(envelope, cancellationToken).ConfigureAwait(false);
+                    break;
+                }
+
+                case "operation_request":
+                {
+                    if (!_handshakeCompleted)
+                    {
+                        await LogDiagnosticAsync("operation_request received before handshake completion").ConfigureAwait(false);
+                        return 5;
+                    }
+                    // Dispatch asynchronously so incoming cancellation_request messages can be processed concurrently
+                    _ = Task.Run(() => HandleOperationRequestAsync(envelope, cancellationToken), CancellationToken.None);
+                    break;
+                }
+
+                case "cancellation_request":
+                {
+                    await HandleCancellationRequestAsync(envelope, cancellationToken).ConfigureAwait(false);
+                    break;
+                }
+
+                case "operation_status_query":
+                {
+                    await HandleOperationStatusQueryAsync(envelope, cancellationToken).ConfigureAwait(false);
+                    break;
+                }
+
+                case "shutdown_request":
+                {
+                    await HandleShutdownRequestAsync(envelope, cancellationToken).ConfigureAwait(false);
+                    return 0;
+                }
+
+                default:
+                {
+                    await LogDiagnosticAsync($"unexpected message kind '{envelope.Message.Kind}'").ConfigureAwait(false);
+                    return 6;
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    private async Task<bool> HandleHostHandshakeAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
+    {
+        HostHandshakePayload? hs;
+        try
+        {
+            hs = envelope.Message.Body.Deserialize<HostHandshakePayload>(JsonFraming.DefaultOptions);
+            if (hs is null)
+            {
+                throw new ProtocolValidationException("ERR_MALFORMED_HANDSHAKE", "HostHandshake payload was null.");
+            }
+            hs.HostProtocolRange.Validate();
+        }
+        catch (Exception ex)
+        {
+            await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = envelope.CorrelationId,
+                Message = WorkerMessageDto.Create("handshake_rejection", new HandshakeRejectionPayload
+                {
+                    ReasonCode = "ERR_MALFORMED_HANDSHAKE",
+                    Message = ex.Message
+                })
+            }, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        if (!string.Equals(hs.ExpectedWorkerId, WorkerProtocolConstants.WorkerId, StringComparison.Ordinal))
+        {
+            await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = envelope.CorrelationId,
+                Message = WorkerMessageDto.Create("handshake_rejection", new HandshakeRejectionPayload
+                {
+                    ReasonCode = "ERR_WORKER_ID_MISMATCH",
+                    Message = $"Expected '{WorkerProtocolConstants.WorkerId}', host requested '{hs.ExpectedWorkerId}'."
+                })
+            }, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        if (hs.MaxFrameBytes > 0)
+        {
+            _negotiatedMaxFrameBytes = Math.Clamp(hs.MaxFrameBytes, 1024, WorkerProtocolConstants.MaxAllowedFrameBytes);
+        }
+
+        WorkerHealthStatusDto health = await EvaluateCurrentHealthAsync(cancellationToken).ConfigureAwait(false);
+
+        var descriptor = new WorkerDescriptorDto
+        {
+            WorkerId = WorkerProtocolConstants.WorkerId,
+            DisplayName = "CEMP AutoCAD .NET Worker Shim",
+            ImplementationVersion = "0.1.0",
+            Runtime = "DotNet",
+            Target = ApplicationTargetDto.ForAutoCad(null),
+            SupportedPlatforms =
+            [
+                new PlatformConstraint { Os = "windows", Arch = "x86_64" }
+            ],
+            ProtocolRange = new ProtocolVersionRange
+            {
+                ProtocolId = WorkerProtocolConstants.ProtocolId,
+                Major = WorkerProtocolConstants.CurrentMajor,
+                MinMinor = 0,
+                MaxMinor = WorkerProtocolConstants.CurrentMinor
+            },
+            StartupRequirements = new WorkerStartupRequirementsDto
+            {
+                RequiresInstalledApplication = true,
+                RequiredRuntimeVersion = ".NET 10.0",
+                SingleFlightOnly = true,
+                MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+            },
+            Capabilities = GetAdvertisedCapabilities(),
+            Health = health
+        };
+
+        var hello = new WorkerHelloPayload
+        {
+            Descriptor = descriptor
+        };
+
+        await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+        {
+            CorrelationId = envelope.CorrelationId,
+            TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Message = WorkerMessageDto.Create("worker_hello", hello)
+        }, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    private async Task HandleHealthQueryAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
+    {
+        _ = envelope.Message.Body.Deserialize<HealthQueryPayload>(JsonFraming.DefaultOptions);
+        WorkerHealthStatusDto health = await EvaluateCurrentHealthAsync(cancellationToken).ConfigureAwait(false);
+
+        var resp = new HealthResponsePayload
+        {
+            WorkerId = WorkerProtocolConstants.WorkerId,
+            Health = health,
+            ActiveOperations = _ledger.ActiveCount
+        };
+
+        await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+        {
+            CorrelationId = envelope.CorrelationId,
+            TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Message = WorkerMessageDto.Create("health_response", resp)
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<WorkerHealthStatusDto> EvaluateCurrentHealthAsync(CancellationToken cancellationToken)
+    {
+        var (validRecords, _) = InstanceDiscovery.DiscoverValidRecords(_instanceDirOverride, _allowTestHostProcess);
+        if (validRecords.Count == 0)
+        {
+            return WorkerHealthStatusDto.Degraded("No AutoCAD instance with CEMP plugin attached.");
+        }
+
+        int reachableCount = 0;
+        foreach (AutoCadInstanceRecord rec in validRecords)
+        {
+            if (await NamedPipeBridgeClient.ProbeReachabilityAsync(rec, 400, cancellationToken, _allowTestHostProcess).ConfigureAwait(false))
+            {
+                reachableCount++;
+            }
+        }
+
+        if (reachableCount == 0)
+        {
+            return WorkerHealthStatusDto.Degraded($"Discovered {validRecords.Count} AutoCAD instance record(s), but bridge pipe is unreachable.");
+        }
+
+        return WorkerHealthStatusDto.Healthy($"Attached to {reachableCount} reachable AutoCAD instance(s).");
+    }
+
+    private async Task HandleOperationRequestAsync(WorkerMessageEnvelopeDto envelope, CancellationToken hostToken)
+    {
+        string operationId = envelope.OperationId!;
+        string correlationId = envelope.CorrelationId;
+
+        VersionedOperationRequestDto? req;
+        try
+        {
+            req = envelope.Message.Body.Deserialize<VersionedOperationRequestDto>(JsonFraming.DefaultOptions);
+            if (req is null)
+            {
+                throw new ProtocolValidationException("ERR_MALFORMED_OPERATION_REQUEST", "Operation request body was null.");
+            }
+        }
+        catch (Exception ex)
+        {
+            await SendOperationFailureAsync(
+                correlationId,
+                operationId,
+                "unknown",
+                "ERR_MALFORMED_OPERATION_REQUEST",
+                ex.Message,
+                retryable: false,
+                hostToken).ConfigureAwait(false);
+            return;
+        }
+
+        string capabilityId = req.CapabilityId;
+        ulong timeoutMs = req.Deadline.TimeoutMs > 0 ? req.Deadline.TimeoutMs : 5000UL;
+
+        CancellationTokenSource opCts;
+        try
+        {
+            opCts = _ledger.BeginOperation(operationId, capabilityId, correlationId, timeoutMs);
+        }
+        catch (HostExecutionException hex)
+        {
+            await SendOperationFailureAsync(
+                correlationId,
+                operationId,
+                capabilityId,
+                hex.ErrorCode,
+                hex.Message,
+                hex.Retryable,
+                hostToken).ConfigureAwait(false);
+            return;
+        }
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(hostToken, opCts.Token);
+
+        try
+        {
+            VersionedOperationResponseDto response = await DispatchCapabilityAsync(
+                operationId,
+                correlationId,
+                req,
+                timeoutMs,
+                linkedCts.Token).ConfigureAwait(false);
+
+            if (opCts.IsCancellationRequested)
+            {
+                // Cancellation was requested and acknowledged via HandleCancellationRequestAsync
+                return;
+            }
+
+            _ledger.CompleteOperation(
+                operationId,
+                response.State,
+                response.VerificationLevel,
+                response.EvidenceSha256,
+                response.Error?.Message);
+
+            await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = correlationId,
+                OperationId = operationId,
+                TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+                Message = WorkerMessageDto.Create("operation_response", response)
+            }, hostToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (opCts.IsCancellationRequested)
+        {
+            // Cancelled via cancellation_request or operation deadline
+            _ledger.CompleteOperation(operationId, "cancelled", "Called", null, "Operation cancelled.");
+        }
+        catch (HostExecutionException hex)
+        {
+            if (opCts.IsCancellationRequested)
+            {
+                return;
+            }
+            _ledger.CompleteOperation(operationId, "failed", "Called", null, hex.Message);
+            await SendOperationFailureAsync(
+                correlationId,
+                operationId,
+                capabilityId,
+                hex.ErrorCode,
+                hex.Message,
+                hex.Retryable,
+                hostToken).ConfigureAwait(false);
+        }
+        catch (ProtocolValidationException pve)
+        {
+            if (opCts.IsCancellationRequested)
+            {
+                return;
+            }
+            _ledger.CompleteOperation(operationId, "failed", "Called", null, pve.Message);
+            await SendOperationFailureAsync(
+                correlationId,
+                operationId,
+                capabilityId,
+                pve.ErrorCode,
+                pve.Message,
+                retryable: false,
+                hostToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (opCts.IsCancellationRequested)
+            {
+                return;
+            }
+            _ledger.CompleteOperation(operationId, "failed", "Called", null, ex.Message);
+            await SendOperationFailureAsync(
+                correlationId,
+                operationId,
+                capabilityId,
+                "WORKER_EXECUTION_ERROR",
+                ex.Message,
+                retryable: false,
+                hostToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<VersionedOperationResponseDto> DispatchCapabilityAsync(
+        string operationId,
+        string correlationId,
+        VersionedOperationRequestDto req,
+        ulong timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        switch (req.CapabilityId)
+        {
+            case WorkerProtocolConstants.CapInstanceList:
+            {
+                InstanceListRequest listReq;
+                try
+                {
+                    listReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new InstanceListRequest()
+                        : req.Payload.Deserialize<InstanceListRequest>(JsonFraming.DefaultOptions) ?? new InstanceListRequest();
+                }
+                catch (JsonException ex)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+                }
+
+                var (validRecords, skippedRecords) = InstanceDiscovery.DiscoverValidRecords(_instanceDirOverride, _allowTestHostProcess);
+                var summaries = new List<DiscoveredInstanceSummary>(validRecords.Count);
+
+                foreach (AutoCadInstanceRecord rec in validRecords)
+                {
+                    bool reachable = await NamedPipeBridgeClient.ProbeReachabilityAsync(rec, 500, cancellationToken, _allowTestHostProcess).ConfigureAwait(false);
+                    if (reachable || listReq.IncludeUnreachable)
+                    {
+                        summaries.Add(new DiscoveredInstanceSummary
+                        {
+                            InstanceId = rec.InstanceId,
+                            Pid = rec.Pid,
+                            ProcessStartTimeUtc = rec.ProcessStartTimeUtc,
+                            ExecutablePath = rec.ExecutablePath,
+                            ProductName = rec.ProductName,
+                            ProductSeries = rec.ProductSeries,
+                            ProductVersion = rec.ProductVersion,
+                            HostedRuntime = rec.HostedRuntime,
+                            PluginVersion = rec.PluginVersion,
+                            BridgeReachable = reachable
+                        });
+                    }
+                    else
+                    {
+                        skippedRecords.Add(new SkippedInstanceDiagnostic
+                        {
+                            RecordFile = $"instance-{rec.Pid}-{rec.InstanceId}.json",
+                            ReasonCode = "BRIDGE_PIPE_UNREACHABLE",
+                            Message = $"Process PID {rec.Pid} is alive, but Named Pipe '{rec.PipeName}' did not respond."
+                        });
+                    }
+                }
+
+                var output = new InstanceListResponse
+                {
+                    Instances = summaries,
+                    SkippedRecords = skippedRecords
+                };
+
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = JsonSerializer.SerializeToElement(output, JsonFraming.DefaultOptions),
+                    VerificationLevel = "ContractVerified"
+                };
+            }
+
+            case WorkerProtocolConstants.CapDocumentList:
+            {
+                DocumentListRequest docReq;
+                try
+                {
+                    docReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DocumentListRequest()
+                        : req.Payload.Deserialize<DocumentListRequest>(JsonFraming.DefaultOptions) ?? new DocumentListRequest();
+                }
+                catch (JsonException ex)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+                }
+
+                AutoCadInstanceRecord target = InstanceDiscovery.SelectTargetInstance(
+                    docReq.InstanceId,
+                    _instanceDirOverride,
+                    _allowTestHostProcess);
+
+                var bridgeReq = new BridgeCommandRequest
+                {
+                    CorrelationId = $"br-{correlationId}",
+                    OperationId = operationId,
+                    Command = BridgeProtocolConstants.CmdDocumentList,
+                    TimeoutMs = timeoutMs,
+                    Payload = JsonSerializer.SerializeToElement(docReq, JsonFraming.DefaultOptions)
+                };
+
+                BridgeCommandResponse bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                    target,
+                    bridgeReq,
+                    connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 3000UL),
+                    cancellationToken: cancellationToken,
+                    allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+
+                if (!bridgeResp.Succeeded)
+                {
+                    StructuredWorkerErrorDto err = bridgeResp.Error
+                        ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", "AutoCAD plugin reported command failure.");
+                    return new VersionedOperationResponseDto
+                    {
+                        CapabilityId = req.CapabilityId,
+                        State = "failed",
+                        Error = err,
+                        Warnings = bridgeResp.Warnings,
+                        VerificationLevel = "Called"
+                    };
+                }
+
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = bridgeResp.Data,
+                    Warnings = bridgeResp.Warnings,
+                    VerificationLevel = "ContractVerified"
+                };
+            }
+
+            default:
+                throw new HostExecutionException(
+                    "ERR_UNSUPPORTED_CAPABILITY",
+                    $"Capability '{req.CapabilityId}' is not supported by {WorkerProtocolConstants.WorkerId}.",
+                    retryable: false);
+        }
+    }
+
+    private async Task SendOperationFailureAsync(
+        string correlationId,
+        string operationId,
+        string capabilityId,
+        string errorCode,
+        string message,
+        bool retryable,
+        CancellationToken cancellationToken)
+    {
+        var resp = new VersionedOperationResponseDto
+        {
+            CapabilityId = capabilityId,
+            State = "failed",
+            Error = StructuredWorkerErrorDto.Create(errorCode, message, retryable),
+            VerificationLevel = "Called"
+        };
+
+        await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+        {
+            CorrelationId = correlationId,
+            OperationId = operationId,
+            TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Message = WorkerMessageDto.Create("operation_response", resp)
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleCancellationRequestAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
+    {
+        string operationId = envelope.OperationId!;
+        CancellationRequestPayload? req = envelope.Message.Body.Deserialize<CancellationRequestPayload>(JsonFraming.DefaultOptions);
+        CancellationAckPayload ack = _ledger.RequestCancellation(operationId, req?.Reason ?? "host requested cancellation");
+
+        await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+        {
+            CorrelationId = envelope.CorrelationId,
+            OperationId = operationId,
+            TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Message = WorkerMessageDto.Create("cancellation_ack", ack)
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleOperationStatusQueryAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
+    {
+        string operationId = envelope.OperationId!;
+        OperationStatusQueryPayload? query = envelope.Message.Body.Deserialize<OperationStatusQueryPayload>(JsonFraming.DefaultOptions);
+        OperationStatusResponsePayload status = _ledger.QueryStatus(operationId, query?.CapabilityId ?? "unknown");
+
+        await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+        {
+            CorrelationId = envelope.CorrelationId,
+            OperationId = operationId,
+            TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Message = WorkerMessageDto.Create("operation_status_response", status)
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task HandleShutdownRequestAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
+    {
+        _ = envelope.Message.Body.Deserialize<ShutdownRequestPayload>(JsonFraming.DefaultOptions);
+        var ack = new ShutdownAckPayload
+        {
+            WorkerId = WorkerProtocolConstants.WorkerId,
+            CleanExit = true
+        };
+
+        await SendEnvelopeAsync(new WorkerMessageEnvelopeDto
+        {
+            CorrelationId = envelope.CorrelationId,
+            TimestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Message = WorkerMessageDto.Create("shutdown_ack", ack)
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SendEnvelopeAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
+    {
+        string frame = JsonFraming.SerializeEnvelopeFrame(envelope, _negotiatedMaxFrameBytes);
+        byte[] bytes = Encoding.UTF8.GetBytes(frame);
+
+        await _outputLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _outputLock.Release();
+        }
+    }
+
+    private async Task LogDiagnosticAsync(string message)
+    {
+        try
+        {
+            await _diagnosticWriter.WriteLineAsync($"[cemp-autocad-worker] {message}").ConfigureAwait(false);
+            await _diagnosticWriter.FlushAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore stderr write errors
+        }
+    }
+}

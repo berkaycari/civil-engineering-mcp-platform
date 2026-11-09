@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Cemp.AutoCad.Contracts\Cemp.AutoCad.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\Cemp.AutoCad.Core\Cemp.AutoCad.Core.csproj" />
+    <ProjectReference Include="..\..\src\Cemp.AutoCad.Worker\Cemp.AutoCad.Worker.csproj" />
+  </ItemGroup>
+
+  <Target Name="VSTest" DependsOnTargets="Build">
+    <Exec Command="&quot;$(TargetDir)$(TargetName).exe&quot;" />
+  </Target>
+
+</Project>

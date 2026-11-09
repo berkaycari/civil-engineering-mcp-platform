@@ -717,7 +717,7 @@ bundle is exempt from SECURELOAD prompting.
 
 #### M5.2 â€” AutoCAD plugin bootstrap & worker bridge
 
-**Status:** Planned
+**Status:** Completed (`docs/milestones/M5.2-acceptance-record.md`)
 
 **Objective:** Production-quality shim + plugin skeleton integrated with the M4 runtime: handshake, health, lifecycle, instance
 discovery, authenticated pipe, main-thread dispatcher â€” exposing only instance/document status.

@@ -1,0 +1,41 @@
+using Cemp.AutoCad.Contracts;
+
+namespace Cemp.AutoCad.Core;
+
+public sealed class HostExecutionException : Exception
+{
+    public string ErrorCode { get; }
+    public bool Retryable { get; }
+
+    public HostExecutionException(string errorCode, string message, bool retryable = false)
+        : base(message)
+    {
+        ErrorCode = errorCode;
+        Retryable = retryable;
+    }
+}
+
+public interface IMainThreadDispatcher
+{
+    int MainThreadId { get; }
+
+    Task<T> InvokeOnMainThreadAsync<T>(Func<T> action, CancellationToken cancellationToken);
+}
+
+public sealed class DirectThreadDispatcher : IMainThreadDispatcher
+{
+    public int MainThreadId => Environment.CurrentManagedThreadId;
+
+    public Task<T> InvokeOnMainThreadAsync<T>(Func<T> action, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(action());
+    }
+}
+
+public interface IDrawingSession
+{
+    string InstanceId { get; }
+
+    DocumentListResponse ListDocuments();
+}

@@ -1,0 +1,42 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cemp.AutoCad.Contracts", "src\Cemp.AutoCad.Contracts\Cemp.AutoCad.Contracts.csproj", "{10A14A82-1A9E-464B-AD7E-2D04A95B1001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cemp.AutoCad.Core", "src\Cemp.AutoCad.Core\Cemp.AutoCad.Core.csproj", "{10A14A82-1A9E-464B-AD7E-2D04A95B1002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cemp.AutoCad.Worker", "src\Cemp.AutoCad.Worker\Cemp.AutoCad.Worker.csproj", "{10A14A82-1A9E-464B-AD7E-2D04A95B1003}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cemp.AutoCad.Plugin", "src\Cemp.AutoCad.Plugin\Cemp.AutoCad.Plugin.csproj", "{10A14A82-1A9E-464B-AD7E-2D04A95B1004}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cemp.AutoCad.Tests", "tests\Cemp.AutoCad.Tests\Cemp.AutoCad.Tests.csproj", "{10A14A82-1A9E-464B-AD7E-2D04A95B1005}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1003}.Release|Any CPU.Build.0 = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1004}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1004}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1004}.Release|Any CPU.Build.0 = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1005}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1005}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1005}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{10A14A82-1A9E-464B-AD7E-2D04A95B1005}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

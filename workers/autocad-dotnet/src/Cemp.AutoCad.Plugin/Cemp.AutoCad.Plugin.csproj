@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <AutoCadInstallDir Condition="'$(AutoCadInstallDir)' == ''">D:\Autocad\AutoCAD 2027</AutoCadInstallDir>
+    <DefineConstants Condition="Exists('$(AutoCadInstallDir)\acdbmgd.dll')">$(DefineConstants);AUTOCAD_SDK_AVAILABLE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <ProjectReference Include="..\Cemp.AutoCad.Contracts\Cemp.AutoCad.Contracts.csproj" />
+    <ProjectReference Include="..\Cemp.AutoCad.Core\Cemp.AutoCad.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(AutoCadInstallDir)\acdbmgd.dll')">
+    <Reference Include="Acdbmgd">
+      <HintPath>$(AutoCadInstallDir)\acdbmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="accoremgd">
+      <HintPath>$(AutoCadInstallDir)\accoremgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
