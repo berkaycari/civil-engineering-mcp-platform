@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage
+  SchemaVersion="1.0"
+  AppVersion="0.1.0"
+  Author="CEMP"
+  ProductCode="{7C9F6E51-3D28-4A9E-9B14-2F8C1D60A501}"
+  UpgradeCode="{8E3B9A12-5C41-4D87-A102-9B4E2C11F602}"
+  Name="CEMP AutoCAD M5.1 Compatibility Spike">
+  <CompanyDetails Name="Civil Engineering MCP Platform (CEMP)" Phone="" Url="https://github.com/berkaycari/civil-engineering-mcp-platform" Email="" />
+  <RuntimeRequirements Platform="AutoCAD" SeriesMin="R25.0" SeriesMax="R26.0" OS="Win64" SupportPath="./Contents" />
+  <Components>
+    <ComponentEntry
+      AppName="CempAutoCadSpike"
+      Version="0.1.0"
+      ModuleName="./Contents/Cemp.AutoCad.Spike.dll"
+      AppDescription="CEMP M5.1 AutoCAD SDK compatibility and dispatch spike"
+      LoadOnAutoCADStartup="true"
+      LoadOnCommandInvocation="true">
+      <AssemblyMappings>
+        <AssemblyMappingFolder Path="./Contents" />
+      </AssemblyMappings>
+      <Commands GroupName="CEMPSPIKE">
+        <Command Global="CEMP_SPIKE_PROBE" Local="CEMP_SPIKE_PROBE" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
+</ApplicationPackage>

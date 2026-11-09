@@ -660,7 +660,9 @@ No arbitrary command/LISP/script/shell/Python exposure; headless DXF remains the
 
 #### M5.1 â€” AutoCAD SDK compatibility & integration spike
 
-**Status:** Planned
+**Status:** Completed
+
+**Evidence:** [M5.1 acceptance record](docs/milestones/M5.1-acceptance-record.md), [AutoCAD compatibility matrix](docs/architecture/autocad-compatibility-matrix.md), [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (`ACCEPTED`), and isolated spike plugin in `workers/autocad-dotnet/spike/`.
 
 **Objective:** Resolve toolchain and platform unknowns with live evidence on AutoCAD 2025 and decide whether ADR-004 is ACCEPTED,
 amended, or rejected, **before** any production bridge code exists.
@@ -1010,8 +1012,8 @@ Python must use the same adapter contract without changing the Rust domain model
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), and M4 (M4.1 through M4.4) implementation and verification.
-**Planned (research and architecture complete, implementation not started):** M5.1 through M5.5.
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), and M5.1 implementation and verification.
+**Planned (research and architecture complete, implementation in progress):** M5.2 through M5.5.
 **Pending:** M5 through M9, including
 AutoCAD, SAP2000,
 Python, cross-application workflows, and production hardening.

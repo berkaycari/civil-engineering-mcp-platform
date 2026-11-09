@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <CempAcadRefDir Condition="'$(CEMP_ACAD_REF_DIR)' != ''">$(CEMP_ACAD_REF_DIR)</CempAcadRefDir>
+    <CempAcadRefDir Condition="'$(CempAcadRefDir)' == '' and Exists('D:\Autocad\AutoCAD 2027\acdbmgd.dll')">D:\Autocad\AutoCAD 2027</CempAcadRefDir>
+    <CempAcadRefDir Condition="'$(CempAcadRefDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2027\acdbmgd.dll')">C:\Program Files\Autodesk\AutoCAD 2027</CempAcadRefDir>
+    <CempAcadRefDir Condition="'$(CempAcadRefDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2025\acdbmgd.dll')">C:\Program Files\Autodesk\AutoCAD 2025</CempAcadRefDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="acdbmgd">
+      <HintPath>$(CempAcadRefDir)\acdbmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="accoremgd">
+      <HintPath>$(CempAcadRefDir)\accoremgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

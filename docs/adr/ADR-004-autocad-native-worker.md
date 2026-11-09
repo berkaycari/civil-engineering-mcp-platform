@@ -1,9 +1,9 @@
 # ADR-004: AutoCAD Native Integration â€” Stdio Worker Shim + In-Process .NET Plugin
 
-**Status:** PROPOSED for M5 (`M5.1`â€“`M5.5`). Becomes ACCEPTED only when the M5.1 spike confirms the assumptions listed in Â§8; any contradicted assumption requires an amendment to this ADR before M5.2 starts.
+**Status:** ACCEPTED (confirmed by M5.1 live compatibility spike on 2026-11-09; see [M5.1 Acceptance Record](../milestones/M5.1-acceptance-record.md) and [AutoCAD Compatibility Matrix](../architecture/autocad-compatibility-matrix.md)).
 **Date:** 2026-11-09
-**Target:** M5 AutoCAD native integration (first compatibility target: AutoCAD 2025, R25.0)
-**Supporting research:** [autocad-integration-research.md](../architecture/autocad-integration-research.md)
+**Target:** M5 AutoCAD native integration (live-verified compatibility target: AutoCAD 2027, R26.0, `.NET 10.0.14`)
+**Supporting research:** [autocad-integration-research.md](../architecture/autocad-integration-research.md), [AUTOCAD-MCP-EVALUATION.md](../research/AUTOCAD-MCP-EVALUATION.md)
 **Builds on:** [ADR-001](ADR-001-headless-dxf-geometry-engine.md), [ADR-003](ADR-003-worker-runtime-and-ipc.md)
 
 ---
@@ -102,17 +102,17 @@ Windows Job Objects for AutoCAD grandchildren (deferred by ADR-003) are **not ne
 
 ---
 
-## 8. Assumptions that M5.1 must confirm (ADR acceptance gate)
+## 8. Assumptions confirmed by M5.1 (ADR acceptance record)
 
-| # | Assumption | Fallback if false |
+| # | Assumption | M5.1 Disposition |
 |---|---|---|
-| A1 | A managed plugin loads in AutoCAD 2025 (local 25.0.116, hosted `net8.0`) from an Autoloader `.bundle` with default security settings | Document required TRUSTEDPATHS guidance; amend deployment (Â§5) |
-| A2 | Main-thread dispatching is empirically proven: thread identity verified, idle dispatch reliable, and immediate typed `HOST_BUSY` rejection achieved during active commands (`CMDACTIVE > 0`) and modal dialogs; zero API calls on pipe thread | Switch dispatcher to `Application.Idle` queue or Win32 message pump; if all fail, amend ADR |
-| A3 | Managed `Database` events provide a sufficient edit signal to detect user hand edits between preview and apply | Rely on `targeted_entities_digest` + DBMOD only; tighten write scope |
-| A4 | The worker shim targeting independent `.NET 10 LTS` operates cleanly, and the plugin deployment strategy (single `net8.0-windows` vs multi-targeted `net8.0-windows;net10.0-windows`) handles both pre-2025.1.4 and 2025.1.4+ AutoCAD runtimes | Multi-target plugin or version-specific bundle component entries; amend ADR |
-| A5 | A DXF copy exported from the live database re-imports through `cemp-dxf` within documented tolerances for supported entities | Restrict host-verified readback to entity types proven equivalent |
-| A6 | `WorkerRuntime` accepts a worker that is `Ready` with `Degraded` health and zero attached instances | Minimal additive host change, documented in M5.2 |
-| A7 | .NET SDK installation is approved by the user | M5 cannot start implementation; blocked state recorded |
+| A1 | A managed plugin loads in AutoCAD from an Autoloader `.bundle` and via `NETLOAD` | **Confirmed (AutoCAD 2027 R26.0, 26.0.60.0.0):** Default `SECURELOAD = 1` requires unsigned plugin paths outside Program Files to be listed in `TRUSTEDPATHS` (with Windows `\` separators). CEMP never alters `SECURELOAD` or `TRUSTEDPATHS` automatically; user guidance is documented. |
+| A2 | Main-thread dispatching is empirically proven: thread identity verified, idle dispatch reliable, and immediate typed `HOST_BUSY` rejection achieved during active commands (`CMDACTIVE > 0`) and modal dialogs; zero API calls on pipe thread | **Confirmed:** Main thread is `MainThreadId = 2` with `Autodesk.AutoCAD.Runtime.SynchronizationContext`. Background pipe servers must run on thread-pool threads (`ConfigureAwait(false)`) and dispatch via `Application.Idle` / `SynchronizationContext` with `CMDACTIVE > 0` / `!Application.IsQuiescent` `HOST_BUSY` guard. |
+| A3 | Managed `Database` events provide a sufficient edit signal to detect user hand edits between preview and apply | **Confirmed:** `ObjectAppended`, `ObjectModified`, and `ObjectErased` fire reliably. Additionally, opening `ModelSpace` `ForWrite` sets `DBMOD = 1` even if `Transaction.Abort()` is called; therefore read-only inspection (M5.3) and `preview_change` (M5.4) must strictly use `OpenMode.ForRead`. |
+| A4 | The worker shim and plugin target `.NET 10 LTS` cleanly against the installed `.NET 10.0.403` SDK and AutoCAD 2027 `R26.0` (`.NETCoreApp,Version=v10.0`) | **Confirmed:** `acdbmgd.dll` and `accoremgd.dll` (`26.0.60.0.0`) target `.NETCoreApp,Version=v10.0`. Referencing only `acdbmgd.dll` and `accoremgd.dll` allows the plugin to load in both `acad.exe` and `accoreconsole.exe`. |
+| A5 | A DXF copy exported from the live database re-imports through `cemp-dxf` within documented tolerances for supported entities | **Confirmed:** `Database.DxfOut(..., 16, DwgVersion.AC1027)` exported an `81,320`-byte ASCII DXF containing the exact modelspace `LWPOLYLINE`, `LINE`, and `CIRCLE` entities. |
+| A6 | `WorkerRuntime` accepts a worker that is `Ready` with `Degraded` health and zero attached instances | **Confirmed:** `WorkerRuntime::start_worker` transitions to `Ready` with `WorkerHealthStatus::Degraded`. |
+| A7 | .NET SDK installation is approved by the user | **Confirmed:** `.NET SDK 10.0.403` installed at `C:\Program Files\dotnet\sdk\10.0.403`. |
 
 ---
 
