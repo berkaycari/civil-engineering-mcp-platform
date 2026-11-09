@@ -23,6 +23,69 @@ KNOWN_RFEM_PATHS = [
 API_KEY_PATTERN = re.compile(r"(?i)\b(?:ak[-_][a-z0-9_-]{8,}|api[-_]?key\s*[:=]\s*['\"]?[a-z0-9_-]{8,}['\"]?)")
 
 
+def validate_endpoint(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT) -> Tuple[str, int]:
+    """
+    Validates that the host and port specify a safe local loopback endpoint.
+    Strictly restricts connections to local loopback (127.0.0.1, ::1, localhost).
+    Fails closed on any remote, external, unresolvable, or malformed address or invalid port.
+    """
+    # 1. Validate port
+    if not isinstance(port, int) or isinstance(port, bool):
+        try:
+            port = int(port)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"Invalid gRPC port '{port}'. Port must be an integer between 1 and 65535.") from exc
+    if port < 1 or port > 65535:
+        raise ValueError(f"Invalid gRPC port {port}. Port must be between 1 and 65535.")
+
+    # 2. Validate host
+    if not host or not isinstance(host, str):
+        raise ValueError("Target host cannot be empty.")
+
+    trimmed = host.strip()
+    if "@" in trimmed or "/" in trimmed or "\\" in trimmed or " " in trimmed:
+        raise ValueError(f"Malformed host '{redact_secrets(trimmed)}'. Host contains invalid characters.")
+
+    import ipaddress
+
+    # Handle IPv6 brackets e.g. [::1]
+    host_to_check = trimmed[1:-1] if (trimmed.startswith("[") and trimmed.endswith("]")) else trimmed
+
+    try:
+        ip = ipaddress.ip_address(host_to_check)
+        if ip.is_loopback:
+            return trimmed, port
+        raise PermissionError(
+            f"Access to non-loopback host '{ip}' is blocked. RFEM connections are strictly restricted to local loopback (127.0.0.1, ::1, localhost)."
+        )
+    except ValueError:
+        pass
+
+    # Hostname resolution check
+    if host_to_check.lower() == "localhost":
+        try:
+            addr_info = socket.getaddrinfo("localhost", port, proto=socket.IPPROTO_TCP)
+            if not addr_info:
+                raise PermissionError("Could not resolve 'localhost'.")
+            for res in addr_info:
+                sockaddr = res[4]
+                ip_str = sockaddr[0]
+                resolved_ip = ipaddress.ip_address(ip_str)
+                if not resolved_ip.is_loopback:
+                    raise PermissionError(
+                        f"'localhost' resolved to non-loopback address '{resolved_ip}'. Access blocked."
+                    )
+            return trimmed, port
+        except PermissionError:
+            raise
+        except Exception as exc:
+            raise PermissionError(f"Failed to safely verify 'localhost' loopback resolution: {exc}") from exc
+
+    raise PermissionError(
+        f"Host '{redact_secrets(trimmed)}' is not a permitted loopback address. RFEM connections are strictly restricted to local loopback (127.0.0.1, ::1, localhost)."
+    )
+
+
 def redact_secrets(text: str) -> str:
     """Redacts API keys and sensitive tokens from error messages and logs."""
     if not text:
@@ -153,9 +216,10 @@ def is_grpc_port_reachable(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RF
         return True
 
     try:
-        with socket.create_connection((host, port), timeout=timeout_sec):
+        valid_host, valid_port = validate_endpoint(host, port)
+        with socket.create_connection((valid_host, valid_port), timeout=timeout_sec):
             return True
-    except (socket.timeout, ConnectionRefusedError, OSError):
+    except (socket.timeout, ConnectionRefusedError, OSError, ValueError, PermissionError):
         return False
 
 
@@ -209,13 +273,30 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
     - "GRPC_PORT_UNREACHABLE": Process running, but gRPC port is closed.
     - "PROCESS_NOT_RUNNING": RFEM installed, but RFEM6.exe is not running.
     - "NOT_INSTALLED": RFEM6.exe not found on system.
+    - "ENDPOINT_SECURITY_VIOLATION": Non-loopback host or invalid port specified.
     """
+    try:
+        valid_host, valid_port = validate_endpoint(host, port)
+    except (ValueError, PermissionError) as exc:
+        err_msg = redact_secrets(str(exc))
+        return {
+            "status": "ENDPOINT_SECURITY_VIOLATION",
+            "installed": False,
+            "rfem_executable": None,
+            "process_running": False,
+            "grpc_port_reachable": False,
+            "grpc_endpoint": f"{redact_secrets(str(host))}:{port}",
+            "api_key_configured": False,
+            "key_source": "NONE",
+            "details": f"Endpoint validation rejected: {err_msg}",
+        }
+
     inst = check_rfem_installation()
     installed = inst["installed"]
     exe_path = inst["executable_path"]
 
     proc_running = is_process_running("RFEM6.exe")
-    port_reachable = is_grpc_port_reachable(host, port)
+    port_reachable = is_grpc_port_reachable(valid_host, valid_port)
     key_configured, key_source = check_api_key_configuration()
 
     if not installed:
@@ -226,7 +307,7 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
         details = "RFEM 6 is installed, but the RFEM6.exe process is not currently running. Please launch RFEM 6."
     elif not port_reachable:
         status = "GRPC_PORT_UNREACHABLE"
-        details = f"RFEM6.exe is running, but gRPC port {port} on {host} is unreachable. Check Options > Program Options > API Settings in RFEM."
+        details = f"RFEM6.exe is running, but gRPC port {valid_port} on {valid_host} is unreachable. Check Options > Program Options > API Settings in RFEM."
     elif not key_configured:
         status = "API_KEY_MISSING"
         details = "RFEM 6 gRPC server is reachable, but no Dlubal API key is configured. Set DLUBAL_API_KEY or configure %LOCALAPPDATA%\\Dlubal\\api\\config.ini."
@@ -240,7 +321,7 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
         "rfem_executable": exe_path,
         "process_running": proc_running,
         "grpc_port_reachable": port_reachable,
-        "grpc_endpoint": f"{host}:{port}",
+        "grpc_endpoint": f"{valid_host}:{valid_port}",
         "api_key_configured": key_configured,
         "key_source": key_source,
         "details": details,

@@ -1,5 +1,5 @@
 use cemp_structural::*;
-use cemp_units::{Area, Length, SecondMomentOfArea, Stress};
+use cemp_units::{Area, Density, Length, SecondMomentOfArea, SpecificWeight, Stress};
 
 fn create_valid_test_model() -> StructuralModel {
     StructuralModel {
@@ -73,7 +73,8 @@ fn create_valid_test_model() -> StructuralModel {
             elastic_modulus: Stress::pascals(2.1e11),
             shear_modulus: Some(Stress::pascals(8.1e10)),
             poisson_ratio: 0.3,
-            unit_weight: 78500.0,
+            unit_weight: SpecificWeight::newton_per_cubic_meter(78500.0),
+            density: Some(Density::kilogram_per_cubic_meter(7850.0)),
             thermal_expansion_coefficient: Some(1.2e-5),
             yield_strength: Some(Stress::pascals(2.35e8)),
             ultimate_strength: Some(Stress::pascals(3.6e8)),
@@ -307,4 +308,148 @@ fn test_serialization_roundtrip_preserves_model() {
     let deserialized: StructuralModel = serde_json::from_str(&json).unwrap();
     assert_eq!(deserialized, model);
     assert!(deserialized.validate().is_ok());
+}
+
+#[test]
+fn test_invalid_material_properties_rejected() {
+    // 1. Non-positive elastic modulus
+    let mut m1 = create_valid_test_model();
+    m1.materials[0].elastic_modulus = Stress::pascals(0.0);
+    assert_eq!(
+        m1.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "material",
+            id: 1,
+            field: "elastic_modulus",
+        }
+    );
+
+    // 2. Unphysical Poisson ratio
+    let mut m2 = create_valid_test_model();
+    m2.materials[0].poisson_ratio = 0.6; // Exceeds upper limit 0.5
+    assert_eq!(
+        m2.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "material",
+            id: 1,
+            field: "poisson_ratio",
+        }
+    );
+
+    // 3. Non-positive unit weight
+    let mut m3 = create_valid_test_model();
+    m3.materials[0].unit_weight = SpecificWeight::newton_per_cubic_meter(0.0);
+    assert_eq!(
+        m3.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "material",
+            id: 1,
+            field: "unit_weight",
+        }
+    );
+
+    // 4. Non-positive density
+    let mut m4 = create_valid_test_model();
+    m4.materials[0].density = Some(Density::kilogram_per_cubic_meter(0.0));
+    assert_eq!(
+        m4.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "material",
+            id: 1,
+            field: "density",
+        }
+    );
+}
+
+#[test]
+fn test_invalid_cross_section_properties_rejected() {
+    // 1. Non-positive area
+    let mut m1 = create_valid_test_model();
+    m1.cross_sections[0].area = Area::square_meters(0.0);
+    assert_eq!(
+        m1.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "cross_section",
+            id: 1,
+            field: "area",
+        }
+    );
+
+    // 2. Non-positive torsion constant
+    let mut m2 = create_valid_test_model();
+    m2.cross_sections[0].torsion_constant = SecondMomentOfArea::meters4(0.0);
+    assert_eq!(
+        m2.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "cross_section",
+            id: 1,
+            field: "torsion_constant",
+        }
+    );
+}
+
+#[test]
+fn test_empty_load_combination_items_rejected() {
+    let mut model = create_valid_test_model();
+    model.load_combinations[0].items.clear();
+    assert_eq!(
+        model.validate().unwrap_err(),
+        StructuralValidationError::EmptyCollection {
+            entity: "load_combination",
+            id: 1,
+            field: "items",
+        }
+    );
+}
+
+#[test]
+fn test_empty_support_nodes_rejected() {
+    let mut model = create_valid_test_model();
+    model.nodal_supports[0].node_ids.clear();
+    assert_eq!(
+        model.validate().unwrap_err(),
+        StructuralValidationError::EmptyCollection {
+            entity: "nodal_support",
+            id: 1,
+            field: "node_ids",
+        }
+    );
+}
+
+#[test]
+fn test_invalid_support_spring_rejected() {
+    let mut model = create_valid_test_model();
+    model.nodal_supports[0].translation_x = SupportSpring::Spring(-100.0);
+    assert_eq!(
+        model.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "nodal_support",
+            id: 1,
+            field: "translation_x",
+        }
+    );
+}
+
+#[test]
+fn test_invalid_hinge_spring_rejected() {
+    let mut model = create_valid_test_model();
+    model.member_hinges[0].bending_y = HingeRelease::Spring(0.0);
+    assert_eq!(
+        model.validate().unwrap_err(),
+        StructuralValidationError::NonFiniteValue {
+            entity: "member_hinge",
+            id: 1,
+            field: "bending_y",
+        }
+    );
+}
+
+#[test]
+fn test_other_combination_type_serializes_and_validates() {
+    let mut model = create_valid_test_model();
+    model.load_combinations[0].combination_type = CombinationType::Other;
+    assert!(model.validate().is_ok());
+
+    let json = serde_json::to_string(&model.load_combinations[0]).unwrap();
+    assert!(json.contains(r#""combination_type":"other""#));
 }

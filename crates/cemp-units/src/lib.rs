@@ -49,6 +49,8 @@ pub enum Dimension {
     Moment,
     Stress,
     SecondMomentOfArea,
+    SpecificWeight,
+    Density,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -142,6 +144,28 @@ impl PhysicalDimension for SecondMomentOfAreaDimension {
     }
     fn dimension_name() -> &'static str {
         "SecondMomentOfArea"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpecificWeightDimension;
+impl PhysicalDimension for SpecificWeightDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::SpecificWeight
+    }
+    fn dimension_name() -> &'static str {
+        "SpecificWeight"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DensityDimension;
+impl PhysicalDimension for DensityDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Density
+    }
+    fn dimension_name() -> &'static str {
+        "Density"
     }
 }
 
@@ -463,6 +487,62 @@ impl Unit for Centimeter4 {
     }
     fn to_base_factor() -> f64 {
         1e-8
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Specific Weight Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NewtonPerCubicMeter;
+impl Unit for NewtonPerCubicMeter {
+    type Dimension = SpecificWeightDimension;
+    fn symbol() -> &'static str {
+        "N/m³"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KilonewtonPerCubicMeter;
+impl Unit for KilonewtonPerCubicMeter {
+    type Dimension = SpecificWeightDimension;
+    fn symbol() -> &'static str {
+        "kN/m³"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Density Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KilogramPerCubicMeter;
+impl Unit for KilogramPerCubicMeter {
+    type Dimension = DensityDimension;
+    fn symbol() -> &'static str {
+        "kg/m³"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GramPerCubicCentimeter;
+impl Unit for GramPerCubicCentimeter {
+    type Dimension = DensityDimension;
+    fn symbol() -> &'static str {
+        "g/cm³"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
     }
 }
 
@@ -969,6 +1049,7 @@ impl<U: Unit> schemars::JsonSchema for Quantity<U> {
                 .replace('³', "3")
                 .replace('⁴', "4")
                 .replace('·', "_")
+                .replace('/', "_per_")
         ))
     }
 
@@ -1004,6 +1085,27 @@ pub type MassTonne = Quantity<Tonne>;
 pub type SecondMomentOfAreaM4 = Quantity<Meter4>;
 pub type SecondMomentOfAreaMm4 = Quantity<Millimeter4>;
 pub type SecondMomentOfAreaCm4 = Quantity<Centimeter4>;
+pub type SpecificWeightNM3 = Quantity<NewtonPerCubicMeter>;
+pub type SpecificWeightKNM3 = Quantity<KilonewtonPerCubicMeter>;
+pub type DensityKgM3 = Quantity<KilogramPerCubicMeter>;
+pub type DensityGCm3 = Quantity<GramPerCubicCentimeter>;
+
+/// Standard acceleration due to gravity g0 in m/s² (ISO 80000-3).
+pub const STANDARD_GRAVITY_M_S2: f64 = 9.80665;
+
+impl Quantity<KilogramPerCubicMeter> {
+    /// Converts mass density (kg/m³) to specific weight (N/m³) under standard gravity (9.80665 m/s²).
+    pub fn to_specific_weight(&self) -> Result<Quantity<NewtonPerCubicMeter>, UnitError> {
+        Quantity::<NewtonPerCubicMeter>::try_new(self.value * STANDARD_GRAVITY_M_S2)
+    }
+}
+
+impl Quantity<NewtonPerCubicMeter> {
+    /// Converts specific weight (N/m³) to mass density (kg/m³) under standard gravity (9.80665 m/s²).
+    pub fn to_density(&self) -> Result<Quantity<KilogramPerCubicMeter>, UnitError> {
+        Quantity::<KilogramPerCubicMeter>::try_new(self.value / STANDARD_GRAVITY_M_S2)
+    }
+}
 
 // Helper Constructors
 pub struct Length;
@@ -1104,5 +1206,25 @@ impl SecondMomentOfArea {
     }
     pub const fn centimeters4(v: f64) -> SecondMomentOfAreaCm4 {
         SecondMomentOfAreaCm4::new(v)
+    }
+}
+
+pub struct SpecificWeight;
+impl SpecificWeight {
+    pub const fn newton_per_cubic_meter(v: f64) -> SpecificWeightNM3 {
+        SpecificWeightNM3::new(v)
+    }
+    pub const fn kilonewton_per_cubic_meter(v: f64) -> SpecificWeightKNM3 {
+        SpecificWeightKNM3::new(v)
+    }
+}
+
+pub struct Density;
+impl Density {
+    pub const fn kilogram_per_cubic_meter(v: f64) -> DensityKgM3 {
+        DensityKgM3::new(v)
+    }
+    pub const fn gram_per_cubic_centimeter(v: f64) -> DensityGCm3 {
+        DensityGCm3::new(v)
     }
 }

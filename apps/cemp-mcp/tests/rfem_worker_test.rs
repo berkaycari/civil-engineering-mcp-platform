@@ -2,7 +2,7 @@
 
 use cemp_mcp::workers::rfem::{
     build_rfem_worker_spec, locate_rfem_python_exe, locate_rfem_worker_script,
-    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    validate_rfem_endpoint, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
     DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
@@ -53,7 +53,7 @@ fn test_parse_python_operation_response() {
     }
     assert!(res.is_ok(), "Operation response failed: {res:?}");
 
-    let inspect_resp = r#"{"protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0}, "correlation_id": "c-1", "message": {"kind": "operation_response", "body": {"capability_id": "rfem.model.inspect", "state": "succeeded", "verification_level": "ContractVerified", "data": {"metadata": {"model_name": "RFEM Test Frame", "model_id": "MOCK-001", "unit_system": "MetricSI", "coordinate_system": "cartesian_z_up", "gravity_direction": [0.0, 0.0, -1.0], "software_source": "RFEM 6.16 (Mock)", "comment": "Mock model for automated verification"}, "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}, "support_id": 1}, {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}}, {"id": 3, "x": {"value": 5.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}}, {"id": 4, "x": {"value": 5.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}, "support_id": 2}], "lines": [{"id": 1, "line_type": "line", "node_ids": [1, 2]}, {"id": 2, "line_type": "line", "node_ids": [2, 3]}, {"id": 3, "line_type": "line", "node_ids": [3, 4]}], "materials": [{"id": 1, "name": "S235", "category": "steel", "elastic_modulus": {"value": 210000000000.0, "unit": "Pa"}, "shear_modulus": {"value": 81000000000.0, "unit": "Pa"}, "poisson_ratio": 0.3, "unit_weight": 78500.0, "yield_strength": {"value": 235000000.0, "unit": "Pa"}, "ultimate_strength": {"value": 360000000.0, "unit": "Pa"}}], "cross_sections": [{"id": 1, "name": "HEB 200", "shape_type": "I-Section", "material_id": 1, "area": {"value": 0.00781, "unit": "m\u00b2"}, "moment_of_inertia_y": {"value": 5.696e-05, "unit": "m\u2074"}, "moment_of_inertia_z": {"value": 2.003e-05, "unit": "m\u2074"}, "torsion_constant": {"value": 5.928e-07, "unit": "m\u2074"}}], "members": [{"id": 1, "line_id": 1, "member_type": "column", "section_id": 1, "rotation_angle_rad": 0.0}, {"id": 2, "line_id": 2, "member_type": "beam", "section_id": 1, "rotation_angle_rad": 0.0}, {"id": 3, "line_id": 3, "member_type": "column", "section_id": 1, "rotation_angle_rad": 0.0}], "nodal_supports": [{"id": 1, "node_ids": [1], "translation_x": {"type": "fixed"}, "translation_y": {"type": "fixed"}, "translation_z": {"type": "fixed"}, "rotation_x": {"type": "fixed"}, "rotation_y": {"type": "fixed"}, "rotation_z": {"type": "fixed"}}, {"id": 2, "node_ids": [4], "translation_x": {"type": "fixed"}, "translation_y": {"type": "fixed"}, "translation_z": {"type": "fixed"}, "rotation_x": {"type": "fixed"}, "rotation_y": {"type": "fixed"}, "rotation_z": {"type": "fixed"}}], "member_hinges": [], "static_analysis_settings": [{"id": 1, "name": "Linear Static", "analysis_type": "geometrically_linear", "max_iterations": 100}], "load_cases": [{"id": 1, "name": "Self-weight", "action_category": "permanent", "self_weight_active": true, "self_weight_factor": [0.0, 0.0, -1.0], "static_analysis_setting_id": 1}], "load_combinations": [{"id": 1, "name": "ULS 1", "combination_type": "uls", "items": [{"load_case_id": 1, "factor": 1.35}]}]}}}, "operation_id": "op-1"}"#;
+    let inspect_resp = r#"{"protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0}, "correlation_id": "c-1", "message": {"kind": "operation_response", "body": {"capability_id": "rfem.model.inspect", "state": "succeeded", "verification_level": "ContractVerified", "data": {"metadata": {"model_name": "RFEM Test Frame", "model_id": "MOCK-001", "unit_system": "MetricSI", "coordinate_system": "cartesian_z_up", "gravity_direction": [0.0, 0.0, -1.0], "software_source": "RFEM 6.16 (Mock)", "comment": "Mock model for automated verification"}, "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}, "support_id": 1}, {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}}, {"id": 3, "x": {"value": 5.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}}, {"id": 4, "x": {"value": 5.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}, "support_id": 2}], "lines": [{"id": 1, "line_type": "line", "node_ids": [1, 2]}, {"id": 2, "line_type": "line", "node_ids": [2, 3]}, {"id": 3, "line_type": "line", "node_ids": [3, 4]}], "materials": [{"id": 1, "name": "S235", "category": "steel", "elastic_modulus": {"value": 210000000000.0, "unit": "Pa"}, "shear_modulus": {"value": 81000000000.0, "unit": "Pa"}, "poisson_ratio": 0.3, "unit_weight": {"value": 78500.0, "unit": "N/m³"}, "density": {"value": 7850.0, "unit": "kg/m³"}, "yield_strength": {"value": 235000000.0, "unit": "Pa"}, "ultimate_strength": {"value": 360000000.0, "unit": "Pa"}}], "cross_sections": [{"id": 1, "name": "HEB 200", "shape_type": "I-Section", "material_id": 1, "area": {"value": 0.00781, "unit": "m\u00b2"}, "moment_of_inertia_y": {"value": 5.696e-05, "unit": "m\u2074"}, "moment_of_inertia_z": {"value": 2.003e-05, "unit": "m\u2074"}, "torsion_constant": {"value": 5.928e-07, "unit": "m\u2074"}}], "members": [{"id": 1, "line_id": 1, "member_type": "column", "section_id": 1, "rotation_angle_rad": 0.0}, {"id": 2, "line_id": 2, "member_type": "beam", "section_id": 1, "rotation_angle_rad": 0.0}, {"id": 3, "line_id": 3, "member_type": "column", "section_id": 1, "rotation_angle_rad": 0.0}], "nodal_supports": [{"id": 1, "node_ids": [1], "translation_x": {"type": "fixed"}, "translation_y": {"type": "fixed"}, "translation_z": {"type": "fixed"}, "rotation_x": {"type": "fixed"}, "rotation_y": {"type": "fixed"}, "rotation_z": {"type": "fixed"}}, {"id": 2, "node_ids": [4], "translation_x": {"type": "fixed"}, "translation_y": {"type": "fixed"}, "translation_z": {"type": "fixed"}, "rotation_x": {"type": "fixed"}, "rotation_y": {"type": "fixed"}, "rotation_z": {"type": "fixed"}}], "member_hinges": [], "static_analysis_settings": [{"id": 1, "name": "Linear Static", "analysis_type": "geometrically_linear", "max_iterations": 100}], "load_cases": [{"id": 1, "name": "Self-weight", "action_category": "permanent", "self_weight_active": true, "self_weight_factor": [0.0, 0.0, -1.0], "static_analysis_setting_id": 1}], "load_combinations": [{"id": 1, "name": "ULS 1", "combination_type": "uls", "items": [{"load_case_id": 1, "factor": 1.35}]}]}}}, "operation_id": "op-1"}"#;
 
     let res_inspect: Result<cemp_adapter_api::WorkerMessageEnvelope, _> =
         cemp_adapter_api::WorkerMessageEnvelope::from_jsonl_frame(inspect_resp, 1024 * 1024, &[]);
@@ -270,4 +270,54 @@ async fn test_rfem_inspect_model_unreachable_when_not_running() {
         }
         Err(other) => panic!("Unexpected workflow error: {other:?}"),
     }
+}
+
+#[test]
+fn test_validate_rfem_endpoint() {
+    // Valid loopback endpoints
+    assert!(validate_rfem_endpoint(Some("127.0.0.1"), Some(9000)).is_ok());
+    assert!(validate_rfem_endpoint(Some("127.0.0.2"), Some(8080)).is_ok());
+    assert!(validate_rfem_endpoint(Some("localhost"), Some(9000)).is_ok());
+    assert!(validate_rfem_endpoint(Some("::1"), Some(9000)).is_ok());
+    assert!(validate_rfem_endpoint(Some("[::1]"), Some(9000)).is_ok());
+    assert!(validate_rfem_endpoint(None, None).is_ok());
+
+    // Blocked non-loopback endpoints
+    assert!(validate_rfem_endpoint(Some("192.168.1.100"), Some(9000)).is_err());
+    assert!(validate_rfem_endpoint(Some("8.8.8.8"), Some(9000)).is_err());
+    assert!(validate_rfem_endpoint(Some("example.com"), Some(9000)).is_err());
+    assert!(validate_rfem_endpoint(Some("rfem.corp"), Some(9000)).is_err());
+
+    // Blocked invalid ports
+    assert!(validate_rfem_endpoint(Some("127.0.0.1"), Some(0)).is_err());
+
+    // Blocked malformed hosts
+    assert!(validate_rfem_endpoint(Some("user@127.0.0.1"), Some(9000)).is_err());
+    assert!(validate_rfem_endpoint(Some("127.0.0.1/path"), Some(9000)).is_err());
+    assert!(validate_rfem_endpoint(Some(""), Some(9000)).is_err());
+}
+
+#[tokio::test]
+async fn test_rfem_workflows_reject_non_loopback_endpoints() {
+    let td = tempdir().expect("tempdir");
+    let remote_params = RfemHealthParams {
+        host: Some("192.168.1.100".to_string()),
+        port: Some(9000),
+    };
+
+    let result = get_rfem_health_workflow(td.path(), &remote_params).await;
+    assert!(matches!(
+        result,
+        Err(RfemWorkflowError::EndpointSecurity(_))
+    ));
+
+    let remote_inspect = RfemInspectModelParams {
+        host: Some("evil-host.com".to_string()),
+        port: Some(9000),
+    };
+    let inspect_result = inspect_rfem_model_workflow(td.path(), &remote_inspect).await;
+    assert!(matches!(
+        inspect_result,
+        Err(RfemWorkflowError::EndpointSecurity(_))
+    ));
 }

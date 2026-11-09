@@ -7,7 +7,9 @@
 //! All physical dimensions are bound to `cemp-units` quantities to prevent raw
 //! dimensionless numbers across solver and MCP boundaries.
 
-use cemp_units::{AreaM2, LengthMeter, SecondMomentOfAreaM4, StressPa};
+use cemp_units::{
+    AreaM2, DensityKgM3, LengthMeter, SecondMomentOfAreaM4, SpecificWeightNM3, StressPa,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -43,6 +45,20 @@ pub enum StructuralValidationError {
 
     #[error("Empty line definition: line {id} has fewer than 2 nodes")]
     LineFewerThanTwoNodes { id: u32 },
+
+    #[error("Empty collection in {entity} {id}: field '{field}' must not be empty")]
+    EmptyCollection {
+        entity: &'static str,
+        id: u32,
+        field: &'static str,
+    },
+
+    #[error("Unsupported engineering definition in {entity} {id}: {reason}")]
+    UnsupportedData {
+        entity: &'static str,
+        id: u32,
+        reason: String,
+    },
 }
 
 /// Global model metadata and coordinate system definitions.
@@ -173,7 +189,10 @@ pub struct StructuralMaterial {
     /// Poisson's ratio ν.
     pub poisson_ratio: f64,
     /// Specific weight γ in N/m³.
-    pub unit_weight: f64,
+    pub unit_weight: SpecificWeightNM3,
+    /// Mass density ρ in kg/m³.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<DensityKgM3>,
     /// Thermal expansion coefficient α (1/K).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thermal_expansion_coefficient: Option<f64>,
@@ -296,6 +315,7 @@ pub enum CombinationType {
     Sls,
     Accidental,
     Seismic,
+    Other,
 }
 
 /// Individual item in a load combination factoring a load case.
@@ -385,6 +405,28 @@ pub struct StructuralModel {
 impl StructuralModel {
     /// Validates the internal consistency and referential integrity of the model.
     pub fn validate(&self) -> Result<(), StructuralValidationError> {
+        // 0. Validate Metadata
+        for (idx, &g) in self.metadata.gravity_direction.iter().enumerate() {
+            if !g.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "metadata",
+                    id: 0,
+                    field: match idx {
+                        0 => "gravity_direction_x",
+                        1 => "gravity_direction_y",
+                        _ => "gravity_direction_z",
+                    },
+                });
+            }
+        }
+        if self.metadata.coordinate_system.trim().is_empty() {
+            return Err(StructuralValidationError::InvalidGeometry {
+                entity: "metadata",
+                id: 0,
+                reason: "Coordinate system identifier cannot be empty".to_string(),
+            });
+        }
+
         // 1. Validate Node IDs uniqueness and coordinates
         let mut node_set = BTreeSet::new();
         for node in &self.nodes {
@@ -457,19 +499,58 @@ impl StructuralModel {
                     field: "elastic_modulus",
                 });
             }
-            if !mat.poisson_ratio.is_finite() {
+            if !mat.poisson_ratio.is_finite()
+                || mat.poisson_ratio <= -1.0
+                || mat.poisson_ratio >= 0.5
+            {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "material",
                     id: mat.id,
                     field: "poisson_ratio",
                 });
             }
-            if !mat.unit_weight.is_finite() || mat.unit_weight < 0.0 {
+            if !mat.unit_weight.is_finite() || mat.unit_weight.value() <= 0.0 {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "material",
                     id: mat.id,
                     field: "unit_weight",
                 });
+            }
+            if let Some(rho) = &mat.density {
+                if !rho.is_finite() || rho.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "material",
+                        id: mat.id,
+                        field: "density",
+                    });
+                }
+            }
+            if let Some(g) = &mat.shear_modulus {
+                if !g.is_finite() || g.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "material",
+                        id: mat.id,
+                        field: "shear_modulus",
+                    });
+                }
+            }
+            if let Some(fy) = &mat.yield_strength {
+                if !fy.is_finite() || fy.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "material",
+                        id: mat.id,
+                        field: "yield_strength",
+                    });
+                }
+            }
+            if let Some(fu) = &mat.ultimate_strength {
+                if !fu.is_finite() || fu.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "material",
+                        id: mat.id,
+                        field: "ultimate_strength",
+                    });
+                }
             }
         }
 
@@ -511,6 +592,31 @@ impl StructuralModel {
                     field: "moment_of_inertia_z",
                 });
             }
+            if !sec.torsion_constant.is_finite() || sec.torsion_constant.value() <= 0.0 {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "cross_section",
+                    id: sec.id,
+                    field: "torsion_constant",
+                });
+            }
+            if let Some(ay) = &sec.shear_area_y {
+                if !ay.is_finite() || ay.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "cross_section",
+                        id: sec.id,
+                        field: "shear_area_y",
+                    });
+                }
+            }
+            if let Some(az) = &sec.shear_area_z {
+                if !az.is_finite() || az.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "cross_section",
+                        id: sec.id,
+                        field: "shear_area_z",
+                    });
+                }
+            }
         }
 
         // 5. Validate Hinges
@@ -522,6 +628,25 @@ impl StructuralModel {
                     id: hinge.id,
                 });
             }
+            let check_hinge_release =
+                |rel: HingeRelease, field: &'static str| -> Result<(), StructuralValidationError> {
+                    if let HingeRelease::Spring(k) = rel {
+                        if !k.is_finite() || k <= 0.0 {
+                            return Err(StructuralValidationError::NonFiniteValue {
+                                entity: "member_hinge",
+                                id: hinge.id,
+                                field,
+                            });
+                        }
+                    }
+                    Ok(())
+                };
+            check_hinge_release(hinge.axial_x, "axial_x")?;
+            check_hinge_release(hinge.shear_y, "shear_y")?;
+            check_hinge_release(hinge.shear_z, "shear_z")?;
+            check_hinge_release(hinge.torsion_x, "torsion_x")?;
+            check_hinge_release(hinge.bending_y, "bending_y")?;
+            check_hinge_release(hinge.bending_z, "bending_z")?;
         }
 
         // 6. Validate Members
@@ -587,6 +712,13 @@ impl StructuralModel {
                     id: sup.id,
                 });
             }
+            if sup.node_ids.is_empty() {
+                return Err(StructuralValidationError::EmptyCollection {
+                    entity: "nodal_support",
+                    id: sup.id,
+                    field: "node_ids",
+                });
+            }
             for &nid in &sup.node_ids {
                 if !node_set.contains(&nid) {
                     return Err(StructuralValidationError::MissingReference {
@@ -597,6 +729,25 @@ impl StructuralModel {
                     });
                 }
             }
+            let check_support_spring =
+                |sp: SupportSpring, field: &'static str| -> Result<(), StructuralValidationError> {
+                    if let SupportSpring::Spring(k) = sp {
+                        if !k.is_finite() || k <= 0.0 {
+                            return Err(StructuralValidationError::NonFiniteValue {
+                                entity: "nodal_support",
+                                id: sup.id,
+                                field,
+                            });
+                        }
+                    }
+                    Ok(())
+                };
+            check_support_spring(sup.translation_x, "translation_x")?;
+            check_support_spring(sup.translation_y, "translation_y")?;
+            check_support_spring(sup.translation_z, "translation_z")?;
+            check_support_spring(sup.rotation_x, "rotation_x")?;
+            check_support_spring(sup.rotation_y, "rotation_y")?;
+            check_support_spring(sup.rotation_z, "rotation_z")?;
         }
 
         // 8. Validate Static Analysis Settings
@@ -651,6 +802,13 @@ impl StructuralModel {
                 return Err(StructuralValidationError::DuplicateId {
                     entity: "load_combination",
                     id: combo.id,
+                });
+            }
+            if combo.items.is_empty() {
+                return Err(StructuralValidationError::EmptyCollection {
+                    entity: "load_combination",
+                    id: combo.id,
+                    field: "items",
                 });
             }
             for item in &combo.items {

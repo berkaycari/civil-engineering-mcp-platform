@@ -278,3 +278,62 @@ fn test_second_moment_of_area_conversion_and_schema() {
     let schema_json = serde_json::to_string(&schema).unwrap();
     assert!(schema_json.contains("Quantity_m4"));
 }
+
+#[test]
+fn test_specific_weight_and_density_conversions_and_schema() {
+    // 1. Specific weight conversion between N/m³ and kN/m³
+    let gamma_n = SpecificWeight::newton_per_cubic_meter(78500.0);
+    let gamma_kn: SpecificWeightKNM3 = gamma_n.to();
+    assert!((gamma_kn.value() - 78.5).abs() < 1e-9);
+
+    let gamma_kn2 = SpecificWeight::kilonewton_per_cubic_meter(24.0);
+    let gamma_n2: SpecificWeightNM3 = gamma_kn2.to();
+    assert!((gamma_n2.value() - 24000.0).abs() < 1e-9);
+
+    // 2. Density conversion between kg/m³ and g/cm³
+    let rho_kg = Density::kilogram_per_cubic_meter(7850.0);
+    let rho_g: DensityGCm3 = rho_kg.to();
+    assert!((rho_g.value() - 7.85).abs() < 1e-9);
+
+    let rho_g2 = Density::gram_per_cubic_centimeter(2.4);
+    let rho_kg2: DensityKgM3 = rho_g2.to();
+    assert!((rho_kg2.value() - 2400.0).abs() < 1e-9);
+
+    // 3. Gravity conversions
+    let concrete_rho = Density::kilogram_per_cubic_meter(2400.0);
+    let concrete_gamma = concrete_rho.to_specific_weight().unwrap();
+    assert!((concrete_gamma.value() - 2400.0 * STANDARD_GRAVITY_M_S2).abs() < 1e-6);
+
+    let steel_gamma = SpecificWeight::newton_per_cubic_meter(78500.0);
+    let steel_rho = steel_gamma.to_density().unwrap();
+    assert!((steel_rho.value() - 78500.0 / STANDARD_GRAVITY_M_S2).abs() < 1e-6);
+
+    // 4. Serialization roundtrip
+    let ser_gamma = serde_json::to_string(&gamma_n).unwrap();
+    assert_eq!(ser_gamma, r#"{"value":78500.0,"unit":"N/m³"}"#);
+    let de_gamma: SpecificWeightNM3 = serde_json::from_str(&ser_gamma).unwrap();
+    assert_eq!(de_gamma, gamma_n);
+
+    let ser_rho = serde_json::to_string(&rho_kg).unwrap();
+    assert_eq!(ser_rho, r#"{"value":7850.0,"unit":"kg/m³"}"#);
+    let de_rho: DensityKgM3 = serde_json::from_str(&ser_rho).unwrap();
+    assert_eq!(de_rho, rho_kg);
+
+    // 5. Schema generation
+    let schema_gamma = schemars::schema_for!(SpecificWeightNM3);
+    let schema_gamma_json = serde_json::to_string(&schema_gamma).unwrap();
+    assert!(schema_gamma_json.contains("Quantity_N_per_m3"));
+
+    let schema_rho = schemars::schema_for!(DensityKgM3);
+    let schema_rho_json = serde_json::to_string(&schema_rho).unwrap();
+    assert!(schema_rho_json.contains("Quantity_kg_per_m3"));
+
+    // 6. Dimensions and EngineeringUnit table parse/convert
+    assert_eq!(gamma_n.dimension(), Dimension::SpecificWeight);
+    assert_eq!(rho_kg.dimension(), Dimension::Density);
+
+    let eu_n = EngineeringUnit::parse("N/m³").unwrap();
+    let eu_kn = EngineeringUnit::parse("kN/m³").unwrap();
+    assert_eq!(eu_n.convert(78500.0, eu_kn).unwrap(), 78.5);
+    assert_eq!(eu_kn.convert(78.5, eu_n).unwrap(), 78500.0);
+}

@@ -4,9 +4,9 @@ use crate::workers::audit::WorkerAuditLog;
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
     locate_rfem_python_exe, locate_rfem_worker_script, register_rfem_worker,
-    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
-    RfemInspectModelParams, RfemInspectModelReport, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
-    CAP_RFEM_MODEL_INSPECT, RFEM_WORKER_ID,
+    validate_rfem_endpoint, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
+    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, CAP_RFEM_APPLICATION_INFO,
+    CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
@@ -33,6 +33,9 @@ pub enum RfemWorkflowError {
 
     #[error("RFEM operation failed: code={code}, message={message}")]
     OperationFailed { code: String, message: String },
+
+    #[error("Endpoint security violation: {0}")]
+    EndpointSecurity(String),
 }
 
 /// Helper to create and initialize the worker runtime for RFEM.
@@ -66,6 +69,9 @@ pub async fn get_rfem_health_workflow(
     workspace: &Path,
     params: &RfemHealthParams,
 ) -> Result<RfemHealthReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
     if !cfg!(windows) {
         return Ok(RfemHealthReport {
             status: "UNSUPPORTED_PLATFORM".to_string(),
@@ -141,6 +147,9 @@ pub async fn get_rfem_application_info_workflow(
     workspace: &Path,
     params: &RfemApplicationInfoParams,
 ) -> Result<RfemApplicationInfoReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
     if !cfg!(windows) {
         return Err(RfemWorkflowError::UnsupportedPlatform(
             "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
@@ -205,6 +214,9 @@ pub async fn inspect_rfem_model_workflow(
     workspace: &Path,
     params: &RfemInspectModelParams,
 ) -> Result<RfemInspectModelReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
     if !cfg!(windows) {
         return Err(RfemWorkflowError::UnsupportedPlatform(
             "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),

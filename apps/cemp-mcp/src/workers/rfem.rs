@@ -157,6 +157,56 @@ impl RuntimePrerequisiteChecker for RfemPrerequisiteChecker {
     }
 }
 
+/// Validates that host and port specify a safe local loopback endpoint.
+///
+/// Restricts connections strictly to local loopback (127.0.0.1, ::1, localhost).
+/// Rejects remote, external, unresolvable, or malformed addresses and invalid ports.
+pub fn validate_rfem_endpoint(
+    host: Option<&str>,
+    port: Option<u16>,
+) -> Result<(String, u16), String> {
+    let port_num = port.unwrap_or(9000);
+    if port_num == 0 {
+        return Err("Invalid gRPC port 0. Port must be between 1 and 65535.".to_string());
+    }
+
+    let host_str = host.unwrap_or("127.0.0.1").trim();
+    if host_str.is_empty() {
+        return Err("Target host cannot be empty.".to_string());
+    }
+    if host_str.contains('@')
+        || host_str.contains('/')
+        || host_str.contains('\\')
+        || host_str.contains(' ')
+    {
+        return Err("Malformed host: contains invalid characters.".to_string());
+    }
+
+    let unbracketed = if host_str.starts_with('[') && host_str.ends_with(']') {
+        &host_str[1..host_str.len() - 1]
+    } else {
+        host_str
+    };
+
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() {
+            return Ok((host_str.to_string(), port_num));
+        } else {
+            return Err(format!(
+                "Access to non-loopback host '{ip}' is blocked. RFEM connections are strictly restricted to local loopback (127.0.0.1, ::1, localhost)."
+            ));
+        }
+    }
+
+    if unbracketed.eq_ignore_ascii_case("localhost") {
+        return Ok((host_str.to_string(), port_num));
+    }
+
+    Err(format!(
+        "Host '{unbracketed}' is not a permitted loopback address. RFEM connections are strictly restricted to local loopback (127.0.0.1, ::1, localhost)."
+    ))
+}
+
 /// Builds the default isolated `EnvironmentPolicy` for the RFEM Python worker.
 pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
     EnvironmentPolicy {

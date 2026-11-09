@@ -36,6 +36,14 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
         host = payload.get("host") or "127.0.0.1"
         port = int(payload.get("port") or 9000)
         diag = diagnose_health(host=host, port=port)
+        if diag.get("status") == "ENDPOINT_SECURITY_VIOLATION":
+            err = {
+                "code": "ERR_ENDPOINT_SECURITY",
+                "message": diag.get("details", "Endpoint security violation"),
+                "retryable": False,
+                "details": diag,
+            }
+            return "failed", None, err, "Documented"
         return "succeeded", diag, None, "ContractVerified"
 
     if capability_id == "rfem.application_info":

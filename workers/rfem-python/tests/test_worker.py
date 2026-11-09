@@ -12,11 +12,20 @@ WORKER_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKER_ROOT))
 
 from cemp_rfem_worker import handle_operation
-from client import RfemClient, RfemClientError
+from client import (
+    RfemClient,
+    RfemClientError,
+    _extract_material_properties,
+    _map_analysis_type,
+    _map_combination_type,
+    _map_hinge_release,
+    _map_support_spring,
+)
 from diagnostics import (
     check_api_key_configuration,
     diagnose_health,
     redact_secrets,
+    validate_endpoint,
 )
 from protocol import (
     WORKER_ID,
@@ -276,6 +285,193 @@ class TestRfemWorker(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertIn(error["code"], ["ERR_PROCESS_NOT_RUNNING", "ERR_GRPC_PORT_UNREACHABLE", "ERR_API_KEY_MISSING"])
         self.assertEqual(vlevel, "Called")
+
+    def test_endpoint_security_validation(self):
+        """Endpoint validation must strictly enforce local loopback and reject external targets."""
+        # Permitted loopback endpoints
+        self.assertEqual(validate_endpoint("127.0.0.1", 9000), ("127.0.0.1", 9000))
+        self.assertEqual(validate_endpoint("127.0.0.2", 8080), ("127.0.0.2", 8080))
+        self.assertEqual(validate_endpoint("localhost", 9000), ("localhost", 9000))
+        self.assertEqual(validate_endpoint("[::1]", 9000), ("[::1]", 9000))
+        self.assertEqual(validate_endpoint("::1", 9000), ("::1", 9000))
+
+        # Rejected non-loopback endpoints
+        with self.assertRaises(PermissionError):
+            validate_endpoint("192.168.1.50", 9000)
+        with self.assertRaises(PermissionError):
+            validate_endpoint("8.8.8.8", 9000)
+        with self.assertRaises(PermissionError):
+            validate_endpoint("example.com", 9000)
+        with self.assertRaises(PermissionError):
+            validate_endpoint("dlubal-server.local", 9000)
+
+        # Rejected invalid ports
+        with self.assertRaises(ValueError):
+            validate_endpoint("127.0.0.1", 0)
+        with self.assertRaises(ValueError):
+            validate_endpoint("127.0.0.1", -1)
+        with self.assertRaises(ValueError):
+            validate_endpoint("127.0.0.1", 65536)
+
+        # Rejected malformed hosts
+        with self.assertRaises(ValueError):
+            validate_endpoint("user@127.0.0.1", 9000)
+        with self.assertRaises(ValueError):
+            validate_endpoint("127.0.0.1/path", 9000)
+        with self.assertRaises(ValueError):
+            validate_endpoint("", 9000)
+
+    def test_endpoint_security_in_client_init(self):
+        """RfemClient must fail closed with ERR_ENDPOINT_SECURITY when given a non-loopback endpoint."""
+        with self.assertRaises(RfemClientError) as ctx:
+            RfemClient(host="10.0.0.1", port=9000)
+        self.assertEqual(ctx.exception.code, "ERR_ENDPOINT_SECURITY")
+
+    def test_material_extraction_and_unit_conversion(self):
+        """Material property extraction must correctly convert units and calculate conjugate quantities."""
+        class MockMaterial:
+            no = 1
+            name = "Structural Steel S355"
+            material_type = 2
+            comment = "Test material"
+            elastic_modulus = 2.1e11
+            poisson_ratio = 0.3
+            specific_weight = 78500.0
+            density = 7850.0
+
+        mat_dict = _extract_material_properties(MockMaterial())
+        self.assertEqual(mat_dict["category"], "steel")
+        self.assertEqual(mat_dict["elastic_modulus"]["value"], 2.1e11)
+        self.assertEqual(mat_dict["poisson_ratio"], 0.3)
+        self.assertEqual(mat_dict["unit_weight"]["value"], 78500.0)
+        self.assertEqual(mat_dict["unit_weight"]["unit"], "N/m³")
+        self.assertEqual(mat_dict["density"]["value"], 7850.0)
+        self.assertEqual(mat_dict["density"]["unit"], "kg/m³")
+
+        # Test specific weight inferred from density via standard gravity
+        class MockMaterialDensityOnly:
+            no = 2
+            name = "Concrete C30/37"
+            material_type = 1
+            comment = None
+            elastic_modulus = 3.3e10
+            poisson_ratio = 0.2
+            density = 2400.0
+
+        mat_c = _extract_material_properties(MockMaterialDensityOnly())
+        self.assertEqual(mat_c["category"], "concrete")
+        self.assertAlmostEqual(mat_c["unit_weight"]["value"], 2400.0 * 9.80665, places=3)
+        self.assertEqual(mat_c["unit_weight"]["unit"], "N/m³")
+
+    def test_material_extraction_rejects_missing_engineering_data(self):
+        """Missing or non-physical engineering values must be rejected rather than fabricated."""
+        # Missing E
+        class MockMaterialNoE:
+            no = 1
+            name = "Steel"
+            poisson_ratio = 0.3
+            specific_weight = 78500.0
+
+        with self.assertRaises(RfemClientError) as ctx:
+            _extract_material_properties(MockMaterialNoE())
+        self.assertEqual(ctx.exception.code, "ERR_INVALID_MODEL_DATA")
+        self.assertIn("Modulus of Elasticity", ctx.exception.message)
+
+        # Invalid Poisson ratio
+        class MockMaterialBadNu:
+            no = 2
+            name = "Rubber"
+            elastic_modulus = 1e8
+            poisson_ratio = 0.6  # > 0.5 unphysical
+            specific_weight = 12000.0
+
+        with self.assertRaises(RfemClientError) as ctx:
+            _extract_material_properties(MockMaterialBadNu())
+        self.assertEqual(ctx.exception.code, "ERR_INVALID_MODEL_DATA")
+        self.assertIn("Poisson", ctx.exception.message)
+
+        # Missing unit weight and density
+        class MockMaterialNoWeight:
+            no = 3
+            name = "Ghost Material"
+            elastic_modulus = 2e11
+            poisson_ratio = 0.25
+
+        with self.assertRaises(RfemClientError) as ctx:
+            _extract_material_properties(MockMaterialNoWeight())
+        self.assertEqual(ctx.exception.code, "ERR_INVALID_MODEL_DATA")
+        self.assertIn("specific weight", ctx.exception.message)
+
+    def test_support_dof_mapping(self):
+        """Support DOF mapping must handle fixed, free, and spring degrees of freedom independently."""
+        # Fixed
+        self.assertEqual(_map_support_spring(float("inf"), 0, "translation_x", 1), {"type": "fixed"})
+        self.assertEqual(_map_support_spring(1e12, 0, "translation_y", 1), {"type": "fixed"})
+
+        # Free
+        self.assertEqual(_map_support_spring(0.0, 0, "translation_z", 1), {"type": "free"})
+        self.assertEqual(_map_support_spring(None, 0, "rotation_x", 1), {"type": "free"})
+
+        # Spring
+        spr_t = _map_support_spring(50000.0, 0, "translation_z", 1)
+        self.assertEqual(spr_t["type"], "spring")
+        self.assertEqual(spr_t["stiffness"]["value"], 50000.0)
+        self.assertEqual(spr_t["stiffness"]["unit"], "N/m")
+
+        spr_r = _map_support_spring(12000.0, 0, "rotation_y", 1)
+        self.assertEqual(spr_r["type"], "spring")
+        self.assertEqual(spr_r["stiffness"]["value"], 12000.0)
+        self.assertEqual(spr_r["stiffness"]["unit"], "N·m/rad")
+
+        # Non-linear support raises ERR_UNSUPPORTED_DATA
+        with self.assertRaises(RfemClientError) as ctx:
+            _map_support_spring(float("inf"), 1, "translation_x", 1)
+        self.assertEqual(ctx.exception.code, "ERR_UNSUPPORTED_DATA")
+
+        # Negative spring raises ERR_INVALID_MODEL_DATA
+        with self.assertRaises(RfemClientError) as ctx:
+            _map_support_spring(-100.0, 0, "translation_x", 1)
+        self.assertEqual(ctx.exception.code, "ERR_INVALID_MODEL_DATA")
+
+    def test_hinge_release_mapping(self):
+        """Hinge release mapping must handle rigid, released, and spring conditions independently."""
+        # Rigid (fixed in hinge)
+        self.assertEqual(_map_hinge_release(float("inf"), 0, "axial_x", 1), {"type": "fixed"})
+
+        # Released (free)
+        self.assertEqual(_map_hinge_release(0.0, 0, "bending_y", 1), {"type": "free"})
+        self.assertEqual(_map_hinge_release(None, 0, "bending_z", 1), {"type": "free"})
+
+        # Semi-rigid spring
+        spr_b = _map_hinge_release(25000.0, 0, "bending_y", 1)
+        self.assertEqual(spr_b["type"], "spring")
+        self.assertEqual(spr_b["stiffness"]["value"], 25000.0)
+        self.assertEqual(spr_b["stiffness"]["unit"], "N·m/rad")
+
+        # Non-linear hinge raises ERR_UNSUPPORTED_DATA
+        with self.assertRaises(RfemClientError) as ctx:
+            _map_hinge_release(0.0, 2, "bending_y", 1)
+        self.assertEqual(ctx.exception.code, "ERR_UNSUPPORTED_DATA")
+
+    def test_load_combination_mapping(self):
+        """Load combinations must classify correctly and preserve all combination items."""
+        self.assertEqual(_map_combination_type("DESIGN_SITUATION_TYPE_EQU_SEISMIC", "Comb 1"), "seismic")
+        self.assertEqual(_map_combination_type("DESIGN_SITUATION_TYPE_EQU_ACCIDENTAL_FIRE", "Comb 2"), "accidental")
+        self.assertEqual(_map_combination_type("DESIGN_SITUATION_TYPE_SLS_CHARACTERISTIC", "Comb 3"), "sls")
+        self.assertEqual(_map_combination_type("DESIGN_SITUATION_TYPE_STR_PERMANENT_AND_TRANSIENT_6_10", "Comb 4"), "uls")
+        self.assertEqual(_map_combination_type(None, "SLS Deflection Check"), "sls")
+        self.assertEqual(_map_combination_type(None, "Seismic Combination 1"), "seismic")
+        self.assertEqual(_map_combination_type(None, "Custom Unclassified Stage"), "other")
+
+    def test_analysis_settings_mapping(self):
+        """Static analysis settings must map actual solver methods accurately."""
+        self.assertEqual(_map_analysis_type(0), "geometrically_linear")
+        self.assertEqual(_map_analysis_type("ANALYSIS_TYPE_GEOMETRICALLY_LINEAR"), "geometrically_linear")
+        self.assertEqual(_map_analysis_type(1), "second_order_p_delta")
+        self.assertEqual(_map_analysis_type("ANALYSIS_TYPE_SECOND_ORDER_P_DELTA"), "second_order_p_delta")
+        self.assertEqual(_map_analysis_type(2), "large_deformation")
+        self.assertEqual(_map_analysis_type("ANALYSIS_TYPE_LARGE_DEFORMATIONS"), "large_deformation")
+        self.assertEqual(_map_analysis_type(99), "unknown")
 
 
 if __name__ == "__main__":

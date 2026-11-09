@@ -60,7 +60,8 @@ All five stages (M5.1, M5.2, M5.3, M5.4, M5.5) are Completed and accepted.
 [RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md), and the
 [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) define the M6 structural
 analysis integration track. Stage M6.0 (RFEM 6 Integration Research, Architecture Decision, and
-Roadmap Planning), M6.1 (RFEM Environment & API Connectivity PoC), and M6.2 (RFEM Model Inspection Adapter) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md)).
+Roadmap Planning), M6.1 (RFEM Environment & API Connectivity PoC), M6.2 (RFEM Model Inspection Adapter),
+and M6.2.1 (RFEM Data Integrity & Security Hardening) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
 and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.3 through M6.7 are planned.
 
@@ -938,8 +939,8 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 
 ### M6 — RFEM 6 structural analysis integration (Pilot Structural Adapter)
 
-**Status:** In Progress (M6.0 Completed)
-**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md)
+**Status:** In Progress (M6.0, M6.1, M6.2, M6.2.1 Completed)
+**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md)
 **Technical Specifications:** [RFEM 6 Integration Architecture](docs/architecture/rfem-6-integration.md), [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](docs/architecture/rfem-6-capability-matrix.md)
 
 **Objective:** Integrate Dlubal RFEM 6 as CEMP's first finite-element structural analysis application adapter.
@@ -983,6 +984,18 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - Implemented MCP workflow and registered tool `cemp_rfem_inspect_model`.
 - Strictly read-only and non-mutating (zero model creation, modification, or solve calls; budgeted at <= 12 Core requests per inspection).
 - Verified cross-platform compatibility across Windows, Linux, and macOS runners.
+
+#### M6.2.1 — RFEM data integrity and security hardening
+
+**Status:** Completed ([Acceptance Record](docs/milestones/M6.2.1-acceptance-record.md))
+
+- Eliminated fabricated engineering defaults across 13 property mappings (node coordinates, $E$, $\nu$, $\gamma$, $\rho$, section dimensions, boundary conditions, and analysis classifications).
+- Distinguished physical specific weight $\gamma$ ($\text{N/m}^3$) from mass density $\rho$ ($\text{kg/m}^3$) in domain and unit abstractions (`cemp-units`), with standard gravity conversions ($g_0 = 9.80665\text{ m/s}^2$).
+- Implemented independent 6-DOF support and hinge release mapping with elastic spring stiffnesses and non-linearity detection (`ERR_UNSUPPORTED_DATA`).
+- Implemented constituent load combination components and factor extraction, rejecting empty combinations with `ERR_INVALID_MODEL_DATA`.
+- Implemented static analysis solver method mapping and global axes orientation extraction (Z-down vs Z-up).
+- Enforced defense-in-depth endpoint security in both Rust host (`validate_rfem_endpoint`) and Python worker (`validate_endpoint`), strictly restricting connections to local loopback (`127.0.0.1`, `::1`, `localhost`) and failing closed on remote targets.
+- Maintained strictly non-mutating guarantees with 0 Core quota impact on live RFEM instances.
 
 #### M6.3 — Controlled model creation and batch mutation
 
@@ -1114,7 +1127,7 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), and M6.2 (RFEM model inspection adapter).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), and M6.2.1 (RFEM data integrity & security hardening).
 **Pending:** M6.3 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked:** None currently recorded.
 
