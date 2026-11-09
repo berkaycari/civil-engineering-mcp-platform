@@ -131,6 +131,8 @@ The `cemp-mcp` binary provides **19 verified engineering tools** over stdio JSON
 - `cemp_rfem_health`: Checks local RFEM 6 installation, process state, gRPC port 9000 reachability, and API key presence without secret leakage.
 - `cemp_rfem_application_info`: Queries official Dlubal Service method `get_application_info()` (0 Core quota impact).
 - `cemp_rfem_inspect_model`: Inspects active RFEM 6 structural models and normalizes into vendor-neutral CEMP structural domain representation with strict validation.
+- `cemp_model_preview` (`cemp_rfem_model_preview`): Previews structural models, validates topology/loads, estimates Core API requests (7), and issues cryptographically signed approval token with 1-hr TTL.
+- `cemp_model_apply` (`cemp_rfem_model_apply`): Executes human-authorized isolated model creation and batched entity insertion (nodes, lines, members, materials, cross-sections, supports, hinges, static loads) with closed-loop readback verification.
 
 ---
 

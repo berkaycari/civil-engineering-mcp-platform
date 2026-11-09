@@ -17,6 +17,8 @@ pub enum EngineeringUnit {
     Tonne,
     N,
     KN,
+    NPerM,
+    KNPerM,
     NM3,
     KNM3,
     KgM3,
@@ -37,6 +39,8 @@ impl EngineeringUnit {
             Self::Tonne => "t",
             Self::N => "N",
             Self::KN => "kN",
+            Self::NPerM => "N/m",
+            Self::KNPerM => "kN/m",
             Self::NM3 => "N/m³",
             Self::KNM3 => "kN/m³",
             Self::KgM3 => "kg/m³",
@@ -57,6 +61,8 @@ impl EngineeringUnit {
             Self::Tonne,
             Self::N,
             Self::KN,
+            Self::NPerM,
+            Self::KNPerM,
             Self::NM3,
             Self::KNM3,
             Self::KgM3,
@@ -72,6 +78,7 @@ impl EngineeringUnit {
             Self::M3 | Self::Mm3 => Dimension::Volume,
             Self::G | Self::Kg | Self::Tonne => Dimension::Mass,
             Self::N | Self::KN => Dimension::Force,
+            Self::NPerM | Self::KNPerM => Dimension::ForcePerLength,
             Self::NM3 | Self::KNM3 => Dimension::SpecificWeight,
             Self::KgM3 => Dimension::Density,
         }
@@ -79,14 +86,21 @@ impl EngineeringUnit {
 
     fn to_base_factor(self) -> f64 {
         match self {
-            Self::M | Self::M2 | Self::M3 | Self::Kg | Self::N | Self::NM3 | Self::KgM3 => 1.0,
+            Self::M
+            | Self::M2
+            | Self::M3
+            | Self::Kg
+            | Self::N
+            | Self::NPerM
+            | Self::NM3
+            | Self::KgM3 => 1.0,
             Self::Mm => 0.001,
             Self::Cm => 0.01,
             Self::Mm2 => 1e-6,
             Self::Mm3 => 1e-9,
             Self::G => 0.001,
             Self::Tonne => 1000.0,
-            Self::KN | Self::KNM3 => 1000.0,
+            Self::KN | Self::KNPerM | Self::KNM3 => 1000.0,
         }
     }
 

@@ -1,15 +1,19 @@
-//! RFEM 6 API Connectivity & Health Workflows (M6.1).
+//! RFEM 6 API Connectivity & Workflows (M6.1 - M6.3).
 
 use crate::workers::audit::WorkerAuditLog;
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
     locate_rfem_python_exe, locate_rfem_worker_script, register_rfem_worker,
     validate_rfem_endpoint, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
-    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, CAP_RFEM_APPLICATION_INFO,
-    CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, RFEM_WORKER_ID,
+    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams,
+    RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
+    RfemVerificationReport, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    CAP_RFEM_MODEL_MUTATE, RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
+use sha2::Digest;
+use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
@@ -36,6 +40,20 @@ pub enum RfemWorkflowError {
 
     #[error("Endpoint security violation: {0}")]
     EndpointSecurity(String),
+
+    #[error(
+        "Explicit approval ('approved: true') is mandatory before applying RFEM model mutations."
+    )]
+    ApprovalRequired,
+
+    #[error("Invalid approval token: {0}")]
+    InvalidApprovalToken(String),
+
+    #[error("Structural model validation failed: {0}")]
+    ModelValidation(String),
+
+    #[error("Closed-loop readback verification failed: {0}")]
+    VerificationFailed(String),
 }
 
 /// Helper to create and initialize the worker runtime for RFEM.
@@ -132,7 +150,7 @@ pub async fn get_rfem_health_workflow(
         let err = outcome.error.unwrap_or_else(|| {
             cemp_adapter_api::StructuredWorkerError::new(
                 "ERR_OPERATION_FAILED",
-                "Health diagnostic operation failed without error details",
+                "health inspection failed without error details",
             )
         });
         Err(RfemWorkflowError::OperationFailed {
@@ -281,6 +299,209 @@ pub async fn inspect_rfem_model_workflow(
             cemp_adapter_api::StructuredWorkerError::new(
                 "ERR_OPERATION_FAILED",
                 "inspect_model failed without error details",
+            )
+        });
+        Err(RfemWorkflowError::OperationFailed {
+            code: err.code,
+            message: err.message,
+        })
+    }
+}
+
+/// Orchestrates the `cemp_model_preview` / `cemp_rfem_model_preview` workflow.
+pub fn preview_rfem_model_workflow(
+    _workspace: &Path,
+    params: &RfemModelPreviewParams,
+) -> Result<RfemModelPreviewReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    let target_name = params.target_model_name.trim();
+    if target_name.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "target_model_name cannot be empty or whitespace".to_string(),
+        ));
+    }
+
+    // 1. Strict structural model validation
+    let validation_res = params.model.validate();
+    let validation_passed = validation_res.is_ok();
+    let diagnostics = match &validation_res {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![e.to_string()],
+    };
+
+    if !validation_passed {
+        return Err(RfemWorkflowError::ModelValidation(format!(
+            "Cannot preview invalid structural model: {:?}",
+            diagnostics
+        )));
+    }
+
+    let summary = params.model.summary();
+    let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
+    let revision = params.revision.as_deref().unwrap_or("1").trim();
+
+    // 2. Canonical plan hash computation
+    let plan_canonical = serde_json::to_string(&params.model)
+        .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
+    let plan_hash = format!("{:x}", sha2::Sha256::digest(plan_canonical.as_bytes()));
+
+    // 3. Issue approval token with 1 hour TTL
+    let approval_token =
+        RfemModelApprovalToken::generate(&plan_hash, target_name, project_id, revision, 3600);
+
+    Ok(RfemModelPreviewReport {
+        target_model_name: target_name.to_string(),
+        project_id: project_id.to_string(),
+        revision: revision.to_string(),
+        summary,
+        validation_passed,
+        diagnostics,
+        estimated_core_requests: 7,
+        plan_hash,
+        approval_token,
+    })
+}
+
+/// Orchestrates the `cemp_model_apply` / `cemp_rfem_model_apply` workflow.
+pub async fn apply_rfem_model_workflow(
+    workspace: &Path,
+    params: &RfemModelApplyParams,
+) -> Result<RfemModelApplyReport, RfemWorkflowError> {
+    // 1. Enforce explicit human approval
+    if !params.approved {
+        return Err(RfemWorkflowError::ApprovalRequired);
+    }
+
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let target_name = params.target_model_name.trim();
+    if target_name.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "target_model_name cannot be empty or whitespace".to_string(),
+        ));
+    }
+
+    // 2. Validate model
+    params
+        .model
+        .validate()
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+
+    let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
+    let revision = params.revision.as_deref().unwrap_or("1").trim();
+
+    // 3. Verify plan hash and cryptographic approval token
+    let plan_canonical = serde_json::to_string(&params.model)
+        .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
+    let current_plan_hash = format!("{:x}", sha2::Sha256::digest(plan_canonical.as_bytes()));
+
+    params
+        .approval_token
+        .verify(&current_plan_hash, target_name, project_id, revision)
+        .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    // 4. Start worker and dispatch mutation operation
+    let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
+    let worker_script =
+        locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
+
+    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
+    runtime
+        .start_worker(RFEM_WORKER_ID)
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let payload = serde_json::json!({
+        "host": params.host.as_deref().unwrap_or("127.0.0.1"),
+        "port": params.port.unwrap_or(9000),
+        "target_model_name": target_name,
+        "plan": params.model,
+        "project_id": project_id,
+        "revision": revision,
+    });
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: RFEM_WORKER_ID.to_string(),
+            operation_id: format!("op-rfem-mutate-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_RFEM_MODEL_MUTATE.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: Some(format!(
+                    "token:{}",
+                    params.approval_token.token_signature
+                )),
+            },
+            timeout_ms: 60_000,
+            payload,
+        })
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(RFEM_WORKER_ID, "workflow completed")
+        .await;
+
+    if outcome.state == OperationState::Succeeded {
+        let raw_report: serde_json::Value = outcome.data.unwrap_or_default();
+        let status = raw_report["status"]
+            .as_str()
+            .unwrap_or("MUTATION_APPLIED")
+            .to_string();
+        let target_model_name = raw_report["target_model_name"]
+            .as_str()
+            .unwrap_or(target_name)
+            .to_string();
+        let core_requests_consumed =
+            raw_report["core_requests_consumed"].as_u64().unwrap_or(7) as u32;
+
+        let created_counts: BTreeMap<String, usize> =
+            serde_json::from_value(raw_report["created_counts"].clone()).unwrap_or_default();
+
+        let warnings: Vec<String> =
+            serde_json::from_value(raw_report["warnings"].clone()).unwrap_or_default();
+
+        let verification: RfemVerificationReport =
+            serde_json::from_value(raw_report["verification"].clone()).map_err(|e| {
+                RfemWorkflowError::Serialization(format!("verification parsing failed: {e}"))
+            })?;
+
+        if verification.status != "VERIFIED_MATCH" {
+            return Err(RfemWorkflowError::VerificationFailed(format!(
+                "Readback verification detected discrepancies: {:?}",
+                verification.discrepancies
+            )));
+        }
+
+        let summary = params.model.summary();
+
+        Ok(RfemModelApplyReport {
+            status,
+            target_model_name,
+            project_id: project_id.to_string(),
+            revision: revision.to_string(),
+            created_counts,
+            warnings,
+            core_requests_consumed,
+            verification,
+            summary,
+        })
+    } else {
+        let err = outcome.error.unwrap_or_else(|| {
+            cemp_adapter_api::StructuredWorkerError::new(
+                "ERR_OPERATION_FAILED",
+                "create_and_populate_model failed without error details",
             )
         });
         Err(RfemWorkflowError::OperationFailed {

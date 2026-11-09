@@ -12,6 +12,7 @@ use cemp_adapter_api::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,9 @@ pub const CAP_RFEM_APPLICATION_INFO: &str = "rfem.application_info";
 
 /// M6.2 capability: inspect active RFEM 6 structural model and map into CEMP structural domain.
 pub const CAP_RFEM_MODEL_INSPECT: &str = "rfem.model.inspect";
+
+/// M6.3 capability: create isolated RFEM 6 model and populate structural entities and static loads in batched operations.
+pub const CAP_RFEM_MODEL_MUTATE: &str = "rfem.model.mutate";
 
 /// Standard installation paths for RFEM 6 on Windows.
 pub const DEFAULT_RFEM_6_16_PYTHON_EXE: &str = r"D:\Dlubal\RFEM 6.16\bin\python.exe";
@@ -127,6 +131,207 @@ pub struct RfemInspectModelReport {
 }
 
 // -----------------------------------------------------------------------------
+// Typed DTOs for M6.3 Operations (Preview & Apply)
+// -----------------------------------------------------------------------------
+
+/// Cryptographically bound approval token for RFEM model creation and mutation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemModelApprovalToken {
+    pub plan_hash: String,
+    pub target_model_name: String,
+    pub project_id: String,
+    pub revision: String,
+    pub issued_at_epoch_s: u64,
+    pub expires_at_epoch_s: u64,
+    pub token_signature: String,
+}
+
+impl RfemModelApprovalToken {
+    const SECRET_SALT: &'static str = "CEMP_RFEM_APPROVAL_SECRET_SALT_V1";
+
+    pub fn generate(
+        plan_hash: &str,
+        target_model_name: &str,
+        project_id: &str,
+        revision: &str,
+        ttl_seconds: u64,
+    ) -> Self {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let expires = now + ttl_seconds;
+
+        let payload_to_sign = format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            Self::SECRET_SALT,
+            plan_hash,
+            target_model_name,
+            project_id,
+            revision,
+            now,
+            expires
+        );
+        let token_signature = format!("{:x}", sha2::Sha256::digest(payload_to_sign.as_bytes()));
+
+        Self {
+            plan_hash: plan_hash.to_string(),
+            target_model_name: target_model_name.to_string(),
+            project_id: project_id.to_string(),
+            revision: revision.to_string(),
+            issued_at_epoch_s: now,
+            expires_at_epoch_s: expires,
+            token_signature,
+        }
+    }
+
+    pub fn verify(
+        &self,
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_project_id: &str,
+        expected_revision: &str,
+    ) -> Result<(), String> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        if now > self.expires_at_epoch_s {
+            return Err(
+                "Approval token has expired. Re-run preview to obtain a fresh token.".into(),
+            );
+        }
+
+        if self.plan_hash != expected_plan_hash {
+            return Err(format!(
+                "Approval token plan_hash mismatch: token has '{}', but model plan has '{}'. Model was modified after preview.",
+                self.plan_hash, expected_plan_hash
+            ));
+        }
+
+        if self.target_model_name != expected_target_model_name {
+            return Err(format!(
+                "Approval token target_model_name mismatch: token has '{}', but apply requested '{}'.",
+                self.target_model_name, expected_target_model_name
+            ));
+        }
+
+        if self.project_id != expected_project_id {
+            return Err(format!(
+                "Approval token project_id mismatch: token has '{}', but apply requested '{}'.",
+                self.project_id, expected_project_id
+            ));
+        }
+
+        if self.revision != expected_revision {
+            return Err(format!(
+                "Approval token revision mismatch: token has '{}', but apply requested '{}'.",
+                self.revision, expected_revision
+            ));
+        }
+
+        let payload_to_sign = format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            Self::SECRET_SALT,
+            self.plan_hash,
+            self.target_model_name,
+            self.project_id,
+            self.revision,
+            self.issued_at_epoch_s,
+            self.expires_at_epoch_s
+        );
+        let expected_sig = format!("{:x}", sha2::Sha256::digest(payload_to_sign.as_bytes()));
+        if self.token_signature != expected_sig {
+            return Err("Approval token signature verification failed (tampered token).".into());
+        }
+
+        Ok(())
+    }
+}
+
+/// Parameters for `cemp_model_preview` and `cemp_rfem_model_preview`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemModelPreviewParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    pub port: Option<u16>,
+    /// Target model name to be created in RFEM.
+    pub target_model_name: String,
+    /// Complete structural model definition to be created and verified.
+    pub model: cemp_structural::StructuralModel,
+    /// CEMP project identity (default: "DEFAULT").
+    pub project_id: Option<String>,
+    /// CEMP revision (default: "1").
+    pub revision: Option<String>,
+}
+
+/// Preview report returned by `cemp_model_preview`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemModelPreviewReport {
+    pub target_model_name: String,
+    pub project_id: String,
+    pub revision: String,
+    pub summary: cemp_structural::StructuralModelSummary,
+    pub validation_passed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+    pub estimated_core_requests: u32,
+    pub plan_hash: String,
+    pub approval_token: RfemModelApprovalToken,
+}
+
+/// Parameters for `cemp_model_apply` and `cemp_rfem_model_apply`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemModelApplyParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    pub port: Option<u16>,
+    /// Target model name to be created in RFEM.
+    pub target_model_name: String,
+    /// Complete structural model definition to apply (must match preview).
+    pub model: cemp_structural::StructuralModel,
+    /// CEMP project identity (default: "DEFAULT").
+    pub project_id: Option<String>,
+    /// CEMP revision (default: "1").
+    pub revision: Option<String>,
+    /// Cryptographic approval token issued by preview.
+    pub approval_token: RfemModelApprovalToken,
+    /// Explicit human approval flag. Must be true to proceed with live mutation.
+    pub approved: bool,
+}
+
+/// Closed-loop readback verification report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemVerificationReport {
+    pub status: String,
+    pub plan_hash: String,
+    pub readback_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discrepancies: Vec<String>,
+    pub tolerance_used: f64,
+}
+
+/// Report returned by `cemp_model_apply`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemModelApplyReport {
+    pub status: String,
+    pub target_model_name: String,
+    pub project_id: String,
+    pub revision: String,
+    pub created_counts: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    pub core_requests_consumed: u32,
+    pub verification: RfemVerificationReport,
+    pub summary: cemp_structural::StructuralModelSummary,
+}
+
+// -----------------------------------------------------------------------------
 // Prerequisite Checker & Environment Policy
 // -----------------------------------------------------------------------------
 
@@ -225,10 +430,14 @@ pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
             "CEMP_RFEM_DIR".to_string(),
             "CEMP_TEST_MOCK_APPLICATION_INFO".to_string(),
             "CEMP_TEST_MOCK_MODEL_INSPECT".to_string(),
+            "CEMP_TEST_MOCK_MODEL_CREATE".to_string(),
             "CEMP_TEST_MOCK_PROCESS_RUNNING".to_string(),
             "CEMP_TEST_MOCK_PORT_REACHABLE".to_string(),
         ],
-        fixed_env: BTreeMap::new(),
+        fixed_env: BTreeMap::from([
+            ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
+            ("PYTHONUTF8".to_string(), "1".to_string()),
+        ]),
     }
 }
 
@@ -275,6 +484,21 @@ pub fn rfem_capabilities() -> Vec<CapabilityContract> {
             output_schema_id: "cemp.rfem.model.inspect.out.v1".into(),
             idempotency: IdempotencyClassification::IdempotentReadOnly,
             retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_MODEL_MUTATE.to_string(),
+            description: "Create an isolated RFEM 6 model and populate structural entities, boundary conditions, and static loads in batched operations.".into(),
+            required_permission: PermissionScope::MutationApply,
+            requires_approval: true,
+            supports_preview: true,
+            input_schema_id: "cemp.rfem.model.mutate.in.v1".into(),
+            output_schema_id: "cemp.rfem.model.mutate.out.v1".into(),
+            idempotency: IdempotencyClassification::NonIdempotentMutation,
+            retry_policy: RetryClassification::NeverRetryAutomatically,
             platform_constraints: vec![PlatformConstraint::new(
                 SupportedOs::Windows,
                 SupportedArch::X86_64,

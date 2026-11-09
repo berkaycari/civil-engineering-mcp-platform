@@ -1872,9 +1872,11 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
 }
 
 pub use crate::workflows::rfem::{
-    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
-    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
-    RfemInspectModelParams, RfemInspectModelReport,
+    apply_rfem_model_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
+    inspect_rfem_model_workflow, preview_rfem_model_workflow, RfemApplicationInfoParams,
+    RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport, RfemInspectModelParams,
+    RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken,
+    RfemModelPreviewParams, RfemModelPreviewReport, RfemVerificationReport,
 };
 
 pub async fn handle_rfem_health(
@@ -1900,6 +1902,22 @@ pub async fn handle_rfem_model_inspect(
     params: &RfemInspectModelParams,
 ) -> Result<RfemInspectModelReport, String> {
     inspect_rfem_model_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_model_preview(
+    workspace: &Path,
+    params: &RfemModelPreviewParams,
+) -> Result<RfemModelPreviewReport, String> {
+    preview_rfem_model_workflow(workspace, params).map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_model_apply(
+    workspace: &Path,
+    params: &RfemModelApplyParams,
+) -> Result<RfemModelApplyReport, String> {
+    apply_rfem_model_workflow(workspace, params)
         .await
         .map_err(|e| e.to_string())
 }

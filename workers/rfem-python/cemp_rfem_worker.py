@@ -96,6 +96,40 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
             }
             return "failed", None, err, "Called"
 
+    if capability_id == "rfem.model.mutate":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        target_model_name = payload.get("target_model_name") or "CEMP_MODEL"
+        plan = payload.get("plan") or {}
+        project_id = payload.get("project_id") or "DEFAULT"
+        revision = str(payload.get("revision") or "1")
+        client = RfemClient(host=host, port=port)
+        try:
+            report = client.create_and_populate_model(
+                plan=plan,
+                target_model_name=target_model_name,
+                project_id=project_id,
+                revision=revision,
+            )
+            return "succeeded", report, None, "ContractVerified"
+        except RfemClientError as exc:
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": exc.details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during model mutation: {err_msg}",
+                "retryable": False,
+                "details": {"exception_type": type(exc).__name__},
+            }
+            return "failed", None, err, "Called"
+
     err = {
         "code": "ERR_UNKNOWN_CAPABILITY",
         "message": f"Worker '{WORKER_ID}' does not support capability '{capability_id}'",
@@ -107,9 +141,11 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
 
 def run_worker_loop():
     """Main event loop over stdio JSON Lines."""
-    # Ensure stdout line buffering
+    # Ensure stdin and stdout use UTF-8 and line buffering on Windows
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(line_buffering=True)
+        sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
     sys.stderr.write(f"[{WORKER_ID}] starting worker process (pid={os.getpid()})\n")
     sys.stderr.flush()

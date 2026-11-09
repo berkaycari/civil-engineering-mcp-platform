@@ -8,7 +8,8 @@
 //! dimensionless numbers across solver and MCP boundaries.
 
 use cemp_units::{
-    AreaM2, DensityKgM3, LengthMeter, SecondMomentOfAreaM4, SpecificWeightNM3, StressPa,
+    AreaM2, DensityKgM3, ForceN, ForcePerLengthNM, LengthMeter, MomentNm, SecondMomentOfAreaM4,
+    SpecificWeightNM3, StressPa,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -336,6 +337,56 @@ pub struct StructuralLoadCombination {
     pub comment: Option<String>,
 }
 
+/// Load application direction for member loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadDirection {
+    GlobalX,
+    GlobalY,
+    GlobalZ,
+    LocalX,
+    LocalY,
+    LocalZ,
+}
+
+/// A concentrated 3D force applied at a structural node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralNodalForce {
+    pub id: u32,
+    pub load_case_id: u32,
+    pub node_id: u32,
+    pub fx: ForceN,
+    pub fy: ForceN,
+    pub fz: ForceN,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// A concentrated 3D moment applied at a structural node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralNodalMoment {
+    pub id: u32,
+    pub load_case_id: u32,
+    pub node_id: u32,
+    pub mx: MomentNm,
+    pub my: MomentNm,
+    pub mz: MomentNm,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// A uniform distributed line load applied along a 1D member.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralMemberUniformLoad {
+    pub id: u32,
+    pub load_case_id: u32,
+    pub member_id: u32,
+    pub direction: LoadDirection,
+    pub magnitude: ForcePerLengthNM,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
 /// Static analysis solver formulation type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -372,6 +423,9 @@ pub struct StructuralModelSummary {
     pub load_case_count: usize,
     pub load_combination_count: usize,
     pub static_analysis_settings_count: usize,
+    pub nodal_force_count: usize,
+    pub nodal_moment_count: usize,
+    pub member_load_count: usize,
     /// [min_x, min_y, min_z, max_x, max_y, max_z] in meters.
     pub bounding_box_meters: Option<[f64; 6]>,
 }
@@ -400,6 +454,12 @@ pub struct StructuralModel {
     pub load_combinations: Vec<StructuralLoadCombination>,
     #[serde(default)]
     pub static_analysis_settings: Vec<StructuralStaticAnalysisSettings>,
+    #[serde(default)]
+    pub nodal_forces: Vec<StructuralNodalForce>,
+    #[serde(default)]
+    pub nodal_moments: Vec<StructuralNodalMoment>,
+    #[serde(default)]
+    pub member_loads: Vec<StructuralMemberUniformLoad>,
 }
 
 impl StructuralModel {
@@ -830,6 +890,136 @@ impl StructuralModel {
             }
         }
 
+        // 11. Validate Nodal Forces
+        let mut nodal_force_set = BTreeSet::new();
+        for nf in &self.nodal_forces {
+            if !nodal_force_set.insert(nf.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "nodal_force",
+                    id: nf.id,
+                });
+            }
+            if !lc_set.contains(&nf.load_case_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "nodal_force",
+                    id: nf.id,
+                    target: "load_case",
+                    target_id: nf.load_case_id,
+                });
+            }
+            if !node_set.contains(&nf.node_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "nodal_force",
+                    id: nf.id,
+                    target: "node",
+                    target_id: nf.node_id,
+                });
+            }
+            if !nf.fx.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "nodal_force",
+                    id: nf.id,
+                    field: "fx",
+                });
+            }
+            if !nf.fy.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "nodal_force",
+                    id: nf.id,
+                    field: "fy",
+                });
+            }
+            if !nf.fz.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "nodal_force",
+                    id: nf.id,
+                    field: "fz",
+                });
+            }
+        }
+
+        // 12. Validate Nodal Moments
+        let mut nodal_moment_set = BTreeSet::new();
+        for nm in &self.nodal_moments {
+            if !nodal_moment_set.insert(nm.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "nodal_moment",
+                    id: nm.id,
+                });
+            }
+            if !lc_set.contains(&nm.load_case_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "nodal_moment",
+                    id: nm.id,
+                    target: "load_case",
+                    target_id: nm.load_case_id,
+                });
+            }
+            if !node_set.contains(&nm.node_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "nodal_moment",
+                    id: nm.id,
+                    target: "node",
+                    target_id: nm.node_id,
+                });
+            }
+            if !nm.mx.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "nodal_moment",
+                    id: nm.id,
+                    field: "mx",
+                });
+            }
+            if !nm.my.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "nodal_moment",
+                    id: nm.id,
+                    field: "my",
+                });
+            }
+            if !nm.mz.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "nodal_moment",
+                    id: nm.id,
+                    field: "mz",
+                });
+            }
+        }
+
+        // 13. Validate Member Loads
+        let mut member_load_set = BTreeSet::new();
+        for ml in &self.member_loads {
+            if !member_load_set.insert(ml.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "member_load",
+                    id: ml.id,
+                });
+            }
+            if !lc_set.contains(&ml.load_case_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "member_load",
+                    id: ml.id,
+                    target: "load_case",
+                    target_id: ml.load_case_id,
+                });
+            }
+            if !member_set.contains(&ml.member_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "member_load",
+                    id: ml.id,
+                    target: "member",
+                    target_id: ml.member_id,
+                });
+            }
+            if !ml.magnitude.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "member_load",
+                    id: ml.id,
+                    field: "magnitude",
+                });
+            }
+        }
+
         Ok(())
     }
 
@@ -883,6 +1073,9 @@ impl StructuralModel {
             load_case_count: self.load_cases.len(),
             load_combination_count: self.load_combinations.len(),
             static_analysis_settings_count: self.static_analysis_settings.len(),
+            nodal_force_count: self.nodal_forces.len(),
+            nodal_moment_count: self.nodal_moments.len(),
+            member_load_count: self.member_loads.len(),
             bounding_box_meters,
         }
     }

@@ -1,5 +1,8 @@
 use cemp_structural::*;
-use cemp_units::{Area, Density, Length, SecondMomentOfArea, SpecificWeight, Stress};
+use cemp_units::{
+    Area, Density, Force, ForcePerLength, Length, Moment, SecondMomentOfArea, SpecificWeight,
+    Stress,
+};
 
 fn create_valid_test_model() -> StructuralModel {
     StructuralModel {
@@ -202,6 +205,9 @@ fn create_valid_test_model() -> StructuralModel {
             ],
             comment: None,
         }],
+        nodal_forces: vec![],
+        nodal_moments: vec![],
+        member_loads: vec![],
     }
 }
 
@@ -452,4 +458,145 @@ fn test_other_combination_type_serializes_and_validates() {
 
     let json = serde_json::to_string(&model.load_combinations[0]).unwrap();
     assert!(json.contains(r#""combination_type":"other""#));
+}
+
+#[test]
+fn test_static_loads_validation_and_summary() {
+    let mut model = create_valid_test_model();
+    model.nodal_forces.push(StructuralNodalForce {
+        id: 1,
+        load_case_id: 2,
+        node_id: 2,
+        fx: Force::newtons(1000.0),
+        fy: Force::newtons(0.0),
+        fz: Force::newtons(-5000.0),
+        comment: Some("Nodal wind / vertical load".to_string()),
+    });
+    model.nodal_moments.push(StructuralNodalMoment {
+        id: 1,
+        load_case_id: 2,
+        node_id: 3,
+        mx: Moment::newton_meters(0.0),
+        my: Moment::newton_meters(2500.0),
+        mz: Moment::newton_meters(0.0),
+        comment: Some("Applied overturning moment".to_string()),
+    });
+    model.member_loads.push(StructuralMemberUniformLoad {
+        id: 1,
+        load_case_id: 2,
+        member_id: 2,
+        direction: LoadDirection::GlobalZ,
+        magnitude: ForcePerLength::newtons_per_meter(-8000.0),
+        comment: Some("Uniform beam line load".to_string()),
+    });
+
+    assert!(model.validate().is_ok());
+    let summary = model.summary();
+    assert_eq!(summary.nodal_force_count, 1);
+    assert_eq!(summary.nodal_moment_count, 1);
+    assert_eq!(summary.member_load_count, 1);
+
+    // Serialization roundtrip
+    let json = serde_json::to_string(&model).expect("serialize model with loads");
+    let deserialized: StructuralModel = serde_json::from_str(&json).expect("deserialize model");
+    assert_eq!(deserialized.nodal_forces.len(), 1);
+    assert_eq!(deserialized.nodal_moments.len(), 1);
+    assert_eq!(deserialized.member_loads.len(), 1);
+    assert_eq!(
+        deserialized.member_loads[0].direction,
+        LoadDirection::GlobalZ
+    );
+    assert_eq!(deserialized.member_loads[0].magnitude.value(), -8000.0);
+}
+
+#[test]
+fn test_static_load_missing_reference_rejected() {
+    let mut model = create_valid_test_model();
+    model.nodal_forces.push(StructuralNodalForce {
+        id: 1,
+        load_case_id: 999, // Non-existent load case
+        node_id: 2,
+        fx: Force::newtons(1000.0),
+        fy: Force::newtons(0.0),
+        fz: Force::newtons(-5000.0),
+        comment: None,
+    });
+    assert_eq!(
+        model.validate().unwrap_err(),
+        StructuralValidationError::MissingReference {
+            entity: "nodal_force",
+            id: 1,
+            target: "load_case",
+            target_id: 999,
+        }
+    );
+
+    let mut model2 = create_valid_test_model();
+    model2.nodal_moments.push(StructuralNodalMoment {
+        id: 1,
+        load_case_id: 2,
+        node_id: 888, // Non-existent node
+        mx: Moment::newton_meters(0.0),
+        my: Moment::newton_meters(100.0),
+        mz: Moment::newton_meters(0.0),
+        comment: None,
+    });
+    assert_eq!(
+        model2.validate().unwrap_err(),
+        StructuralValidationError::MissingReference {
+            entity: "nodal_moment",
+            id: 1,
+            target: "node",
+            target_id: 888,
+        }
+    );
+
+    let mut model3 = create_valid_test_model();
+    model3.member_loads.push(StructuralMemberUniformLoad {
+        id: 1,
+        load_case_id: 2,
+        member_id: 777, // Non-existent member
+        direction: LoadDirection::GlobalZ,
+        magnitude: ForcePerLength::newtons_per_meter(-5000.0),
+        comment: None,
+    });
+    assert_eq!(
+        model3.validate().unwrap_err(),
+        StructuralValidationError::MissingReference {
+            entity: "member_load",
+            id: 1,
+            target: "member",
+            target_id: 777,
+        }
+    );
+}
+
+#[test]
+fn test_static_load_duplicate_id_rejected() {
+    let mut model = create_valid_test_model();
+    model.nodal_forces.push(StructuralNodalForce {
+        id: 1,
+        load_case_id: 2,
+        node_id: 2,
+        fx: Force::newtons(100.0),
+        fy: Force::newtons(0.0),
+        fz: Force::newtons(0.0),
+        comment: None,
+    });
+    model.nodal_forces.push(StructuralNodalForce {
+        id: 1, // Duplicate ID
+        load_case_id: 2,
+        node_id: 3,
+        fx: Force::newtons(200.0),
+        fy: Force::newtons(0.0),
+        fz: Force::newtons(0.0),
+        comment: None,
+    });
+    assert_eq!(
+        model.validate().unwrap_err(),
+        StructuralValidationError::DuplicateId {
+            entity: "nodal_force",
+            id: 1,
+        }
+    );
 }

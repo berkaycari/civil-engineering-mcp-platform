@@ -97,6 +97,30 @@ fn test_force_conversion() {
 }
 
 #[test]
+fn test_force_per_length_conversion_and_schema() {
+    let q_kn_m = ForcePerLength::kilonewtons_per_meter(12.5);
+    let q_n_m: ForcePerLengthNM = q_kn_m.to();
+    assert!((q_n_m.value() - 12500.0).abs() < 1e-9);
+
+    let q_back: ForcePerLengthKNM = q_n_m.to();
+    assert!((q_back.value() - 12.5).abs() < 1e-9);
+
+    // Dimension reflection
+    assert_eq!(q_n_m.dimension(), Dimension::ForcePerLength);
+    assert_eq!(q_n_m.dimension_name(), "ForcePerLength");
+    assert_eq!(q_n_m.unit_symbol(), "N/m");
+    assert_eq!(q_kn_m.unit_symbol(), "kN/m");
+
+    // Engineering unit conversion
+    let parsed_n_m = EngineeringUnit::parse("N/m").expect("parse N/m");
+    let parsed_kn_m = EngineeringUnit::parse("kN/m").expect("parse kN/m");
+    assert_eq!(parsed_n_m.dimension(), Dimension::ForcePerLength);
+    assert_eq!(parsed_kn_m.dimension(), Dimension::ForcePerLength);
+    let converted = parsed_kn_m.convert(12.5, parsed_n_m).unwrap();
+    assert!((converted - 12500.0).abs() < 1e-9);
+}
+
+#[test]
 fn test_stress_physical_division_and_conversions() {
     // Stress = Force / Area
     // 50,000 N applied over 2,000 mm² = 25 N/mm² = 25 MPa

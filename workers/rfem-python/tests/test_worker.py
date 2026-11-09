@@ -86,10 +86,17 @@ class TestRfemWorker(unittest.TestCase):
         self.assertIn("rfem.application_info", cap_ids)
 
         for cap in caps:
-            self.assertEqual(cap["required_permission"], "ReadOnly")
-            self.assertFalse(cap["requires_approval"])
-            self.assertEqual(cap["idempotency"], "idempotent_read_only")
-            self.assertEqual(cap["retry_policy"], "safe_read_only_retry")
+            if cap["id"] == "rfem.model.mutate":
+                self.assertEqual(cap["required_permission"], "MutationApply")
+                self.assertTrue(cap["requires_approval"])
+                self.assertTrue(cap["supports_preview"])
+                self.assertEqual(cap["idempotency"], "non_idempotent_mutation")
+                self.assertEqual(cap["retry_policy"], "never_retry_automatically")
+            else:
+                self.assertEqual(cap["required_permission"], "ReadOnly")
+                self.assertFalse(cap["requires_approval"])
+                self.assertEqual(cap["idempotency"], "idempotent_read_only")
+                self.assertEqual(cap["retry_policy"], "safe_read_only_retry")
 
     def test_protocol_envelope_and_frame_parsing(self):
         """Protocol framing must serialize and deserialize clean JSON Lines envelopes."""
@@ -565,6 +572,217 @@ class TestRfemWorker(unittest.TestCase):
         self.assertFalse(diag["process_running"])
         self.assertFalse(diag["grpc_port_reachable"])
         self.assertEqual(diag["status"], "PROCESS_NOT_RUNNING")
+
+    def test_rfem_model_mutate_mock_execution(self):
+        """M6.3: Model creation and batch mutation workflow in mock mode."""
+        os.environ["CEMP_TEST_MOCK_MODEL_CREATE"] = "1"
+        try:
+            client = RfemClient(host="127.0.0.1", port=9000)
+            plan = {
+                "metadata": {
+                    "model_name": "Portal Frame Plan",
+                    "coordinate_system": "cartesian_z_up",
+                    "unit_system": "MetricSI",
+                    "gravity_direction": [0.0, 0.0, -1.0],
+                },
+                "nodes": [
+                    {"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+                    {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}},
+                    {"id": 3, "x": {"value": 6.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.5, "unit": "m"}},
+                    {"id": 4, "x": {"value": 6.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+                ],
+                "lines": [
+                    {"id": 1, "node_ids": [1, 2]},
+                    {"id": 2, "node_ids": [2, 3]},
+                    {"id": 3, "node_ids": [3, 4]},
+                ],
+                "materials": [
+                    {
+                        "id": 1,
+                        "name": "S235",
+                        "category": "steel",
+                        "elastic_modulus": {"value": 2.1e11, "unit": "Pa"},
+                        "poisson_ratio": 0.3,
+                        "unit_weight": {"value": 78500.0, "unit": "N/m³"},
+                    }
+                ],
+                "cross_sections": [
+                    {
+                        "id": 1,
+                        "name": "IPE 300",
+                        "material_id": 1,
+                        "shape_type": "I-Section",
+                        "area": {"value": 0.00538, "unit": "m²"},
+                        "moment_of_inertia_y": {"value": 8.356e-5, "unit": "m⁴"},
+                        "moment_of_inertia_z": {"value": 6.038e-6, "unit": "m⁴"},
+                        "torsion_constant": {"value": 2.012e-7, "unit": "m⁴"},
+                    }
+                ],
+                "member_hinges": [
+                    {
+                        "id": 1,
+                        "axial_x": {"type": "fixed"},
+                        "shear_y": {"type": "fixed"},
+                        "shear_z": {"type": "fixed"},
+                        "torsion_x": {"type": "fixed"},
+                        "bending_y": {"type": "free"},
+                        "bending_z": {"type": "free"},
+                    }
+                ],
+                "members": [
+                    {"id": 1, "line_id": 1, "section_id": 1, "member_type": "beam", "rotation_angle_rad": 0.0},
+                    {"id": 2, "line_id": 2, "section_id": 1, "member_type": "beam", "rotation_angle_rad": 0.0, "start_hinge_id": 1},
+                    {"id": 3, "line_id": 3, "section_id": 1, "member_type": "beam", "rotation_angle_rad": 0.0},
+                ],
+                "nodal_supports": [
+                    {
+                        "id": 1,
+                        "node_ids": [1],
+                        "translation_x": {"type": "fixed"},
+                        "translation_y": {"type": "fixed"},
+                        "translation_z": {"type": "fixed"},
+                        "rotation_x": {"type": "free"},
+                        "rotation_y": {"type": "free"},
+                        "rotation_z": {"type": "free"},
+                    },
+                    {
+                        "id": 2,
+                        "node_ids": [4],
+                        "translation_x": {"type": "fixed"},
+                        "translation_y": {"type": "fixed"},
+                        "translation_z": {"type": "fixed"},
+                        "rotation_x": {"type": "free"},
+                        "rotation_y": {"type": "free"},
+                        "rotation_z": {"type": "free"},
+                    },
+                ],
+                "static_analysis_settings": [
+                    {
+                        "id": 1,
+                        "name": "Linear Static",
+                        "analysis_type": "geometrically_linear",
+                        "max_iterations": 100,
+                    }
+                ],
+                "load_cases": [
+                    {
+                        "id": 1,
+                        "name": "Self-weight",
+                        "action_category": "permanent",
+                        "self_weight_active": True,
+                        "self_weight_factor": [0.0, 0.0, -1.0],
+                        "static_analysis_setting_id": 1,
+                    },
+                    {
+                        "id": 2,
+                        "name": "Variable Loading",
+                        "action_category": "variable",
+                        "self_weight_active": False,
+                        "self_weight_factor": [0.0, 0.0, 0.0],
+                        "static_analysis_setting_id": 1,
+                    },
+                ],
+                "nodal_forces": [
+                    {
+                        "id": 1,
+                        "load_case_id": 2,
+                        "node_id": 2,
+                        "fx": {"value": 5000.0, "unit": "N"},
+                        "fy": {"value": 0.0, "unit": "N"},
+                        "fz": {"value": 0.0, "unit": "N"},
+                    }
+                ],
+                "nodal_moments": [
+                    {
+                        "id": 1,
+                        "load_case_id": 2,
+                        "node_id": 3,
+                        "mx": {"value": 0.0, "unit": "N·m"},
+                        "my": {"value": 1200.0, "unit": "N·m"},
+                        "mz": {"value": 0.0, "unit": "N·m"},
+                    }
+                ],
+                "member_loads": [
+                    {
+                        "id": 1,
+                        "load_case_id": 2,
+                        "member_id": 2,
+                        "direction": "global_z",
+                        "magnitude": {"value": -8500.0, "unit": "N/m"},
+                    }
+                ],
+            }
+
+            report = client.create_and_populate_model(
+                plan=plan,
+                target_model_name="CEMP_TEST_PORTAL_001",
+                project_id="PROJ_TEST",
+                revision="42",
+            )
+            self.assertEqual(report["status"], "MUTATION_APPLIED")
+            self.assertEqual(report["target_model_name"], "CEMP_TEST_PORTAL_001")
+            self.assertEqual(report["project_id"], "PROJ_TEST")
+            self.assertEqual(report["revision"], "42")
+            self.assertEqual(report["core_requests_consumed"], 7)
+            self.assertEqual(report["verification"]["status"], "VERIFIED_MATCH")
+            self.assertEqual(len(report["verification"]["discrepancies"]), 0)
+
+            counts = report["created_counts"]
+            self.assertEqual(counts["nodes"], 4)
+            self.assertEqual(counts["lines"], 3)
+            self.assertEqual(counts["members"], 3)
+            self.assertEqual(counts["materials"], 1)
+            self.assertEqual(counts["cross_sections"], 1)
+            self.assertEqual(counts["nodal_supports"], 2)
+            self.assertEqual(counts["member_hinges"], 1)
+            self.assertEqual(counts["load_cases"], 2)
+            self.assertEqual(counts["nodal_forces"], 1)
+            self.assertEqual(counts["nodal_moments"], 1)
+            self.assertEqual(counts["member_loads"], 1)
+
+            # Test worker dispatch
+            state, data, err, vlevel = handle_operation(
+                "rfem.model.mutate",
+                {
+                    "host": "127.0.0.1",
+                    "port": 9000,
+                    "target_model_name": "CEMP_DISPATCH_TEST",
+                    "plan": plan,
+                    "project_id": "P1",
+                    "revision": "1",
+                },
+            )
+            self.assertEqual(state, "succeeded")
+            self.assertIsNone(err)
+            self.assertEqual(data["status"], "MUTATION_APPLIED")
+            self.assertEqual(vlevel, "ContractVerified")
+        finally:
+            os.environ.pop("CEMP_TEST_MOCK_MODEL_CREATE", None)
+
+    def test_rfem_model_mutate_discrepancy_detection(self):
+        """M6.3: Closed-loop verification detects when readback differs beyond tolerance."""
+        plan = {
+            "nodes": [
+                {"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+            ],
+            "lines": [{"id": 1, "node_ids": [1, 2]}],
+        }
+        tampered_readback = {
+            "nodes": [
+                {"id": 1, "x": {"value": 0.05, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+            ],
+            "lines": [{"id": 1, "node_ids": [1, 3]}],
+        }
+        res = RfemClient._verify_readback(plan, tampered_readback, tol=1e-4)
+        self.assertEqual(res["status"], "DISCREPANCY_DETECTED")
+        self.assertGreaterEqual(len(res["discrepancies"]), 2)
+
+    def test_rfem_model_mutate_rejects_empty_target_name(self):
+        """M6.3: Mutation rejects empty or whitespace-only target model name."""
+        client = RfemClient()
+        with self.assertRaises(RfemClientError) as cm:
+            client.create_and_populate_model(plan={}, target_model_name="   ")
+        self.assertEqual(cm.exception.code, "ERR_INVALID_PARAMETERS")
 
 
 if __name__ == "__main__":

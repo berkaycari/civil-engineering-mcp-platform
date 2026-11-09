@@ -2,12 +2,19 @@
 
 use cemp_mcp::workers::rfem::{
     build_rfem_worker_spec, locate_rfem_python_exe, locate_rfem_worker_script,
-    validate_rfem_endpoint, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    validate_rfem_endpoint, RfemModelApplyParams, RfemModelPreviewParams,
+    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
     DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
-    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
-    RfemApplicationInfoParams, RfemHealthParams, RfemInspectModelParams, RfemWorkflowError,
+    apply_rfem_model_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
+    inspect_rfem_model_workflow, preview_rfem_model_workflow, RfemApplicationInfoParams,
+    RfemHealthParams, RfemInspectModelParams, RfemWorkflowError,
+};
+use cemp_structural::*;
+use cemp_units::{
+    Area, Density, Force, ForcePerLength, Length, Moment, SecondMomentOfArea, SpecificWeight,
+    Stress,
 };
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -73,7 +80,7 @@ fn test_rfem_worker_spec_validation() {
 
     let spec = build_rfem_worker_spec(&python_exe, &worker_script, td.path());
     assert_eq!(spec.worker_id, RFEM_WORKER_ID);
-    assert_eq!(spec.allowed_capabilities.len(), 3);
+    assert_eq!(spec.allowed_capabilities.len(), 4);
 
     let cap_ids: Vec<&str> = spec
         .allowed_capabilities
@@ -83,6 +90,7 @@ fn test_rfem_worker_spec_validation() {
     assert!(cap_ids.contains(&CAP_RFEM_HEALTH));
     assert!(cap_ids.contains(&CAP_RFEM_APPLICATION_INFO));
     assert!(cap_ids.contains(&CAP_RFEM_MODEL_INSPECT));
+    assert!(cap_ids.contains(&CAP_RFEM_MODEL_MUTATE));
 
     assert!(
         spec.validate().is_ok(),
@@ -383,4 +391,474 @@ async fn test_independent_rfem_model_property_verification() {
         .bounding_box_meters
         .expect("Bounding box must be present");
     assert_eq!(bbox, [0.0, 0.0, 0.0, 5.0, 0.0, 3.5]);
+}
+
+fn create_valid_test_portal_frame() -> StructuralModel {
+    StructuralModel {
+        metadata: StructuralModelMetadata {
+            model_name: "Test Portal Frame".to_string(),
+            model_id: Some("PORTAL-M63".to_string()),
+            unit_system: "MetricSI".to_string(),
+            coordinate_system: "cartesian_z_up".to_string(),
+            gravity_direction: [0.0, 0.0, -1.0],
+            software_source: Some("RFEM 6.16".to_string()),
+            comment: Some("M6.3 test portal frame model".to_string()),
+        },
+        nodes: vec![
+            StructuralNode {
+                id: 1,
+                x: Length::meters(0.0),
+                y: Length::meters(0.0),
+                z: Length::meters(0.0),
+                support_id: Some(1),
+                comment: None,
+            },
+            StructuralNode {
+                id: 2,
+                x: Length::meters(0.0),
+                y: Length::meters(0.0),
+                z: Length::meters(3.5),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 3,
+                x: Length::meters(5.0),
+                y: Length::meters(0.0),
+                z: Length::meters(3.5),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 4,
+                x: Length::meters(5.0),
+                y: Length::meters(0.0),
+                z: Length::meters(0.0),
+                support_id: Some(2),
+                comment: None,
+            },
+        ],
+        lines: vec![
+            StructuralLine {
+                id: 1,
+                line_type: LineType::Line,
+                node_ids: vec![1, 2],
+                comment: None,
+            },
+            StructuralLine {
+                id: 2,
+                line_type: LineType::Line,
+                node_ids: vec![2, 3],
+                comment: None,
+            },
+            StructuralLine {
+                id: 3,
+                line_type: LineType::Line,
+                node_ids: vec![3, 4],
+                comment: None,
+            },
+        ],
+        materials: vec![StructuralMaterial {
+            id: 1,
+            name: "S235".to_string(),
+            category: MaterialCategory::Steel,
+            elastic_modulus: Stress::pascals(2.1e11),
+            shear_modulus: Some(Stress::pascals(8.1e10)),
+            poisson_ratio: 0.3,
+            unit_weight: SpecificWeight::newton_per_cubic_meter(78500.0),
+            density: Some(Density::kilogram_per_cubic_meter(7850.0)),
+            thermal_expansion_coefficient: Some(1.2e-5),
+            yield_strength: Some(Stress::pascals(2.35e8)),
+            ultimate_strength: Some(Stress::pascals(3.6e8)),
+            comment: None,
+        }],
+        cross_sections: vec![StructuralCrossSection {
+            id: 1,
+            name: "HEB 200".to_string(),
+            shape_type: "I-Section".to_string(),
+            material_id: 1,
+            area: Area::square_meters(0.00781),
+            shear_area_y: Some(Area::square_meters(0.003)),
+            shear_area_z: Some(Area::square_meters(0.003)),
+            moment_of_inertia_y: SecondMomentOfArea::meters4(5.696e-5),
+            moment_of_inertia_z: SecondMomentOfArea::meters4(2.003e-5),
+            torsion_constant: SecondMomentOfArea::meters4(5.928e-7),
+            comment: None,
+        }],
+        member_hinges: vec![StructuralMemberHinge {
+            id: 1,
+            axial_x: HingeRelease::Fixed,
+            shear_y: HingeRelease::Fixed,
+            shear_z: HingeRelease::Fixed,
+            torsion_x: HingeRelease::Fixed,
+            bending_y: HingeRelease::Free,
+            bending_z: HingeRelease::Free,
+            comment: None,
+        }],
+        members: vec![
+            StructuralMember {
+                id: 1,
+                line_id: 1,
+                member_type: MemberType::Column,
+                section_id: 1,
+                start_hinge_id: None,
+                end_hinge_id: None,
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+            StructuralMember {
+                id: 2,
+                line_id: 2,
+                member_type: MemberType::Beam,
+                section_id: 1,
+                start_hinge_id: Some(1),
+                end_hinge_id: Some(1),
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+            StructuralMember {
+                id: 3,
+                line_id: 3,
+                member_type: MemberType::Column,
+                section_id: 1,
+                start_hinge_id: None,
+                end_hinge_id: None,
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+        ],
+        nodal_supports: vec![
+            StructuralNodalSupport {
+                id: 1,
+                node_ids: vec![1],
+                translation_x: SupportSpring::Fixed,
+                translation_y: SupportSpring::Fixed,
+                translation_z: SupportSpring::Fixed,
+                rotation_x: SupportSpring::Fixed,
+                rotation_y: SupportSpring::Fixed,
+                rotation_z: SupportSpring::Fixed,
+                comment: None,
+            },
+            StructuralNodalSupport {
+                id: 2,
+                node_ids: vec![4],
+                translation_x: SupportSpring::Fixed,
+                translation_y: SupportSpring::Fixed,
+                translation_z: SupportSpring::Fixed,
+                rotation_x: SupportSpring::Free,
+                rotation_y: SupportSpring::Free,
+                rotation_z: SupportSpring::Free,
+                comment: None,
+            },
+        ],
+        static_analysis_settings: vec![StructuralStaticAnalysisSettings {
+            id: 1,
+            name: "Linear Static".to_string(),
+            analysis_type: StaticAnalysisType::GeometricallyLinear,
+            max_iterations: 100,
+            comment: None,
+        }],
+        load_cases: vec![
+            StructuralLoadCase {
+                id: 1,
+                name: "Self-weight".to_string(),
+                action_category: LoadActionCategory::Permanent,
+                self_weight_active: true,
+                self_weight_factor: [0.0, 0.0, -1.0],
+                static_analysis_setting_id: Some(1),
+                comment: None,
+            },
+            StructuralLoadCase {
+                id: 2,
+                name: "Imposed Load".to_string(),
+                action_category: LoadActionCategory::Variable,
+                self_weight_active: false,
+                self_weight_factor: [0.0, 0.0, 0.0],
+                static_analysis_setting_id: Some(1),
+                comment: None,
+            },
+        ],
+        load_combinations: vec![StructuralLoadCombination {
+            id: 1,
+            name: "ULS 1".to_string(),
+            combination_type: CombinationType::Uls,
+            items: vec![
+                LoadCombinationItem {
+                    load_case_id: 1,
+                    factor: 1.35,
+                },
+                LoadCombinationItem {
+                    load_case_id: 2,
+                    factor: 1.5,
+                },
+            ],
+            comment: None,
+        }],
+        nodal_forces: vec![StructuralNodalForce {
+            id: 1,
+            load_case_id: 2,
+            node_id: 2,
+            fx: Force::newtons(10000.0),
+            fy: Force::newtons(0.0),
+            fz: Force::newtons(0.0),
+            comment: None,
+        }],
+        nodal_moments: vec![StructuralNodalMoment {
+            id: 1,
+            load_case_id: 2,
+            node_id: 3,
+            mx: Moment::newton_meters(0.0),
+            my: Moment::newton_meters(5000.0),
+            mz: Moment::newton_meters(0.0),
+            comment: None,
+        }],
+        member_loads: vec![StructuralMemberUniformLoad {
+            id: 1,
+            member_id: 2,
+            load_case_id: 2,
+            direction: LoadDirection::GlobalZ,
+            magnitude: ForcePerLength::newtons_per_meter(-15000.0),
+            comment: None,
+        }],
+    }
+}
+
+#[test]
+fn test_rfem_model_preview_workflow_generates_token() {
+    let td = tempdir().expect("tempdir");
+    let model = create_valid_test_portal_frame();
+    let params = RfemModelPreviewParams {
+        model,
+        target_model_name: "CEMP_M6_3_Preview_Frame".to_string(),
+        project_id: Some("PRJ-M63".to_string()),
+        revision: Some("REV-1".to_string()),
+        host: None,
+        port: None,
+    };
+
+    let result = preview_rfem_model_workflow(td.path(), &params);
+    assert!(
+        result.is_ok(),
+        "Preview workflow must succeed for valid model"
+    );
+    let report = result.unwrap();
+
+    assert_eq!(report.target_model_name, "CEMP_M6_3_Preview_Frame");
+    assert_eq!(report.project_id, "PRJ-M63");
+    assert_eq!(report.revision, "REV-1");
+    assert!(report.validation_passed);
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.estimated_core_requests, 7);
+    assert_eq!(report.summary.node_count, 4);
+    assert_eq!(report.summary.member_count, 3);
+    assert_eq!(report.summary.nodal_force_count, 1);
+    assert_eq!(report.summary.nodal_moment_count, 1);
+    assert_eq!(report.summary.member_load_count, 1);
+
+    // Verify cryptographic approval token integrity
+    assert_eq!(
+        report.approval_token.target_model_name,
+        "CEMP_M6_3_Preview_Frame"
+    );
+    assert_eq!(report.approval_token.plan_hash, report.plan_hash);
+    assert!(report
+        .approval_token
+        .verify(
+            &report.plan_hash,
+            &report.target_model_name,
+            &report.project_id,
+            &report.revision
+        )
+        .is_ok());
+}
+
+#[test]
+fn test_rfem_model_preview_workflow_rejects_empty_target_or_invalid_model() {
+    let td = tempdir().expect("tempdir");
+    let valid_model = create_valid_test_portal_frame();
+
+    // 1. Rejects empty target name
+    let empty_target_params = RfemModelPreviewParams {
+        model: valid_model.clone(),
+        target_model_name: "   ".to_string(),
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let res = preview_rfem_model_workflow(td.path(), &empty_target_params);
+    assert!(matches!(res, Err(RfemWorkflowError::ModelValidation(_))));
+
+    // 2. Rejects invalid structural model (e.g. member referencing missing line)
+    let mut invalid_model = valid_model;
+    invalid_model.members[0].line_id = 999; // Non-existent line ID
+    let invalid_model_params = RfemModelPreviewParams {
+        model: invalid_model,
+        target_model_name: "ValidName".to_string(),
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let res_invalid = preview_rfem_model_workflow(td.path(), &invalid_model_params);
+    assert!(matches!(
+        res_invalid,
+        Err(RfemWorkflowError::ModelValidation(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
+    let td = tempdir().expect("tempdir");
+    let model = create_valid_test_portal_frame();
+    let preview_params = RfemModelPreviewParams {
+        model: model.clone(),
+        target_model_name: "CEMP_Token_Test".to_string(),
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let preview = preview_rfem_model_workflow(td.path(), &preview_params).expect("preview");
+
+    // 1. Rejects if approved is false
+    let unapproved_params = RfemModelApplyParams {
+        model: model.clone(),
+        target_model_name: "CEMP_Token_Test".to_string(),
+        approved: false,
+        approval_token: preview.approval_token.clone(),
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let res_unapproved = apply_rfem_model_workflow(td.path(), &unapproved_params).await;
+    assert!(matches!(
+        res_unapproved,
+        Err(RfemWorkflowError::ApprovalRequired)
+    ));
+
+    // 2. Rejects tampered model (coordinates modified -> plan hash mismatch)
+    let mut tampered_model = model.clone();
+    tampered_model.nodes[0].z = Length::meters(99.0);
+    let tampered_model_params = RfemModelApplyParams {
+        model: tampered_model,
+        target_model_name: "CEMP_Token_Test".to_string(),
+        approved: true,
+        approval_token: preview.approval_token.clone(),
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let res_tampered_model = apply_rfem_model_workflow(td.path(), &tampered_model_params).await;
+    assert!(matches!(
+        res_tampered_model,
+        Err(RfemWorkflowError::InvalidApprovalToken(_))
+    ));
+
+    // 3. Rejects tampered signature in approval token
+    let mut tampered_token = preview.approval_token.clone();
+    tampered_token.token_signature = "tampered_signature_0000000000000000".to_string();
+    let tampered_sig_params = RfemModelApplyParams {
+        model: model.clone(),
+        target_model_name: "CEMP_Token_Test".to_string(),
+        approved: true,
+        approval_token: tampered_token,
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let res_tampered_sig = apply_rfem_model_workflow(td.path(), &tampered_sig_params).await;
+    assert!(matches!(
+        res_tampered_sig,
+        Err(RfemWorkflowError::InvalidApprovalToken(_))
+    ));
+
+    // 4. Rejects expired token
+    let mut expired_token = preview.approval_token.clone();
+    expired_token.expires_at_epoch_s = 1000; // expired in 1970
+    let expired_params = RfemModelApplyParams {
+        model,
+        target_model_name: "CEMP_Token_Test".to_string(),
+        approved: true,
+        approval_token: expired_token,
+        project_id: None,
+        revision: None,
+        host: None,
+        port: None,
+    };
+    let res_expired = apply_rfem_model_workflow(td.path(), &expired_params).await;
+    assert!(matches!(
+        res_expired,
+        Err(RfemWorkflowError::InvalidApprovalToken(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_rfem_model_apply_mock_workflow_execution() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let td = tempdir().expect("tempdir");
+    std::env::set_var("CEMP_TEST_MOCK_MODEL_CREATE", "1");
+
+    let model = create_valid_test_portal_frame();
+    let preview_params = RfemModelPreviewParams {
+        model: model.clone(),
+        target_model_name: "CEMP_M6_3_Mock_Portal".to_string(),
+        project_id: Some("PRJ-M63".to_string()),
+        revision: Some("REV-1".to_string()),
+        host: None,
+        port: None,
+    };
+    let preview = preview_rfem_model_workflow(td.path(), &preview_params).expect("preview");
+
+    let apply_params = RfemModelApplyParams {
+        model,
+        target_model_name: "CEMP_M6_3_Mock_Portal".to_string(),
+        approved: true,
+        approval_token: preview.approval_token,
+        project_id: Some("PRJ-M63".to_string()),
+        revision: Some("REV-1".to_string()),
+        host: None,
+        port: None,
+    };
+
+    let result = apply_rfem_model_workflow(td.path(), &apply_params).await;
+    std::env::remove_var("CEMP_TEST_MOCK_MODEL_CREATE");
+
+    assert!(
+        result.is_ok(),
+        "Apply mock workflow must succeed: {result:?}"
+    );
+    let report = result.unwrap();
+
+    assert_eq!(report.status, "MUTATION_APPLIED");
+    assert_eq!(report.target_model_name, "CEMP_M6_3_Mock_Portal");
+    assert_eq!(report.project_id, "PRJ-M63");
+    assert_eq!(report.revision, "REV-1");
+    assert_eq!(report.core_requests_consumed, 7);
+    assert_eq!(report.verification.status, "VERIFIED_MATCH");
+    assert!(report.verification.discrepancies.is_empty());
+
+    // Verify entity counts created and reported
+    assert_eq!(report.created_counts.get("nodes"), Some(&4));
+    assert_eq!(report.created_counts.get("lines"), Some(&3));
+    assert_eq!(report.created_counts.get("materials"), Some(&1));
+    assert_eq!(report.created_counts.get("cross_sections"), Some(&1));
+    assert_eq!(report.created_counts.get("members"), Some(&3));
+    assert_eq!(report.created_counts.get("nodal_supports"), Some(&2));
+    assert_eq!(report.created_counts.get("member_hinges"), Some(&1));
+    assert_eq!(
+        report.created_counts.get("static_analysis_settings"),
+        Some(&1)
+    );
+    assert_eq!(report.created_counts.get("load_cases"), Some(&2));
+    assert_eq!(report.created_counts.get("load_combinations"), Some(&1));
+    assert_eq!(report.created_counts.get("nodal_forces"), Some(&1));
+    assert_eq!(report.created_counts.get("nodal_moments"), Some(&1));
+    assert_eq!(report.created_counts.get("member_loads"), Some(&1));
 }

@@ -476,6 +476,76 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_model_preview",
+        description = "Generate a deterministic structural model creation and mutation plan, validate referential integrity, calculate estimated API quota, and issue an approval token."
+    )]
+    pub async fn cemp_model_preview(
+        &self,
+        params: Parameters<tools::RfemModelPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_model_preview(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Model preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Model preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_model_apply",
+        description = "Apply an approved structural model creation plan to RFEM 6 (requires explicit approved=true and valid approval token), with strict API request batching and closed-loop readback verification."
+    )]
+    pub async fn cemp_model_apply(
+        &self,
+        params: Parameters<tools::RfemModelApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_model_apply(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Model apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Model apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_model_preview",
+        description = "Alias for cemp_model_preview for RFEM 6 finite-element models."
+    )]
+    pub async fn cemp_rfem_model_preview(
+        &self,
+        params: Parameters<tools::RfemModelPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.cemp_model_preview(params).await
+    }
+
+    #[tool(
+        name = "cemp_rfem_model_apply",
+        description = "Alias for cemp_model_apply for RFEM 6 finite-element models."
+    )]
+    pub async fn cemp_rfem_model_apply(
+        &self,
+        params: Parameters<tools::RfemModelApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.cemp_model_apply(params).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

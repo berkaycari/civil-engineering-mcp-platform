@@ -46,6 +46,7 @@ pub enum Dimension {
     Volume,
     Mass,
     Force,
+    ForcePerLength,
     Moment,
     Stress,
     SecondMomentOfArea,
@@ -111,6 +112,17 @@ impl PhysicalDimension for ForceDimension {
     }
     fn dimension_name() -> &'static str {
         "Force"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ForcePerLengthDimension;
+impl PhysicalDimension for ForcePerLengthDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::ForcePerLength
+    }
+    fn dimension_name() -> &'static str {
+        "ForcePerLength"
     }
 }
 
@@ -364,6 +376,34 @@ impl Unit for Kilonewton {
     type Dimension = ForceDimension;
     fn symbol() -> &'static str {
         "kN"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Force Per Length Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NewtonPerMeter;
+impl Unit for NewtonPerMeter {
+    type Dimension = ForcePerLengthDimension;
+    fn symbol() -> &'static str {
+        "N/m"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KilonewtonPerMeter;
+impl Unit for KilonewtonPerMeter {
+    type Dimension = ForcePerLengthDimension;
+    fn symbol() -> &'static str {
+        "kN/m"
     }
     fn to_base_factor() -> f64 {
         1000.0
@@ -1069,6 +1109,8 @@ pub type LengthInch = Quantity<Inch>;
 pub type LengthFoot = Quantity<Foot>;
 pub type ForceKn = Quantity<Kilonewton>;
 pub type ForceN = Quantity<Newton>;
+pub type ForcePerLengthNM = Quantity<NewtonPerMeter>;
+pub type ForcePerLengthKNM = Quantity<KilonewtonPerMeter>;
 pub type MomentKnM = Quantity<KilonewtonMeter>;
 pub type MomentNm = Quantity<NewtonMeter>;
 pub type MomentNmm = Quantity<NewtonMillimeter>;
@@ -1134,6 +1176,16 @@ impl Force {
     }
     pub const fn newtons(v: f64) -> ForceN {
         ForceN::new(v)
+    }
+}
+
+pub struct ForcePerLength;
+impl ForcePerLength {
+    pub const fn newtons_per_meter(v: f64) -> ForcePerLengthNM {
+        ForcePerLengthNM::new(v)
+    }
+    pub const fn kilonewtons_per_meter(v: f64) -> ForcePerLengthKNM {
+        ForcePerLengthKNM::new(v)
     }
 }
 
