@@ -4,6 +4,7 @@ using System.Text.Json;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
 using Cemp.AutoCad.Core.Inspection;
+using Cemp.AutoCad.Core.Mutation;
 using Cemp.AutoCad.Worker;
 
 namespace Cemp.AutoCad.Tests;
@@ -66,6 +67,58 @@ internal sealed class FakeDrawingSession : IDrawingSession
             HasMore = false,
             ContinuationToken = null
         };
+
+    public DrawingPreviewResponse? PreviewResponse { get; set; }
+    public DrawingApplyResponse? ApplyResponse { get; set; }
+    public ExportDxfCopyResponse? ExportResponse { get; set; }
+
+    public DrawingPreviewResponse PreviewChanges(DrawingPreviewRequest request) =>
+        PreviewResponse ?? new DrawingPreviewResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DocumentName = "test.dwg",
+            DrawingStateDigest = "testdigest123456",
+            Dbmod = 0,
+            EditCounter = 0,
+            PreviewToken = "ptok.v1.mock_token.sig",
+            TokenExpiresUtc = DateTime.UtcNow.AddMinutes(5).ToString("O"),
+            PlannedOperationsCount = request.Batch.TotalOperationsCount,
+            OperationsSummary = ["Planned mock operations"],
+            DiffSummary = $"Plan: {request.Batch.TotalOperationsCount} operations",
+            Warnings = null
+        };
+
+    public DrawingApplyResponse ApplyChanges(DrawingApplyRequest request) =>
+        ApplyResponse ?? new DrawingApplyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId,
+            TransactionState = "committed",
+            CreatedHandles = new Dictionary<string, string> { ["line_0"] = "2B" },
+            ReassignedHandles = [],
+            ReadbackVerification = new ReadbackVerificationDto
+            {
+                VerifiedCreatedCount = 1,
+                VerifiedReassignedCount = 0,
+                GeometryVerified = true,
+                Details = ["Verified line_0 handle 2B"]
+            },
+            UpdatedDrawingStateDigest = "testdigest123456_updated",
+            UpdatedDbmod = 1,
+            UpdatedEditCounter = 1,
+            Warnings = null
+        };
+
+    public ExportDxfCopyResponse ExportDxfCopy(ExportDxfCopyRequest request) =>
+        ExportResponse ?? new ExportDxfCopyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            ExportedPath = request.TargetPath,
+            FileSizeBytes = 1024,
+            Sha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        };
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -108,7 +161,9 @@ public static class Program
             ("InspectionCountsReconciliation", TestInspectionCountsReconciliationAsync),
             ("DrawingStateDigestDeterminism", TestDrawingStateDigestDeterminismAsync),
             ("WorkerHostEndToEndWithFakeBridge", TestWorkerHostEndToEndAsync),
-            ("WorkerHostConcurrentOperationsCorrelationDeterministic", TestWorkerHostConcurrentOperationsCorrelationDeterministicAsync)
+            ("WorkerHostConcurrentOperationsCorrelationDeterministic", TestWorkerHostConcurrentOperationsCorrelationDeterministicAsync),
+            ("MutationPlanningTokenBindingAndStaleDetection", TestMutationPlanningTokenBindingAndStaleDetectionAsync),
+            ("WorkerHostEndToEndDrawingMutation", TestWorkerHostEndToEndDrawingMutationAsync)
         };
 
         int passed = 0;
@@ -993,6 +1048,296 @@ public static class Program
                 Assert(resp.State == "succeeded", $"Response for '{expectedOp}' must succeed, got state '{resp.State}'");
                 Assert(resp.CapabilityId == expectedCap, $"CapabilityId for '{expectedOp}' must be '{expectedCap}', got '{resp.CapabilityId}'");
             }
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static Task TestMutationPlanningTokenBindingAndStaleDetectionAsync()
+    {
+        byte[] key = Encoding.UTF8.GetBytes("test-signing-key-32-bytes-long!!");
+        string instanceId = "acad-test-inst";
+        string docId = "doc-test-1";
+        string digest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, 0, 10, 4);
+
+        var batch = new DrawingMutationBatchDto
+        {
+            Layers =
+            [
+                new CreateLayerMutationDto { Name = "TEST_LAYER", ColorIndex = 1 }
+            ],
+            Lines =
+            [
+                new CreateLineMutationDto { Start = [0, 0, 0], End = [100, 100, 0], Layer = "TEST_LAYER" }
+            ]
+        };
+
+        // 1. Issue and verify valid token
+        string token = PreviewTokenHelper.IssueToken(key, instanceId, docId, digest, "proj-1", "rev-1", batch, TimeSpan.FromMinutes(5));
+        var payload = PreviewTokenHelper.VerifyToken(key, token, instanceId, docId, "proj-1", "rev-1", batch, digest);
+        Assert(payload is not null && payload.InstanceId == instanceId, "Valid token must verify");
+
+        // 2. Reject mismatched instance
+        bool threwBadInst = false;
+        try { PreviewTokenHelper.VerifyToken(key, token, "other-inst", docId, "proj-1", "rev-1", batch, digest); }
+        catch (HostExecutionException) { threwBadInst = true; }
+        Assert(threwBadInst, "Mismatched instance must fail verification");
+
+        // 3. Reject mismatched doc
+        bool threwBadDoc = false;
+        try { PreviewTokenHelper.VerifyToken(key, token, instanceId, "other-doc", "proj-1", "rev-1", batch, digest); }
+        catch (HostExecutionException) { threwBadDoc = true; }
+        Assert(threwBadDoc, "Mismatched doc must fail verification");
+
+        // 4. Reject mismatched drawing state digest (e.g. DBMOD changed)
+        string staleDigest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, 1, 11, 4);
+        bool threwStale = false;
+        try { PreviewTokenHelper.VerifyToken(key, token, instanceId, docId, "proj-1", "rev-1", batch, staleDigest); }
+        catch (HostExecutionException) { threwStale = true; }
+        Assert(threwStale, "Stale drawing state digest must fail verification");
+
+        // 5. Reject tampered batch
+        var tamperedBatch = new DrawingMutationBatchDto
+        {
+            Layers = batch.Layers,
+            Lines =
+            [
+                new CreateLineMutationDto { Start = [0, 0, 0], End = [200, 200, 0], Layer = "TEST_LAYER" }
+            ]
+        };
+        bool threwTampered = false;
+        try { PreviewTokenHelper.VerifyToken(key, token, instanceId, docId, "proj-1", "rev-1", tamperedBatch, digest); }
+        catch (HostExecutionException) { threwTampered = true; }
+        Assert(threwTampered, "Tampered batch must fail verification");
+
+        // 6. Reject expired token
+        string expiredToken = PreviewTokenHelper.IssueToken(key, instanceId, docId, digest, "proj-1", "rev-1", batch, TimeSpan.FromMilliseconds(-100));
+        bool threwExpired = false;
+        try { PreviewTokenHelper.VerifyToken(key, expiredToken, instanceId, docId, "proj-1", "rev-1", batch, digest); }
+        catch (HostExecutionException) { threwExpired = true; }
+        Assert(threwExpired, "Expired token must fail verification");
+
+        // 7. Batch validation rules
+        var emptyBatch = new DrawingMutationBatchDto();
+        bool threwEmpty = false;
+        try { emptyBatch.Validate(); } catch (ProtocolValidationException) { threwEmpty = true; }
+        Assert(threwEmpty, "Empty batch must throw ProtocolValidationException");
+
+        var degenBatch = new DrawingMutationBatchDto
+        {
+            Lines = [new CreateLineMutationDto { Start = [10, 10, 0], End = [10, 10, 0], Layer = "0" }]
+        };
+        bool threwDegen = false;
+        try { degenBatch.Validate(); } catch (ProtocolValidationException) { threwDegen = true; }
+        Assert(threwDegen, "Degenerate line must throw ProtocolValidationException");
+
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestWorkerHostEndToEndDrawingMutationAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cemp-acad-mut-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string pipeName = $"cemp-test-mut-pipe-{Guid.NewGuid():N}";
+        string nonceHex = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
+
+        var fakeSession = new FakeDrawingSession
+        {
+            InstanceId = "acad-mut-inst-1",
+            ActiveDocumentId = "doc-mut-1",
+            Documents =
+            [
+                new AutoCadDocumentSummary
+                {
+                    DocumentId = "doc-mut-1",
+                    Name = "mut_test.dwg",
+                    IsActive = true,
+                    InsunitsCode = 4,
+                    InsunitsName = "Millimeters"
+                }
+            ]
+        };
+
+        var dispatcher = new ConfigurableDispatcher();
+        await using var server = new NamedPipeBridgeServer(fakeSession, dispatcher, pipeName, nonceHex);
+
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            var record = new AutoCadInstanceRecord
+            {
+                InstanceId = "acad-mut-inst-1",
+                Pid = self.Id,
+                ProcessStartTimeUtcFileTime = self.StartTime.ToFileTimeUtc(),
+                ProcessStartTimeUtc = self.StartTime.ToUniversalTime().ToString("O"),
+                ExecutablePath = Environment.ProcessPath ?? "dotnet.exe",
+                PipeName = pipeName,
+                HandshakeNonceHex = nonceHex
+            };
+            _ = InstanceDiscovery.WriteInstanceRecord(record, tempDir);
+
+            var batch = new DrawingMutationBatchDto
+            {
+                Layers = [new CreateLayerMutationDto { Name = "NEW_LAYER", ColorIndex = 3 }],
+                Lines = [new CreateLineMutationDto { Start = [0, 0, 0], End = [50, 50, 0], Layer = "NEW_LAYER" }]
+            };
+
+            var inputSb = new StringBuilder();
+            // 1. Handshake
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-mut-hs",
+                Message = WorkerMessageDto.Create("host_handshake", new HostHandshakePayload
+                {
+                    ExpectedWorkerId = WorkerProtocolConstants.WorkerId,
+                    HostProtocolRange = new ProtocolVersionRange { Major = 1, MinMinor = 0, MaxMinor = 0 },
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-mut-hs-ack",
+                Message = WorkerMessageDto.Create("host_handshake_response", new HostHandshakeResponsePayload
+                {
+                    WorkerId = WorkerProtocolConstants.WorkerId,
+                    EffectiveCapabilities =
+                    [
+                        WorkerProtocolConstants.CapDrawingPreviewChange,
+                        WorkerProtocolConstants.CapDrawingApplyChange,
+                        WorkerProtocolConstants.CapDrawingExportDxfCopy
+                    ],
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            // 2. Preview Request
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-mut-preview",
+                OperationId = "op-mut-preview",
+                Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                {
+                    CapabilityId = WorkerProtocolConstants.CapDrawingPreviewChange,
+                    Deadline = new OperationDeadlineDto { TimeoutMs = 3000, CancellationGraceMs = 500 },
+                    Payload = JsonSerializer.SerializeToElement(new DrawingPreviewRequest
+                    {
+                        DocumentId = "doc-mut-1",
+                        Batch = batch
+                    })
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            // 3. Apply Request without approval (Must fail)
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-mut-apply-unapproved",
+                OperationId = "op-mut-apply-unapproved",
+                Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                {
+                    CapabilityId = WorkerProtocolConstants.CapDrawingApplyChange,
+                    Deadline = new OperationDeadlineDto { TimeoutMs = 3000, CancellationGraceMs = 500 },
+                    Payload = JsonSerializer.SerializeToElement(new DrawingApplyRequest
+                    {
+                        DocumentId = "doc-mut-1",
+                        PreviewToken = "ptok.v1.mock_token.sig",
+                        Approved = false,
+                        ApprovalReference = "audit-mut-fail",
+                        Batch = batch
+                    })
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            // 4. Apply Request with approval (Must succeed)
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-mut-apply-approved",
+                OperationId = "op-mut-apply-approved",
+                Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                {
+                    CapabilityId = WorkerProtocolConstants.CapDrawingApplyChange,
+                    Deadline = new OperationDeadlineDto { TimeoutMs = 3000, CancellationGraceMs = 500 },
+                    Payload = JsonSerializer.SerializeToElement(new DrawingApplyRequest
+                    {
+                        DocumentId = "doc-mut-1",
+                        PreviewToken = "ptok.v1.mock_token.sig",
+                        Approved = true,
+                        ApprovalReference = "audit-mut-ok",
+                        Batch = batch
+                    })
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            // 5. Export DXF copy Request
+            inputSb.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-mut-export",
+                OperationId = "op-mut-export",
+                Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                {
+                    CapabilityId = WorkerProtocolConstants.CapDrawingExportDxfCopy,
+                    Deadline = new OperationDeadlineDto { TimeoutMs = 3000, CancellationGraceMs = 500 },
+                    Payload = JsonSerializer.SerializeToElement(new ExportDxfCopyRequest
+                    {
+                        DocumentId = "doc-mut-1",
+                        TargetPath = Path.Combine(tempDir, "copy.dxf")
+                    })
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            byte[] inBytes = Encoding.UTF8.GetBytes(inputSb.ToString());
+            using var inStream = new MemoryStream(inBytes);
+            using var outStream = new MemoryStream();
+            using var errWriter = new StringWriter();
+
+            var host = new AutoCadWorkerHost(inStream, outStream, errWriter, tempDir, allowTestHostProcess: true);
+            int exitCode = await host.RunAsync().ConfigureAwait(false);
+            Assert(exitCode == 0, $"WorkerHost RunAsync should return 0 on EOF, got {exitCode}");
+
+            // Wait for all 5 expected frames (worker_hello + 4 responses)
+            var sw = Stopwatch.StartNew();
+            string outputText = "";
+            string[] lines = [];
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                outputText = Encoding.UTF8.GetString(outStream.ToArray());
+                lines = outputText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length >= 5)
+                {
+                    break;
+                }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+            Assert(lines.Length >= 5, $"Expected at least 5 frames, got {lines.Length}");
+
+            var responses = new Dictionary<string, WorkerMessageEnvelopeDto>();
+            for (int i = 1; i < lines.Length; i++)
+            {
+                var env = JsonFraming.ParseEnvelopeFrame(lines[i], WorkerProtocolConstants.DefaultMaxFrameBytes);
+                responses[env.CorrelationId] = env;
+            }
+
+            // Verify Preview
+            Assert(responses.ContainsKey("corr-mut-preview"), "Missing preview response");
+            var previewResp = responses["corr-mut-preview"].Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(previewResp is not null && previewResp.State == "succeeded", "Preview must succeed");
+
+            // Verify Unapproved Apply fails
+            Assert(responses.ContainsKey("corr-mut-apply-unapproved"), "Missing unapproved apply response");
+            var unapprovedResp = responses["corr-mut-apply-unapproved"].Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(unapprovedResp is not null && unapprovedResp.State == "failed", "Unapproved apply must fail");
+
+            // Verify Approved Apply succeeds
+            Assert(responses.ContainsKey("corr-mut-apply-approved"), "Missing approved apply response");
+            var approvedResp = responses["corr-mut-apply-approved"].Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(approvedResp is not null && approvedResp.State == "succeeded", "Approved apply must succeed");
+
+            // Verify Export DXF succeeds
+            Assert(responses.ContainsKey("corr-mut-export"), "Missing export response");
+            var exportResp = responses["corr-mut-export"].Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions);
+            Assert(exportResp is not null && exportResp.State == "succeeded", "Export DXF must succeed");
         }
         finally
         {

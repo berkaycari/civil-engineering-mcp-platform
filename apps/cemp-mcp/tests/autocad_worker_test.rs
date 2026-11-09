@@ -64,7 +64,7 @@ fn test_autocad_worker_spec_and_prerequisite_validation() {
         .environment_policy
         .allowlisted_parent_vars
         .contains(&AUTOCAD_INSTANCE_DIR_ENV.to_string()));
-    assert_eq!(spec.allowed_capabilities.len(), 3);
+    assert_eq!(spec.allowed_capabilities.len(), 6);
 
     let checker = AutoCadPrerequisiteChecker::new();
     let win_x64 = PlatformConstraint::new(SupportedOs::Windows, SupportedArch::X86_64);
@@ -163,14 +163,12 @@ fn test_autocad_capabilities_contract_definitions() {
     }
 
     let caps = cemp_mcp::workers::autocad_m5_capabilities();
-    assert_eq!(caps.len(), 3);
+    assert_eq!(caps.len(), 6);
     assert!(caps
         .iter()
         .any(|c| c.id == cemp_mcp::workers::CAP_AUTOCAD_DRAWING_INSPECT));
     for cap in &caps {
         assert!(cap.validate().is_ok());
-        assert_eq!(cap.required_permission, PermissionScope::ReadOnly);
-        assert!(!cap.requires_approval);
     }
 }
 

@@ -27,6 +27,15 @@ pub const CAP_AUTOCAD_DOCUMENT_LIST: &str = "autocad.document.list";
 /// M5.3 capability: perform typed, bounded, read-only inspection of AutoCAD drawing entities.
 pub const CAP_AUTOCAD_DRAWING_INSPECT: &str = "autocad.drawing.inspect";
 
+/// M5.4 capability: preview drawing changes and compute cryptographic preview token.
+pub const CAP_AUTOCAD_DRAWING_PREVIEW_CHANGE: &str = "autocad.drawing.preview_change";
+
+/// M5.4 capability: apply approved drawing changes inside a single transaction with readback.
+pub const CAP_AUTOCAD_DRAWING_APPLY_CHANGE: &str = "autocad.drawing.apply_change";
+
+/// M5.4 capability: export a copy of the active drawing to DXF in staging directory.
+pub const CAP_AUTOCAD_DRAWING_EXPORT_DXF_COPY: &str = "autocad.drawing.export_dxf_copy";
+
 /// Environment variable overriding the per-user AutoCAD instance discovery directory.
 pub const AUTOCAD_INSTANCE_DIR_ENV: &str = "CEMP_AUTOCAD_INSTANCE_DIR";
 
@@ -300,6 +309,461 @@ pub struct DrawingInspectResponse {
 }
 
 // -----------------------------------------------------------------------------
+// Typed M5.4 Mutation DTOs
+// -----------------------------------------------------------------------------
+
+pub const MAX_BATCH_OPERATIONS: usize = 1000;
+pub const MAX_REASSIGN_HANDLES: usize = 1000;
+pub const MAX_LAYER_NAME_LEN: usize = 255;
+pub const GEOMETRIC_TOLERANCE: f64 = 1e-9;
+pub const MIN_GEOMETRIC_COORD: f64 = -1e9;
+pub const MAX_GEOMETRIC_COORD: f64 = 1e9;
+pub const MIN_RADIUS: f64 = 1e-6;
+pub const MAX_RADIUS: f64 = 1e9;
+
+pub const FORBIDDEN_LAYER_CHARS: &[char] =
+    &['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', '='];
+
+/// Operation payload to create a new layer with validated properties.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateLayerMutationDto {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineweight: Option<i32>,
+}
+
+impl CreateLayerMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            return Err("Layer name cannot be empty or whitespace.".to_string());
+        }
+        if trimmed.len() > MAX_LAYER_NAME_LEN {
+            return Err(format!(
+                "Layer name '{}' exceeds maximum length {}.",
+                trimmed, MAX_LAYER_NAME_LEN
+            ));
+        }
+        if trimmed.contains(FORBIDDEN_LAYER_CHARS) {
+            return Err(format!(
+                "Layer name '{}' contains forbidden AutoCAD characters (<>/\\\":;?*|=).",
+                trimmed
+            ));
+        }
+        if let Some(ci) = self.color_index {
+            if !(1..=255).contains(&ci) {
+                return Err(format!(
+                    "AutoCAD Color Index (ACI) must be between 1 and 255, got {}.",
+                    ci
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Operation payload to create a 2D line segment in model space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateLineMutationDto {
+    pub start: Vec<f64>,
+    pub end: Vec<f64>,
+    pub layer: String,
+}
+
+impl CreateLineMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.start.len() < 2 || self.start.len() > 3 {
+            return Err("Line start coordinate must have 2 or 3 elements.".to_string());
+        }
+        if self.end.len() < 2 || self.end.len() > 3 {
+            return Err("Line end coordinate must have 2 or 3 elements.".to_string());
+        }
+        for (i, &v) in self.start.iter().enumerate() {
+            if !v.is_finite() || !(MIN_GEOMETRIC_COORD..=MAX_GEOMETRIC_COORD).contains(&v) {
+                return Err(format!(
+                    "Line start[{}] is non-finite or out of allowable range: {}",
+                    i, v
+                ));
+            }
+        }
+        for (i, &v) in self.end.iter().enumerate() {
+            if !v.is_finite() || !(MIN_GEOMETRIC_COORD..=MAX_GEOMETRIC_COORD).contains(&v) {
+                return Err(format!(
+                    "Line end[{}] is non-finite or out of allowable range: {}",
+                    i, v
+                ));
+            }
+        }
+        let dx = self.end[0] - self.start[0];
+        let dy = self.end[1] - self.start[1];
+        let dz = (if self.end.len() > 2 { self.end[2] } else { 0.0 })
+            - (if self.start.len() > 2 {
+                self.start[2]
+            } else {
+                0.0
+            });
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if dist_sq < GEOMETRIC_TOLERANCE * GEOMETRIC_TOLERANCE {
+            return Err("Line start and end points must be distinct; length is zero.".to_string());
+        }
+        if self.layer.trim().is_empty() {
+            return Err("Line layer cannot be empty.".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Operation payload to create a 2D circle in model space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateCircleMutationDto {
+    pub center: Vec<f64>,
+    pub radius: f64,
+    pub layer: String,
+}
+
+impl CreateCircleMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.center.len() < 2 || self.center.len() > 3 {
+            return Err("Circle center coordinate must have 2 or 3 elements.".to_string());
+        }
+        for (i, &v) in self.center.iter().enumerate() {
+            if !v.is_finite() || !(MIN_GEOMETRIC_COORD..=MAX_GEOMETRIC_COORD).contains(&v) {
+                return Err(format!(
+                    "Circle center[{}] is non-finite or out of range: {}",
+                    i, v
+                ));
+            }
+        }
+        if !self.radius.is_finite() || self.radius < MIN_RADIUS || self.radius > MAX_RADIUS {
+            return Err(format!(
+                "Circle radius must be positive, finite, and in [{}, {}], got {}.",
+                MIN_RADIUS, MAX_RADIUS, self.radius
+            ));
+        }
+        if self.layer.trim().is_empty() {
+            return Err("Circle layer cannot be empty.".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Operation payload to create a 2D arc in model space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateArcMutationDto {
+    pub center: Vec<f64>,
+    pub radius: f64,
+    pub start_angle_rad: f64,
+    pub end_angle_rad: f64,
+    pub layer: String,
+}
+
+impl CreateArcMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.center.len() < 2 || self.center.len() > 3 {
+            return Err("Arc center coordinate must have 2 or 3 elements.".to_string());
+        }
+        for (i, &v) in self.center.iter().enumerate() {
+            if !v.is_finite() || !(MIN_GEOMETRIC_COORD..=MAX_GEOMETRIC_COORD).contains(&v) {
+                return Err(format!(
+                    "Arc center[{}] is non-finite or out of range: {}",
+                    i, v
+                ));
+            }
+        }
+        if !self.radius.is_finite() || self.radius < MIN_RADIUS || self.radius > MAX_RADIUS {
+            return Err(format!(
+                "Arc radius must be positive, finite, and in [{}, {}], got {}.",
+                MIN_RADIUS, MAX_RADIUS, self.radius
+            ));
+        }
+        if !self.start_angle_rad.is_finite() || !self.end_angle_rad.is_finite() {
+            return Err("Arc angles must be finite.".to_string());
+        }
+        if (self.start_angle_rad - self.end_angle_rad).abs() < GEOMETRIC_TOLERANCE {
+            return Err(
+                "Arc start and end angles cannot be identical; use a Circle instead.".to_string(),
+            );
+        }
+        if self.layer.trim().is_empty() {
+            return Err("Arc layer cannot be empty.".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Single vertex of an AutoCAD lightweight polyline (LWPOLYLINE) for creation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolylineVertexMutationDto {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulge: Option<f64>,
+}
+
+impl PolylineVertexMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.x.is_finite() || !(MIN_GEOMETRIC_COORD..=MAX_GEOMETRIC_COORD).contains(&self.x) {
+            return Err(format!(
+                "Polyline vertex X is non-finite or out of range: {}",
+                self.x
+            ));
+        }
+        if !self.y.is_finite() || !(MIN_GEOMETRIC_COORD..=MAX_GEOMETRIC_COORD).contains(&self.y) {
+            return Err(format!(
+                "Polyline vertex Y is non-finite or out of range: {}",
+                self.y
+            ));
+        }
+        if let Some(b) = self.bulge {
+            if !b.is_finite() {
+                return Err(format!("Polyline vertex bulge is non-finite: {}", b));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Operation payload to create an AutoCAD lightweight polyline (LWPOLYLINE) in model space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePolylineMutationDto {
+    pub vertices: Vec<PolylineVertexMutationDto>,
+    pub is_closed: bool,
+    pub layer: String,
+}
+
+impl CreatePolylineMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.vertices.len() < 2 {
+            return Err("Polyline must have at least 2 vertices.".to_string());
+        }
+        for v in &self.vertices {
+            v.validate()?;
+        }
+        if self.layer.trim().is_empty() {
+            return Err("Polyline layer cannot be empty.".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Operation payload to reassign the layer of explicitly identified entities by handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReassignLayerMutationDto {
+    pub handles: Vec<String>,
+    pub target_layer: String,
+}
+
+impl ReassignLayerMutationDto {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.handles.is_empty() {
+            return Err("Layer reassignment handles list cannot be empty.".to_string());
+        }
+        if self.handles.len() > MAX_REASSIGN_HANDLES {
+            return Err(format!(
+                "Reassignment handles count ({}) exceeds maximum limit ({}).",
+                self.handles.len(),
+                MAX_REASSIGN_HANDLES
+            ));
+        }
+        for h in &self.handles {
+            if h.trim().is_empty() {
+                return Err("Handle cannot be empty or whitespace.".to_string());
+            }
+        }
+        if self.target_layer.trim().is_empty() {
+            return Err("Target layer cannot be empty.".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Closed batch container holding typed AutoCAD drawing mutation operations.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingMutationBatchDto {
+    #[serde(default)]
+    pub layers: Vec<CreateLayerMutationDto>,
+    #[serde(default)]
+    pub lines: Vec<CreateLineMutationDto>,
+    #[serde(default)]
+    pub circles: Vec<CreateCircleMutationDto>,
+    #[serde(default)]
+    pub arcs: Vec<CreateArcMutationDto>,
+    #[serde(default)]
+    pub polylines: Vec<CreatePolylineMutationDto>,
+    #[serde(default)]
+    pub layer_reassignments: Vec<ReassignLayerMutationDto>,
+}
+
+impl DrawingMutationBatchDto {
+    pub fn total_operations_count(&self) -> usize {
+        self.layers.len()
+            + self.lines.len()
+            + self.circles.len()
+            + self.arcs.len()
+            + self.polylines.len()
+            + self.layer_reassignments.len()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let count = self.total_operations_count();
+        if count == 0 {
+            return Err("Mutation batch must contain at least one operation.".to_string());
+        }
+        if count > MAX_BATCH_OPERATIONS {
+            return Err(format!(
+                "Mutation batch operation count ({}) exceeds limit ({}).",
+                count, MAX_BATCH_OPERATIONS
+            ));
+        }
+
+        for l in &self.layers {
+            l.validate()?;
+        }
+        for l in &self.lines {
+            l.validate()?;
+        }
+        for c in &self.circles {
+            c.validate()?;
+        }
+        for a in &self.arcs {
+            a.validate()?;
+        }
+        for p in &self.polylines {
+            p.validate()?;
+        }
+        let mut total_handles = 0;
+        for r in &self.layer_reassignments {
+            r.validate()?;
+            total_handles += r.handles.len();
+            if total_handles > MAX_REASSIGN_HANDLES {
+                return Err(format!(
+                    "Total handles across all reassignments exceeds limit ({}).",
+                    MAX_REASSIGN_HANDLES
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Request payload for `autocad.drawing.preview_change`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingPreviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    pub batch: DrawingMutationBatchDto,
+}
+
+/// Response payload from `autocad.drawing.preview_change`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingPreviewResponse {
+    pub instance_id: String,
+    pub document_id: String,
+    pub document_name: String,
+    pub drawing_state_digest: String,
+    pub dbmod: i32,
+    pub edit_counter: i64,
+    pub preview_token: String,
+    pub token_expires_utc: String,
+    pub planned_operations_count: usize,
+    pub operations_summary: Vec<String>,
+    pub diff_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
+}
+
+/// Request payload for `autocad.drawing.apply_change`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingApplyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    pub document_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    pub batch: DrawingMutationBatchDto,
+}
+
+/// In-process readback verification summary returned by apply_change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadbackVerificationDto {
+    pub verified_created_count: usize,
+    pub verified_reassigned_count: usize,
+    pub geometry_verified: bool,
+    #[serde(default)]
+    pub details: Vec<String>,
+}
+
+/// Response payload from `autocad.drawing.apply_change`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingApplyResponse {
+    pub instance_id: String,
+    pub document_id: String,
+    pub transaction_state: String,
+    #[serde(default)]
+    pub created_handles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub reassigned_handles: Vec<String>,
+    pub readback_verification: ReadbackVerificationDto,
+    pub updated_drawing_state_digest: String,
+    pub updated_dbmod: i32,
+    pub updated_edit_counter: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
+}
+
+/// Request payload for `autocad.drawing.export_dxf_copy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportDxfCopyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    pub target_path: String,
+}
+
+/// Response payload from `autocad.drawing.export_dxf_copy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportDxfCopyResponse {
+    pub instance_id: String,
+    pub document_id: String,
+    pub exported_path: String,
+    pub file_size_bytes: u64,
+    pub sha256_hex: String,
+}
+
+// -----------------------------------------------------------------------------
 // Prerequisite Checker & Worker Specification Builder
 // -----------------------------------------------------------------------------
 
@@ -412,6 +876,42 @@ pub fn autocad_m5_capabilities() -> Vec<CapabilityContract> {
         output_schema_id: "cemp.autocad.drawing.inspect.out.v1".to_string(),
         idempotency: IdempotencyClassification::IdempotentReadOnly,
         retry_policy: RetryClassification::SafeReadOnlyRetry,
+        platform_constraints: win_x64.clone(),
+    });
+    caps.push(CapabilityContract {
+        id: CAP_AUTOCAD_DRAWING_PREVIEW_CHANGE.to_string(),
+        description: "Preview safe drawing mutations and bind cryptographic preview token on active AutoCAD drawing.".to_string(),
+        required_permission: PermissionScope::MutationPreview,
+        requires_approval: false,
+        supports_preview: false,
+        input_schema_id: "cemp.autocad.drawing.preview_change.in.v1".to_string(),
+        output_schema_id: "cemp.autocad.drawing.preview_change.out.v1".to_string(),
+        idempotency: IdempotencyClassification::IdempotentMutation,
+        retry_policy: RetryClassification::NeverRetryAutomatically,
+        platform_constraints: win_x64.clone(),
+    });
+    caps.push(CapabilityContract {
+        id: CAP_AUTOCAD_DRAWING_APPLY_CHANGE.to_string(),
+        description: "Apply approved drawing mutations inside a single AutoCAD transaction with readback verification.".to_string(),
+        required_permission: PermissionScope::MutationApply,
+        requires_approval: true,
+        supports_preview: true,
+        input_schema_id: "cemp.autocad.drawing.apply_change.in.v1".to_string(),
+        output_schema_id: "cemp.autocad.drawing.apply_change.out.v1".to_string(),
+        idempotency: IdempotencyClassification::NonIdempotentMutation,
+        retry_policy: RetryClassification::ReconciliationRequiredBeforeRetry,
+        platform_constraints: win_x64.clone(),
+    });
+    caps.push(CapabilityContract {
+        id: CAP_AUTOCAD_DRAWING_EXPORT_DXF_COPY.to_string(),
+        description: "Export a DXF copy of active AutoCAD drawing into staging directory for host-side verification.".to_string(),
+        required_permission: PermissionScope::DeliverableExport,
+        requires_approval: true,
+        supports_preview: false,
+        input_schema_id: "cemp.autocad.drawing.export_dxf_copy.in.v1".to_string(),
+        output_schema_id: "cemp.autocad.drawing.export_dxf_copy.out.v1".to_string(),
+        idempotency: IdempotencyClassification::IdempotentMutation,
+        retry_policy: RetryClassification::NeverRetryAutomatically,
         platform_constraints: win_x64,
     });
     caps

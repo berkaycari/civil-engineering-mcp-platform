@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
 using Cemp.AutoCad.Plugin.Inspection;
+using Cemp.AutoCad.Plugin.Mutation;
 
 #if AUTOCAD_SDK_AVAILABLE
 using Autodesk.AutoCAD.ApplicationServices;
@@ -14,6 +16,7 @@ namespace Cemp.AutoCad.Plugin;
 public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
 {
     private readonly string _instanceId;
+    private readonly byte[] _signingKey = RandomNumberGenerator.GetBytes(32);
     private readonly ConcurrentDictionary<string, long> _editCounters = new(StringComparer.Ordinal);
 #if AUTOCAD_SDK_AVAILABLE
     private readonly HashSet<nint> _hookedDatabases = [];
@@ -115,6 +118,21 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
     public DrawingInspectResponse InspectDrawing(DrawingInspectRequest request)
     {
         return AutoCadInspector.Inspect(_instanceId, request, _editCounters);
+    }
+
+    public DrawingPreviewResponse PreviewChanges(DrawingPreviewRequest request)
+    {
+        return AutoCadDrawingMutator.PreviewChanges(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public DrawingApplyResponse ApplyChanges(DrawingApplyRequest request)
+    {
+        return AutoCadDrawingMutator.ApplyChanges(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public ExportDxfCopyResponse ExportDxfCopy(ExportDxfCopyRequest request)
+    {
+        return AutoCadDrawingMutator.ExportDxfCopy(_instanceId, request);
     }
 
 #if AUTOCAD_SDK_AVAILABLE

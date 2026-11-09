@@ -8,10 +8,16 @@
 use crate::workers::audit::WorkerAuditLog;
 use crate::workers::autocad::{
     locate_autocad_worker_exe, AutoCadDocumentSummary, AutoCadLayerSummary,
-    DiscoveredInstanceSummary, DocumentListRequest, DocumentListResponse, DrawingInspectRequest,
-    DrawingInspectResponse, InspectionEntityCounts, InstanceListRequest, InstanceListResponse,
+    DiscoveredInstanceSummary, DocumentListRequest, DocumentListResponse, DrawingApplyRequest,
+    DrawingInspectRequest, DrawingInspectResponse, DrawingPreviewRequest, ExportDxfCopyRequest,
+    ExportDxfCopyResponse, InspectionEntityCounts, InstanceListRequest, InstanceListResponse,
     RawAutoCadEntityDto, UnsupportedEntityDiagnosticDto, AUTOCAD_WORKER_ID,
-    CAP_AUTOCAD_DOCUMENT_LIST, CAP_AUTOCAD_DRAWING_INSPECT, CAP_AUTOCAD_INSTANCE_LIST,
+    CAP_AUTOCAD_DOCUMENT_LIST, CAP_AUTOCAD_DRAWING_APPLY_CHANGE,
+    CAP_AUTOCAD_DRAWING_EXPORT_DXF_COPY, CAP_AUTOCAD_DRAWING_INSPECT,
+    CAP_AUTOCAD_DRAWING_PREVIEW_CHANGE, CAP_AUTOCAD_INSTANCE_LIST,
+};
+pub use crate::workers::autocad::{
+    DrawingApplyResponse, DrawingMutationBatchDto, DrawingPreviewResponse,
 };
 use crate::workers::registry::WorkerRegistry;
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
@@ -23,12 +29,14 @@ use cemp_geometry::{
     Arc2, BoundingBox2, Circle2, EntityMetadata, GeometricTolerance, GeometryEntity, GeometryModel,
     GeometryPrimitive, LineSegment2, Point2, Polyline2, PolylineVertex2,
 };
+use cemp_project::manifest::{ArtifactManifest, ArtifactType};
 use cemp_units::LengthMeter;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Typed workflow errors for AutoCAD operations.
@@ -72,6 +80,21 @@ pub enum AutocadWorkflowError {
 
     #[error("DXF import error: {0}")]
     DxfImport(String),
+
+    #[error("Approval required: {0}")]
+    ApprovalRequired(String),
+
+    #[error("Preview token invalid or missing: {0}")]
+    InvalidPreviewToken(String),
+
+    #[error("Mutation validation error: {0}")]
+    MutationValidation(String),
+
+    #[error("Export verification failed: {0}")]
+    ExportVerification(String),
+
+    #[error("Operation state was uncertain and requires reconciliation: {0}")]
+    UncertainState(String),
 }
 
 /// Resolves AutoCAD `INSUNITS` code and optional caller override to a strongly typed `DxfDrawingUnits`
@@ -377,6 +400,70 @@ pub struct AutocadDrawingInspectParams {
     pub entity_cap: Option<i32>,
     /// Explicit unit override if drawing is Unitless (e.g. 'Millimeters', 'Meters').
     pub unit_override: Option<String>,
+}
+
+/// Parameters for `cemp_autocad_drawing_preview_change`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AutocadDrawingPreviewParams {
+    /// Optional target AutoCAD instance ID. If omitted, selected automatically.
+    pub instance_id: Option<String>,
+    /// Optional target open document ID. If omitted, active document is targeted.
+    pub document_id: Option<String>,
+    /// Optional CEMP project ID for revision binding.
+    pub project_id: Option<String>,
+    /// Optional CEMP project revision string for revision binding.
+    pub project_revision: Option<String>,
+    /// Explicit unit override if drawing is Unitless.
+    pub unit_override: Option<String>,
+    /// Batch of closed drawing mutations to preview.
+    pub batch: DrawingMutationBatchDto,
+}
+
+/// Parameters for `cemp_autocad_drawing_apply_change`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AutocadDrawingApplyParams {
+    /// Optional target AutoCAD instance ID.
+    pub instance_id: Option<String>,
+    /// Target open document ID (must match active document and preview token).
+    pub document_id: String,
+    /// Optional CEMP project ID for revision verification.
+    pub project_id: Option<String>,
+    /// Optional CEMP project revision string for revision verification.
+    pub project_revision: Option<String>,
+    /// Cryptographic preview token received from preview_change.
+    pub preview_token: String,
+    /// Mandatory explicit user approval flag. Must be true to apply mutations.
+    pub approved: bool,
+    /// Mandatory human or audit reference string identifying the approval.
+    pub approval_reference: Option<String>,
+    /// Exact batch of mutations to apply (must match previewed batch).
+    pub batch: DrawingMutationBatchDto,
+}
+
+/// Parameters for `cemp_autocad_drawing_export_dxf_copy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutocadExportDxfCopyParams {
+    /// Optional target AutoCAD instance ID.
+    pub instance_id: Option<String>,
+    /// Optional target document ID.
+    pub document_id: Option<String>,
+    /// Target path for the exported DXF deliverable (must have .dxf extension).
+    pub target_path: String,
+    /// Mandatory explicit approval flag for deliverable export.
+    pub approved: bool,
+    /// Mandatory human or audit approval reference.
+    pub approval_reference: Option<String>,
+}
+
+/// Verification report returned by `cemp_autocad_drawing_export_dxf_copy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutocadExportDxfReport {
+    pub exported_path: String,
+    pub file_size_bytes: u64,
+    pub sha256_hex: String,
+    pub verified_dxf_entities_count: usize,
+    pub workflow_verified: bool,
+    pub manifest_registered: bool,
 }
 
 /// Orchestrates the `cemp_autocad_status` workflow asynchronously.
@@ -740,4 +827,382 @@ pub fn compare_native_inspection_with_dxf(
         bounding_box_matched: bbox_matched,
         diagnostics,
     })
+}
+
+// -----------------------------------------------------------------------------
+// M5.4 Controlled Drawing Mutations Workflows
+// -----------------------------------------------------------------------------
+
+/// Orchestrates the `cemp_autocad_drawing_preview_change` workflow asynchronously.
+pub async fn preview_drawing_change_workflow(
+    workspace: &Path,
+    params: &AutocadDrawingPreviewParams,
+) -> Result<DrawingPreviewResponse, AutocadWorkflowError> {
+    if !cfg!(windows) {
+        return Err(AutocadWorkflowError::UnsupportedPlatform(
+            "AutoCAD drawing mutations require Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    params
+        .batch
+        .validate()
+        .map_err(AutocadWorkflowError::MutationValidation)?;
+
+    let worker_exe =
+        locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
+
+    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
+    runtime
+        .start_worker(AUTOCAD_WORKER_ID)
+        .await
+        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let preview_req = DrawingPreviewRequest {
+        instance_id: params.instance_id.clone(),
+        document_id: params.document_id.clone(),
+        project_id: params.project_id.clone(),
+        project_revision: params.project_revision.clone(),
+        unit_override: params.unit_override.clone(),
+        batch: params.batch.clone(),
+    };
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: AUTOCAD_WORKER_ID.to_string(),
+            operation_id: format!("op-prev-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_AUTOCAD_DRAWING_PREVIEW_CHANGE.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationPreview,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 15_000,
+            payload: serde_json::to_value(&preview_req)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?,
+        })
+        .await
+        .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(AUTOCAD_WORKER_ID, "normal preview completion")
+        .await;
+
+    if outcome.state != OperationState::Succeeded {
+        let msg = outcome
+            .error
+            .map(|err| format!("{}: {}", err.code, err.message))
+            .unwrap_or_else(|| "Preview operation failed in worker host.".to_string());
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_PREVIEW_CHANGE.to_string(),
+            msg,
+        ));
+    }
+
+    let raw_resp: DrawingPreviewResponse =
+        serde_json::from_value(outcome.data.ok_or_else(|| {
+            AutocadWorkflowError::Serialization("Missing data in preview response".into())
+        })?)
+        .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?;
+
+    Ok(raw_resp)
+}
+
+/// Orchestrates the `cemp_autocad_drawing_apply_change` workflow asynchronously.
+pub async fn apply_drawing_change_workflow(
+    workspace: &Path,
+    params: &AutocadDrawingApplyParams,
+) -> Result<DrawingApplyResponse, AutocadWorkflowError> {
+    if !cfg!(windows) {
+        return Err(AutocadWorkflowError::UnsupportedPlatform(
+            "AutoCAD drawing mutations require Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "Explicit approval ('approved: true') is mandatory before applying drawing mutations."
+                .to_string(),
+        ));
+    }
+
+    let approval_ref = params.approval_reference.as_ref().ok_or_else(|| {
+        AutocadWorkflowError::ApprovalRequired(
+            "An approval_reference identifier is required when approved=true.".to_string(),
+        )
+    })?;
+
+    if approval_ref.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty or whitespace.".to_string(),
+        ));
+    }
+
+    if params.preview_token.trim().is_empty() {
+        return Err(AutocadWorkflowError::InvalidPreviewToken(
+            "A valid preview_token is required to apply drawing changes.".to_string(),
+        ));
+    }
+
+    params
+        .batch
+        .validate()
+        .map_err(AutocadWorkflowError::MutationValidation)?;
+
+    let worker_exe =
+        locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
+
+    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
+    runtime
+        .start_worker(AUTOCAD_WORKER_ID)
+        .await
+        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let apply_req = DrawingApplyRequest {
+        instance_id: params.instance_id.clone(),
+        document_id: params.document_id.clone(),
+        project_id: params.project_id.clone(),
+        project_revision: params.project_revision.clone(),
+        preview_token: params.preview_token.clone(),
+        approved: true,
+        approval_reference: approval_ref.clone(),
+        batch: params.batch.clone(),
+    };
+
+    let mut op_context = OperationContext::default();
+    if let Some(pid) = &params.project_id {
+        op_context.project_id = Some(pid.clone());
+    }
+    if let Some(rev_str) = &params.project_revision {
+        if let Ok(rev_num) = rev_str.parse::<u64>() {
+            op_context.expected_revision = Some(rev_num);
+        }
+    }
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: AUTOCAD_WORKER_ID.to_string(),
+            operation_id: format!("op-apply-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_AUTOCAD_DRAWING_APPLY_CHANGE.to_string(),
+            operation_context: op_context,
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: Some(approval_ref.clone()),
+            },
+            timeout_ms: 30_000,
+            payload: serde_json::to_value(&apply_req)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?,
+        })
+        .await
+        .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(AUTOCAD_WORKER_ID, "normal apply completion")
+        .await;
+
+    if outcome.state == OperationState::Uncertain {
+        return Err(AutocadWorkflowError::UncertainState(
+            "AutoCAD apply operation timed out or crashed; state is Uncertain and requires explicit reconciliation."
+                .to_string(),
+        ));
+    }
+
+    if outcome.state != OperationState::Succeeded {
+        let msg = outcome
+            .error
+            .map(|err| format!("{}: {}", err.code, err.message))
+            .unwrap_or_else(|| "Apply operation failed in worker host.".to_string());
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_APPLY_CHANGE.to_string(),
+            msg,
+        ));
+    }
+
+    let raw_resp: DrawingApplyResponse = serde_json::from_value(outcome.data.ok_or_else(|| {
+        AutocadWorkflowError::Serialization("Missing data in apply response".into())
+    })?)
+    .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?;
+
+    if raw_resp.transaction_state != "committed" {
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_APPLY_CHANGE.to_string(),
+            format!(
+                "Transaction was not committed (state: {})",
+                raw_resp.transaction_state
+            ),
+        ));
+    }
+
+    Ok(raw_resp)
+}
+
+/// Orchestrates the `cemp_autocad_drawing_export_dxf_copy` workflow asynchronously.
+pub async fn export_dxf_copy_workflow(
+    workspace: &Path,
+    params: &AutocadExportDxfCopyParams,
+) -> Result<AutocadExportDxfReport, AutocadWorkflowError> {
+    if !cfg!(windows) {
+        return Err(AutocadWorkflowError::UnsupportedPlatform(
+            "AutoCAD export requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "Explicit approval ('approved: true') is mandatory before exporting deliverable DXF copy."
+                .to_string(),
+        ));
+    }
+
+    let approval_ref = params.approval_reference.as_ref().ok_or_else(|| {
+        AutocadWorkflowError::ApprovalRequired(
+            "An approval_reference identifier is required when approved=true for export."
+                .to_string(),
+        )
+    })?;
+
+    let target_path = if Path::new(&params.target_path).is_absolute() {
+        PathBuf::from(&params.target_path)
+    } else {
+        workspace.join(&params.target_path)
+    };
+
+    if target_path.extension().and_then(|s| s.to_str()) != Some("dxf") {
+        return Err(AutocadWorkflowError::ExportVerification(
+            "Export target_path must have a .dxf extension.".to_string(),
+        ));
+    }
+
+    if let Some(parent) = target_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let worker_exe =
+        locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
+
+    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
+    runtime
+        .start_worker(AUTOCAD_WORKER_ID)
+        .await
+        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let export_req = ExportDxfCopyRequest {
+        instance_id: params.instance_id.clone(),
+        document_id: params.document_id.clone(),
+        target_path: target_path.to_string_lossy().to_string(),
+    };
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: AUTOCAD_WORKER_ID.to_string(),
+            operation_id: format!("op-exp-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_AUTOCAD_DRAWING_EXPORT_DXF_COPY.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::DeliverableExport,
+                approved: true,
+                approval_reference: Some(approval_ref.clone()),
+            },
+            timeout_ms: 30_000,
+            payload: serde_json::to_value(&export_req)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?,
+        })
+        .await
+        .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(AUTOCAD_WORKER_ID, "normal export completion")
+        .await;
+
+    if outcome.state != OperationState::Succeeded {
+        let msg = outcome
+            .error
+            .map(|err| format!("{}: {}", err.code, err.message))
+            .unwrap_or_else(|| "Export operation failed in worker host.".to_string());
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_EXPORT_DXF_COPY.to_string(),
+            msg,
+        ));
+    }
+
+    let raw_resp: ExportDxfCopyResponse =
+        serde_json::from_value(outcome.data.ok_or_else(|| {
+            AutocadWorkflowError::Serialization("Missing data in export response".into())
+        })?)
+        .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?;
+
+    // Host-side verification: file exists on disk, check bytes and SHA-256
+    if !target_path.is_file() {
+        return Err(AutocadWorkflowError::ExportVerification(format!(
+            "Exported file does not exist at '{}'",
+            target_path.display()
+        )));
+    }
+
+    let bytes = std::fs::read(&target_path).map_err(|e| {
+        AutocadWorkflowError::ExportVerification(format!("Failed to read exported DXF: {e}"))
+    })?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let computed_sha256 = format!("{:x}", hasher.finalize());
+
+    if computed_sha256 != raw_resp.sha256_hex {
+        return Err(AutocadWorkflowError::ExportVerification(format!(
+            "SHA-256 digest mismatch on exported DXF: worker reported '{}', computed '{}'",
+            raw_resp.sha256_hex, computed_sha256
+        )));
+    }
+
+    // Verify entity structure with cemp-dxf
+    let mut cursor = Cursor::new(&bytes);
+    let dxf_result = DxfReader::read_from_reader(&mut cursor, &DxfImportOptions::default())
+        .map_err(|e| {
+            AutocadWorkflowError::DxfImport(format!(
+                "Failed to parse exported DXF with cemp-dxf: {e}"
+            ))
+        })?;
+
+    let entity_count = dxf_result.model.entities().len();
+
+    // Register in manifest if manifest.json exists in workspace
+    let manifest_registered = register_manifest_artifact_if_present(workspace, &target_path);
+
+    Ok(AutocadExportDxfReport {
+        exported_path: raw_resp.exported_path,
+        file_size_bytes: bytes.len() as u64,
+        sha256_hex: computed_sha256,
+        verified_dxf_entities_count: entity_count,
+        workflow_verified: true,
+        manifest_registered,
+    })
+}
+
+fn register_manifest_artifact_if_present(workspace: &Path, target_path: &Path) -> bool {
+    let manifest_path = workspace.join("manifest.json");
+    if !manifest_path.is_file() {
+        return false;
+    }
+
+    let relative_path = match target_path.strip_prefix(workspace) {
+        Ok(rel) => rel.to_string_lossy().to_string(),
+        Err(_) => target_path.to_string_lossy().to_string(),
+    };
+
+    if let Ok(content) = std::fs::read_to_string(&manifest_path) {
+        if let Ok(mut manifest) = serde_json::from_str::<ArtifactManifest>(&content) {
+            if manifest
+                .add_artifact_from_file(workspace, &relative_path, ArtifactType::DrawingDxf)
+                .is_ok()
+            {
+                if let Ok(updated_json) = serde_json::to_string_pretty(&manifest) {
+                    let _ = std::fs::write(&manifest_path, updated_json);
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

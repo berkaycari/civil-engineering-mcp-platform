@@ -628,9 +628,9 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 **Evidence:** [M4 acceptance record](docs/milestones/M4-acceptance-record.md), [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md), contract tests in `crates/cemp-adapter-api/tests/adapter_api_test.rs`, and runtime integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
 
-### M5 â€” AutoCAD native integration
+### M5 — AutoCAD native integration
 
-**Status:** In progress (M5.1, M5.2, M5.3 completed)
+**Status:** In progress (M5.1, M5.2, M5.3, M5.4 completed)
 
 **Decision:** [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED until the M5.1 spike confirms its assumptions),
 [AutoCAD integration research](docs/architecture/autocad-integration-research.md), and
@@ -815,9 +815,11 @@ reporting, exposed as MCP tools.
 **Risks and unresolved questions:** main-thread time on large drawings; ARC/LWPOLYLINE semantic mapping vs DXF; OCS detection API;
 handle stability across save/reopen.
 
-#### M5.4 â€” Controlled drawing mutations
+#### M5.4 — Controlled drawing mutations
 
-**Status:** Planned
+**Status:** Completed (`docs/milestones/M5.4-acceptance-record.md`)
+
+**Evidence:** [M5.4 acceptance record](docs/milestones/M5.4-acceptance-record.md), C# mutation test suites in `workers/autocad-dotnet/tests/`, Rust integration suite in `apps/cemp-mcp/tests/autocad_mutation_test.rs`, and workspace quality gates.
 
 **Objective:** Explicit preview/diff/apply with approval, drawing-context and project-revision checks, document locking,
 transaction, in-process readback, and host-verified DXF-copy evidence.

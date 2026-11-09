@@ -16,6 +16,9 @@ public static class WorkerProtocolConstants
     public const string CapInstanceList = "autocad.instance.list";
     public const string CapDocumentList = "autocad.document.list";
     public const string CapDrawingInspect = "autocad.drawing.inspect";
+    public const string CapDrawingPreviewChange = "autocad.drawing.preview_change";
+    public const string CapDrawingApplyChange = "autocad.drawing.apply_change";
+    public const string CapDrawingExportDxfCopy = "autocad.drawing.export_dxf_copy";
 
     public static bool IsValidIdentifier(string? value)
     {

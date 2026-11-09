@@ -40,4 +40,10 @@ public interface IDrawingSession
     DocumentListResponse ListDocuments();
 
     DrawingInspectResponse InspectDrawing(DrawingInspectRequest request);
+
+    DrawingPreviewResponse PreviewChanges(DrawingPreviewRequest request);
+
+    DrawingApplyResponse ApplyChanges(DrawingApplyRequest request);
+
+    ExportDxfCopyResponse ExportDxfCopy(ExportDxfCopyRequest request);
 }

@@ -603,6 +603,86 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 };
             }
 
+            case BridgeProtocolConstants.CmdDrawingPreviewChange:
+            {
+                DrawingPreviewRequest previewReq;
+                try
+                {
+                    previewReq = request.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DrawingPreviewRequest()
+                        : request.Payload.Deserialize<DrawingPreviewRequest>(JsonFraming.DefaultOptions) ?? new DrawingPreviewRequest();
+                }
+                catch (Exception ex)
+                {
+                    throw new HostExecutionException("ERR_INVALID_PREVIEW_PAYLOAD", $"Failed to deserialize preview request: {ex.Message}");
+                }
+
+                DrawingPreviewResponse previewResp = _session.PreviewChanges(previewReq);
+                return new BridgeCommandResponse
+                {
+                    CorrelationId = request.CorrelationId,
+                    OperationId = request.OperationId,
+                    Command = request.Command,
+                    Succeeded = true,
+                    Data = JsonSerializer.SerializeToElement(previewResp, JsonFraming.DefaultOptions),
+                    Warnings = previewResp.Warnings,
+                    ExecutedThreadId = threadId
+                };
+            }
+
+            case BridgeProtocolConstants.CmdDrawingApplyChange:
+            {
+                DrawingApplyRequest applyReq;
+                try
+                {
+                    applyReq = request.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DrawingApplyRequest()
+                        : request.Payload.Deserialize<DrawingApplyRequest>(JsonFraming.DefaultOptions) ?? new DrawingApplyRequest();
+                }
+                catch (Exception ex)
+                {
+                    throw new HostExecutionException("ERR_INVALID_APPLY_PAYLOAD", $"Failed to deserialize apply request: {ex.Message}");
+                }
+
+                DrawingApplyResponse applyResp = _session.ApplyChanges(applyReq);
+                return new BridgeCommandResponse
+                {
+                    CorrelationId = request.CorrelationId,
+                    OperationId = request.OperationId,
+                    Command = request.Command,
+                    Succeeded = true,
+                    Data = JsonSerializer.SerializeToElement(applyResp, JsonFraming.DefaultOptions),
+                    Warnings = applyResp.Warnings,
+                    ExecutedThreadId = threadId
+                };
+            }
+
+            case BridgeProtocolConstants.CmdDrawingExportDxfCopy:
+            {
+                ExportDxfCopyRequest exportReq;
+                try
+                {
+                    exportReq = request.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new ExportDxfCopyRequest()
+                        : request.Payload.Deserialize<ExportDxfCopyRequest>(JsonFraming.DefaultOptions) ?? new ExportDxfCopyRequest();
+                }
+                catch (Exception ex)
+                {
+                    throw new HostExecutionException("ERR_INVALID_EXPORT_PAYLOAD", $"Failed to deserialize export request: {ex.Message}");
+                }
+
+                ExportDxfCopyResponse exportResp = _session.ExportDxfCopy(exportReq);
+                return new BridgeCommandResponse
+                {
+                    CorrelationId = request.CorrelationId,
+                    OperationId = request.OperationId,
+                    Command = request.Command,
+                    Succeeded = true,
+                    Data = JsonSerializer.SerializeToElement(exportResp, JsonFraming.DefaultOptions),
+                    ExecutedThreadId = threadId
+                };
+            }
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_BRIDGE_COMMAND",

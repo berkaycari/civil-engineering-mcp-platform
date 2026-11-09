@@ -1819,8 +1819,11 @@ pub fn handle_dxf_quantity_apply_with_filesystem(
 }
 
 pub use crate::workflows::autocad::{
-    get_autocad_status_workflow, inspect_drawing_workflow, AutocadDrawingInspectParams,
-    AutocadInspectionReport, AutocadStatusParams, AutocadStatusReport,
+    apply_drawing_change_workflow, export_dxf_copy_workflow, get_autocad_status_workflow,
+    inspect_drawing_workflow, preview_drawing_change_workflow, AutocadDrawingApplyParams,
+    AutocadDrawingInspectParams, AutocadDrawingPreviewParams, AutocadExportDxfCopyParams,
+    AutocadExportDxfReport, AutocadInspectionReport, AutocadStatusParams, AutocadStatusReport,
+    DrawingApplyResponse, DrawingPreviewResponse,
 };
 
 pub async fn handle_autocad_status(
@@ -1837,6 +1840,33 @@ pub async fn handle_autocad_drawing_inspect(
     params: &AutocadDrawingInspectParams,
 ) -> Result<AutocadInspectionReport, String> {
     inspect_drawing_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_preview_change(
+    workspace: &Path,
+    params: &AutocadDrawingPreviewParams,
+) -> Result<DrawingPreviewResponse, String> {
+    preview_drawing_change_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_apply_change(
+    workspace: &Path,
+    params: &AutocadDrawingApplyParams,
+) -> Result<DrawingApplyResponse, String> {
+    apply_drawing_change_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_export_dxf_copy(
+    workspace: &Path,
+    params: &AutocadExportDxfCopyParams,
+) -> Result<AutocadExportDxfReport, String> {
+    export_dxf_copy_workflow(workspace, params)
         .await
         .map_err(|e| e.to_string())
 }

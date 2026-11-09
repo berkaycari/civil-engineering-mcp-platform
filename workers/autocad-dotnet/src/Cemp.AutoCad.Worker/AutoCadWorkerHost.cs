@@ -70,6 +70,42 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.drawing.inspect.out.v1",
             Idempotency = "idempotent_read_only",
             RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingPreviewChange,
+            Description = "Preview and cryptographically bind safe, closed drawing mutation operations on active AutoCAD drawing.",
+            RequiredPermission = "MutationPreview",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.preview_change.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.preview_change.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingApplyChange,
+            Description = "Apply approved, verified drawing mutation operations to active AutoCAD drawing with in-process readback.",
+            RequiredPermission = "MutationApply",
+            RequiresApproval = true,
+            SupportsPreview = true,
+            InputSchemaId = "cemp.autocad.drawing.apply_change.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.apply_change.out.v1",
+            Idempotency = "non_idempotent_mutation",
+            RetryPolicy = "reconciliation_required_before_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingExportDxfCopy,
+            Description = "Export a copy of active AutoCAD drawing to DXF in staging directory for host-side verification.",
+            RequiredPermission = "DeliverableExport",
+            RequiresApproval = true,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.export_dxf_copy.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.export_dxf_copy.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
         }
     ];
 
@@ -668,6 +704,224 @@ public sealed class AutoCadWorkerHost
                     State = "succeeded",
                     Data = bridgeResp.Data,
                     Warnings = bridgeResp.Warnings,
+                    VerificationLevel = "ContractVerified"
+                };
+            }
+
+            case WorkerProtocolConstants.CapDrawingPreviewChange:
+            {
+                DrawingPreviewRequest previewReq;
+                try
+                {
+                    previewReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DrawingPreviewRequest()
+                        : req.Payload.Deserialize<DrawingPreviewRequest>(JsonFraming.DefaultOptions) ?? new DrawingPreviewRequest();
+                    previewReq.Validate();
+                }
+                catch (ProtocolValidationException)
+                {
+                    throw;
+                }
+                catch (JsonException ex)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+                }
+
+                AutoCadInstanceRecord target = InstanceDiscovery.SelectTargetInstance(
+                    previewReq.InstanceId,
+                    _instanceDirOverride,
+                    _allowTestHostProcess);
+
+                var bridgeReq = new BridgeCommandRequest
+                {
+                    CorrelationId = $"br-{correlationId}",
+                    OperationId = operationId,
+                    Command = BridgeProtocolConstants.CmdDrawingPreviewChange,
+                    TimeoutMs = timeoutMs,
+                    Payload = JsonSerializer.SerializeToElement(previewReq, JsonFraming.DefaultOptions)
+                };
+
+                BridgeCommandResponse bridgeResp;
+                await _bridgeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                        target,
+                        bridgeReq,
+                        connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
+                        cancellationToken: cancellationToken,
+                        allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _bridgeLock.Release();
+                }
+
+                if (!bridgeResp.Succeeded)
+                {
+                    StructuredWorkerErrorDto err = bridgeResp.Error
+                        ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", "AutoCAD plugin reported preview failure.");
+                    return new VersionedOperationResponseDto
+                    {
+                        CapabilityId = req.CapabilityId,
+                        State = "failed",
+                        Error = err,
+                        Warnings = bridgeResp.Warnings,
+                        VerificationLevel = "Called"
+                    };
+                }
+
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = bridgeResp.Data,
+                    Warnings = bridgeResp.Warnings,
+                    VerificationLevel = "ContractVerified"
+                };
+            }
+
+            case WorkerProtocolConstants.CapDrawingApplyChange:
+            {
+                DrawingApplyRequest applyReq;
+                try
+                {
+                    applyReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new DrawingApplyRequest()
+                        : req.Payload.Deserialize<DrawingApplyRequest>(JsonFraming.DefaultOptions) ?? new DrawingApplyRequest();
+                    applyReq.Validate();
+                }
+                catch (ProtocolValidationException)
+                {
+                    throw;
+                }
+                catch (JsonException ex)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+                }
+
+                AutoCadInstanceRecord target = InstanceDiscovery.SelectTargetInstance(
+                    applyReq.InstanceId,
+                    _instanceDirOverride,
+                    _allowTestHostProcess);
+
+                var bridgeReq = new BridgeCommandRequest
+                {
+                    CorrelationId = $"br-{correlationId}",
+                    OperationId = operationId,
+                    Command = BridgeProtocolConstants.CmdDrawingApplyChange,
+                    TimeoutMs = timeoutMs,
+                    Payload = JsonSerializer.SerializeToElement(applyReq, JsonFraming.DefaultOptions)
+                };
+
+                BridgeCommandResponse bridgeResp;
+                await _bridgeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                        target,
+                        bridgeReq,
+                        connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
+                        cancellationToken: cancellationToken,
+                        allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _bridgeLock.Release();
+                }
+
+                if (!bridgeResp.Succeeded)
+                {
+                    StructuredWorkerErrorDto err = bridgeResp.Error
+                        ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", "AutoCAD plugin reported apply failure.");
+                    return new VersionedOperationResponseDto
+                    {
+                        CapabilityId = req.CapabilityId,
+                        State = "failed",
+                        Error = err,
+                        Warnings = bridgeResp.Warnings,
+                        VerificationLevel = "Called"
+                    };
+                }
+
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = bridgeResp.Data,
+                    Warnings = bridgeResp.Warnings,
+                    VerificationLevel = "ContractVerified"
+                };
+            }
+
+            case WorkerProtocolConstants.CapDrawingExportDxfCopy:
+            {
+                ExportDxfCopyRequest exportReq;
+                try
+                {
+                    exportReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? new ExportDxfCopyRequest()
+                        : req.Payload.Deserialize<ExportDxfCopyRequest>(JsonFraming.DefaultOptions) ?? new ExportDxfCopyRequest();
+                    exportReq.Validate();
+                }
+                catch (ProtocolValidationException)
+                {
+                    throw;
+                }
+                catch (JsonException ex)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+                }
+
+                AutoCadInstanceRecord target = InstanceDiscovery.SelectTargetInstance(
+                    exportReq.InstanceId,
+                    _instanceDirOverride,
+                    _allowTestHostProcess);
+
+                var bridgeReq = new BridgeCommandRequest
+                {
+                    CorrelationId = $"br-{correlationId}",
+                    OperationId = operationId,
+                    Command = BridgeProtocolConstants.CmdDrawingExportDxfCopy,
+                    TimeoutMs = timeoutMs,
+                    Payload = JsonSerializer.SerializeToElement(exportReq, JsonFraming.DefaultOptions)
+                };
+
+                BridgeCommandResponse bridgeResp;
+                await _bridgeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                        target,
+                        bridgeReq,
+                        connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
+                        cancellationToken: cancellationToken,
+                        allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _bridgeLock.Release();
+                }
+
+                if (!bridgeResp.Succeeded)
+                {
+                    StructuredWorkerErrorDto err = bridgeResp.Error
+                        ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", "AutoCAD plugin reported export failure.");
+                    return new VersionedOperationResponseDto
+                    {
+                        CapabilityId = req.CapabilityId,
+                        State = "failed",
+                        Error = err,
+                        Warnings = bridgeResp.Warnings,
+                        VerificationLevel = "Called"
+                    };
+                }
+
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = bridgeResp.Data,
                     VerificationLevel = "ContractVerified"
                 };
             }

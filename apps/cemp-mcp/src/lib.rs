@@ -332,6 +332,78 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_autocad_drawing_preview_change",
+        description = "Preview and cryptographically bind safe, closed drawing mutation operations (create layer, line, circle, arc, polyline, layer reassignments) on the active AutoCAD drawing."
+    )]
+    pub async fn cemp_autocad_drawing_preview_change(
+        &self,
+        params: Parameters<tools::AutocadDrawingPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_drawing_preview_change(&self.workspace, &params.0).await {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD drawing preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD drawing preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_drawing_apply_change",
+        description = "Apply approved, verified drawing mutation operations to the active AutoCAD drawing inside a single transaction with in-process readback."
+    )]
+    pub async fn cemp_autocad_drawing_apply_change(
+        &self,
+        params: Parameters<tools::AutocadDrawingApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_drawing_apply_change(&self.workspace, &params.0).await {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD drawing apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD drawing apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_drawing_export_dxf_copy",
+        description = "Export a DXF copy of the active AutoCAD drawing into a staging directory for host-side cryptographic and structural verification."
+    )]
+    pub async fn cemp_autocad_drawing_export_dxf_copy(
+        &self,
+        params: Parameters<tools::AutocadExportDxfCopyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_drawing_export_dxf_copy(&self.workspace, &params.0).await {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD export DXF copy serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD export DXF copy failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
