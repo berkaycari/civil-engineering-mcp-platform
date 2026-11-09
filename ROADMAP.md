@@ -56,6 +56,14 @@ failure-injection hardening.
 [AutoCAD integration research](docs/architecture/autocad-integration-research.md) define M5.1 through M5.5.
 All five stages (M5.1, M5.2, M5.3, M5.4, M5.5) are Completed and accepted.
 
+**M6 execution (2026-11-09):** [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), the
+[RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md), and the
+[RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) define the M6 structural
+analysis integration track. Stage M6.0 (RFEM 6 Integration Research, Architecture Decision, and
+Roadmap Planning) is Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md)).
+RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
+and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.1 through M6.7 are planned.
+
 Latest completed implementation commits:
 
 - `3bad193` — `feat(autocad): implement M5.1 native plugin foundation and pipe bridge`
@@ -928,7 +936,98 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 - Compatibility and consistency tests are version-scoped and honestly reported.
 - Headless DXF remains the default for everything it already supports.
 
-### M6 â€” SAP2000 structural analysis integration
+### M6 — RFEM 6 structural analysis integration (Pilot Structural Adapter)
+
+**Status:** In Progress (M6.0 Completed)
+**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md)
+**Technical Specifications:** [RFEM 6 Integration Architecture](docs/architecture/rfem-6-integration.md), [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](docs/architecture/rfem-6-capability-matrix.md)
+
+**Objective:** Integrate Dlubal RFEM 6 as CEMP's first finite-element structural analysis application adapter.
+The integration establishes a backend-agnostic structural analysis domain model in CEMP that is reused across RFEM 6,
+CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket competition workflow.
+
+#### M6.0 — RFEM 6 integration research and architecture decision
+
+**Status:** Completed (2026-11-09)
+**Acceptance Record:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md)
+
+- Inspected workstation environment: RFEM 6.16 (`6.16.0006.370`, build `93dd93a295a`, Trial license) at `D:\Dlubal\RFEM 6.16\`,
+  bundled with Python 3.12.2 and `dlubal.api 2.16.6.370`.
+- Evaluated official Dlubal MCP (`dlubal-mcp`, module `dlubal_mcp`) over stdio vs direct Python gRPC API (`127.0.0.1:9000`).
+- Discovered Dlubal licensing and metering boundary: RFEM software license decoupled from API subscription (Free tier: 500 requests/month;
+  each gRPC call counts as 1 request).
+- Adopted Hybrid Architecture (ADR-005): CEMP-owned Python worker under `cemp.worker.ipc` v1.0 wrapping `dlubal.api` as authoritative core,
+  with mandatory batched mutations (`create_object_list`) to respect API quotas, while treating official `dlubal-mcp` as optional external discovery.
+- Confirmed DASK Maket structural workflow is 100% solvable with RFEM 6 Base Program without paid add-ons.
+
+#### M6.1 — RFEM environment and API connectivity PoC
+
+**Status:** Planned
+
+- Implement Python worker bootstrap in `workers/rfem-python/` targeting bundled Python 3.12 (`D:\Dlubal\RFEM 6.16\bin\python.exe`).
+- Implement `cemp.worker.ipc` v1.0 JSON Lines communication framing, handshake, and health monitoring.
+- Connect to local RFEM gRPC server (`127.0.0.1:9000`) and implement non-mutating `rfem.health` and `rfem.application_info` operations.
+- Graceful detection of closed RFEM application and missing API key without exposing secrets.
+
+#### M6.2 — RFEM model inspection adapter
+
+**Status:** Planned
+
+- Read model metadata, active model name, units, and coordinate systems.
+- Query structural entities: nodes, lines, members, cross-sections, and materials.
+- Query loading entities: load cases, combinations, and static analysis settings.
+- Normalize RFEM entities into CEMP typed representations with dimension-safe quantities (`cemp-units`).
+
+#### M6.3 — Controlled model creation and batch mutation
+
+**Status:** Planned
+
+- Implement 2-phase mutation lifecycle (`cemp_model_preview` -> user approval -> `cemp_model_apply`).
+- Support isolated model creation and entity batch generation: nodes, members, materials, sections, supports, and hinges.
+- Apply static loads: self-weight, nodal forces/moments, and member uniform loads.
+- Enforce strict mutation batching (`create_object_list`) to consume only 1 API request per model creation.
+- Closed-loop readback verification against approved diff.
+
+#### M6.4 — Analysis execution and solver lifecycle orchestration
+
+**Status:** Planned
+
+- Trigger linear static calculations (`calculate_all` / `calculate_specific`).
+- Monitor solver execution, progress, and errors.
+- Handle calculation failure, mesh warnings, and instability diagnostics.
+- Implement analysis run identity, deterministic hashing, and state reconciliation on timeout.
+
+#### M6.5 — Results extraction and verification
+
+**Status:** Planned
+
+- Extract nodal displacements and rotations ($u_x, u_y, u_z, \phi_x, \phi_y, \phi_z$).
+- Extract support reactions ($R_x, R_y, R_z, M_x, M_y, M_z$).
+- Extract member internal forces ($N, V_y, V_z, M_y, M_z$) along member stations.
+- Convert raw tabular data into dimension-safe CEMP engineering tables (`cemp-units`).
+- Implement Verification Level 5 (`ContractVerified`) and Level 6 (`WorkflowVerified`).
+
+#### M6.6 — DASK Maket end-to-end workflow
+
+**Status:** Planned
+
+- Generate complete 3D multi-story building model for DASK competition from CEMP project parameters.
+- Apply dead loads, superimposed mass, and equivalent lateral seismic force profiles.
+- Run linear static analysis and compute story drifts, inter-story drift ratios, and base shear.
+- Independent engineering verification: hand-calculation equilibrium checks ($\sum F = 0, \sum M = 0$).
+- Establish Verification Level 7 (`EngineeringChecked`).
+
+#### M6.7 — Packaging, compatibility and reliability acceptance
+
+**Status:** Planned
+
+- Diagnostic scripts, version validation, and refusal logic for unsupported RFEM versions.
+- Fault injection: RFEM crash during solve, network pipe break, API quota exhaustion, license expiration.
+- Final compatibility matrix and release acceptance record.
+
+---
+
+### M7 — SAP2000 structural analysis integration
 
 **Status:** Planned
 
@@ -936,9 +1035,9 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 
 - Complete an installed-version CSI OAPI compatibility spike, prioritizing a
   C#/.NET 8 worker and evaluating Python `comtypes` as an alternative.
+- Plug SAP2000 adapter into the shared structural analysis domain model established in M6.
 - Implement application lifecycle, model inspection, unit detection, joints/frames,
-  materials/sections, supports/restraints, loads, analysis status, and result
-  extraction.
+  materials/sections, supports/restraints, loads, analysis status, and result extraction.
 - Add save/reopen/readback verification, revision-aware modification, and structural
   result evidence/audit.
 
@@ -949,22 +1048,18 @@ a complete SAP2000 API copy.
 
 - The worker is isolated behind the versioned adapter contract.
 - Supported SAP2000 versions and Windows prerequisites are explicit.
-- Model changes and analyses are safely bounded, revision-aware, and independently
-  verified.
+- Model changes and analyses are safely bounded, revision-aware, and independently verified.
 
-### M7 â€” Python engineering worker runtime
+### M8 — Python engineering worker runtime (Parametric Modeling & Scientific Stack)
 
 **Status:** Planned
 
 **Objectives and deliverables**
 
 - Add Python worker bootstrap, versioned JSON IPC, health, and capability reporting.
-- Add allowlisted typed NumPy/SciPy, pandas, Shapely, and parametric-modeling
-  operations.
+- Add allowlisted typed NumPy/SciPy, pandas, Shapely, and parametric-modeling operations.
 - Enforce resource limits, process isolation, and integration tests.
-- Add a SAP2000 `comtypes` compatibility worker only if the M6 spike requires it.
-
-Python must use the same adapter contract without changing the Rust domain model.
+- Python workers interoperate without leaking Python objects into Rust.
 
 **Acceptance criteria**
 
@@ -972,20 +1067,18 @@ Python must use the same adapter contract without changing the Rust domain model
 - Resource, timeout, crash, and isolation behavior is tested.
 - Python workers interoperate without leaking Python objects into Rust.
 
-### M8 â€” Cross-application engineering workflow
+### M9 — Cross-application engineering workflow
 
 **Status:** Planned
 
 **Objectives and deliverables**
 
-- Maintain one project model and revision graph across DXF, XLSX, and SAP2000.
+- Maintain one project model and revision graph across DXF, XLSX, RFEM 6, and SAP2000.
 - Map common element IDs and metadata between artifacts.
 - Generate structural models from DXF, drawings from structural models, and Excel
   quantities from the same source model.
-- Import SAP2000 results, detect revision mismatches, and validate cross-artifact
-  consistency.
-- Orchestrate preview, approval, apply, hashes, and verification through one bounded
-  MCP workflow.
+- Import solver results, detect revision mismatches, and validate cross-artifact consistency.
+- Orchestrate preview, approval, apply, hashes, and verification through one bounded MCP workflow.
 
 **Acceptance criteria**
 
@@ -993,22 +1086,21 @@ Python must use the same adapter contract without changing the Rust domain model
 - Inconsistent or stale artifacts are detected before mutation or delivery.
 - Every workflow produces traceable verification evidence.
 
-### M9 â€” Production readiness and platform hardening
+### M10 — Production readiness and platform hardening
 
 **Status:** Planned
 
 **Objectives and deliverables**
 
-- Complete the security threat model, permissions, approvals, workspace/process
-  isolation, and cross-platform packaging.
+- Complete the security threat model, permissions, approvals, workspace/process isolation,
+  and cross-platform packaging.
 - Add worker installation/version management, configuration/profiles, diagnostics,
   performance benchmarks, reliability/recovery tests, and a developer SDK.
 - Publish compatibility matrices and end-to-end engineering acceptance tests.
 
 **Acceptance criteria**
 
-- Security, reliability, performance, compatibility, and migration risks have
-  documented dispositions.
+- Security, reliability, performance, compatibility, and migration risks have documented dispositions.
 - Release artifacts are reproducible and verified on supported platforms.
 - Documentation and acceptance claims remain evidence-based.
 
@@ -1016,9 +1108,8 @@ Python must use the same adapter contract without changing the Rust domain model
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), and M5 (M5.1 through M5.5) implementation and verification.
-**Pending:** M6 through M9, including
-SAP2000 structural analysis, Python integration, cross-application workflows, and production hardening.
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), and M6.0 research and architecture acceptance.
+**Pending:** M6.1 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation
@@ -1030,25 +1121,22 @@ SAP2000 structural analysis, Python integration, cross-application workflows, an
 - [ADR-003: Versioned Worker Runtime and Process Infrastructure](docs/adr/ADR-003-worker-runtime-and-ipc.md)
   defines the `cemp.worker.ipc` v1.0 JSON Lines protocol, trusted host worker registry,
   and operation lifecycle state machine.
-- [System architecture audit](docs/architecture/system-audit.md) records the
-  baseline architecture, risks, and integration status.
-- [M1 acceptance record](docs/milestones/M1-acceptance-record.md) records M1 through
-  M1.1.1 implementation and CI evidence.
-- [M2.1 acceptance record](docs/milestones/M2.1-acceptance-record.md) records the
-  geometry/DXF slice, tests, limitations, and verification.
-- [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md) records the
-  headless DXF-to-quantity workflow and transaction hardening evidence.
-- [M4 acceptance record](docs/milestones/M4-acceptance-record.md) records M4.1 through
-  M4.4 worker protocol, runtime, and failure-injection verification.
-- [ADR-004: AutoCAD Native Worker](docs/adr/ADR-004-autocad-native-worker.md) (PROPOSED) selects
+- [ADR-004: AutoCAD Native Worker](docs/adr/ADR-004-autocad-native-worker.md) selects
   an M4-launched stdio worker shim plus an in-process .NET plugin over an authenticated local
   named pipe, attach-only, with a closed typed command set.
+- [ADR-005: RFEM 6 Integration Strategy](docs/adr/ADR-005-rfem-6-integration-strategy.md) selects
+  a CEMP-owned Python worker wrapping official `dlubal.api` over local gRPC (port 9000), enforcing
+  batched mutations to preserve API subscription quotas, with official Dlubal MCP as optional external discovery.
+- [RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md) records the comprehensive
+  architectural design, local environment findings, API comparison, and DASK Maket feasibility.
+- [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) details entity, loading,
+  meshing, solver, and result capabilities across RFEM base, API, MCP, and licensing tiers.
+- [M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md) records the M6.0 research scope,
+  live machine inventory, evidence sources, findings, and acceptance status.
 - [AutoCAD integration research](docs/architecture/autocad-integration-research.md) records the
   2026-11-09 compatibility research, topology comparison, reference evaluation, and risk register.
 - [Autodesk MCP evaluation](docs/research/AUTOCAD-MCP-EVALUATION.md) records the experimental
-  evaluation of the external Autodesk AutoCAD MCP bundle (`26.0.386.3319` on AutoCAD 2027 `R26.0`),
-  classifying it as an optional external read/query/comparison/canvas provider rather than the
-  CEMP-owned AutoCAD write adapter.
+  evaluation of the external Autodesk AutoCAD MCP bundle (`26.0.386.3319` on AutoCAD 2027 `R26.0`).
 
 ## Known limitations and unresolved risks
 
@@ -1056,14 +1144,12 @@ SAP2000 structural analysis, Python integration, cross-application workflows, an
   POLYLINE, and bulge support. OCS/UCS transformations remain deferred.
 - Arbitrary OCS/UCS transformations, 3D geometry, blocks, styles, and custom DXF
   data are not yet modeled losslessly.
-- Advanced DXF entities, topology repair, and preview/diff/apply are not
-  implemented.
-- SAP2000 compatibility is version- and Windows-dependent and requires a future
-  installed-version spike.
-- AutoCAD native integration (M5) is unimplemented. Key open risks: no .NET SDK installed locally,
-  Autodesk's reported move of the 2025/2026 update stream from .NET 8 to .NET 10, SECURELOAD behavior for
-  plugin bundles, main-thread marshalling semantics, and untested 2026/2027 compatibility (see ADR-004 and
-  the research document). Only AutoCAD 2025 is installed locally.
+- Advanced DXF entities, topology repair, and preview/diff/apply are not implemented.
+- AutoCAD native integration (M5) is verified for AutoCAD 2025; 2026/2027 remain unverified.
+- RFEM 6 integration requires a configured Dlubal API key for gRPC calls; Free API subscription
+  is limited to 500 requests/month, necessitating strict mutation batching.
+- SAP2000 compatibility is version- and Windows-dependent and requires a future installed-version spike (M7).
+- Engineering outputs require independent professional review; CEMP is not a certification authority.
 - Excel formula evaluation/recalculation, live AutoCAD/SAP2000 bridges, Python engineering workers,
   and cross-application structural orchestration remain future capabilities (M5â€“M8).
 - Engineering outputs require independent professional review; CEMP is not a
