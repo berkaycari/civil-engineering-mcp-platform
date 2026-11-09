@@ -677,3 +677,86 @@ fn test_dxf_quantity_mcp_handlers_partial_reconciliation_units_and_row_truncatio
 
     let _ = fs::remove_dir_all(workspace);
 }
+
+#[test]
+fn test_excel_table_apply_with_pre_replacement_validator_failure_cleans_temp_and_preserves_target()
+{
+    use cemp_units::{
+        TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableRow,
+    };
+
+    let workspace = std::env::temp_dir().join(format!(
+        "cemp_excel_pre_replace_val_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "Pre-Replacement Validator Test", None).unwrap();
+
+    let table = cemp_units::EngineeringTable {
+        definition: TableDefinition {
+            id: "schedule".into(),
+            name: "Schedule".into(),
+            worksheet: "Schedule".into(),
+            columns: vec![TableColumn {
+                id: "count".into(),
+                name: "Count".into(),
+                data_type: TableDataType::Integer,
+                required: true,
+            }],
+            provenance: None,
+        },
+        rows: vec![TableRow {
+            id: "R-1".into(),
+            cells: vec![TableCell {
+                value: TableCellValue::Integer(42),
+                source: None,
+            }],
+        }],
+    };
+
+    let preview_params = tools::ExcelTablePreviewParams {
+        output_file: "schedule.xlsx".into(),
+        worksheet: "Schedule".into(),
+        table: table.clone(),
+    };
+    let preview = tools::handle_excel_table_preview(&workspace, &preview_params).unwrap();
+
+    let apply_params = tools::ExcelTableApplyParams {
+        output_file: preview_params.output_file.clone(),
+        worksheet: preview_params.worksheet.clone(),
+        table,
+        preview_token: preview.preview_token,
+        approved: true,
+        expected_project_revision: None,
+    };
+
+    let failing_validator =
+        || -> Result<(), String> { Err("simulated pre-replacement precondition violation".into()) };
+
+    let mut filesystem = tools::StandardExcelFileSystem;
+    let err = tools::handle_excel_table_apply_with_filesystem_and_validators(
+        &workspace,
+        &apply_params,
+        &mut filesystem,
+        None,
+        Some(&failing_validator),
+    )
+    .unwrap_err();
+
+    assert!(err.contains(
+        "pre-replacement validation failed: simulated pre-replacement precondition violation"
+    ));
+    assert!(!workspace.join("schedule.xlsx").exists());
+
+    // Check no temp files left behind
+    for entry in fs::read_dir(&workspace).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().to_string();
+        assert!(
+            !name.contains(".workbook.cemp-tmp-"),
+            "temp file was not cleaned up: {name}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(workspace);
+}

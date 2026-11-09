@@ -42,19 +42,21 @@ authority.
 
 **M3 is Completed.** M2.1, M2.2, M2.3, M2.4, M2.4.2, M3.1, M3.2, M3.3,
 M3.4, M3.4.1 (including M3.4.1.1 and M3.4.1.2 hardening), and M3.5
-(M3.5.1, M3.5.1.1, M3.5.2, M3.5.3, and M3.5.4) are implemented and locally
+(M3.5.1, M3.5.1.1, M3.5.2, M3.5.3, M3.5.4, and M3.5.5) are implemented and locally
 verified. M2.4 is complete for the bounded headless DXF workflow; advanced DXF
 editing and preview/apply remain future work. M3.1 establishes the isolated XLSX
 foundation, M3.2 establishes the engineering table and unit-aware quantity model,
 M3.3 establishes deterministic takeoff and reporting, M3.4 establishes safe
 preview/apply workbook mutations, and M3.5 completes the end-to-end headless
 DXF-to-quantity workflow (`cemp_dxf_quantity_preview` and `cemp_dxf_quantity_apply`)
-with transactional XLSX readback verification and manifest registration.
+with transactional XLSX readback verification, source snapshot integrity hardening,
+and manifest registration.
 
 Latest completed implementation commits:
 
 - `9290d50620fbbba4063006276fbf4de71a4a1b4e` — `feat(workflow): implement M3.5.2 DXF quantity orchestration`
 - `850449a8c13451cc5db239d94831cde0130da440` — `feat(mcp): implement M3.5.3 DXF quantity preview and apply`
+- `3cef04073869a766bfe279198877bd1d2bb61b3e` — `test(m3.5): complete transaction hardening and acceptance`
 
 Verification status for that commit:
 
@@ -553,7 +555,16 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Report artifacts are reopened, semantically checked, and registered in the artifact manifest under `ScheduleXlsx`.
 - Existing workbooks with unmanaged styles or formulas are protected by fail-closed preservation.
 
-**Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), commits `9290d50` and `850449a`, and workspace quality gates.
+**Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), commits `9290d50`, `850449a`, and `3cef040`, and workspace quality gates.
+
+##### M3.5.5 — DXF source snapshot integrity hardening
+**Status:** Completed
+- In `preview_dxf_quantity()`, read source DXF once into an immutable byte snapshot, compute SHA-256 and size from the exact bytes, and parse from cursor memory via `DxfReader::read_from_reader()`.
+- Add an optional pre-replacement validation callback to `handle_excel_table_apply_with_filesystem_and_validators()` executing before target workbook backup and replacement.
+- In `apply_dxf_quantity_with_filesystem()`, re-resolve the source DXF path, verify existence and regular file status, verify path identity, and recompute SHA-256 against the recomputed preview before any target mutation.
+- Add regression tests covering single-snapshot parsing/hashing, successful apply with unchanged source, source modified after preview, source modified after apply recomputation before pre-replacement validator, source path changes or deletion, target XLSX/manifest non-mutation on failure, and existing M3.4 Excel transaction tests.
+
+**Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), regression tests in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`, and workspace quality gates.
 
 ### M4 — Worker runtime and process infrastructure
 

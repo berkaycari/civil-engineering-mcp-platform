@@ -1232,6 +1232,7 @@ struct InjectedDxfExcelFileSystem {
     fail_manifest_restore: bool,
     fail_manifest_cleanup: bool,
     fail_workbook_backup_cleanup: bool,
+    on_inspect_workbook_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl cemp_mcp::tools::ExcelFileSystem for InjectedDxfExcelFileSystem {
@@ -1303,6 +1304,11 @@ impl cemp_mcp::tools::ExcelFileSystem for InjectedDxfExcelFileSystem {
 
     fn inspect_workbook(&self, path: &Path) -> Result<cemp_excel::WorkbookInspection, String> {
         let path_str = path.to_string_lossy();
+        if path_str.contains(".workbook.cemp-tmp-") {
+            if let Some(ref hook) = self.on_inspect_workbook_hook {
+                hook();
+            }
+        }
         if self.fail_readback_inspect && path_str.contains(".workbook.cemp-tmp-") {
             return Err("injected readback inspection failure".into());
         }
@@ -1783,4 +1789,210 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
         assert!(err.contains("recovery artifact preserved at"));
         assert!(err.contains("restoration failed"));
     }
+}
+
+#[test]
+fn test_m3_5_5_dxf_source_snapshot_integrity_and_pre_replacement_validation() {
+    use cemp_mcp::tools::{file_digest, handle_manifest_verify};
+    use cemp_mcp::workflows::dxf_quantity::apply_dxf_quantity_with_filesystem;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    let dir = setup_workspace();
+    let dxf_path = dir.path().join("source_model.dxf");
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Millimeters);
+
+    let req = DxfQuantityRequest::new(
+        "source_model.dxf",
+        "takeoff_schedule.xlsx",
+        "Quantities",
+        vec!["BEAMS".into(), "WALLS".into()],
+        vec![
+            LayerTakeoffRecipe::new(
+                "BEAMS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+            LayerTakeoffRecipe::new(
+                "WALLS",
+                LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+            ),
+        ],
+    );
+
+    // 1. Hash and parser use the exact same byte snapshot
+    let raw_bytes_on_disk = fs::read(&dxf_path).unwrap();
+    let expected_sha256 = hex::encode(Sha256::digest(&raw_bytes_on_disk));
+    let expected_size_bytes = raw_bytes_on_disk.len() as u64;
+
+    let preview = preview_dxf_quantity(dir.path(), &req).unwrap();
+    assert_eq!(preview.source_sha256, expected_sha256);
+    assert_eq!(preview.source_size_bytes, expected_size_bytes);
+    assert_eq!(preview.quantity_row_count, 2);
+    for row in &preview.quantity_rows {
+        let source = row.source.as_ref().expect("source must exist");
+        let art = source
+            .artifact
+            .as_ref()
+            .expect("artifact context must exist");
+        assert_eq!(art.artifact_path.as_deref(), Some("source_model.dxf"));
+        assert_eq!(
+            art.artifact_sha256.as_deref(),
+            Some(expected_sha256.as_str())
+        );
+    }
+    assert!(preview.preview_token.starts_with("sha256:") || preview.preview_token.len() == 64);
+    assert!(preview.can_apply);
+
+    // 2. Successful preview and apply with unchanged source
+    let xlsx_path = dir.path().join("takeoff_schedule.xlsx");
+    let manifest_path = dir.path().join("manifest.json");
+    let apply_report = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: req.clone(),
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            allow_partial_results: false,
+        },
+    )
+    .unwrap();
+    assert!(apply_report.committed);
+    assert!(apply_report.readback_verified);
+    assert!(apply_report.quantity_report_readback_verified);
+    assert!(apply_report.manifest_registered);
+    assert_eq!(apply_report.source_sha256, expected_sha256);
+
+    let (baseline_xlsx_sha, _) = file_digest(&xlsx_path).unwrap();
+    let (baseline_manifest_sha, _) = file_digest(&manifest_path).unwrap();
+    let manifest_rep = handle_manifest_verify(dir.path(), None).unwrap();
+    assert!(manifest_rep.is_all_valid);
+    assert!(manifest_rep
+        .items
+        .iter()
+        .any(|it| it.path == "takeoff_schedule.xlsx" && it.is_deliverable));
+
+    // 3. Source DXF modified after preview but before apply -> caught by preview token recomputation
+    let mut updated_req = req.clone();
+    updated_req.selected_layers.push("CURBS".into());
+    updated_req.recipes.push(LayerTakeoffRecipe::new(
+        "CURBS",
+        LayerRecipeOperation::direct_geometry(GeometryMeasurementKind::Length),
+    ));
+    let preview_before_mod = preview_dxf_quantity(dir.path(), &updated_req).unwrap();
+
+    // Modify source DXF on disk
+    let mut mod_bytes = fs::read(&dxf_path).unwrap();
+    mod_bytes.extend_from_slice(b" ");
+    fs::write(&dxf_path, &mod_bytes).unwrap();
+
+    let err_stale = apply_dxf_quantity(
+        dir.path(),
+        &DxfQuantityApplyRequest {
+            request: updated_req.clone(),
+            preview_token: preview_before_mod.preview_token,
+            approved: true,
+            allow_partial_results: false,
+        },
+    )
+    .unwrap_err();
+    assert!(err_stale.contains("preview token is invalid or stale"));
+    // Target XLSX and manifest remain untouched
+    assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    assert_eq!(
+        file_digest(&manifest_path).unwrap().0,
+        baseline_manifest_sha
+    );
+
+    // 4. Source DXF modified after apply recomputation but before pre-replacement validator
+    let fresh_preview = preview_dxf_quantity(dir.path(), &updated_req).unwrap();
+    let fresh_apply_req = DxfQuantityApplyRequest {
+        request: updated_req.clone(),
+        preview_token: fresh_preview.preview_token,
+        approved: true,
+        allow_partial_results: false,
+    };
+
+    let dxf_path_clone = dxf_path.clone();
+    let mut fs_mod_during_readback = InjectedDxfExcelFileSystem {
+        on_inspect_workbook_hook: Some(Arc::new(move || {
+            let mut b = fs::read(&dxf_path_clone).unwrap();
+            b.push(b'\n');
+            fs::write(&dxf_path_clone, b).unwrap();
+        })),
+        ..Default::default()
+    };
+    let err_pre_replace_mod = apply_dxf_quantity_with_filesystem(
+        dir.path(),
+        &fresh_apply_req,
+        &mut fs_mod_during_readback,
+    )
+    .unwrap_err();
+    assert!(err_pre_replace_mod.contains("source DXF was modified concurrently before replacement"));
+    // Target XLSX and manifest remain strictly untouched
+    assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    assert_eq!(
+        file_digest(&manifest_path).unwrap().0,
+        baseline_manifest_sha
+    );
+
+    // 5. Source path resolution changing or failing:
+    // 5a. Source DXF file deleted after apply recomputation but before pre-replacement validator
+    let fresh_preview_del = preview_dxf_quantity(dir.path(), &updated_req).unwrap();
+    let fresh_apply_req_del = DxfQuantityApplyRequest {
+        request: updated_req.clone(),
+        preview_token: fresh_preview_del.preview_token,
+        approved: true,
+        allow_partial_results: false,
+    };
+
+    let dxf_path_clone2 = dxf_path.clone();
+    let mut fs_del_during_readback = InjectedDxfExcelFileSystem {
+        on_inspect_workbook_hook: Some(Arc::new(move || {
+            let _ = fs::remove_file(&dxf_path_clone2);
+        })),
+        ..Default::default()
+    };
+    let err_pre_replace_del = apply_dxf_quantity_with_filesystem(
+        dir.path(),
+        &fresh_apply_req_del,
+        &mut fs_del_during_readback,
+    )
+    .unwrap_err();
+    assert!(err_pre_replace_del.contains("does not exist or is not a file before replacement"));
+    assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    assert_eq!(
+        file_digest(&manifest_path).unwrap().0,
+        baseline_manifest_sha
+    );
+
+    // 5b. Source DXF replaced by a directory after apply recomputation but before pre-replacement validator
+    write_comprehensive_geometry_dxf(&dxf_path, DxfDrawingUnits::Millimeters);
+    let fresh_preview_dir = preview_dxf_quantity(dir.path(), &updated_req).unwrap();
+    let fresh_apply_req_dir = DxfQuantityApplyRequest {
+        request: updated_req,
+        preview_token: fresh_preview_dir.preview_token,
+        approved: true,
+        allow_partial_results: false,
+    };
+
+    let dxf_path_clone3 = dxf_path.clone();
+    let mut fs_dir_during_readback = InjectedDxfExcelFileSystem {
+        on_inspect_workbook_hook: Some(Arc::new(move || {
+            let _ = fs::remove_file(&dxf_path_clone3);
+            fs::create_dir(&dxf_path_clone3).unwrap();
+        })),
+        ..Default::default()
+    };
+    let err_pre_replace_dir = apply_dxf_quantity_with_filesystem(
+        dir.path(),
+        &fresh_apply_req_dir,
+        &mut fs_dir_during_readback,
+    )
+    .unwrap_err();
+    assert!(err_pre_replace_dir.contains("does not exist or is not a file before replacement"));
+    assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
+    assert_eq!(
+        file_digest(&manifest_path).unwrap().0,
+        baseline_manifest_sha
+    );
 }

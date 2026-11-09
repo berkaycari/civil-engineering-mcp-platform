@@ -6,7 +6,7 @@
 //! `cemp-excel` to `cemp-dxf`.
 
 use crate::tools::{
-    file_digest, handle_excel_table_apply_with_filesystem_and_validator,
+    file_digest, handle_excel_table_apply_with_filesystem_and_validators,
     handle_excel_table_preview, load_project_and_manifest, ExcelApplyReport, ExcelFileSystem,
     ExcelTableApplyParams, ExcelTablePreview, ExcelTablePreviewParams, StandardExcelFileSystem,
 };
@@ -26,6 +26,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 /// Canonical schema version for the outer DXF quantity preview fingerprint.
@@ -850,15 +852,25 @@ pub fn preview_dxf_quantity(
         expected_totals,
     } = validate_request_config(workspace, request)?;
 
-    let (source_sha256, source_size_bytes) = file_digest(&input_path)?;
+    let source_bytes = fs::read(&input_path).map_err(|e| {
+        format!(
+            "could not read source DXF file '{}': {e}",
+            request.input_file
+        )
+    })?;
+    let source_size_bytes = source_bytes.len() as u64;
+    let mut hasher = Sha256::new();
+    hasher.update(&source_bytes);
+    let source_sha256 = hex::encode(hasher.finalize());
 
+    let mut cursor = Cursor::new(&source_bytes);
     let import_options = DxfImportOptions {
         policy: request.import_policy,
         unit_override: request.unit_override,
         tolerance: geometric_tolerance,
     };
     let import_result =
-        DxfReader::read_from_file(&input_path, &import_options).map_err(|e| e.to_string())?;
+        DxfReader::read_from_reader(&mut cursor, &import_options).map_err(|e| e.to_string())?;
 
     let imported_entity_count = import_result.model.len();
     let import_warning_count = import_result.warnings.len();
@@ -1266,7 +1278,48 @@ pub fn apply_dxf_quantity_with_filesystem(
             .map_err(|err| err.to_string())
     };
 
-    let excel_apply: ExcelApplyReport = handle_excel_table_apply_with_filesystem_and_validator(
+    let expected_source_path =
+        resolve_safe_workspace_path(workspace, &apply_request.request.input_file)
+            .map_err(|e| e.to_string())?;
+    let expected_source_sha256 = recomputed.source_sha256.clone();
+
+    let pre_replacement_source_validator = || -> Result<(), String> {
+        let re_resolved_source =
+            resolve_safe_workspace_path(workspace, &apply_request.request.input_file).map_err(
+                |e| {
+                    format!(
+                        "pre-replacement source resolution failed for '{}': {e}",
+                        apply_request.request.input_file
+                    )
+                },
+            )?;
+        if !re_resolved_source.exists() || !re_resolved_source.is_file() {
+            return Err(format!(
+                "source DXF file '{}' does not exist or is not a file before replacement",
+                re_resolved_source.display()
+            ));
+        }
+        if re_resolved_source != expected_source_path {
+            return Err(format!(
+                "source DXF path resolved inconsistently before replacement; expected '{}', got '{}'",
+                expected_source_path.display(),
+                re_resolved_source.display()
+            ));
+        }
+        let (current_sha256, _) = file_digest(&re_resolved_source).map_err(|e| {
+            format!("could not calculate source DXF digest before replacement: {e}")
+        })?;
+        if current_sha256 != expected_source_sha256 {
+            return Err(format!(
+                "source DXF was modified concurrently before replacement: expected SHA-256 {}, current {}",
+                expected_source_sha256,
+                current_sha256
+            ));
+        }
+        Ok(())
+    };
+
+    let excel_apply: ExcelApplyReport = handle_excel_table_apply_with_filesystem_and_validators(
         workspace,
         &ExcelTableApplyParams {
             output_file: recomputed.output_file.clone(),
@@ -1278,6 +1331,7 @@ pub fn apply_dxf_quantity_with_filesystem(
         },
         filesystem,
         Some(&validator),
+        Some(&pre_replacement_source_validator),
     )?;
 
     if !excel_apply.manifest_registered {

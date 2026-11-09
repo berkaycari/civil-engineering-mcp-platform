@@ -1239,12 +1239,29 @@ pub fn handle_excel_table_apply_with_filesystem(
 }
 
 pub type ExtraReadbackValidator<'a> = &'a dyn Fn(&EngineeringTable) -> Result<(), String>;
+pub type PreReplacementValidator<'a> = &'a dyn Fn() -> Result<(), String>;
 
 pub fn handle_excel_table_apply_with_filesystem_and_validator(
     workspace: &Path,
     params: &ExcelTableApplyParams,
     filesystem: &mut dyn ExcelFileSystem,
     extra_readback_validator: Option<ExtraReadbackValidator<'_>>,
+) -> Result<ExcelApplyReport, String> {
+    handle_excel_table_apply_with_filesystem_and_validators(
+        workspace,
+        params,
+        filesystem,
+        extra_readback_validator,
+        None,
+    )
+}
+
+pub fn handle_excel_table_apply_with_filesystem_and_validators(
+    workspace: &Path,
+    params: &ExcelTableApplyParams,
+    filesystem: &mut dyn ExcelFileSystem,
+    extra_readback_validator: Option<ExtraReadbackValidator<'_>>,
+    pre_replacement_validator: Option<PreReplacementValidator<'_>>,
 ) -> Result<ExcelApplyReport, String> {
     if !params.approved {
         return Err("apply requires explicit approved=true after reviewing the preview".into());
@@ -1369,6 +1386,13 @@ pub fn handle_excel_table_apply_with_filesystem_and_validator(
     if pre_replace_hash != existing_sha256 {
         let _ = filesystem.remove_file(&temporary_path);
         return Err("target workbook was modified or deleted concurrently before replacement; aborting to prevent data loss".into());
+    }
+
+    if let Some(validator) = pre_replacement_validator {
+        if let Err(error) = validator() {
+            let _ = filesystem.remove_file(&temporary_path);
+            return Err(format!("pre-replacement validation failed: {error}"));
+        }
     }
 
     let backup_path = if output.exists() {
