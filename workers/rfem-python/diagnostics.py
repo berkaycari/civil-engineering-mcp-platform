@@ -232,7 +232,12 @@ def check_api_key_configuration() -> Tuple[bool, str]:
         where key_source is "ENVIRONMENT" | "CONFIG_FILE" | "NONE".
     """
     # 1. Environment variable check
-    env_key = os.environ.get("DLUBAL_API_KEY", "").strip()
+    raw_key = os.environ.get("DLUBAL_API_KEY", "")
+    env_key = raw_key.strip()
+    if (env_key.startswith('"') and env_key.endswith('"')) or (env_key.startswith("'") and env_key.endswith("'")):
+        env_key = env_key[1:-1].strip()
+    if env_key.lower().startswith("bearer "):
+        env_key = env_key[7:].strip()
     if env_key:
         return True, "ENVIRONMENT"
 
@@ -313,7 +318,18 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
         details = "RFEM 6 gRPC server is reachable, but no Dlubal API key is configured. Set DLUBAL_API_KEY or configure %LOCALAPPDATA%\\Dlubal\\api\\config.ini."
     else:
         status = "READY"
-        details = "RFEM 6 environment is fully ready for API connectivity."
+        raw_key = os.environ.get("DLUBAL_API_KEY", "")
+        clean_key = raw_key.strip().strip('"\'')
+        if clean_key.lower().startswith("bearer "):
+            clean_key = clean_key[7:].strip()
+        if key_source == "ENVIRONMENT" and clean_key and not clean_key.startswith("ak-"):
+            details = (
+                "RFEM 6 environment is ready, but DLUBAL_API_KEY does not start with 'ak-'. "
+                "Dlubal API keys generated in Extranet typically start with 'ak-'. "
+                "Ensure you configured the actual generated secret key value rather than its label/name."
+            )
+        else:
+            details = "RFEM 6 environment is fully ready for API connectivity."
 
     return {
         "status": status,

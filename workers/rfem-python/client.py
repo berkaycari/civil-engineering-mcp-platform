@@ -540,7 +540,13 @@ class RfemClient:
                 details={"host": redact_secrets(str(host)), "port": port},
             ) from exc
 
-        self.api_key_value = os.environ.get("DLUBAL_API_KEY", "").strip() or None
+        raw_key = os.environ.get("DLUBAL_API_KEY", "")
+        val = raw_key.strip()
+        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+            val = val[1:-1].strip()
+        if val.lower().startswith("bearer "):
+            val = val[7:].strip()
+        self.api_key_value = val or None
 
     def get_application_info(self) -> Dict[str, Any]:
         """
