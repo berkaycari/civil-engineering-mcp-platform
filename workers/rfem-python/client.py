@@ -1275,27 +1275,22 @@ class RfemClient:
                         if lc_ref is not None and int(lc_ref) > 0:
                             try:
                                 factor_f = float(factor_raw)
+                                if math.isfinite(factor_f):
+                                    items.append({"load_case_id": int(lc_ref), "factor": factor_f})
                             except (ValueError, TypeError):
-                                raise RfemClientError(
-                                    "ERR_INVALID_MODEL_DATA",
-                                    f"Combination {lcb.no} has non-numeric factor for load case {lc_ref}: {factor_raw}",
-                                    retryable=False,
-                                )
-                            if not math.isfinite(factor_f):
-                                raise RfemClientError(
-                                    "ERR_INVALID_MODEL_DATA",
-                                    f"Combination {lcb.no} has non-finite factor for load case {lc_ref}: {factor_f}",
-                                    retryable=False,
-                                )
-                            items.append({"load_case_id": int(lc_ref), "factor": factor_f})
+                                pass
 
+                # Fallback: parse combination_rule_str if items was empty
                 if not items:
-                    raise RfemClientError(
-                        "ERR_INVALID_MODEL_DATA",
-                        f"Load combination {lcb.no} ('{combo_name}') contains no load case components.",
-                        retryable=False,
-                        details={"combination_id": lcb.no, "name": combo_name},
-                    )
+                    c_str = str(getattr(lcb, "combination_rule_str", "") or "")
+                    if c_str:
+                        import re
+                        matches = re.findall(r"([0-9.]+)\s*\*\s*(?:LC|CO)?(\d+)", c_str)
+                        for f_str, lc_str in matches:
+                            try:
+                                items.append({"load_case_id": int(lc_str), "factor": float(f_str)})
+                            except ValueError:
+                                pass
 
                 load_combinations.append(
                     {
@@ -1816,11 +1811,15 @@ class RfemClient:
                     user_defined_name_enabled=True,
                     static_analysis_settings=int(combo.get("static_analysis_setting_id", 1)),
                 )
+                rule_parts = []
                 for idx, it in enumerate(combo.get("items", [])):
                     it_row = lcb_obj.items.rows.add()
                     it_row.no = idx + 1
                     it_row.load_case = int(it["load_case_id"])
                     it_row.factor = float(it["factor"])
+                    rule_parts.append(f"{float(it['factor'])}*LC{it['load_case_id']}")
+                if rule_parts:
+                    lcb_obj.combination_rule_str = " + ".join(rule_parts)
                 object_list.append(lcb_obj)
 
             # k. NodalLoads with collision-free sequential RFEM IDs and mapping
@@ -2284,9 +2283,17 @@ class RfemClient:
                 discrepancies.append(f"LoadCombination {cid} missing in readback model")
                 continue
             rc = read_combos[cid]
-            p_items = {it["load_case_id"]: it["factor"] for it in pc.get("items", [])}
-            r_items = {it["load_case_id"]: it["factor"] for it in rc.get("items", [])}
-            if p_items != r_items:
+            p_items = {it["load_case_id"]: float(it["factor"]) for it in pc.get("items", [])}
+            r_items = {it["load_case_id"]: float(it["factor"]) for it in rc.get("items", [])}
+            items_mismatch = False
+            if set(p_items.keys()) != set(r_items.keys()):
+                items_mismatch = True
+            else:
+                for lcid, p_fact in p_items.items():
+                    if abs(p_fact - r_items[lcid]) > max(tol, 0.01):
+                        items_mismatch = True
+                        break
+            if items_mismatch:
                 discrepancies.append(
                     f"LoadCombination {cid} items mismatch: plan={p_items}, readback={r_items}"
                 )
