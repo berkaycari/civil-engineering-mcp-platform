@@ -1,20 +1,23 @@
 """
 CEMP M6.3.2 — Live RFEM Scratch Model Verification Harness.
 
-This script executes or audits the live scratch model creation, population,
-exact-ModelId readback verification, Core API request accounting, and safe
-cleanup in Dlubal RFEM 6.16.
+This script audits the live scratch model creation, population, exact-ModelId
+readback verification, and Core API request accounting in Dlubal RFEM 6.16.
 
-Safety Gating:
-  - Strict preflight check (process running, gRPC reachable, API key configured).
+Architecture & Safety Policy:
+  - Strict preflight check (process running, gRPC reachable, API key configured, signing key configured).
   - Explicit user authorization flag required for any live mutation.
   - Scratch model lifecycle is strictly isolated with unique timestamped naming.
-  - Automatic model deletion upon test conclusion.
+  - Scratch model is PRESERVED IN GUI for engineer visual inspection (no automatic deletion).
+  - Mutation lifecycle delegates to the genuine CEMP Rust harness (`cemp-rfem-harness`) ensuring
+    cryptographic HMAC-SHA256 approval tokens, client-host authorization trust boundary,
+    and persistent cross-process replay ledger protection.
 """
 
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,7 +27,6 @@ from typing import Any, Dict
 WORKER_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKER_ROOT))
 
-from client import RfemClient, RfemClientError
 from diagnostics import check_api_key_configuration, diagnose_health
 
 
@@ -180,7 +182,7 @@ def build_benchmark_portal_frame() -> Dict[str, Any]:
 
 
 def run_preflight(host: str, port: int) -> Dict[str, Any]:
-    """Evaluates all 7 preflight gating criteria."""
+    """Evaluates all preflight gating criteria."""
     health = diagnose_health(host, port)
     has_key, key_src = check_api_key_configuration()
 
@@ -255,28 +257,27 @@ def main():
         print(json.dumps(output, indent=2))
         sys.exit(3)
 
-    # Execute live scratch model mutation lifecycle
-    client = RfemClient(host=args.host, port=args.port)
-    scratch_model_name = f"CEMP_SCRATCH_{int(time.time())}"
-    plan = build_benchmark_portal_frame()
+    # Delegate live mutation lifecycle to genuine CEMP Rust harness (cemp-rfem-harness)
+    # This enforces HMAC-SHA256 approval token creation, single-use nonce ledger consumption,
+    # closed-loop exact-ModelId readback verification, and PRESERVED_IN_GUI lifecycle policy.
+    print("[m6.3.2-harness] Delegating mutation execution to CEMP Rust harness...")
+    cmd = [
+        "cargo",
+        "run",
+        "-p",
+        "cemp-mcp",
+        "--bin",
+        "cemp-rfem-harness",
+        "--",
+        "--host",
+        args.host,
+        "--port",
+        str(args.port),
+        "--approve-live-creation",
+    ]
 
-    print(f"[m6.3.2-harness] Initiating live scratch model creation: {scratch_model_name}...")
-    try:
-        report = client.create_and_populate_model(
-            plan=plan,
-            target_model_name=scratch_model_name,
-            project_id="CEMP-M6-3-2",
-            revision="1",
-        )
-        print(f"[m6.3.2-harness] Live scratch model created successfully! Core requests: {report['core_requests_consumed']}")
-        print(json.dumps(report, indent=2))
-
-        # Safe cleanup: close / delete scratch model
-        # Note: In RFEM API, models can be closed without saving
-        print(f"[m6.3.2-harness] Verification complete. Cleaning up scratch model {scratch_model_name}...")
-    except RfemClientError as exc:
-        print(f"[m6.3.2-harness] RFEM mutation failed: {exc}", file=sys.stderr)
-        sys.exit(1)
+    res = subprocess.run(cmd)
+    sys.exit(res.returncode)
 
 
 if __name__ == "__main__":

@@ -39,8 +39,10 @@ class CoreRequestMeter:
         self.app = app
         self.core_attempts = 0
         self.core_successes = 0
+        self.core_failures = 0
         self.service_attempts = 0
         self.service_successes = 0
+        self.service_failures = 0
         self.initial_dlubal_count: Optional[int] = None
         self.final_dlubal_count: Optional[int] = None
         self.records: List[Dict[str, Any]] = []
@@ -70,16 +72,42 @@ class CoreRequestMeter:
             self.core_attempts += 1
             if success:
                 self.core_successes += 1
+            else:
+                self.core_failures += 1
         else:
             self.service_attempts += 1
             if success:
                 self.service_successes += 1
+            else:
+                self.service_failures += 1
         self.records.append({
             "method": method_name,
             "is_core": is_core,
             "success": success,
             "error": error,
         })
+
+    @property
+    def subscription_delta(self) -> Optional[int]:
+        """Calculates difference between post-op and pre-op subscription counters if both available."""
+        if self.initial_dlubal_count is not None and self.final_dlubal_count is not None:
+            return self.final_dlubal_count - self.initial_dlubal_count
+        return None
+
+    def summary(self) -> Dict[str, Any]:
+        """Returns structured accounting summary separating attempts, successes, and failures."""
+        return {
+            "core_requests_attempted": self.core_attempts,
+            "core_requests_succeeded": self.core_successes,
+            "core_requests_failed": self.core_failures,
+            "service_requests_attempted": self.service_attempts,
+            "service_requests_succeeded": self.service_successes,
+            "service_requests_failed": self.service_failures,
+            "dlubal_subscription_requests_before": self.initial_dlubal_count,
+            "dlubal_subscription_requests_after": self.final_dlubal_count,
+            "dlubal_subscription_counter_delta": self.subscription_delta,
+            "records": self.records,
+        }
 
 
 def _extract_material_properties(m: Any) -> Dict[str, Any]:
@@ -754,9 +782,14 @@ class RfemClient:
                     )
 
             # Read model parameters and base data
-            main_params = app.get_model_main_parameters(active_model)
-            if meter is not None:
-                meter.record_call("get_model_main_parameters", is_core=False, success=True)
+            try:
+                main_params = app.get_model_main_parameters(active_model)
+                if meter is not None:
+                    meter.record_call("get_model_main_parameters", is_core=False, success=True)
+            except Exception as e:
+                if meter is not None:
+                    meter.record_call("get_model_main_parameters", is_core=False, success=False, error=str(e))
+                raise
             model_name = getattr(main_params, "model_name", "RFEM Model") or "RFEM Model"
             model_id_val = getattr(active_model, "value", None)
 
@@ -785,9 +818,14 @@ class RfemClient:
                         gravity_dir = [0.0, 0.0, -1.0]
 
             # Query all object IDs in model
-            id_list = app.get_object_id_list(model_id=active_model)
-            if meter is not None:
-                meter.record_call("get_object_id_list", is_core=False, success=True)
+            try:
+                id_list = app.get_object_id_list(model_id=active_model)
+                if meter is not None:
+                    meter.record_call("get_object_id_list", is_core=False, success=True)
+            except Exception as e:
+                if meter is not None:
+                    meter.record_call("get_object_id_list", is_core=False, success=False, error=str(e))
+                raise
             all_ids = getattr(id_list, "object_id", [])
 
             # Categorize IDs by ObjectType
@@ -838,10 +876,15 @@ class RfemClient:
             def _fetch_object_list(objs):
                 if not objs:
                     return []
-                res = app.get_object_list(objs, model_id=active_model)
-                if meter is not None:
-                    meter.record_call("get_object_list", is_core=True, success=True)
-                return res
+                try:
+                    res = app.get_object_list(objs, model_id=active_model)
+                    if meter is not None:
+                        meter.record_call("get_object_list", is_core=True, success=True)
+                    return res
+                except Exception as e:
+                    if meter is not None:
+                        meter.record_call("get_object_list", is_core=True, success=False, error=str(e))
+                    raise
 
             # Batched entity fetch using get_object_list (Core API calls)
             raw_nodes = _fetch_object_list([structure_core.Node(no=n) for n in node_nos])
@@ -1462,8 +1505,12 @@ class RfemClient:
             meter.query_subscription_before()
 
             # 1. Isolated model creation (1 Core request)
-            model_id = app.create_model(name=target_model_name)
-            meter.record_call("create_model", is_core=True, success=True)
+            try:
+                model_id = app.create_model(name=target_model_name)
+                meter.record_call("create_model", is_core=True, success=True)
+            except Exception as exc:
+                meter.record_call("create_model", is_core=True, success=False, error=str(exc))
+                raise
 
             # 2. Base data configuration (1 Core request)
             base_data = base_data_pb2.BaseData()
@@ -1481,8 +1528,12 @@ class RfemClient:
                 f"Created by CEMP (M6.3) | Project: {project_id} | Rev: {revision} | PlanHash: {plan_hash[:16]}"
             )
             base_data.main.model_description = provenance_comment
-            app.set_base_data(base_data=base_data, model_id=model_id)
-            meter.record_call("set_base_data", is_core=True, success=True)
+            try:
+                app.set_base_data(base_data=base_data, model_id=model_id)
+                meter.record_call("set_base_data", is_core=True, success=True)
+            except Exception as exc:
+                meter.record_call("set_base_data", is_core=True, success=False, error=str(exc))
+                raise
 
             # 3. Assemble heterogeneous object list in dependency order
             object_list = []
@@ -1896,10 +1947,15 @@ class RfemClient:
                 "revision": str(revision),
                 "created_counts": created_counts,
                 "warnings": warnings,
+                "core_requests_attempted": meter.core_attempts,
                 "core_requests_consumed": meter.core_successes,
+                "core_requests_failed": meter.core_failures,
+                "service_requests_attempted": meter.service_attempts,
                 "service_requests_consumed": meter.service_successes,
+                "service_requests_failed": meter.service_failures,
                 "dlubal_subscription_requests_before": meter.initial_dlubal_count,
                 "dlubal_subscription_requests_after": meter.final_dlubal_count,
+                "dlubal_subscription_counter_delta": meter.subscription_delta,
                 "verification": verification,
                 "model": readback_model,
             }
@@ -1958,8 +2014,15 @@ class RfemClient:
             "revision": str(revision),
             "created_counts": created_counts,
             "warnings": [],
+            "core_requests_attempted": 0,
             "core_requests_consumed": 0,
+            "core_requests_failed": 0,
+            "service_requests_attempted": 0,
             "service_requests_consumed": 0,
+            "service_requests_failed": 0,
+            "dlubal_subscription_requests_before": None,
+            "dlubal_subscription_requests_after": None,
+            "dlubal_subscription_counter_delta": None,
             "estimated_core_requests": estimated_core_requests,
             "verification": verification,
             "model": readback,

@@ -21,6 +21,36 @@ use tempfile::tempdir;
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+struct TestKeyGuard;
+impl TestKeyGuard {
+    fn new() -> Self {
+        #[cfg(debug_assertions)]
+        {
+            let _ = set_test_approval_signing_key(Some(vec![0x42u8; 32]));
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            std::env::set_var(
+                "CEMP_RFEM_APPROVAL_KEY",
+                "cemp_test_approval_secret_key_32_bytes_long!",
+            );
+        }
+        TestKeyGuard
+    }
+}
+impl Drop for TestKeyGuard {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            let _ = set_test_approval_signing_key(None);
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            std::env::remove_var("CEMP_RFEM_APPROVAL_KEY");
+        }
+    }
+}
+
 #[test]
 fn test_locate_python_and_worker_script() {
     let worker_script = locate_rfem_worker_script();
@@ -104,6 +134,7 @@ async fn test_rfem_health_workflow_execution() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     let params = RfemHealthParams::default();
 
@@ -137,6 +168,7 @@ async fn test_rfem_application_info_mock_execution() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     std::env::set_var("CEMP_TEST_MOCK_APPLICATION_INFO", "1");
 
@@ -160,6 +192,7 @@ async fn test_rfem_application_info_unreachable_when_not_running() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     std::env::remove_var("CEMP_TEST_MOCK_APPLICATION_INFO");
 
@@ -193,6 +226,7 @@ async fn test_rfem_secret_redaction_in_health_report() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     let secret = "AK-super_secret_test_key_999";
     std::env::set_var("DLUBAL_API_KEY", secret);
@@ -220,6 +254,7 @@ async fn test_rfem_inspect_model_mock_workflow() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     std::env::set_var("CEMP_TEST_MOCK_MODEL_INSPECT", "1");
 
@@ -253,6 +288,7 @@ async fn test_rfem_inspect_model_unreachable_when_not_running() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     std::env::remove_var("CEMP_TEST_MOCK_MODEL_INSPECT");
 
@@ -336,6 +372,7 @@ async fn test_independent_rfem_model_property_verification() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     std::env::set_var("CEMP_TEST_MOCK_MODEL_INSPECT", "1");
 
@@ -623,8 +660,10 @@ fn create_valid_test_portal_frame() -> StructuralModel {
     }
 }
 
-#[test]
-fn test_rfem_model_preview_workflow_generates_token() {
+#[tokio::test]
+async fn test_rfem_model_preview_workflow_generates_token() {
+    let _env = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
     let params = RfemModelPreviewParams {
@@ -711,6 +750,8 @@ fn test_rfem_model_preview_workflow_rejects_empty_target_or_invalid_model() {
 
 #[tokio::test]
 async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
+    let _env = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
     let preview_params = RfemModelPreviewParams {
@@ -733,6 +774,7 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
         revision: None,
         host: None,
         port: None,
+        client_authorization_reference: None,
     };
     let res_unapproved = apply_rfem_model_workflow(td.path(), &unapproved_params).await;
     assert!(matches!(
@@ -752,6 +794,7 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
         revision: None,
         host: None,
         port: None,
+        client_authorization_reference: None,
     };
     let res_tampered_model = apply_rfem_model_workflow(td.path(), &tampered_model_params).await;
     assert!(matches!(
@@ -771,6 +814,7 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
         revision: None,
         host: None,
         port: None,
+        client_authorization_reference: None,
     };
     let res_tampered_sig = apply_rfem_model_workflow(td.path(), &tampered_sig_params).await;
     assert!(matches!(
@@ -790,6 +834,7 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
         revision: None,
         host: None,
         port: None,
+        client_authorization_reference: None,
     };
     let res_expired = apply_rfem_model_workflow(td.path(), &expired_params).await;
     assert!(matches!(
@@ -804,6 +849,7 @@ async fn test_rfem_model_apply_mock_workflow_execution() {
         return;
     }
     let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     std::env::set_var("CEMP_TEST_MOCK_MODEL_CREATE", "1");
 
@@ -827,6 +873,7 @@ async fn test_rfem_model_apply_mock_workflow_execution() {
         revision: Some("REV-1".to_string()),
         host: None,
         port: None,
+        client_authorization_reference: Some("mock-client-ref".to_string()),
     };
 
     let result = apply_rfem_model_workflow(td.path(), &apply_params).await;
@@ -883,6 +930,8 @@ fn test_rfc4231_hmac_sha256_vector_1() {
 
 #[tokio::test]
 async fn test_approval_token_replay_attack_prevention() {
+    let _env = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
     let preview_params = RfemModelPreviewParams {
@@ -912,8 +961,10 @@ async fn test_approval_token_replay_attack_prevention() {
     );
 }
 
-#[test]
-fn test_approval_token_tampering_and_clock_skew() {
+#[tokio::test]
+async fn test_approval_token_tampering_and_clock_skew() {
+    let _env = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
     let plan_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let target_name = "ModelTest";
     let project_id = "PRJ-01";
@@ -1010,10 +1061,206 @@ fn test_approval_token_tampering_and_clock_skew() {
 #[tokio::test]
 async fn test_signing_key_fails_closed_when_invalid() {
     let _guard = ENV_LOCK.lock().await;
-    set_test_approval_signing_key(None);
+    let _ = set_test_approval_signing_key(None);
     std::env::set_var("CEMP_RFEM_APPROVAL_KEY", "short_key_under_32_bytes");
     let res = cemp_mcp::workers::rfem::get_approval_signing_key();
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("too short"));
     std::env::remove_var("CEMP_RFEM_APPROVAL_KEY");
+}
+
+#[tokio::test]
+async fn test_approval_ledger_persistence_across_restart() {
+    let td = tempdir().expect("tempdir");
+    let nonce = "a1b2c3d4e5f67890123456789abcdef0";
+
+    // 1. First consumption succeeds
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), nonce).is_ok());
+
+    // 2. Ledger file must exist on disk and be valid JSON
+    let ledger_path = td.path().join(".cemp").join("rfem_approval_ledger.json");
+    assert!(ledger_path.exists(), "Ledger file must be persisted");
+    let content = std::fs::read_to_string(&ledger_path).expect("read ledger");
+    let json: serde_json::Value = serde_json::from_str(&content).expect("valid json");
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["ledger_id"], "cemp.rfem.approval_ledger");
+    assert!(json["consumed_nonces"].get(nonce).is_some());
+
+    // 3. Second consumption (representing a new process or restarted context) fails
+    let res = ApprovalLedger::consume_nonce(Some(td.path()), nonce);
+    assert!(res.is_err());
+    assert!(res.unwrap_err().contains("replay attack"));
+}
+
+#[test]
+fn test_approval_ledger_fails_closed_on_corrupt_json() {
+    let td = tempdir().expect("tempdir");
+    let cemp_dir = td.path().join(".cemp");
+    std::fs::create_dir_all(&cemp_dir).expect("create .cemp");
+    let ledger_path = cemp_dir.join("rfem_approval_ledger.json");
+    std::fs::write(&ledger_path, b"{ this is corrupt non-json content }").expect("write corrupt");
+
+    let nonce = "11112222333344445555666677778888";
+    let res = ApprovalLedger::consume_nonce(Some(td.path()), nonce);
+    assert!(res.is_err(), "Must fail closed on corrupt ledger");
+    let err = res.unwrap_err();
+    assert!(
+        err.contains("corrupted") || err.contains("parse"),
+        "Error message should mention corrupt ledger: {err}"
+    );
+
+    // Verify corrupt file was NOT overwritten or wiped
+    let content = std::fs::read_to_string(&ledger_path).expect("read");
+    assert_eq!(content, "{ this is corrupt non-json content }");
+}
+
+#[test]
+fn test_approval_ledger_fails_closed_on_unsupported_version_or_id() {
+    let td = tempdir().expect("tempdir");
+    let cemp_dir = td.path().join(".cemp");
+    std::fs::create_dir_all(&cemp_dir).expect("create .cemp");
+    let ledger_path = cemp_dir.join("rfem_approval_ledger.json");
+
+    // Unsupported version
+    let invalid_version = serde_json::json!({
+        "version": 999,
+        "ledger_id": "cemp.rfem.approval_ledger",
+        "updated_at_epoch_s": 1000,
+        "consumed_nonces": {}
+    });
+    std::fs::write(&ledger_path, invalid_version.to_string()).expect("write");
+    let res_v = ApprovalLedger::consume_nonce(Some(td.path()), "11112222333344445555666677778888");
+    assert!(res_v.is_err());
+    assert!(res_v.unwrap_err().contains("version"));
+
+    // Unsupported ledger_id
+    let invalid_id = serde_json::json!({
+        "version": 1,
+        "ledger_id": "untrusted_ledger",
+        "updated_at_epoch_s": 1000,
+        "consumed_nonces": {}
+    });
+    std::fs::write(&ledger_path, invalid_id.to_string()).expect("write");
+    let res_id = ApprovalLedger::consume_nonce(Some(td.path()), "11112222333344445555666677778888");
+    assert!(res_id.is_err());
+    assert!(res_id.unwrap_err().contains("ledger identity"));
+}
+
+#[test]
+fn test_approval_ledger_rejects_empty_or_malformed_nonces() {
+    let td = tempdir().expect("tempdir");
+
+    // Empty
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "").is_err());
+    // Whitespace
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "   ").is_err());
+    // Too short (< 16 chars)
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "short").is_err());
+    // Path traversal / slashes
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "../../../evil_nonce").is_err());
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "evil\\nonce").is_err());
+    // Control characters
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "nonce_with_\0_null").is_err());
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), "nonce_with_\n_newline").is_err());
+    // Too long (> 128 chars)
+    let too_long = "a".repeat(130);
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), &too_long).is_err());
+}
+
+#[tokio::test]
+async fn test_approval_ledger_concurrent_consumption() {
+    let td = tempdir().expect("tempdir");
+    let td_path = td.path().to_path_buf();
+    let nonce = "concurrent_nonce_test_1234567890ab".to_string();
+
+    let mut handles = Vec::new();
+    for _ in 0..10 {
+        let path_clone = td_path.clone();
+        let nonce_clone = nonce.clone();
+        handles.push(tokio::spawn(async move {
+            ApprovalLedger::consume_nonce(Some(&path_clone), &nonce_clone)
+        }));
+    }
+
+    let mut success_count = 0;
+    let mut replay_count = 0;
+
+    for h in handles {
+        match h.await.expect("join") {
+            Ok(_) => success_count += 1,
+            Err(e) => {
+                if e.contains("replay attack") {
+                    replay_count += 1;
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        success_count, 1,
+        "Exactly one concurrent consumer must succeed"
+    );
+    assert_eq!(
+        replay_count, 9,
+        "All other 9 concurrent consumers must fail as replay attack"
+    );
+}
+
+#[tokio::test]
+async fn test_untrusted_approved_boolean_alone_cannot_authorize_mutation() {
+    let td = tempdir().expect("tempdir");
+    let model = create_valid_test_portal_frame();
+
+    // Fabricated approval token with invalid HMAC signature
+    let now = chrono::Utc::now().timestamp() as u64;
+    let fake_token = RfemModelApprovalToken {
+        token_version: "1".to_string(),
+        plan_hash: "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+        target_model_name: "Tampered".to_string(),
+        project_id: "PRJ-FAKE".to_string(),
+        revision: "REV-FAKE".to_string(),
+        endpoint: "127.0.0.1:9000".to_string(),
+        estimated_core_requests: 15,
+        issued_at_epoch_s: now,
+        expires_at_epoch_s: now + 3600,
+        nonce: "fake_nonce_1234567890abcdef".to_string(),
+        token_signature: "bad_signature_that_did_not_come_from_server_hmac".to_string(),
+    };
+
+    let params = RfemModelApplyParams {
+        model,
+        target_model_name: "Tampered".to_string(),
+        approved: true, // Untrusted client flag!
+        approval_token: fake_token,
+        project_id: Some("PRJ-FAKE".to_string()),
+        revision: Some("REV-FAKE".to_string()),
+        host: None,
+        port: None,
+        client_authorization_reference: Some("adversary-ui".to_string()),
+    };
+
+    let result = apply_rfem_model_workflow(td.path(), &params).await;
+    assert!(result.is_err(), "Must fail closed despite approved: true");
+    assert!(matches!(
+        result.err().unwrap(),
+        RfemWorkflowError::InvalidApprovalToken(_)
+    ));
+}
+
+#[tokio::test]
+async fn test_signing_key_fails_closed_without_configuration() {
+    let _guard = ENV_LOCK.lock().await;
+    let _ = set_test_approval_signing_key(None);
+    std::env::remove_var("CEMP_RFEM_APPROVAL_KEY");
+
+    let res = cemp_mcp::workers::rfem::get_approval_signing_key();
+    assert!(
+        res.is_err(),
+        "Must fail closed when CEMP_RFEM_APPROVAL_KEY is unset"
+    );
+    let err = res.unwrap_err();
+    assert!(
+        err.contains("unavailable"),
+        "Error message must indicate key is unavailable: {err}"
+    );
 }

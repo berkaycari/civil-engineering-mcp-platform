@@ -61,8 +61,9 @@ All five stages (M5.1, M5.2, M5.3, M5.4, M5.5) are Completed and accepted.
 [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) define the M6 structural
 analysis integration track. Stage M6.0 (RFEM 6 Integration Research, Architecture Decision, and
 Roadmap Planning), M6.1 (RFEM Environment & API Connectivity PoC), M6.2 (RFEM Model Inspection Adapter),
-M6.2.1 (RFEM Data Integrity & Security Hardening), M6.2.2 (Live RFEM Read-Only Verification), and
-M6.3 (Controlled Model Creation and Batch Mutation) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md), [M6.2.2 acceptance record](docs/milestones/M6.2.2-acceptance-record.md), [M6.3 acceptance record](docs/milestones/M6.3-acceptance-record.md)).
+M6.2.1 (RFEM Data Integrity & Security Hardening), M6.2.2 (Live RFEM Read-Only Verification),
+M6.3 (Controlled Model Creation and Batch Mutation), M6.3.1 (Security, Engineering Fidelity & Mutation Reliability Hardening), and
+M6.3.1.1 (Approval Ledger & Live Acceptance Harness Hardening) are Completed and accepted ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md), [M6.2.2 acceptance record](docs/milestones/M6.2.2-acceptance-record.md), [M6.3 acceptance record](docs/milestones/M6.3-acceptance-record.md), [M6.3.1 acceptance record](docs/milestones/M6.3.1-acceptance-record.md), [M6.3.1.1 acceptance record](docs/milestones/M6.3.1.1-acceptance-record.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
 and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.4 through M6.7 are planned.
 
@@ -940,8 +941,8 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 
 ### M6 — RFEM 6 structural analysis integration (Pilot Structural Adapter)
 
-**Status:** In Progress (M6.0, M6.1, M6.2, M6.2.1, M6.2.2, M6.3 Completed)
-**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md), [`docs/milestones/M6.2.2-acceptance-record.md`](docs/milestones/M6.2.2-acceptance-record.md), [`docs/milestones/M6.3-acceptance-record.md`](docs/milestones/M6.3-acceptance-record.md)
+**Status:** In Progress (M6.0, M6.1, M6.2, M6.2.1, M6.2.2, M6.3, M6.3.1, M6.3.1.1 Completed)
+**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md), [`docs/milestones/M6.2.2-acceptance-record.md`](docs/milestones/M6.2.2-acceptance-record.md), [`docs/milestones/M6.3-acceptance-record.md`](docs/milestones/M6.3-acceptance-record.md), [`docs/milestones/M6.3.1-acceptance-record.md`](docs/milestones/M6.3.1-acceptance-record.md), [`docs/milestones/M6.3.1.1-acceptance-record.md`](docs/milestones/M6.3.1.1-acceptance-record.md)
 **Technical Specifications:** [RFEM 6 Integration Architecture](docs/architecture/rfem-6-integration.md), [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](docs/architecture/rfem-6-capability-matrix.md)
 
 **Objective:** Integrate Dlubal RFEM 6 as CEMP's first finite-element structural analysis application adapter.
@@ -1032,6 +1033,21 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - Hardened engineering fidelity: custom materials with `StandardParametersTreeTableRow` parameter rows ($E, \nu, \gamma, \rho, G, f_y, f_u$), custom parametric massive I-sections ($A, I_y, I_z, I_t$), strict 6-DOF support/hinge validation (rejecting silent `fixed` fallbacks), explicit load direction validation (rejecting silent `global_z` fallbacks), real `LoadCombination` object rows, and collision-free load mapping.
 - Implemented exact `ModelId` targeting for mutations and closed-loop readbacks, and captured partial failures with `ERR_MODEL_MUTATE_PARTIAL_FAILURE`.
 - Enforced evidence classification distinguishing mock runs (`MOCK_VERIFIED`) from live application verification (`MUTATION_APPLIED`).
+
+#### M6.3.1.1 — Approval ledger & live acceptance harness hardening
+
+**Status:** Completed ([Acceptance Record](docs/milestones/M6.3.1.1-acceptance-record.md))
+
+- Implemented fail-closed persistence for `ApprovalLedger` using kernel-enforced cross-process file locking (Win32 `dwShareMode = 0` with 5s timeout and backoff) and crash-safe atomic temporary file replacement (`.cemp/rfem_approval_ledger.json.tmp.<uuid>` -> `.cemp/rfem_approval_ledger.json`).
+- Enforced strict fail-closed rejection on corrupt JSON, unsupported schema versions, and mismatched ledger IDs, preserving replay history on disk without silent overwrite.
+- Enforced strict nonce format validation rejecting empty, short (< 16 chars), long (> 128 chars), control chars, and path-traversal nonces.
+- Hardened signing key isolation: eliminated test key environment bypass from production paths; disabled test keys in release builds (`cfg!(not(debug_assertions))`); enforced $\ge 32$ bytes minimum key length; failed closed if unconfigured.
+- Clarified client-host human approval trust boundary: formalized that client approval flag (`approved: true` + `client_authorization_reference`), HMAC token verification, and persistent nonce consumption are distinct, non-bypassable controls.
+- Enhanced request accounting in `CoreRequestMeter` and model operations to track attempts, successes, and failures separately for Core and Service calls, and reported `dlubal_subscription_counter_delta` (reported as `None` when unqueried, not `0`).
+- Implemented standalone Rust acceptance harness binary `cemp-rfem-harness` (`apps/cemp-mcp/src/bin/cemp_rfem_harness.rs`), accepting `--preflight-only`, `--approve-live-creation`, `--host`, `--port`, `--workspace`.
+- Updated `workers/rfem-python/scripts/verify_live_scratch_model.py` to delegate execution directly to `cemp-rfem-harness`, removing duplicate/bypass Python creation logic.
+- Established `PRESERVED_IN_GUI` model lifecycle policy allowing structural engineers to visually inspect and audit created models in the RFEM GUI (removing misleading auto-delete claims).
+- Preserved critical gating: M6.3.2 remains BLOCKED and M6.4 remains Planned until live RFEM environment and API credentials are verified.
 
 #### M6.3.2 — Live RFEM scratch model acceptance
 
@@ -1162,7 +1178,7 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), and M6.3.1 (security, engineering fidelity & mutation reliability hardening).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), M6.3.1 (security, engineering fidelity & mutation reliability hardening), and M6.3.1.1 (approval ledger & live acceptance harness hardening).
 **Pending:** M6.4 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked:** M6.3.2 (live RFEM scratch model acceptance — requires active RFEM6.exe process, gRPC port 9000 reachable, and DLUBAL_API_KEY configured).
 

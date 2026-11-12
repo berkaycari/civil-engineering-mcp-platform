@@ -725,6 +725,14 @@ class TestRfemWorker(unittest.TestCase):
             self.assertEqual(report["project_id"], "PROJ_TEST")
             self.assertEqual(report["revision"], "42")
             self.assertEqual(report["core_requests_consumed"], 0)
+            self.assertEqual(report["core_requests_attempted"], 0)
+            self.assertEqual(report["core_requests_failed"], 0)
+            self.assertEqual(report["service_requests_consumed"], 0)
+            self.assertEqual(report["service_requests_attempted"], 0)
+            self.assertEqual(report["service_requests_failed"], 0)
+            self.assertIsNone(report["dlubal_subscription_requests_before"])
+            self.assertIsNone(report["dlubal_subscription_requests_after"])
+            self.assertIsNone(report["dlubal_subscription_counter_delta"])
             self.assertEqual(report["verification"]["status"], "VERIFIED_MATCH")
             self.assertEqual(len(report["verification"]["discrepancies"]), 0)
 
@@ -797,18 +805,40 @@ class TestRfemWorker(unittest.TestCase):
         self.assertEqual(cm.exception.code, "ERR_UNSUPPORTED_DOF")
 
     def test_core_request_meter_accounting(self):
-        """M6.3.1: CoreRequestMeter accurately separates Core and Service methods."""
+        """M6.3.1 / M6.3.1.1: CoreRequestMeter accurately separates Core and Service methods, successes and failures."""
         from client import CoreRequestMeter
         meter = CoreRequestMeter()
         meter.record_call("create_object_list", is_core=True, success=True)
         meter.record_call("get_model_list", is_core=False, success=True)
         meter.record_call("create_object_list", is_core=True, success=False, error="RPC error")
+        meter.record_call("get_base_data", is_core=False, success=False, error="timeout")
 
         self.assertEqual(meter.core_attempts, 2)
         self.assertEqual(meter.core_successes, 1)
-        self.assertEqual(meter.service_attempts, 1)
+        self.assertEqual(meter.core_failures, 1)
+        self.assertEqual(meter.service_attempts, 2)
         self.assertEqual(meter.service_successes, 1)
-        self.assertEqual(len(meter.records), 3)
+        self.assertEqual(meter.service_failures, 1)
+        self.assertEqual(len(meter.records), 4)
+
+        # Delta is None when counters are unqueried
+        self.assertIsNone(meter.subscription_delta)
+
+        # Summary structure
+        summary = meter.summary()
+        self.assertEqual(summary["core_requests_attempted"], 2)
+        self.assertEqual(summary["core_requests_succeeded"], 1)
+        self.assertEqual(summary["core_requests_failed"], 1)
+        self.assertEqual(summary["service_requests_attempted"], 2)
+        self.assertEqual(summary["service_requests_succeeded"], 1)
+        self.assertEqual(summary["service_requests_failed"], 1)
+        self.assertIsNone(summary["dlubal_subscription_counter_delta"])
+
+        # When counters are present, computes positive delta accurately
+        meter.initial_dlubal_count = 1000
+        meter.final_dlubal_count = 1007
+        self.assertEqual(meter.subscription_delta, 7)
+        self.assertEqual(meter.summary()["dlubal_subscription_counter_delta"], 7)
 
     def test_rfem_model_mutate_discrepancy_detection(self):
         """M6.3: Closed-loop verification detects when readback differs beyond tolerance."""

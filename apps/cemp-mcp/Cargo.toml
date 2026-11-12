@@ -14,6 +14,10 @@ path = "src/main.rs"
 name = "cemp-test-worker"
 path = "src/workers/test_worker_bin.rs"
 
+[[bin]]
+name = "cemp-rfem-harness"
+path = "src/workers/rfem_harness_bin.rs"
+
 [dependencies]
 cemp-units = { path = "../../crates/cemp-units" }
 cemp-project = { path = "../../crates/cemp-project" }

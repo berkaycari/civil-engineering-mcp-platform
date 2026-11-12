@@ -188,17 +188,33 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[cfg(debug_assertions)]
 static TEST_SIGNING_KEY_OVERRIDE: std::sync::RwLock<Option<Vec<u8>>> = std::sync::RwLock::new(None);
 
-/// Overrides the signing key strictly for test fixtures and test suites.
-pub fn set_test_approval_signing_key(key: Option<Vec<u8>>) {
+/// Overrides the signing key strictly for test fixtures and unit tests in debug builds.
+/// In release builds (`#[cfg(not(debug_assertions))]`), this function fails closed.
+#[cfg(debug_assertions)]
+pub fn set_test_approval_signing_key(key: Option<Vec<u8>>) -> Result<(), String> {
+    if let Some(ref k) = key {
+        if k.len() < 32 {
+            return Err("Test signing key must be at least 32 bytes long.".into());
+        }
+    }
     if let Ok(mut lock) = TEST_SIGNING_KEY_OVERRIDE.write() {
         *lock = key;
+        Ok(())
+    } else {
+        Err("Failed to acquire test signing key lock.".into())
     }
 }
 
+#[cfg(not(debug_assertions))]
+pub fn set_test_approval_signing_key(_key: Option<Vec<u8>>) -> Result<(), String> {
+    Err("Test signing key injection is strictly disabled in release/production builds.".into())
+}
+
 /// Obtains the approval signing key from secure environment or fails closed.
-/// Never falls back to predictable secrets in production.
+/// Never falls back to predictable secrets in production or ordinary debug execution.
 pub fn get_approval_signing_key() -> Result<Vec<u8>, String> {
     if let Ok(val) = std::env::var(ENV_RFEM_APPROVAL_KEY) {
         let trimmed = val.trim();
@@ -213,84 +229,297 @@ pub fn get_approval_signing_key() -> Result<Vec<u8>, String> {
         }
     }
 
-    if let Ok(test_val) = std::env::var("CEMP_TEST_APPROVAL_KEY") {
-        let trimmed = test_val.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.as_bytes().to_vec());
-        }
-    }
-
-    if let Ok(lock) = TEST_SIGNING_KEY_OVERRIDE.read() {
-        if let Some(ref k) = *lock {
-            return Ok(k.clone());
-        }
-    }
-
     #[cfg(debug_assertions)]
     {
-        Ok(b"CEMP_TEST_APPROVAL_SECRET_KEY_FOR_TESTS_ONLY_64_BYTES_LONG_MINIMUM".to_vec())
+        if let Ok(lock) = TEST_SIGNING_KEY_OVERRIDE.read() {
+            if let Some(ref k) = *lock {
+                if k.len() >= 32 {
+                    return Ok(k.clone());
+                } else {
+                    return Err(
+                        "Injected test signing key is too short; minimum length is 32 bytes."
+                            .into(),
+                    );
+                }
+            }
+        }
     }
 
-    #[cfg(not(debug_assertions))]
+    Err(
+        "Production approval signing key is unavailable. Configure CEMP_RFEM_APPROVAL_KEY in the environment or secret store. Mutation cannot proceed without an authenticated key."
+            .into(),
+    )
+}
+
+// -----------------------------------------------------------------------------
+// Approval Ledger (Cross-Process Replay Protection & Persistence)
+// -----------------------------------------------------------------------------
+
+/// Consumed nonce entry recorded in persistent ledger.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumedNonceEntry {
+    pub nonce: String,
+    pub consumed_at_epoch_s: u64,
+}
+
+pub const APPROVAL_LEDGER_SCHEMA_VERSION: u32 = 1;
+pub const APPROVAL_LEDGER_ID: &str = "cemp.rfem.approval_ledger";
+
+/// Persistent ledger schema for one-time nonce consumption.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalLedgerSchema {
+    pub version: u32,
+    pub ledger_id: String,
+    pub updated_at_epoch_s: u64,
+    pub consumed_nonces: std::collections::HashMap<String, ConsumedNonceEntry>,
+}
+
+// Global thread-safe in-process cache for consumed nonces
+static CONSUMED_NONCES: std::sync::LazyLock<std::sync::RwLock<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashSet::new()));
+
+/// Strictly validates approval token nonce format.
+pub fn validate_nonce_format(nonce: &str) -> Result<&str, String> {
+    let trimmed = nonce.trim();
+    if trimmed.is_empty() {
+        return Err("Approval token nonce cannot be empty or whitespace.".into());
+    }
+    if trimmed.len() < 16 || trimmed.len() > 128 {
+        return Err(format!(
+            "Approval token nonce length ({}) is invalid; must be between 16 and 128 characters.",
+            trimmed.len()
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c == '/' || c == '\\' || c == '\0' || c == ' ')
     {
-        Err(
-            "Production approval signing key is unavailable. Configure CEMP_RFEM_APPROVAL_KEY in the environment or secret store. Mutation cannot proceed without an authenticated key."
+        return Err(
+            "Approval token nonce contains forbidden characters (control, path separators, or whitespace)."
                 .into(),
-        )
+        );
+    }
+    Ok(trimmed)
+}
+
+#[cfg(windows)]
+fn acquire_cross_process_file_lock(
+    lock_path: &Path,
+    timeout: std::time::Duration,
+) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let start = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0) // Windows dwShareMode = 0: exclusive access across all processes
+            .open(lock_path)
+        {
+            Ok(file) => return Ok(file),
+            Err(e) => {
+                let is_sharing_violation = match e.raw_os_error() {
+                    Some(32) => true, // ERROR_SHARING_VIOLATION
+                    Some(33) => true, // ERROR_LOCK_VIOLATION
+                    Some(5) => true,  // ERROR_ACCESS_DENIED
+                    _ => false,
+                };
+                if is_sharing_violation {
+                    if start.elapsed() >= timeout {
+                        return Err(format!(
+                            "Timed out after {:?} waiting for cross-process approval ledger lock at '{}'",
+                            timeout,
+                            lock_path.display()
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                } else {
+                    return Err(format!(
+                        "Failed to open cross-process ledger lock file '{}': {e}",
+                        lock_path.display()
+                    ));
+                }
+            }
+        }
     }
 }
 
-// Global thread-safe ledger for consumed nonces (replay protection)
-static CONSUMED_NONCES: std::sync::LazyLock<std::sync::RwLock<std::collections::HashSet<String>>> =
-    std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashSet::new()));
+#[cfg(not(windows))]
+fn acquire_cross_process_file_lock(
+    lock_path: &Path,
+    timeout: std::time::Duration,
+) -> Result<std::fs::File, String> {
+    let start = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+        {
+            Ok(file) => return Ok(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if start.elapsed() >= timeout {
+                    return Err(format!(
+                        "Timed out after {:?} waiting for cross-process approval ledger lock at '{}'",
+                        timeout,
+                        lock_path.display()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Failed to open cross-process ledger lock file '{}': {e}",
+                    lock_path.display()
+                ));
+            }
+        }
+    }
+}
 
 /// Replay-protection ledger that records and validates one-time token consumption.
 pub struct ApprovalLedger;
 
 impl ApprovalLedger {
-    /// Atomically records a consumed nonce, preventing token reuse.
+    /// Atomically records a consumed nonce, preventing token reuse across processes and restarts.
     pub fn consume_nonce(workspace: Option<&Path>, nonce: &str) -> Result<(), String> {
-        let trimmed = nonce.trim();
-        if trimmed.is_empty() {
-            return Err("Approval token nonce cannot be empty.".into());
-        }
+        let valid_nonce = validate_nonce_format(nonce)?;
 
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now_epoch_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+
+        // 1. In-process mutex check and update
         let mut memory_ledger = CONSUMED_NONCES
             .write()
             .map_err(|e| format!("Approval ledger lock poisoned: {e}"))?;
 
-        if memory_ledger.contains(trimmed) {
+        if memory_ledger.contains(valid_nonce) {
             return Err(format!(
-                "Approval token nonce '{trimmed}' has already been consumed (replay attack rejected)."
+                "Approval token nonce '{valid_nonce}' has already been consumed (replay attack rejected)."
             ));
         }
 
+        // 2. Persistent ledger check and update
         if let Some(ws) = workspace {
             let ledger_dir = ws.join(".cemp");
+            std::fs::create_dir_all(&ledger_dir).map_err(|e| {
+                format!(
+                    "Failed to create approval ledger directory '{}': {e}. Replay protection cannot proceed.",
+                    ledger_dir.display()
+                )
+            })?;
+
+            let lock_path = ledger_dir.join("rfem_approval_ledger.lock");
+            let _process_lock =
+                acquire_cross_process_file_lock(&lock_path, std::time::Duration::from_secs(5))?;
+
             let ledger_file = ledger_dir.join("rfem_approval_ledger.json");
-            if ledger_file.is_file() {
-                if let Ok(contents) = std::fs::read_to_string(&ledger_file) {
-                    if let Ok(persisted_set) =
-                        serde_json::from_str::<std::collections::HashSet<String>>(&contents)
-                    {
-                        if persisted_set.contains(trimmed) {
-                            return Err(format!(
-                                "Approval token nonce '{trimmed}' was already consumed in previous session (replay attack rejected)."
-                            ));
-                        }
-                    }
+            let mut ledger = if ledger_file.exists() {
+                let contents = std::fs::read_to_string(&ledger_file).map_err(|e| {
+                    format!(
+                        "Failed to read approval ledger file '{}': {e}. Fail-closed: mutation rejected to prevent replay bypass.",
+                        ledger_file.display()
+                    )
+                })?;
+
+                let parsed: ApprovalLedgerSchema = serde_json::from_str(&contents).map_err(|e| {
+                    format!(
+                        "Approval ledger file '{}' is corrupted or invalid: {e}. Fail-closed: mutation rejected to prevent replay bypass.",
+                        ledger_file.display()
+                    )
+                })?;
+
+                if parsed.version != APPROVAL_LEDGER_SCHEMA_VERSION {
+                    return Err(format!(
+                        "Unsupported approval ledger version '{}' in '{}' (expected version {}). Fail-closed: mutation rejected.",
+                        parsed.version,
+                        ledger_file.display(),
+                        APPROVAL_LEDGER_SCHEMA_VERSION
+                    ));
                 }
+
+                if parsed.ledger_id != APPROVAL_LEDGER_ID {
+                    return Err(format!(
+                        "Invalid approval ledger identity '{}' in '{}' (expected '{}'). Fail-closed: mutation rejected.",
+                        parsed.ledger_id,
+                        ledger_file.display(),
+                        APPROVAL_LEDGER_ID
+                    ));
+                }
+
+                parsed
+            } else {
+                ApprovalLedgerSchema {
+                    version: APPROVAL_LEDGER_SCHEMA_VERSION,
+                    ledger_id: APPROVAL_LEDGER_ID.to_string(),
+                    updated_at_epoch_s: now_epoch_s,
+                    consumed_nonces: std::collections::HashMap::new(),
+                }
+            };
+
+            if let Some(entry) = ledger.consumed_nonces.get(valid_nonce) {
+                memory_ledger.insert(valid_nonce.to_string());
+                return Err(format!(
+                    "Approval token nonce '{valid_nonce}' was already consumed at epoch {}s (replay attack rejected).",
+                    entry.consumed_at_epoch_s
+                ));
             }
 
-            let _ = std::fs::create_dir_all(&ledger_dir);
-            let mut file_set = memory_ledger.clone();
-            file_set.insert(trimmed.to_string());
-            if let Ok(json_str) = serde_json::to_string(&file_set) {
-                let _ = std::fs::write(&ledger_file, json_str);
+            ledger.consumed_nonces.insert(
+                valid_nonce.to_string(),
+                ConsumedNonceEntry {
+                    nonce: valid_nonce.to_string(),
+                    consumed_at_epoch_s: now_epoch_s,
+                },
+            );
+            ledger.updated_at_epoch_s = now_epoch_s;
+
+            // Safe temporary write, flush, sync, and atomic rename
+            let tmp_name = format!("rfem_approval_ledger.json.tmp.{}", uuid::Uuid::new_v4());
+            let tmp_path = ledger_dir.join(&tmp_name);
+
+            let json_bytes = serde_json::to_vec_pretty(&ledger)
+                .map_err(|e| format!("Failed to serialize approval ledger: {e}"))?;
+
+            let write_res = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let mut tmp_file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp_path)?;
+                tmp_file.write_all(&json_bytes)?;
+                tmp_file.flush()?;
+                tmp_file.sync_all()?;
+                drop(tmp_file);
+                Ok(())
+            })();
+
+            if let Err(e) = write_res {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!(
+                    "Failed to write temporary approval ledger '{}': {e}. Replay protection update failed.",
+                    tmp_path.display()
+                ));
+            }
+
+            if let Err(e) = std::fs::rename(&tmp_path, &ledger_file) {
+                return Err(format!(
+                    "Failed to atomically commit approval ledger from '{}' to '{}': {e}. Recovery temporary file preserved. Mutation aborted.",
+                    tmp_path.display(),
+                    ledger_file.display()
+                ));
             }
         }
 
-        memory_ledger.insert(trimmed.to_string());
+        memory_ledger.insert(valid_nonce.to_string());
         Ok(())
     }
 
@@ -575,8 +804,15 @@ pub struct RfemModelApplyParams {
     pub revision: Option<String>,
     /// Cryptographic approval token issued by preview.
     pub approval_token: RfemModelApprovalToken,
-    /// Explicit human approval flag. Must be true to proceed with live mutation.
+    /// Explicit human authorization confirmation from the trusted MCP client host.
+    /// Note: The boolean flag alone does not prove human identity; the trusted MCP client
+    /// is the designated authorization authority. The server enforces that this flag is true,
+    /// the cryptographic HMAC approval token matches the canonical model and endpoint,
+    /// and the token nonce has not been previously consumed in the ApprovalLedger.
     pub approved: bool,
+    /// Optional client-side authorization reference or audit identifier from the trusted host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_authorization_reference: Option<String>,
 }
 
 /// Closed-loop readback verification report.
@@ -606,9 +842,19 @@ pub struct RfemModelApplyReport {
     pub core_requests_consumed: u32,
     pub service_requests_consumed: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_requests_attempted: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_requests_failed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_requests_attempted: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_requests_failed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dlubal_subscription_requests_before: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dlubal_subscription_requests_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_counter_delta: Option<i64>,
     pub verification: RfemVerificationReport,
     pub summary: cemp_structural::StructuralModelSummary,
 }

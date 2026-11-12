@@ -517,8 +517,12 @@ pub async fn apply_rfem_model_workflow(
                 granted_scope: PermissionScope::MutationApply,
                 approved: true,
                 approval_reference: Some(format!(
-                    "token:{}",
-                    params.approval_token.token_signature
+                    "token:{}|client_ref:{}",
+                    params.approval_token.token_signature,
+                    params
+                        .client_authorization_reference
+                        .as_deref()
+                        .unwrap_or("none")
                 )),
             },
             timeout_ms: 60_000,
@@ -555,10 +559,24 @@ pub async fn apply_rfem_model_workflow(
         let service_requests_consumed = raw_report["service_requests_consumed"]
             .as_u64()
             .unwrap_or(0) as u32;
+        let core_requests_attempted = raw_report["core_requests_attempted"]
+            .as_u64()
+            .map(|v| v as u32);
+        let core_requests_failed = raw_report["core_requests_failed"]
+            .as_u64()
+            .map(|v| v as u32);
+        let service_requests_attempted = raw_report["service_requests_attempted"]
+            .as_u64()
+            .map(|v| v as u32);
+        let service_requests_failed = raw_report["service_requests_failed"]
+            .as_u64()
+            .map(|v| v as u32);
         let dlubal_subscription_requests_before =
             raw_report["dlubal_subscription_requests_before"].as_i64();
         let dlubal_subscription_requests_after =
             raw_report["dlubal_subscription_requests_after"].as_i64();
+        let dlubal_subscription_counter_delta =
+            raw_report["dlubal_subscription_counter_delta"].as_i64();
 
         let created_counts: BTreeMap<String, usize> =
             serde_json::from_value(raw_report["created_counts"].clone()).unwrap_or_default();
@@ -591,8 +609,13 @@ pub async fn apply_rfem_model_workflow(
             warnings,
             core_requests_consumed,
             service_requests_consumed,
+            core_requests_attempted,
+            core_requests_failed,
+            service_requests_attempted,
+            service_requests_failed,
             dlubal_subscription_requests_before,
             dlubal_subscription_requests_after,
+            dlubal_subscription_counter_delta,
             verification,
             summary,
         })
@@ -607,5 +630,242 @@ pub async fn apply_rfem_model_workflow(
             code: err.code,
             message: err.message,
         })
+    }
+}
+
+/// Canonical 2D Portal Frame Benchmark Model for testing, diagnostics, and acceptance harnesses.
+pub fn create_benchmark_portal_frame() -> cemp_structural::StructuralModel {
+    use cemp_structural::*;
+    use cemp_units::{
+        Area, Density, Force, ForcePerLength, Length, Moment, SecondMomentOfArea, SpecificWeight,
+        Stress,
+    };
+
+    StructuralModel {
+        metadata: StructuralModelMetadata {
+            model_name: "CEMP Benchmark Portal Frame".to_string(),
+            model_id: Some("PORTAL-M63".to_string()),
+            unit_system: "MetricSI".to_string(),
+            coordinate_system: "cartesian_z_up".to_string(),
+            gravity_direction: [0.0, 0.0, -1.0],
+            software_source: Some("RFEM 6.16".to_string()),
+            comment: Some("M6.3 canonical benchmark portal frame model".to_string()),
+        },
+        nodes: vec![
+            StructuralNode {
+                id: 1,
+                x: Length::meters(0.0),
+                y: Length::meters(0.0),
+                z: Length::meters(0.0),
+                support_id: Some(1),
+                comment: None,
+            },
+            StructuralNode {
+                id: 2,
+                x: Length::meters(0.0),
+                y: Length::meters(0.0),
+                z: Length::meters(3.5),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 3,
+                x: Length::meters(5.0),
+                y: Length::meters(0.0),
+                z: Length::meters(3.5),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 4,
+                x: Length::meters(5.0),
+                y: Length::meters(0.0),
+                z: Length::meters(0.0),
+                support_id: Some(2),
+                comment: None,
+            },
+        ],
+        lines: vec![
+            StructuralLine {
+                id: 1,
+                line_type: LineType::Line,
+                node_ids: vec![1, 2],
+                comment: None,
+            },
+            StructuralLine {
+                id: 2,
+                line_type: LineType::Line,
+                node_ids: vec![2, 3],
+                comment: None,
+            },
+            StructuralLine {
+                id: 3,
+                line_type: LineType::Line,
+                node_ids: vec![3, 4],
+                comment: None,
+            },
+        ],
+        materials: vec![StructuralMaterial {
+            id: 1,
+            name: "S235".to_string(),
+            category: MaterialCategory::Steel,
+            elastic_modulus: Stress::pascals(2.1e11),
+            shear_modulus: Some(Stress::pascals(8.1e10)),
+            poisson_ratio: 0.3,
+            unit_weight: SpecificWeight::newton_per_cubic_meter(78500.0),
+            density: Some(Density::kilogram_per_cubic_meter(7850.0)),
+            thermal_expansion_coefficient: Some(1.2e-5),
+            yield_strength: Some(Stress::pascals(2.35e8)),
+            ultimate_strength: Some(Stress::pascals(3.6e8)),
+            comment: None,
+        }],
+        cross_sections: vec![StructuralCrossSection {
+            id: 1,
+            name: "HEB 200".to_string(),
+            shape_type: "I-Section".to_string(),
+            material_id: 1,
+            area: Area::square_meters(0.00781),
+            shear_area_y: Some(Area::square_meters(0.003)),
+            shear_area_z: Some(Area::square_meters(0.003)),
+            moment_of_inertia_y: SecondMomentOfArea::meters4(5.696e-5),
+            moment_of_inertia_z: SecondMomentOfArea::meters4(2.003e-5),
+            torsion_constant: SecondMomentOfArea::meters4(5.928e-7),
+            comment: None,
+        }],
+        member_hinges: vec![StructuralMemberHinge {
+            id: 1,
+            axial_x: HingeRelease::Fixed,
+            shear_y: HingeRelease::Fixed,
+            shear_z: HingeRelease::Fixed,
+            torsion_x: HingeRelease::Fixed,
+            bending_y: HingeRelease::Free,
+            bending_z: HingeRelease::Free,
+            comment: None,
+        }],
+        members: vec![
+            StructuralMember {
+                id: 1,
+                line_id: 1,
+                member_type: MemberType::Column,
+                section_id: 1,
+                start_hinge_id: None,
+                end_hinge_id: None,
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+            StructuralMember {
+                id: 2,
+                line_id: 2,
+                member_type: MemberType::Beam,
+                section_id: 1,
+                start_hinge_id: Some(1),
+                end_hinge_id: Some(1),
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+            StructuralMember {
+                id: 3,
+                line_id: 3,
+                member_type: MemberType::Column,
+                section_id: 1,
+                start_hinge_id: None,
+                end_hinge_id: None,
+                rotation_angle_rad: 0.0,
+                comment: None,
+            },
+        ],
+        nodal_supports: vec![
+            StructuralNodalSupport {
+                id: 1,
+                node_ids: vec![1],
+                translation_x: SupportSpring::Fixed,
+                translation_y: SupportSpring::Fixed,
+                translation_z: SupportSpring::Fixed,
+                rotation_x: SupportSpring::Fixed,
+                rotation_y: SupportSpring::Fixed,
+                rotation_z: SupportSpring::Fixed,
+                comment: None,
+            },
+            StructuralNodalSupport {
+                id: 2,
+                node_ids: vec![4],
+                translation_x: SupportSpring::Fixed,
+                translation_y: SupportSpring::Fixed,
+                translation_z: SupportSpring::Fixed,
+                rotation_x: SupportSpring::Free,
+                rotation_y: SupportSpring::Free,
+                rotation_z: SupportSpring::Free,
+                comment: None,
+            },
+        ],
+        static_analysis_settings: vec![StructuralStaticAnalysisSettings {
+            id: 1,
+            name: "Linear Static".to_string(),
+            analysis_type: StaticAnalysisType::GeometricallyLinear,
+            max_iterations: 100,
+            comment: None,
+        }],
+        load_cases: vec![
+            StructuralLoadCase {
+                id: 1,
+                name: "Self-weight".to_string(),
+                action_category: LoadActionCategory::Permanent,
+                self_weight_active: true,
+                self_weight_factor: [0.0, 0.0, -1.0],
+                static_analysis_setting_id: Some(1),
+                comment: None,
+            },
+            StructuralLoadCase {
+                id: 2,
+                name: "Imposed Load".to_string(),
+                action_category: LoadActionCategory::Variable,
+                self_weight_active: false,
+                self_weight_factor: [0.0, 0.0, 0.0],
+                static_analysis_setting_id: Some(1),
+                comment: None,
+            },
+        ],
+        load_combinations: vec![StructuralLoadCombination {
+            id: 1,
+            name: "ULS 1".to_string(),
+            combination_type: CombinationType::Uls,
+            items: vec![
+                LoadCombinationItem {
+                    load_case_id: 1,
+                    factor: 1.35,
+                },
+                LoadCombinationItem {
+                    load_case_id: 2,
+                    factor: 1.5,
+                },
+            ],
+            comment: None,
+        }],
+        nodal_forces: vec![StructuralNodalForce {
+            id: 1,
+            load_case_id: 2,
+            node_id: 2,
+            fx: Force::newtons(10000.0),
+            fy: Force::newtons(0.0),
+            fz: Force::newtons(0.0),
+            comment: None,
+        }],
+        nodal_moments: vec![StructuralNodalMoment {
+            id: 1,
+            load_case_id: 2,
+            node_id: 3,
+            mx: Moment::newton_meters(0.0),
+            my: Moment::newton_meters(5000.0),
+            mz: Moment::newton_meters(0.0),
+            comment: None,
+        }],
+        member_loads: vec![StructuralMemberUniformLoad {
+            id: 1,
+            member_id: 2,
+            load_case_id: 2,
+            direction: LoadDirection::GlobalZ,
+            magnitude: ForcePerLength::newtons_per_meter(-15000.0),
+            comment: None,
+        }],
     }
 }
