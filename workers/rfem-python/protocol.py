@@ -73,6 +73,20 @@ def get_worker_capabilities() -> List[Dict[str, Any]]:
                 {"os": "windows", "arch": "x86_64"}
             ],
         },
+        {
+            "id": "rfem.analysis.run",
+            "description": "Execute finite-element linear static analysis on RFEM 6 model with solver lifecycle tracking.",
+            "required_permission": "MutationApply",
+            "requires_approval": True,
+            "supports_preview": False,
+            "input_schema_id": "cemp.rfem.analysis.run.in.v1",
+            "output_schema_id": "cemp.rfem.analysis.run.out.v1",
+            "idempotency": "non_idempotent_mutation",
+            "retry_policy": "never_retry_automatically",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
     ]
 
 

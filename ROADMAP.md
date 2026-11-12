@@ -1083,12 +1083,15 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
 
-**Status:** Planned
+**Status:** Planned / Offline Preparation Complete (Live Milestone Blocked pending M6.3.2) ([Offline Preparation Record](docs/milestones/M6.4-offline-solver-lifecycle-preparation.md))
 
-- Trigger linear static calculations (`calculate_all` / `calculate_specific`).
-- Monitor solver execution, progress, and errors.
-- Handle calculation failure, mesh warnings, and instability diagnostics.
-- Implement analysis run identity, deterministic hashing, and state reconciliation on timeout.
+- Offline preparation completed: implemented `cemp-structural::solver` with 11-state `SolverLifecycleState`, transition validator, structured diagnostics, and event audit history.
+- Registered capability `rfem.analysis.run` (`CAP_RFEM_ANALYSIS_RUN`) with typed DTOs `RfemAnalysisRunParams` and `RfemAnalysisRunReport`.
+- Enforced strict `is_fake_solver` flag reporting (`true` for all mocks/fakes, `false` for live RFEM).
+- Analyzed Column 3 rigid-body torsional mode ($\det \mathbf{K} = 0$, nullity 1) under small-displacement 1st-order linear 3D frame theory and established 4-tier scientific classification.
+- Inspected official Dlubal API calculation methods (`calculate_all`, `calculate_specific`, `has_results`) and documented quota consumption (1 Core request per solve).
+- All 38 Python worker tests, 21 `cemp-structural` tests, and 38 `rfem_worker_test` tests pass cleanly.
+- Live M6.4 execution remains strictly BLOCKED until M6.3.2 Stage 2 live acceptance is completed and committed on `main`.
 
 #### M6.5 — Results extraction and verification
 
@@ -1202,7 +1205,7 @@ a complete SAP2000 API copy.
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
 M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), M6.3.1 (security, engineering fidelity & mutation reliability hardening), M6.3.1.1 (approval ledger & live acceptance harness hardening), M6.3.1.2 (staged approval & truthful live acceptance harness), and M6.3.2 Stage 1 (live RFEM benchmark preview acceptance).
-**Pending:** M6.4 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+**Pending:** M6.4 (offline foundation complete; live solve blocked pending M6.3.2), M6.5 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked / In Progress:** M6.3.2 (Stage 1 ACCEPTED; Stage 2 live scratch model creation & closed-loop verification is READY FOR SEPARATE OPERATOR AUTHORIZATION — M6.3.2 overall remains NOT ACCEPTED until Stage 2 live execution).
 
 ## Technical decisions and detailed documentation

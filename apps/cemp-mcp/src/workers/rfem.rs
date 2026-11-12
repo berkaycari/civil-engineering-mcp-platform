@@ -31,6 +31,9 @@ pub const CAP_RFEM_MODEL_INSPECT: &str = "rfem.model.inspect";
 /// M6.3 capability: create isolated RFEM 6 model and populate structural entities and static loads in batched operations.
 pub const CAP_RFEM_MODEL_MUTATE: &str = "rfem.model.mutate";
 
+/// M6.4 capability: run finite-element linear static analysis on RFEM 6 model with solver lifecycle tracking.
+pub const CAP_RFEM_ANALYSIS_RUN: &str = "rfem.analysis.run";
+
 /// Standard installation paths for RFEM 6 on Windows.
 pub const DEFAULT_RFEM_6_16_PYTHON_EXE: &str = r"D:\Dlubal\RFEM 6.16\bin\python.exe";
 pub const DEFAULT_PROGRAMFILES_RFEM_PYTHON_EXE: &str =
@@ -866,6 +869,75 @@ pub struct RfemModelApplyReport {
 }
 
 // -----------------------------------------------------------------------------
+// Typed DTOs for M6.4 Operations (Analysis Run & Solver Lifecycle)
+// -----------------------------------------------------------------------------
+
+fn default_analysis_true() -> bool {
+    true
+}
+
+/// Parameters for `cemp_rfem_analysis_run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemAnalysisRunParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Target RFEM model name or identifier. If omitted, targets the currently active model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_model_name: Option<String>,
+    /// Whether to calculate all load cases and combinations (default: true).
+    #[serde(default = "default_analysis_true")]
+    pub calculate_all: bool,
+    /// Specific loading IDs (load cases/combinations) to calculate if `calculate_all` is false.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_ids: Vec<i32>,
+    /// Whether to skip warning dialogs in RFEM (default: true).
+    #[serde(default = "default_analysis_true")]
+    pub skip_warnings: bool,
+    /// Explicit human authorization confirmation from trusted MCP host.
+    pub approved: bool,
+    /// Optional client-side authorization reference or audit identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_authorization_reference: Option<String>,
+}
+
+/// Execution report returned by `cemp_rfem_analysis_run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemAnalysisRunReport {
+    /// High-level status ("COMPLETED", "FAILED", "TIMED_OUT", "CANCELLED", etc.).
+    pub status: String,
+    /// Formal lifecycle state.
+    pub lifecycle_state: cemp_structural::SolverLifecycleState,
+    /// Target RFEM model name.
+    pub model_name: String,
+    /// Whether the solver execution succeeded.
+    pub succeeded: bool,
+    /// Whether results were verified to exist in the model after calculation.
+    pub has_results: bool,
+    /// Summary message or calculation exit note.
+    pub message: String,
+    /// Structured diagnostics emitted by solver or preflight checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<cemp_structural::SolverDiagnostic>,
+    /// History of lifecycle events traversed during execution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifecycle_history: Vec<cemp_structural::SolverLifecycleEvent>,
+    /// Calculation wall-clock elapsed time in milliseconds.
+    pub elapsed_ms: u64,
+    /// Core API requests consumed by calculation (1 Core request per calculate operation in live RFEM).
+    pub core_requests_consumed: u32,
+    /// Service API queries consumed (e.g. has_results check).
+    pub service_requests_consumed: u32,
+    /// CRITICAL AUDIT FLAG: True if calculation was executed against a simulated/fake/mock solver.
+    /// Under no circumstances may a mock or fake solver report `is_fake_solver: false`.
+    pub is_fake_solver: bool,
+}
+
+// -----------------------------------------------------------------------------
 // Prerequisite Checker & Environment Policy
 // -----------------------------------------------------------------------------
 
@@ -965,6 +1037,9 @@ pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
             "CEMP_TEST_MOCK_APPLICATION_INFO".to_string(),
             "CEMP_TEST_MOCK_MODEL_INSPECT".to_string(),
             "CEMP_TEST_MOCK_MODEL_CREATE".to_string(),
+            "CEMP_TEST_MOCK_SOLVER".to_string(),
+            "CEMP_TEST_MOCK_SOLVER_SINGULARITY".to_string(),
+            "CEMP_TEST_MOCK_SOLVER_TIMEOUT".to_string(),
             "CEMP_TEST_MOCK_PROCESS_RUNNING".to_string(),
             "CEMP_TEST_MOCK_PORT_REACHABLE".to_string(),
         ],
@@ -1031,6 +1106,21 @@ pub fn rfem_capabilities() -> Vec<CapabilityContract> {
             supports_preview: true,
             input_schema_id: "cemp.rfem.model.mutate.in.v1".into(),
             output_schema_id: "cemp.rfem.model.mutate.out.v1".into(),
+            idempotency: IdempotencyClassification::NonIdempotentMutation,
+            retry_policy: RetryClassification::NeverRetryAutomatically,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_ANALYSIS_RUN.to_string(),
+            description: "Execute finite-element linear static analysis on RFEM 6 model with solver lifecycle tracking.".into(),
+            required_permission: PermissionScope::MutationApply,
+            requires_approval: true,
+            supports_preview: false,
+            input_schema_id: "cemp.rfem.analysis.run.in.v1".into(),
+            output_schema_id: "cemp.rfem.analysis.run.out.v1".into(),
             idempotency: IdempotencyClassification::NonIdempotentMutation,
             retry_policy: RetryClassification::NeverRetryAutomatically,
             platform_constraints: vec![PlatformConstraint::new(

@@ -2,17 +2,18 @@
 
 use cemp_mcp::workers::rfem::{
     build_rfem_worker_spec, hmac_sha256, locate_rfem_python_exe, locate_rfem_worker_script,
-    set_test_approval_signing_key, validate_rfem_endpoint, ApprovalLedger, RfemModelApplyParams,
-    RfemModelApprovalToken, RfemModelPreviewParams, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
-    CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
+    set_test_approval_signing_key, validate_rfem_endpoint, ApprovalLedger, RfemAnalysisRunParams,
+    RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams, CAP_RFEM_ANALYSIS_RUN,
+    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
+    DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
     apply_rfem_model_workflow, build_confirmation_phrase, build_harness_preview_details,
     classify_apply_outcome, create_benchmark_portal_frame, get_rfem_application_info_workflow,
     get_rfem_health_workflow, inspect_rfem_model_workflow, preview_rfem_model_workflow,
-    validate_harness_plan_hash, verify_confirmation_phrase, RfemApplicationInfoParams,
-    RfemHealthParams, RfemInspectModelParams, RfemModelApplyReport, RfemVerificationReport,
-    RfemWorkflowError,
+    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_confirmation_phrase,
+    RfemApplicationInfoParams, RfemHealthParams, RfemInspectModelParams, RfemModelApplyReport,
+    RfemVerificationReport, RfemWorkflowError,
 };
 use cemp_structural::*;
 use cemp_units::{
@@ -113,7 +114,7 @@ fn test_rfem_worker_spec_validation() {
 
     let spec = build_rfem_worker_spec(&python_exe, &worker_script, td.path());
     assert_eq!(spec.worker_id, RFEM_WORKER_ID);
-    assert_eq!(spec.allowed_capabilities.len(), 4);
+    assert_eq!(spec.allowed_capabilities.len(), 5);
 
     let cap_ids: Vec<&str> = spec
         .allowed_capabilities
@@ -124,6 +125,7 @@ fn test_rfem_worker_spec_validation() {
     assert!(cap_ids.contains(&CAP_RFEM_APPLICATION_INFO));
     assert!(cap_ids.contains(&CAP_RFEM_MODEL_INSPECT));
     assert!(cap_ids.contains(&CAP_RFEM_MODEL_MUTATE));
+    assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RUN));
 
     assert!(
         spec.validate().is_ok(),
@@ -1532,4 +1534,166 @@ fn test_harness_cli_flags_and_deprecated_approval() {
         .output()
         .expect("exec");
     assert_eq!(output_apply_missing.status.code(), Some(3));
+}
+
+#[tokio::test]
+async fn test_analysis_run_requires_approval() {
+    let temp = tempdir().unwrap();
+    let params = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("TEST_MODEL".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        approved: false,
+        client_authorization_reference: None,
+    };
+
+    let result = run_rfem_analysis_workflow(temp.path(), &params).await;
+    match result {
+        Err(RfemWorkflowError::ApprovalRequired) => {}
+        other => panic!("Expected ApprovalRequired, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_analysis_run_mock_success_and_lifecycle() {
+    let _guard = ENV_LOCK.lock().await;
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+
+    let temp = tempdir().unwrap();
+    let params = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("TEST_M64_FRAME".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        approved: true,
+        client_authorization_reference: Some("test-session-123".to_string()),
+    };
+
+    let report = run_rfem_analysis_workflow(temp.path(), &params)
+        .await
+        .expect("run_rfem_analysis_workflow failed in mock mode");
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+
+    assert_eq!(report.status, "COMPLETED");
+    assert_eq!(report.lifecycle_state, SolverLifecycleState::Completed);
+    assert!(report.succeeded);
+    assert!(report.has_results);
+    assert!(
+        report.is_fake_solver,
+        "Mock solver must report is_fake_solver: true"
+    );
+    assert_eq!(report.core_requests_consumed, 1);
+    assert_eq!(report.service_requests_consumed, 1);
+    assert!(report.diagnostics.is_empty());
+
+    // Invariant: lifecycle progression NotStarted -> Preflight -> Submitted -> Running -> Completed
+    let history = &report.lifecycle_history;
+    assert!(history.len() >= 4);
+    assert_eq!(history[0].from_state, SolverLifecycleState::NotStarted);
+    assert_eq!(history[0].to_state, SolverLifecycleState::Preflight);
+    assert_eq!(history[1].from_state, SolverLifecycleState::Preflight);
+    assert_eq!(history[1].to_state, SolverLifecycleState::Submitted);
+    assert_eq!(history[2].from_state, SolverLifecycleState::Submitted);
+    assert_eq!(history[2].to_state, SolverLifecycleState::Running);
+    assert_eq!(history[3].from_state, SolverLifecycleState::Running);
+    assert_eq!(history[3].to_state, SolverLifecycleState::Completed);
+}
+
+#[tokio::test]
+async fn test_analysis_run_mock_singularity_diagnostic() {
+    let _guard = ENV_LOCK.lock().await;
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY", "1");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+
+    let temp = tempdir().unwrap();
+    let params = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("TEST_M64_FRAME".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        approved: true,
+        client_authorization_reference: Some("test-singularity-456".to_string()),
+    };
+
+    let report = run_rfem_analysis_workflow(temp.path(), &params)
+        .await
+        .expect("run_rfem_analysis_workflow should return report on solver failure");
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
+
+    assert_eq!(report.status, "FAILED");
+    assert_eq!(report.lifecycle_state, SolverLifecycleState::Failed);
+    assert!(!report.succeeded);
+    assert!(!report.has_results);
+    assert!(
+        report.is_fake_solver,
+        "Mock solver must report is_fake_solver: true"
+    );
+    assert_eq!(report.diagnostics.len(), 1);
+    let diag = &report.diagnostics[0];
+    assert_eq!(diag.code, SolverDiagnosticCode::NumericalSingularity);
+    assert_eq!(diag.severity, DiagnosticSeverity::Fatal);
+    assert_eq!(diag.entity_type.as_deref(), Some("member"));
+    assert_eq!(diag.entity_id, Some(3));
+    assert_eq!(diag.dof_index, Some(5));
+
+    // Invariant: lifecycle progression NotStarted -> Preflight -> Submitted -> Running -> Failed
+    let history = &report.lifecycle_history;
+    assert!(history.len() >= 4);
+    assert_eq!(history[3].from_state, SolverLifecycleState::Running);
+    assert_eq!(history[3].to_state, SolverLifecycleState::Failed);
+}
+
+#[tokio::test]
+async fn test_analysis_run_mock_timeout_transition() {
+    let _guard = ENV_LOCK.lock().await;
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT", "1");
+
+    let temp = tempdir().unwrap();
+    let params = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("TEST_M64_FRAME".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        approved: true,
+        client_authorization_reference: Some("test-timeout-789".to_string()),
+    };
+
+    let report = run_rfem_analysis_workflow(temp.path(), &params)
+        .await
+        .expect("run_rfem_analysis_workflow should handle worker timeout and transition state");
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+
+    assert_eq!(report.status, "TIMED_OUT");
+    assert_eq!(report.lifecycle_state, SolverLifecycleState::TimedOut);
+    assert!(report.lifecycle_state.requires_reconciliation());
+    assert!(!report.succeeded);
+    assert!(
+        report.is_fake_solver,
+        "Mock solver must report is_fake_solver: true"
+    );
+
+    // Invariant: lifecycle progression NotStarted -> Preflight -> Submitted -> Running -> TimedOut
+    let history = &report.lifecycle_history;
+    assert!(history.len() >= 4);
+    assert_eq!(history[3].from_state, SolverLifecycleState::Running);
+    assert_eq!(history[3].to_state, SolverLifecycleState::TimedOut);
 }

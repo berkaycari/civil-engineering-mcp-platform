@@ -130,6 +130,40 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
             }
             return "failed", None, err, "Called"
 
+    if capability_id == "rfem.analysis.run":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        target_model_name = payload.get("target_model_name")
+        calculate_all = bool(payload.get("calculate_all", True))
+        loading_ids = payload.get("loading_ids")
+        skip_warnings = bool(payload.get("skip_warnings", True))
+        client = RfemClient(host=host, port=port)
+        try:
+            report = client.run_analysis(
+                target_model_name=target_model_name,
+                calculate_all=calculate_all,
+                loading_ids=loading_ids,
+                skip_warnings=skip_warnings,
+            )
+            return "succeeded", report, None, "ContractVerified"
+        except RfemClientError as exc:
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": exc.details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during analysis execution: {err_msg}",
+                "retryable": False,
+                "details": {"exception_type": type(exc).__name__},
+            }
+            return "failed", None, err, "Called"
+
     err = {
         "code": "ERR_UNKNOWN_CAPABILITY",
         "message": f"Worker '{WORKER_ID}' does not support capability '{capability_id}'",

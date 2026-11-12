@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sys
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from diagnostics import (
@@ -2335,4 +2336,185 @@ class RfemClient:
             "readback_hash": readback_hash,
             "discrepancies": discrepancies,
             "tolerance_used": tol,
+        }
+
+    def run_analysis(
+        self,
+        target_model_name: Optional[str] = None,
+        calculate_all: bool = True,
+        loading_ids: Optional[List[int]] = None,
+        skip_warnings: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Executes linear static analysis calculation on RFEM 6 (M6.4).
+        Supports offline deterministic mock execution via CEMP_TEST_MOCK_SOLVER=1.
+        In mock solver mode:
+          - If CEMP_TEST_MOCK_SOLVER_TIMEOUT=1: raises ERR_SOLVER_TIMEOUT.
+          - If CEMP_TEST_MOCK_SOLVER_SINGULARITY=1: reports NumericalSingularity on Column 3 phi_Z.
+          - Otherwise: reports COMPLETED with is_fake_solver=True.
+        In live RFEM mode:
+          - Validates host endpoint.
+          - Connects via dlubal.api.rfem.Application.
+          - Invokes calculate_all or calculate_specific.
+          - Verifies results via has_results.
+          - Reports with is_fake_solver=False.
+        """
+        validate_endpoint(self.host)
+
+        # Offline / CI mock mode
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1":
+            return self._mock_run_analysis(
+                target_model_name=target_model_name,
+                calculate_all=calculate_all,
+                loading_ids=loading_ids,
+            )
+
+        diag = diagnose_health(self.host, self.port)
+        if diag["status"] == "NOT_INSTALLED":
+            raise RfemClientError("ERR_NOT_INSTALLED", diag["details"], retryable=False, details=diag)
+        if diag["status"] == "PROCESS_NOT_RUNNING":
+            raise RfemClientError("ERR_PROCESS_NOT_RUNNING", diag["details"], retryable=False, details=diag)
+        if diag["status"] == "GRPC_PORT_UNREACHABLE":
+            raise RfemClientError("ERR_GRPC_PORT_UNREACHABLE", diag["details"], retryable=False, details=diag)
+        if diag["status"] == "API_KEY_MISSING":
+            raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag)
+
+        import dlubal.api.rfem as rfem
+        from dlubal.api.rfem import Application
+
+        app = Application(
+            api_key_value=self.api_key_value,
+            url=self.host,
+            port=self.port,
+        )
+
+        target_model = None
+        if target_model_name:
+            try:
+                model_list = app.get_model_list()
+                for m in getattr(model_list, "model_information", []):
+                    if getattr(m, "model_name", None) == target_model_name:
+                        target_model = getattr(m, "model_id", None)
+                        break
+            except Exception as e:
+                sys.stderr.write(f"[rfem-client] notice: get_model_list error ({e})\n")
+
+        if target_model is None:
+            target_model = app.get_active_model()
+            if not target_model or not getattr(target_model, "value", None):
+                raise RfemClientError(
+                    "ERR_NO_ACTIVE_MODEL",
+                    "No model is currently open in RFEM 6 for calculation.",
+                    retryable=False,
+                )
+
+        start_time = time.time()
+        try:
+            if calculate_all:
+                res = app.calculate_all(skip_warnings=skip_warnings, model_id=target_model)
+            else:
+                load_objs = [
+                    rfem.ObjectId(object_type=rfem.OBJECT_TYPE_LOAD_CASE, no=lid)
+                    for lid in (loading_ids or [])
+                ]
+                res = app.calculate_specific(
+                    loadings=load_objs, skip_warnings=skip_warnings, model_id=target_model
+                )
+        except Exception as exc:
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            err_msg = redact_secrets(str(exc))
+            raise RfemClientError(
+                "ERR_CALCULATION_FAILED",
+                f"RFEM calculation raised exception: {err_msg}",
+                retryable=False,
+                details={"elapsed_ms": elapsed_ms},
+            )
+
+        elapsed_ms = int((time.time() - start_time) * 1000)
+        succeeded = getattr(res, "succeeded", False)
+        res_msg = getattr(res, "message", "")
+
+        has_results = False
+        try:
+            results_val = app.has_results(model_id=target_model)
+            has_results = bool(getattr(results_val, "value", False))
+        except Exception as e:
+            sys.stderr.write(f"[rfem-client] notice: has_results query error ({e})\n")
+
+        status = "COMPLETED" if (succeeded and has_results) else "FAILED"
+        lifecycle_state = "completed" if (succeeded and has_results) else "failed"
+
+        return {
+            "status": status,
+            "lifecycle_state": lifecycle_state,
+            "model_name": target_model_name or "active_model",
+            "succeeded": succeeded,
+            "has_results": has_results,
+            "message": res_msg or ("Calculation completed successfully" if succeeded else "Calculation failed"),
+            "diagnostics": [],
+            "elapsed_ms": elapsed_ms,
+            "core_requests_consumed": 1,
+            "service_requests_consumed": 1,
+            "is_fake_solver": False,
+        }
+
+    def _mock_run_analysis(
+        self,
+        target_model_name: Optional[str] = None,
+        calculate_all: bool = True,
+        loading_ids: Optional[List[int]] = None,
+    ) -> Dict[str, Any]:
+        """Deterministic mock solver execution for testing and offline verification."""
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER_TIMEOUT") == "1":
+            raise RfemClientError(
+                "ERR_SOLVER_TIMEOUT",
+                "RFEM solver calculation timed out after 30000ms",
+                retryable=False,
+                details={
+                    "diagnostics": [
+                        {
+                            "code": "timeout_exceeded",
+                            "severity": "fatal",
+                            "message": "Solver calculation exceeded maximum allowed time budget (30s)",
+                        }
+                    ]
+                },
+            )
+
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER_SINGULARITY") == "1":
+            return {
+                "status": "FAILED",
+                "lifecycle_state": "failed",
+                "model_name": target_model_name or "MOCK_FRAME",
+                "succeeded": False,
+                "has_results": False,
+                "message": "Calculation failed: zero pivot encountered during stiffness matrix factorization",
+                "diagnostics": [
+                    {
+                        "code": "numerical_singularity",
+                        "severity": "fatal",
+                        "message": "Zero pivot encountered in member 3 local torsion / global Z rotation degree of freedom. Column 3 has unconstrained rigid-body torsional rotation mode.",
+                        "entity_type": "member",
+                        "entity_id": 3,
+                        "dof_index": 5,
+                    }
+                ],
+                "elapsed_ms": 120,
+                "core_requests_consumed": 1,
+                "service_requests_consumed": 1,
+                "is_fake_solver": True,
+            }
+
+        return {
+            "status": "COMPLETED",
+            "lifecycle_state": "completed",
+            "model_name": target_model_name or "MOCK_FRAME",
+            "succeeded": True,
+            "has_results": True,
+            "message": "Analysis calculation completed successfully (mock solver)",
+            "diagnostics": [],
+            "elapsed_ms": 150,
+            "core_requests_consumed": 1,
+            "service_requests_consumed": 1,
+            "is_fake_solver": True,
         }

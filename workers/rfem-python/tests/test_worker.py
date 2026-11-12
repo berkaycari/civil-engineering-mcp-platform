@@ -84,12 +84,21 @@ class TestRfemWorker(unittest.TestCase):
         cap_ids = [c["id"] for c in caps]
         self.assertIn("rfem.health", cap_ids)
         self.assertIn("rfem.application_info", cap_ids)
+        self.assertIn("rfem.model.inspect", cap_ids)
+        self.assertIn("rfem.model.mutate", cap_ids)
+        self.assertIn("rfem.analysis.run", cap_ids)
 
         for cap in caps:
             if cap["id"] == "rfem.model.mutate":
                 self.assertEqual(cap["required_permission"], "MutationApply")
                 self.assertTrue(cap["requires_approval"])
                 self.assertTrue(cap["supports_preview"])
+                self.assertEqual(cap["idempotency"], "non_idempotent_mutation")
+                self.assertEqual(cap["retry_policy"], "never_retry_automatically")
+            elif cap["id"] == "rfem.analysis.run":
+                self.assertEqual(cap["required_permission"], "MutationApply")
+                self.assertTrue(cap["requires_approval"])
+                self.assertFalse(cap["supports_preview"])
                 self.assertEqual(cap["idempotency"], "non_idempotent_mutation")
                 self.assertEqual(cap["retry_policy"], "never_retry_automatically")
             else:
@@ -1115,6 +1124,88 @@ class TestRfemWorker(unittest.TestCase):
         self.assertEqual(summary["service_requests_attempted"], 1)
         self.assertEqual(summary["service_requests_succeeded"], 0)
         self.assertEqual(summary["service_requests_failed"], 1)
+
+    def test_analysis_run_mock_success(self):
+        """M6.4: Mock solver execution returns COMPLETED with is_fake_solver=True."""
+        os.environ["CEMP_TEST_MOCK_SOLVER"] = "1"
+        try:
+            state, data, err, verif = handle_operation(
+                "rfem.analysis.run",
+                {
+                    "host": "127.0.0.1",
+                    "port": 9000,
+                    "target_model_name": "TEST_M64_FRAME",
+                    "calculate_all": True,
+                },
+            )
+            self.assertEqual(state, "succeeded")
+            self.assertIsNone(err)
+            self.assertIsNotNone(data)
+            self.assertEqual(data["status"], "COMPLETED")
+            self.assertEqual(data["lifecycle_state"], "completed")
+            self.assertTrue(data["succeeded"])
+            self.assertTrue(data["has_results"])
+            self.assertTrue(data["is_fake_solver"])
+            self.assertEqual(data["core_requests_consumed"], 1)
+            self.assertEqual(data["service_requests_consumed"], 1)
+        finally:
+            del os.environ["CEMP_TEST_MOCK_SOLVER"]
+
+    def test_analysis_run_mock_singularity(self):
+        """M6.4: Mock solver simulates numerical singularity with structured diagnostic."""
+        os.environ["CEMP_TEST_MOCK_SOLVER"] = "1"
+        os.environ["CEMP_TEST_MOCK_SOLVER_SINGULARITY"] = "1"
+        try:
+            state, data, err, verif = handle_operation(
+                "rfem.analysis.run",
+                {
+                    "host": "127.0.0.1",
+                    "port": 9000,
+                    "target_model_name": "TEST_M64_FRAME",
+                    "calculate_all": True,
+                },
+            )
+            self.assertEqual(state, "succeeded")
+            self.assertIsNone(err)
+            self.assertIsNotNone(data)
+            self.assertEqual(data["status"], "FAILED")
+            self.assertEqual(data["lifecycle_state"], "failed")
+            self.assertFalse(data["succeeded"])
+            self.assertFalse(data["has_results"])
+            self.assertTrue(data["is_fake_solver"])
+            self.assertEqual(len(data["diagnostics"]), 1)
+            diag = data["diagnostics"][0]
+            self.assertEqual(diag["code"], "numerical_singularity")
+            self.assertEqual(diag["severity"], "fatal")
+            self.assertEqual(diag["entity_type"], "member")
+            self.assertEqual(diag["entity_id"], 3)
+            self.assertEqual(diag["dof_index"], 5)
+        finally:
+            del os.environ["CEMP_TEST_MOCK_SOLVER"]
+            del os.environ["CEMP_TEST_MOCK_SOLVER_SINGULARITY"]
+
+    def test_analysis_run_mock_timeout(self):
+        """M6.4: Mock solver simulates calculation timeout."""
+        os.environ["CEMP_TEST_MOCK_SOLVER"] = "1"
+        os.environ["CEMP_TEST_MOCK_SOLVER_TIMEOUT"] = "1"
+        try:
+            state, data, err, verif = handle_operation(
+                "rfem.analysis.run",
+                {
+                    "host": "127.0.0.1",
+                    "port": 9000,
+                    "target_model_name": "TEST_M64_FRAME",
+                    "calculate_all": True,
+                },
+            )
+            self.assertEqual(state, "failed")
+            self.assertIsNone(data)
+            self.assertIsNotNone(err)
+            self.assertEqual(err["code"], "ERR_SOLVER_TIMEOUT")
+            self.assertIn("timed out", err["message"])
+        finally:
+            del os.environ["CEMP_TEST_MOCK_SOLVER"]
+            del os.environ["CEMP_TEST_MOCK_SOLVER_TIMEOUT"]
 
 
 if __name__ == "__main__":

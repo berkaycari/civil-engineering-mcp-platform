@@ -16,6 +16,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
+pub mod solver;
+pub use solver::{
+    DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,
+    SolverLifecycleState, SolverLifecycleStateMachine, SolverTransitionError,
+};
+
 /// Validation error during model consistency and reference integrity checks.
 #[derive(Error, Debug, PartialEq, Eq, Clone, Serialize, Deserialize, JsonSchema)]
 pub enum StructuralValidationError {

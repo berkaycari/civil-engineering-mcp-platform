@@ -1,14 +1,15 @@
-//! RFEM 6 API Connectivity & Workflows (M6.1 - M6.3).
+//! RFEM 6 API Connectivity & Workflows (M6.1 - M6.4).
 
 use crate::workers::audit::WorkerAuditLog;
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
     locate_rfem_python_exe, locate_rfem_worker_script, register_rfem_worker,
-    validate_rfem_endpoint, ApprovalLedger, RfemApplicationInfoParams, RfemApplicationInfoReport,
-    RfemHealthParams, RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport,
-    RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams,
-    RfemModelPreviewReport, RfemVerificationReport, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
-    CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, RFEM_WORKER_ID,
+    validate_rfem_endpoint, ApprovalLedger, RfemAnalysisRunParams, RfemAnalysisRunReport,
+    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
+    RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport,
+    RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport, RfemVerificationReport,
+    CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    CAP_RFEM_MODEL_MUTATE, RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
@@ -977,5 +978,229 @@ pub fn classify_apply_outcome(
             }
         }
         Err(_) => ("WORKFLOW_FAILED", 1),
+    }
+}
+
+/// Orchestrates finite-element linear static analysis calculation on RFEM 6 (M6.4).
+///
+/// Tracks execution using `cemp_structural::SolverLifecycleStateMachine`,
+/// recording audit transitions:
+/// `NotStarted` -> `Preflight` -> `Submitted` -> `Running` -> `Completed` / `Failed` / `TimedOut`.
+pub async fn run_rfem_analysis_workflow(
+    workspace: &Path,
+    params: &RfemAnalysisRunParams,
+) -> Result<RfemAnalysisRunReport, RfemWorkflowError> {
+    // 1. Mandatory approval check
+    if !params.approved {
+        return Err(RfemWorkflowError::ApprovalRequired);
+    }
+
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    // 2. Lifecycle state machine initialization
+    let mut sm = cemp_structural::SolverLifecycleStateMachine::new();
+    let start_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
+        .as_millis() as u64;
+
+    // Transition: NotStarted -> Preflight
+    sm.transition_to(
+        cemp_structural::SolverLifecycleState::Preflight,
+        start_epoch_ms,
+        Some("Initiating solver preflight and readiness checks".to_string()),
+    )
+    .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
+    let worker_script =
+        locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
+
+    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
+    runtime
+        .start_worker(RFEM_WORKER_ID)
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    // Transition: Preflight -> Submitted
+    let submit_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
+        .as_millis() as u64;
+    sm.transition_to(
+        cemp_structural::SolverLifecycleState::Submitted,
+        submit_epoch_ms,
+        Some("Analysis calculation submitted to RFEM worker".to_string()),
+    )
+    .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    // Transition: Submitted -> Running
+    let running_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
+        .as_millis() as u64;
+    sm.transition_to(
+        cemp_structural::SolverLifecycleState::Running,
+        running_epoch_ms,
+        Some("Solver calculation execution actively running".to_string()),
+    )
+    .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let payload = serde_json::json!({
+        "host": params.host,
+        "port": params.port,
+        "target_model_name": params.target_model_name,
+        "calculate_all": params.calculate_all,
+        "loading_ids": params.loading_ids,
+        "skip_warnings": params.skip_warnings,
+    });
+
+    let outcome_result = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: RFEM_WORKER_ID.to_string(),
+            operation_id: format!("op-rfem-analysis-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_RFEM_ANALYSIS_RUN.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: params.client_authorization_reference.clone(),
+            },
+            timeout_ms: 120_000,
+            payload,
+        })
+        .await;
+
+    let _ = runtime
+        .stop_worker(RFEM_WORKER_ID, "analysis workflow completed")
+        .await;
+
+    let finish_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
+        .as_millis() as u64;
+
+    let outcome = match outcome_result {
+        Ok(out) => out,
+        Err(e) => {
+            let msg = e.to_string();
+            let is_timeout =
+                msg.to_lowercase().contains("timeout") || msg.to_lowercase().contains("timed out");
+            let target_state = if is_timeout {
+                cemp_structural::SolverLifecycleState::TimedOut
+            } else {
+                cemp_structural::SolverLifecycleState::ConnectionLost
+            };
+            let _ = sm.transition_to(target_state, finish_epoch_ms, Some(msg.clone()));
+            return Err(RfemWorkflowError::WorkerRuntime(format!(
+                "Worker execution failed in state {:?}: {}",
+                target_state, msg
+            )));
+        }
+    };
+
+    if outcome.state == OperationState::Succeeded {
+        let raw_report: serde_json::Value = outcome.data.unwrap_or_default();
+        let status = raw_report["status"]
+            .as_str()
+            .unwrap_or("COMPLETED")
+            .to_string();
+        let model_name = raw_report["model_name"].as_str().unwrap_or("").to_string();
+        let succeeded = raw_report["succeeded"].as_bool().unwrap_or(true);
+        let has_results = raw_report["has_results"].as_bool().unwrap_or(false);
+        let message = raw_report["message"].as_str().unwrap_or("").to_string();
+        let elapsed_ms = raw_report["elapsed_ms"].as_u64().unwrap_or(0);
+        let core_requests_consumed =
+            raw_report["core_requests_consumed"].as_u64().unwrap_or(0) as u32;
+        let service_requests_consumed = raw_report["service_requests_consumed"]
+            .as_u64()
+            .unwrap_or(0) as u32;
+        let is_fake_solver = raw_report["is_fake_solver"].as_bool().unwrap_or(false);
+
+        let diagnostics: Vec<cemp_structural::SolverDiagnostic> =
+            serde_json::from_value(raw_report["diagnostics"].clone()).unwrap_or_default();
+
+        let final_state = if !succeeded {
+            cemp_structural::SolverLifecycleState::Failed
+        } else if !has_results {
+            cemp_structural::SolverLifecycleState::ResultsUnavailable
+        } else {
+            cemp_structural::SolverLifecycleState::Completed
+        };
+
+        let _ = sm.transition_to(final_state, finish_epoch_ms, Some(message.clone()));
+
+        Ok(RfemAnalysisRunReport {
+            status,
+            lifecycle_state: final_state,
+            model_name,
+            succeeded,
+            has_results,
+            message,
+            diagnostics,
+            lifecycle_history: sm.history().to_vec(),
+            elapsed_ms,
+            core_requests_consumed,
+            service_requests_consumed,
+            is_fake_solver,
+        })
+    } else {
+        let err_obj = outcome.error.unwrap_or_else(|| {
+            cemp_adapter_api::StructuredWorkerError::new(
+                "ERR_OPERATION_FAILED",
+                "analysis execution failed without error details",
+            )
+        });
+        let code = err_obj.code;
+        let message = err_obj.message;
+        let is_timeout = code.contains("TIMEOUT") || message.to_lowercase().contains("timed out");
+        let target_state = if is_timeout {
+            cemp_structural::SolverLifecycleState::TimedOut
+        } else {
+            cemp_structural::SolverLifecycleState::Failed
+        };
+        let _ = sm.transition_to(target_state, finish_epoch_ms, Some(message.clone()));
+
+        let mut diagnostics = Vec::new();
+        if let Some(details) = err_obj.details {
+            if let Ok(diag_list) =
+                serde_json::from_value::<Vec<cemp_structural::SolverDiagnostic>>(details.clone())
+            {
+                diagnostics = diag_list;
+            } else if let Some(diag_val) = details.get("diagnostics") {
+                if let Ok(diag_list) = serde_json::from_value::<
+                    Vec<cemp_structural::SolverDiagnostic>,
+                >(diag_val.clone())
+                {
+                    diagnostics = diag_list;
+                }
+            }
+        }
+
+        Ok(RfemAnalysisRunReport {
+            status: if is_timeout {
+                "TIMED_OUT".to_string()
+            } else {
+                "FAILED".to_string()
+            },
+            lifecycle_state: target_state,
+            model_name: params.target_model_name.clone().unwrap_or_default(),
+            succeeded: false,
+            has_results: false,
+            message: message.clone(),
+            diagnostics,
+            lifecycle_history: sm.history().to_vec(),
+            elapsed_ms: finish_epoch_ms.saturating_sub(start_epoch_ms),
+            core_requests_consumed: 0,
+            service_requests_consumed: 0,
+            is_fake_solver: true,
+        })
     }
 }
