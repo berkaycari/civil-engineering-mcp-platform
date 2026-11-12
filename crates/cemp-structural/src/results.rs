@@ -90,11 +90,28 @@ pub struct StructuralResultSource {
     pub application: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<String>,
     pub model_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extraction_timestamp_utc: Option<String>,
+}
+
+/// Optional deterministic or upstream-queried metadata for each loading key present in results.
+///
+/// Fields that require upstream model queries (such as `loading_name`) remain `None` unless
+/// explicitly retrieved from authoritative application metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralLoadingMetadata {
+    pub loading: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_name: Option<String>,
 }
 
 /// Raw column unit metadata captured verbatim from the upstream solver response.
@@ -194,6 +211,8 @@ pub struct StructuralResultSet {
     pub support_reactions: Vec<StructuralSupportReaction>,
     #[serde(default)]
     pub member_internal_forces: Vec<StructuralMemberInternalForce>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_catalog: Vec<StructuralLoadingMetadata>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unit_metadata: BTreeMap<String, Vec<RawResultUnitMetadata>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

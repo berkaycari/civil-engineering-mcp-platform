@@ -11,6 +11,7 @@ fn sample_result_set() -> StructuralResultSet {
         source: StructuralResultSource {
             application: "RFEM 6".to_string(),
             application_version: Some("6.16.0006.370".to_string()),
+            api_version: Some("2.16.6.370".to_string()),
             model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
             model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
             extraction_timestamp_utc: Some("2026-11-12T20:00:00Z".to_string()),
@@ -83,6 +84,7 @@ fn sample_result_set() -> StructuralResultSet {
                 tag: None,
             },
         ],
+        loading_catalog: Vec::new(),
         unit_metadata: Default::default(),
         warnings: Vec::new(),
     }
@@ -177,4 +179,25 @@ fn test_result_validation_rejects_nan_duplicates_negative_stations_and_bad_units
             ..
         })
     ));
+}
+
+#[test]
+fn test_result_set_deserializes_without_optional_api_version_and_loading_catalog() {
+    let legacy_json = r#"{
+        "schema_version": "cemp.structural.results.v1",
+        "source": {
+            "application": "RFEM 6",
+            "application_version": "6.16.0006.370.93dd93a295a",
+            "model_name": "CEMP_SCRATCH_M63_20261112",
+            "model_id": "4f97ca73-98b6-409e-a469-ae86570b3868",
+            "extraction_timestamp_utc": "2026-11-12T21:18:33Z"
+        },
+        "nodal_displacements": [],
+        "support_reactions": [],
+        "member_internal_forces": []
+    }"#;
+    let parsed: StructuralResultSet = serde_json::from_str(legacy_json).expect("legacy parse");
+    assert_eq!(parsed.source.api_version, None);
+    assert!(parsed.loading_catalog.is_empty());
+    parsed.validate().expect("legacy result set validates");
 }

@@ -320,10 +320,29 @@ pub fn validate_nonce_format(nonce: &str) -> Result<&str, String> {
 }
 
 #[cfg(windows)]
+struct CrossProcessFileLockGuard {
+    _file: std::fs::File,
+}
+
+#[cfg(not(windows))]
+struct CrossProcessFileLockGuard {
+    file: Option<std::fs::File>,
+    lock_path: std::path::PathBuf,
+}
+
+#[cfg(not(windows))]
+impl Drop for CrossProcessFileLockGuard {
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+#[cfg(windows)]
 fn acquire_cross_process_file_lock(
     lock_path: &Path,
     timeout: std::time::Duration,
-) -> Result<std::fs::File, String> {
+) -> Result<CrossProcessFileLockGuard, String> {
     use std::os::windows::fs::OpenOptionsExt;
     let start = std::time::Instant::now();
     loop {
@@ -335,7 +354,7 @@ fn acquire_cross_process_file_lock(
             .share_mode(0) // Windows dwShareMode = 0: exclusive access across all processes
             .open(lock_path)
         {
-            Ok(file) => return Ok(file),
+            Ok(file) => return Ok(CrossProcessFileLockGuard { _file: file }),
             Err(e) => {
                 let is_sharing_violation = match e.raw_os_error() {
                     Some(32) => true, // ERROR_SHARING_VIOLATION
@@ -367,7 +386,7 @@ fn acquire_cross_process_file_lock(
 fn acquire_cross_process_file_lock(
     lock_path: &Path,
     timeout: std::time::Duration,
-) -> Result<std::fs::File, String> {
+) -> Result<CrossProcessFileLockGuard, String> {
     let start = std::time::Instant::now();
     loop {
         match std::fs::OpenOptions::new()
@@ -376,7 +395,12 @@ fn acquire_cross_process_file_lock(
             .create_new(true)
             .open(lock_path)
         {
-            Ok(file) => return Ok(file),
+            Ok(file) => {
+                return Ok(CrossProcessFileLockGuard {
+                    file: Some(file),
+                    lock_path: lock_path.to_path_buf(),
+                });
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if start.elapsed() >= timeout {
                     return Err(format!(

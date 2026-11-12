@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -3958,6 +3959,7 @@ class RfemClient:
             model_name=resolved_name,
             model_id=resolved_guid,
             application_version=str(app_version) if app_version else None,
+            api_version=_detect_dlubal_api_version(),
             loading_filter=normalized_filter,
             warnings=warnings,
         )
@@ -4047,7 +4049,6 @@ class RfemClient:
         loading_filter: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Deterministic synthetic results extraction helper for test environments only."""
-        import pandas as pd
         from types import SimpleNamespace
 
         outcome_mode = os.environ.get("CEMP_TEST_MOCK_RESULTS_OUTCOME", "ready")
@@ -4061,14 +4062,14 @@ class RfemClient:
                 details={"execution_mode": "mock", "is_fake_solver": True},
             )
 
-        disp_df = pd.DataFrame([
+        disp_df = _make_tabular_frame([
             {"loading": "CO1", "node_no": 1, "u_x": 0.0, "u_y": 0.0, "u_z": 0.0, "phi_x": 0.0, "phi_y": 0.0, "phi_z": 0.0},
             {"loading": "CO1", "node_no": 3, "u_x": 0.0254, "u_y": 0.0, "u_z": -0.0081, "phi_x": 0.0, "phi_y": -0.0042, "phi_z": 0.0},
         ])
-        react_df = pd.DataFrame([
+        react_df = _make_tabular_frame([
             {"loading": "CO1", "node_no": 1, "p_x": -7500.0, "p_y": 0.0, "p_z": 61215.0, "m_x": 0.0, "m_y": 18500.0, "m_z": 0.0},
         ])
-        force_df = pd.DataFrame([
+        force_df = _make_tabular_frame([
             {"loading": "CO1", "member_no": 1, "location_x": 0.0, "n": -61215.0, "v_y": 0.0, "v_z": 7500.0, "m_t": 0.0, "m_y": -18500.0, "m_z": 0.0},
             {"loading": "CO1", "member_no": 1, "location_x": 3.0, "n": -61215.0, "v_y": 0.0, "v_z": 7500.0, "m_t": 0.0, "m_y": 4000.0, "m_z": 0.0},
         ])
@@ -4081,6 +4082,7 @@ class RfemClient:
             model_name=resolved_name,
             model_id=resolved_guid,
             application_version="6.16.0006.370 (mock)",
+            api_version=_detect_dlubal_api_version() or "mock",
             loading_filter=normalized_filter,
             warnings=[],
         )
@@ -4319,6 +4321,76 @@ def _extract_optional_tag(row_dict: Dict[Any, Any], tag_col: Optional[str]) -> O
     return s if s else None
 
 
+class _SimpleTabularFrame:
+    """Minimal pure-Python DataFrame substitute for CI runners without pandas."""
+
+    def __init__(self, rows: List[Dict[str, Any]]):
+        self._rows = [dict(r) for r in rows]
+        cols: List[str] = []
+        for r in self._rows:
+            for k in r.keys():
+                if k not in cols:
+                    cols.append(k)
+        self.columns = cols
+        self.index = list(range(len(self._rows)))
+        self.attrs: Dict[str, Any] = {}
+
+    def to_dict(self, orient: str = "records") -> List[Dict[str, Any]]:
+        if orient != "records":
+            raise ValueError(f"Unsupported orient: {orient}")
+        return [dict(r) for r in self._rows]
+
+
+def _make_tabular_frame(rows: List[Dict[str, Any]]) -> Any:
+    try:
+        import pandas as pd
+        return pd.DataFrame(rows)
+    except Exception:
+        return _SimpleTabularFrame(rows)
+
+
+def _detect_dlubal_api_version() -> Optional[str]:
+    try:
+        import importlib.metadata
+        ver = importlib.metadata.version("dlubal.api")
+        return str(ver).strip() if ver else None
+    except Exception:
+        return None
+
+
+_LOADING_TOKEN_RE = re.compile(r"^(LC|CO|DS|RC)(\d+)$")
+_LOADING_KIND_MAP = {
+    "LC": "load_case",
+    "CO": "load_combination",
+    "DS": "design_situation",
+    "RC": "result_combination",
+}
+
+
+def _infer_loading_catalog(loading_tokens: List[str]) -> List[Dict[str, Any]]:
+    seen = set()
+    catalog: List[Dict[str, Any]] = []
+    for raw in sorted(loading_tokens):
+        token = str(raw).strip()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        match = _LOADING_TOKEN_RE.match(token)
+        if match:
+            ltype = _LOADING_KIND_MAP.get(match.group(1))
+            lid = int(match.group(2))
+        else:
+            ltype = None
+            lid = None
+        catalog.append({
+            "loading": token,
+            "loading_type": ltype,
+            "loading_id": lid,
+            "loading_name": None,
+        })
+    return catalog
+
+
 def normalize_rfem_result_tables(
     displacements_table: Any,
     reactions_table: Any,
@@ -4326,6 +4398,7 @@ def normalize_rfem_result_tables(
     model_name: str,
     model_id: Optional[str],
     application_version: Optional[str] = None,
+    api_version: Optional[str] = None,
     loading_filter: Optional[List[str]] = None,
     warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
@@ -4506,11 +4579,18 @@ def normalize_rfem_result_tables(
                 "tag": tag_val,
             })
 
+    all_loadings = (
+        [r["loading"] for r in nodal_displacements]
+        + [r["loading"] for r in support_reactions]
+        + [r["loading"] for r in member_internal_forces]
+    )
+
     return {
         "schema_version": "cemp.structural.results.v1",
         "source": {
             "application": "RFEM 6",
             "application_version": application_version,
+            "api_version": api_version if api_version is not None else _detect_dlubal_api_version(),
             "model_name": model_name,
             "model_id": model_id,
             "extraction_timestamp_utc": timestamp_utc,
@@ -4518,6 +4598,7 @@ def normalize_rfem_result_tables(
         "nodal_displacements": nodal_displacements,
         "support_reactions": support_reactions,
         "member_internal_forces": member_internal_forces,
+        "loading_catalog": _infer_loading_catalog(all_loadings),
         "unit_metadata": unit_metadata,
         "warnings": list(warnings or []),
     }

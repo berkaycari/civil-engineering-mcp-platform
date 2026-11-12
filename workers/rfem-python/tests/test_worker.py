@@ -2303,6 +2303,25 @@ class M65ResultsExtractionTests(unittest.TestCase):
                 c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
             self.assertEqual(call_log["closed"], 3)
 
+    def test_mock_extract_results_without_pandas_and_loading_catalog_metadata(self):
+        from client import RfemClient, _SimpleTabularFrame, _infer_loading_catalog
+
+        catalog = _infer_loading_catalog(["CO1", "DS1", "LC1", "LC2", "CUSTOM_X"])
+        by_key = {item["loading"]: item for item in catalog}
+        self.assertEqual(by_key["LC1"], {"loading": "LC1", "loading_type": "load_case", "loading_id": 1, "loading_name": None})
+        self.assertEqual(by_key["CO1"], {"loading": "CO1", "loading_type": "load_combination", "loading_id": 1, "loading_name": None})
+        self.assertEqual(by_key["DS1"], {"loading": "DS1", "loading_type": "design_situation", "loading_id": 1, "loading_name": None})
+        self.assertEqual(by_key["CUSTOM_X"], {"loading": "CUSTOM_X", "loading_type": None, "loading_id": None, "loading_name": None})
+
+        with patch.dict(os.environ, {"CEMP_TEST_MOCK_SOLVER": "1"}, clear=False), \
+             patch("client._make_tabular_frame", side_effect=lambda rows: _SimpleTabularFrame(rows)):
+            c = RfemClient(host="127.0.0.1", port=9000)
+            res = c.extract_results(target_model_name="NO_PANDAS_TEST")
+            self.assertEqual(res["status"], "RESULTS_EXTRACTED")
+            self.assertIsNotNone(res["result_set"]["source"].get("api_version"))
+            self.assertEqual(len(res["result_set"]["nodal_displacements"]), 2)
+            self.assertEqual(res["result_set"]["loading_catalog"][0]["loading"], "CO1")
+
 
 if __name__ == "__main__":
     unittest.main()

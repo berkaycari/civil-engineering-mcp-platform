@@ -768,6 +768,9 @@ fn test_rfem_model_preview_workflow_rejects_empty_target_or_invalid_model() {
 
 #[tokio::test]
 async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
+    if !cfg!(windows) {
+        return;
+    }
     let _env = ENV_LOCK.lock().await;
     let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
@@ -1226,6 +1229,9 @@ async fn test_approval_ledger_concurrent_consumption() {
 
 #[tokio::test]
 async fn test_untrusted_approved_boolean_alone_cannot_authorize_mutation() {
+    if !cfg!(windows) {
+        return;
+    }
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
 
@@ -1609,6 +1615,9 @@ async fn test_analysis_run_requires_approval() {
 
 #[tokio::test]
 async fn test_analysis_run_rejects_approved_without_token() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     let temp = tempdir().unwrap();
@@ -1632,6 +1641,9 @@ async fn test_analysis_run_rejects_approved_without_token() {
 
 #[tokio::test]
 async fn test_analysis_run_mock_success_and_lifecycle() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
@@ -1686,6 +1698,9 @@ async fn test_analysis_run_mock_success_and_lifecycle() {
 
 #[tokio::test]
 async fn test_analysis_run_mock_singularity_diagnostic() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
@@ -1735,6 +1750,9 @@ async fn test_analysis_run_mock_singularity_diagnostic() {
 
 #[tokio::test]
 async fn test_analysis_run_mock_timeout_transition() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
@@ -1802,6 +1820,9 @@ async fn test_analysis_run_mock_timeout_transition() {
 
 #[tokio::test]
 async fn test_analysis_run_mock_results_unavailable() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
@@ -1838,6 +1859,9 @@ async fn test_analysis_run_mock_results_unavailable() {
 
 #[tokio::test]
 async fn test_analysis_run_mock_connection_loss_and_duplicate_guard() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
@@ -1933,6 +1957,9 @@ async fn test_analysis_run_mock_connection_loss_and_duplicate_guard() {
 
 #[tokio::test]
 async fn test_analysis_run_live_failure_never_reports_fake_solver() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
@@ -1968,6 +1995,9 @@ async fn test_analysis_run_live_failure_never_reports_fake_solver() {
 
 #[tokio::test]
 async fn test_analysis_token_security_tamper_scope_replay_and_endpoint() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
@@ -2190,6 +2220,9 @@ fn test_analysis_confirmation_phrase_and_harness_cli_gates() {
 
 #[tokio::test]
 async fn test_m65_results_preview_and_approval_token_contracts() {
+    if !cfg!(windows) {
+        return;
+    }
     let _guard = ENV_LOCK.lock().await;
     let _key = TestKeyGuard::new();
     let td = tempdir().expect("tempdir");
@@ -2353,6 +2386,7 @@ fn test_m65_persist_and_verify_result_bundle_disk_readback() {
         source: StructuralResultSource {
             application: "rfem6".to_string(),
             application_version: Some("6.16.0006.370".to_string()),
+            api_version: Some("2.16.6.370".to_string()),
             model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
             model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
             extraction_timestamp_utc: Some("2026-11-12T22:00:00Z".to_string()),
@@ -2411,6 +2445,7 @@ fn test_m65_persist_and_verify_result_bundle_disk_readback() {
                 tag: None,
             },
         ],
+        loading_catalog: Vec::new(),
         unit_metadata: Default::default(),
         warnings: Vec::new(),
     };

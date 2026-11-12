@@ -45,3 +45,7 @@ Desktop.ini
 
 # Local runtime state and approval ledgers
 /.cemp/
+
+# Generated local RFEM result bundles / benchmark archives
+/results/rfem/
+/cemp_rfem_results_*.json
