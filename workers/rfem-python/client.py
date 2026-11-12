@@ -1080,7 +1080,7 @@ class RfemClient:
                         details={"member_id": mem.no, "line_id": line_ref},
                     )
 
-                sec_ref = getattr(mem, "section_start", None)
+                sec_ref = getattr(mem, "cross_section_start", None) or getattr(mem, "section_start", None)
                 if sec_ref is None or int(sec_ref) <= 0:
                     raise RfemClientError(
                         "ERR_INVALID_MODEL_DATA",
