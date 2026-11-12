@@ -227,40 +227,39 @@ def run_preflight(host: str, port: int) -> Dict[str, Any]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Live RFEM Scratch Model Acceptance Harness (M6.3.2)")
+    parser = argparse.ArgumentParser(description="Live RFEM Scratch Model Acceptance Harness (M6.3.1.2 / M6.3.2)")
     parser.add_argument("--host", default="127.0.0.1", help="Target gRPC host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=9000, help="Target gRPC port (default: 9000)")
-    parser.add_argument("--approve-live-creation", action="store_true", help="Explicit human approval for scratch model creation")
-    parser.add_argument("--preflight-only", action="store_true", help="Run only environment preflight and report diagnostics")
+    parser.add_argument("--preflight-only", action="store_true", help="Run read-only preflight checks and report diagnostics")
+    parser.add_argument("--preview-only", action="store_true", help="Run preflight and generate non-mutating preview plan hash")
+    parser.add_argument("--apply-live", action="store_true", help="Verify plan hash, prompt for confirmation, and execute live mutation")
+    parser.add_argument("--target-model-name", type=str, default=None, help="Target RFEM model name (required for preview and apply)")
+    parser.add_argument("--expected-plan-hash", type=str, default=None, help="Expected plan SHA-256 hash from preview (required for apply)")
+    parser.add_argument("--approve-live-creation", action="store_true", help="[DEPRECATED] Single-step approval flag")
     args = parser.parse_args()
 
-    preflight = run_preflight(args.host, args.port)
-
-    if args.preflight_only or not preflight["preflight_passed"]:
-        status = "PREFLIGHT_PASSED" if preflight["preflight_passed"] else "BLOCKED"
+    # 1. Enforce Deprecation of Single-Step --approve-live-creation
+    if args.approve_live_creation:
         output = {
-            "status": status,
-            "preflight": preflight,
-            "approved": args.approve_live_creation,
-        }
-        print(json.dumps(output, indent=2))
-        if not preflight["preflight_passed"]:
-            sys.exit(2)
-        return
-
-    if not args.approve_live_creation:
-        output = {
-            "status": "BLOCKED — EXPLICIT LIVE MODEL APPROVAL REQUIRED",
-            "message": "Live scratch model creation requires explicit --approve-live-creation flag.",
-            "preflight": preflight,
+            "status": "BLOCKED — DEPRECATED FLAG",
+            "message": "The `--approve-live-creation` flag has been deprecated and replaced with a staged approval workflow.",
+            "migration": {
+                "step_1_preview": "python verify_live_scratch_model.py --preview-only --target-model-name <NAME>",
+                "step_2_apply": "python verify_live_scratch_model.py --apply-live --target-model-name <NAME> --expected-plan-hash <HASH>",
+            },
         }
         print(json.dumps(output, indent=2))
         sys.exit(3)
 
-    # Delegate live mutation lifecycle to genuine CEMP Rust harness (cemp-rfem-harness)
-    # This enforces HMAC-SHA256 approval token creation, single-use nonce ledger consumption,
-    # closed-loop exact-ModelId readback verification, and PRESERVED_IN_GUI lifecycle policy.
-    print("[m6.3.2-harness] Delegating mutation execution to CEMP Rust harness...")
+    modes = [args.preflight_only, args.preview_only, args.apply_live]
+    if sum(1 for m in modes if m) != 1:
+        print("[m6.3.2-harness] ERROR: Must specify exactly one mode: `--preflight-only`, `--preview-only`, or `--apply-live`.", file=sys.stderr)
+        parser.print_help()
+        sys.exit(3)
+
+    # 2. Delegate to CEMP Rust Harness (cemp-rfem-harness)
+    # The Rust harness enforces preflight, cryptographic HMAC-SHA256 preview tokens,
+    # interactive confirmation TTY checks, exact plan hash verification, and closed-loop readback.
     cmd = [
         "cargo",
         "run",
@@ -273,8 +272,23 @@ def main():
         args.host,
         "--port",
         str(args.port),
-        "--approve-live-creation",
     ]
+
+    if args.preflight_only:
+        cmd.append("--preflight-only")
+    elif args.preview_only:
+        cmd.append("--preview-only")
+        if not args.target_model_name:
+            print("[m6.3.2-harness] ERROR: `--preview-only` requires `--target-model-name <NAME>`.", file=sys.stderr)
+            sys.exit(3)
+        cmd.extend(["--target-model-name", args.target_model_name])
+    elif args.apply_live:
+        cmd.append("--apply-live")
+        if not args.target_model_name or not args.expected_plan_hash:
+            print("[m6.3.2-harness] ERROR: `--apply-live` requires both `--target-model-name <NAME>` and `--expected-plan-hash <HASH>`.", file=sys.stderr)
+            sys.exit(3)
+        cmd.extend(["--target-model-name", args.target_model_name])
+        cmd.extend(["--expected-plan-hash", args.expected_plan_hash])
 
     res = subprocess.run(cmd)
     sys.exit(res.returncode)

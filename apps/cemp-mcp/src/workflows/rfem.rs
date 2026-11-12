@@ -869,3 +869,113 @@ pub fn create_benchmark_portal_frame() -> cemp_structural::StructuralModel {
         }],
     }
 }
+
+/// Helper to construct human-reviewable, non-secret preview details for the harness CLI.
+/// Does not leak signing keys, HMAC signatures, or secret tokens.
+pub fn build_harness_preview_details(preview: &RfemModelPreviewReport) -> serde_json::Value {
+    let summary = &preview.summary;
+    serde_json::json!({
+        "status": "PREVIEW_READY",
+        "mutation_executed": false,
+        "target_model_name": preview.target_model_name,
+        "project_id": preview.project_id,
+        "revision": preview.revision,
+        "plan_hash": preview.plan_hash,
+        "validation_passed": preview.validation_passed,
+        "entity_counts": {
+            "nodes": summary.node_count,
+            "lines": summary.line_count,
+            "members": summary.member_count,
+            "materials": summary.material_count,
+            "cross_sections": summary.cross_section_count,
+            "nodal_supports": summary.nodal_support_count,
+            "member_hinges": summary.member_hinge_count,
+            "static_analysis_settings": summary.static_analysis_settings_count,
+            "load_cases": summary.load_case_count,
+            "load_combinations": summary.load_combination_count,
+            "nodal_forces": summary.nodal_force_count,
+            "nodal_moments": summary.nodal_moment_count,
+            "member_loads": summary.member_load_count,
+        },
+        "estimated_core_requests": preview.estimated_core_requests,
+        "confirmation_phrase": build_confirmation_phrase(&preview.target_model_name, &preview.plan_hash),
+        "apply_command": format!(
+            "cargo run -p cemp-mcp --bin cemp-rfem-harness -- --apply-live --target-model-name {} --expected-plan-hash {}",
+            preview.target_model_name, preview.plan_hash
+        )
+    })
+}
+
+/// Validates that the expected plan hash matches the actual plan hash (case-insensitive, trimmed).
+pub fn validate_harness_plan_hash(expected: &str, actual: &str) -> Result<(), String> {
+    let exp = expected.trim();
+    let act = actual.trim();
+    if exp.is_empty() {
+        return Err("expected_plan_hash cannot be empty".to_string());
+    }
+    if exp.eq_ignore_ascii_case(act) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Plan hash mismatch: expected '{}', actual '{}'",
+            exp, act
+        ))
+    }
+}
+
+/// Builds the canonical operator confirmation phrase for live model creation.
+/// Phrase format: `CREATE <TARGET_MODEL_NAME> <HASH_PREFIX>` (where HASH_PREFIX is first 8 characters).
+pub fn build_confirmation_phrase(target_model_name: &str, plan_hash: &str) -> String {
+    let prefix_len = plan_hash.len().min(8);
+    let hash_prefix = &plan_hash[..prefix_len];
+    format!("CREATE {} {}", target_model_name.trim(), hash_prefix)
+}
+
+/// Verifies whether the operator's input exactly matches the canonical confirmation phrase.
+pub fn verify_confirmation_phrase(target_model_name: &str, plan_hash: &str, input: &str) -> bool {
+    let expected = build_confirmation_phrase(target_model_name, plan_hash);
+    input.trim() == expected
+}
+
+/// Classifies the apply workflow result into a truthful status string and harness exit code.
+///
+/// Exit codes:
+/// - 0: `VERIFIED_MATCH` (or `PREFLIGHT_PASSED` / `PREVIEW_READY`)
+/// - 7: `DISCREPANCY_DETECTED` (readback verification detected discrepancies)
+/// - 8: `RECONCILIATION_REQUIRED` (partial mutation failure)
+/// - 1: Generic workflow failure
+pub fn classify_apply_outcome(
+    result: &Result<RfemModelApplyReport, RfemWorkflowError>,
+) -> (&'static str, i32) {
+    match result {
+        Ok(report) => {
+            if report.verification.status == "VERIFIED_MATCH"
+                || report.status == "MOCK_VERIFIED"
+                || (report.status == "MUTATION_APPLIED"
+                    && report.verification.discrepancies.is_empty())
+            {
+                ("VERIFIED_MATCH", 0)
+            } else if report.verification.status == "DISCREPANCY_DETECTED"
+                || !report.verification.discrepancies.is_empty()
+            {
+                ("DISCREPANCY_DETECTED", 7)
+            } else if report.verification.status == "RECONCILIATION_REQUIRED" {
+                ("RECONCILIATION_REQUIRED", 8)
+            } else {
+                ("MUTATION_APPLIED", 0)
+            }
+        }
+        Err(RfemWorkflowError::VerificationFailed(_)) => ("DISCREPANCY_DETECTED", 7),
+        Err(RfemWorkflowError::OperationFailed { code, message }) => {
+            if code == "ERR_MODEL_MUTATE_PARTIAL_FAILURE"
+                || code.contains("RECONCILIATION")
+                || message.contains("reconciliation_required")
+            {
+                ("RECONCILIATION_REQUIRED", 8)
+            } else {
+                ("OPERATION_FAILED", 1)
+            }
+        }
+        Err(_) => ("WORKFLOW_FAILED", 1),
+    }
+}

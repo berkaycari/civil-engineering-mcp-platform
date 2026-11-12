@@ -1872,11 +1872,13 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
 }
 
 pub use crate::workflows::rfem::{
-    apply_rfem_model_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
-    inspect_rfem_model_workflow, preview_rfem_model_workflow, RfemApplicationInfoParams,
-    RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport, RfemInspectModelParams,
-    RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken,
-    RfemModelPreviewParams, RfemModelPreviewReport, RfemVerificationReport,
+    apply_rfem_model_workflow, build_confirmation_phrase, build_harness_preview_details,
+    classify_apply_outcome, get_rfem_application_info_workflow, get_rfem_health_workflow,
+    inspect_rfem_model_workflow, preview_rfem_model_workflow, validate_harness_plan_hash,
+    verify_confirmation_phrase, RfemApplicationInfoParams, RfemApplicationInfoReport,
+    RfemHealthParams, RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport,
+    RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams,
+    RfemModelPreviewReport, RfemVerificationReport,
 };
 
 pub async fn handle_rfem_health(

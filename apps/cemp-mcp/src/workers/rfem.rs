@@ -811,6 +811,12 @@ pub struct RfemModelApplyParams {
     /// and the token nonce has not been previously consumed in the ApprovalLedger.
     pub approved: bool,
     /// Optional client-side authorization reference or audit identifier from the trusted host.
+    ///
+    /// Note: This is an audit metadata field recording the provenance or reference of authorization
+    /// (e.g., ticket ID, interactive CLI session, or MCP client session); it does not independently
+    /// authenticate the human operator. The authorization boundary relies on local interactive
+    /// verification (in CLI harness mode) or client-host approval + cryptographic HMAC token +
+    /// persistent single-use nonce ledger (in server mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_authorization_reference: Option<String>,
 }

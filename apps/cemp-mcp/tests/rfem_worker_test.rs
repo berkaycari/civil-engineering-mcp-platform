@@ -7,9 +7,12 @@ use cemp_mcp::workers::rfem::{
     CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
-    apply_rfem_model_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
-    inspect_rfem_model_workflow, preview_rfem_model_workflow, RfemApplicationInfoParams,
-    RfemHealthParams, RfemInspectModelParams, RfemWorkflowError,
+    apply_rfem_model_workflow, build_confirmation_phrase, build_harness_preview_details,
+    classify_apply_outcome, create_benchmark_portal_frame, get_rfem_application_info_workflow,
+    get_rfem_health_workflow, inspect_rfem_model_workflow, preview_rfem_model_workflow,
+    validate_harness_plan_hash, verify_confirmation_phrase, RfemApplicationInfoParams,
+    RfemHealthParams, RfemInspectModelParams, RfemModelApplyReport, RfemVerificationReport,
+    RfemWorkflowError,
 };
 use cemp_structural::*;
 use cemp_units::{
@@ -1263,4 +1266,270 @@ async fn test_signing_key_fails_closed_without_configuration() {
         err.contains("unavailable"),
         "Error message must indicate key is unavailable: {err}"
     );
+}
+
+#[tokio::test]
+async fn test_harness_preview_details_structure_and_no_secrets() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    let td = tempdir().expect("tempdir");
+
+    let model = create_benchmark_portal_frame();
+    let preview_params = RfemModelPreviewParams {
+        model,
+        target_model_name: "CEMP_SCRATCH_PORTAL".to_string(),
+        project_id: Some("PRJ-1".to_string()),
+        revision: Some("1".to_string()),
+        host: None,
+        port: None,
+    };
+
+    let preview = preview_rfem_model_workflow(td.path(), &preview_params).expect("preview");
+    let details = build_harness_preview_details(&preview);
+
+    assert_eq!(details["status"], "PREVIEW_READY");
+    assert_eq!(details["mutation_executed"], false);
+    assert_eq!(details["target_model_name"], "CEMP_SCRATCH_PORTAL");
+    assert_eq!(details["plan_hash"], preview.plan_hash);
+    assert_eq!(details["validation_passed"], true);
+    assert_eq!(details["entity_counts"]["nodes"], 4);
+    assert_eq!(details["entity_counts"]["lines"], 3);
+    assert_eq!(details["entity_counts"]["members"], 3);
+
+    // Verify confirmation phrase format
+    let expected_phrase = build_confirmation_phrase("CEMP_SCRATCH_PORTAL", &preview.plan_hash);
+    assert_eq!(details["confirmation_phrase"], expected_phrase);
+
+    // Verify NO signing keys or HMAC token signatures are leaked in preview details
+    let serialized = details.to_string();
+    assert!(!serialized.contains(&preview.approval_token.token_signature));
+    assert!(!serialized.contains("secret"));
+    assert!(!serialized.contains("token_signature"));
+}
+
+#[tokio::test]
+async fn test_harness_plan_hash_deterministic_across_previews() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    let td = tempdir().expect("tempdir");
+
+    let model1 = create_benchmark_portal_frame();
+    let model2 = create_benchmark_portal_frame();
+
+    let p1 = preview_rfem_model_workflow(
+        td.path(),
+        &RfemModelPreviewParams {
+            model: model1,
+            target_model_name: "CEMP_PORTAL".to_string(),
+            project_id: Some("PRJ".to_string()),
+            revision: Some("1".to_string()),
+            host: None,
+            port: None,
+        },
+    )
+    .expect("p1");
+
+    let p2 = preview_rfem_model_workflow(
+        td.path(),
+        &RfemModelPreviewParams {
+            model: model2,
+            target_model_name: "CEMP_PORTAL".to_string(),
+            project_id: Some("PRJ".to_string()),
+            revision: Some("1".to_string()),
+            host: None,
+            port: None,
+        },
+    )
+    .expect("p2");
+
+    assert_eq!(
+        p1.plan_hash, p2.plan_hash,
+        "Identical structural models must produce identical canonical plan hashes"
+    );
+    assert_eq!(
+        p1.plan_hash.len(),
+        64,
+        "SHA-256 hash must be 64 hex characters"
+    );
+}
+
+#[test]
+fn test_harness_plan_hash_validation() {
+    let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert!(validate_harness_plan_hash(hash, hash).is_ok());
+    assert!(validate_harness_plan_hash(&hash.to_uppercase(), hash).is_ok());
+    assert!(validate_harness_plan_hash(&format!("  {}  ", hash), hash).is_ok());
+
+    // Mismatches
+    assert!(validate_harness_plan_hash("different_hash", hash).is_err());
+    assert!(validate_harness_plan_hash("", hash).is_err());
+    assert!(validate_harness_plan_hash("   ", hash).is_err());
+}
+
+#[test]
+fn test_harness_confirmation_phrase_verification() {
+    let name = "CEMP_SCRATCH_PORTAL";
+    let hash = "abc123def4567890123456789012345678901234567890123456789012345678";
+    let phrase = build_confirmation_phrase(name, hash);
+    assert_eq!(phrase, "CREATE CEMP_SCRATCH_PORTAL abc123de");
+
+    assert!(verify_confirmation_phrase(
+        name,
+        hash,
+        "CREATE CEMP_SCRATCH_PORTAL abc123de"
+    ));
+    assert!(verify_confirmation_phrase(
+        name,
+        hash,
+        "  CREATE CEMP_SCRATCH_PORTAL abc123de  \n"
+    ));
+
+    // Incorrect inputs
+    assert!(!verify_confirmation_phrase(
+        name,
+        hash,
+        "CREATE CEMP_SCRATCH_PORTAL abc123df"
+    ));
+    assert!(!verify_confirmation_phrase(
+        name,
+        hash,
+        "CREATE OTHER_MODEL abc123de"
+    ));
+    assert!(!verify_confirmation_phrase(name, hash, "yes"));
+    assert!(!verify_confirmation_phrase(name, hash, ""));
+}
+
+#[tokio::test]
+async fn test_preview_only_never_consumes_approval_nonce() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    let td = tempdir().expect("tempdir");
+
+    let model = create_benchmark_portal_frame();
+    let preview = preview_rfem_model_workflow(
+        td.path(),
+        &RfemModelPreviewParams {
+            model,
+            target_model_name: "CEMP_PREVIEW_TEST".to_string(),
+            project_id: Some("PRJ-PREVIEW".to_string()),
+            revision: Some("1".to_string()),
+            host: None,
+            port: None,
+        },
+    )
+    .expect("preview");
+
+    // The nonce must NOT be in the ledger yet
+    let ledger_path = td.path().join(".cemp").join("approval_ledger.json");
+    if ledger_path.exists() {
+        let content = std::fs::read_to_string(&ledger_path).expect("read");
+        assert!(!content.contains(&preview.approval_token.nonce));
+    }
+}
+
+#[test]
+fn test_harness_classify_apply_outcome() {
+    use std::collections::BTreeMap;
+    let summary = create_benchmark_portal_frame().summary();
+
+    // 1. Success with VERIFIED_MATCH -> 0
+    let match_report = RfemModelApplyReport {
+        status: "MUTATION_APPLIED".to_string(),
+        execution_mode: "live".to_string(),
+        target_model_name: "T".to_string(),
+        rfem_model_id: Some("M-1".to_string()),
+        project_id: "P".to_string(),
+        revision: "1".to_string(),
+        created_counts: BTreeMap::new(),
+        warnings: vec![],
+        core_requests_consumed: 7,
+        service_requests_consumed: 0,
+        core_requests_attempted: Some(7),
+        core_requests_failed: Some(0),
+        service_requests_attempted: Some(0),
+        service_requests_failed: Some(0),
+        dlubal_subscription_requests_before: None,
+        dlubal_subscription_requests_after: None,
+        dlubal_subscription_counter_delta: None,
+        verification: RfemVerificationReport {
+            status: "VERIFIED_MATCH".to_string(),
+            plan_hash: "hash".to_string(),
+            readback_hash: "hash".to_string(),
+            discrepancies: vec![],
+            tolerance_used: 1e-4,
+        },
+        summary: summary.clone(),
+    };
+    assert_eq!(
+        classify_apply_outcome(&Ok(match_report)),
+        ("VERIFIED_MATCH", 0)
+    );
+
+    // 2. Discrepancy detected -> 7
+    let disc_err = RfemWorkflowError::VerificationFailed("discrepancies found".to_string());
+    assert_eq!(
+        classify_apply_outcome(&Err(disc_err)),
+        ("DISCREPANCY_DETECTED", 7)
+    );
+
+    // 3. Partial failure / reconciliation required -> 8
+    let recon_err = RfemWorkflowError::OperationFailed {
+        code: "ERR_MODEL_MUTATE_PARTIAL_FAILURE".to_string(),
+        message: "batch creation failed after model creation".to_string(),
+    };
+    assert_eq!(
+        classify_apply_outcome(&Err(recon_err)),
+        ("RECONCILIATION_REQUIRED", 8)
+    );
+
+    // 4. Other operation failure -> 1
+    let op_err = RfemWorkflowError::OperationFailed {
+        code: "ERR_UNKNOWN".to_string(),
+        message: "something failed".to_string(),
+    };
+    assert_eq!(
+        classify_apply_outcome(&Err(op_err)),
+        ("OPERATION_FAILED", 1)
+    );
+}
+
+#[test]
+fn test_harness_cli_flags_and_deprecated_approval() {
+    let harness_exe = env!("CARGO_BIN_EXE_cemp-rfem-harness");
+
+    // 1. Missing mode exits 3
+    let output_no_mode = std::process::Command::new(harness_exe)
+        .output()
+        .expect("exec");
+    assert_eq!(output_no_mode.status.code(), Some(3));
+
+    // 2. Conflicting modes exit 3
+    let output_conflicting = std::process::Command::new(harness_exe)
+        .args(["--preflight-only", "--preview-only"])
+        .output()
+        .expect("exec");
+    assert_eq!(output_conflicting.status.code(), Some(3));
+
+    // 3. Deprecated --approve-live-creation exits 3
+    let output_deprecated = std::process::Command::new(harness_exe)
+        .arg("--approve-live-creation")
+        .output()
+        .expect("exec");
+    assert_eq!(output_deprecated.status.code(), Some(3));
+    let stdout_str = String::from_utf8_lossy(&output_deprecated.stdout);
+    assert!(stdout_str.contains("BLOCKED — DEPRECATED FLAG"));
+
+    // 4. --preview-only without --target-model-name exits 3
+    let output_preview_missing = std::process::Command::new(harness_exe)
+        .arg("--preview-only")
+        .output()
+        .expect("exec");
+    assert_eq!(output_preview_missing.status.code(), Some(3));
+
+    // 5. --apply-live without --expected-plan-hash exits 3
+    let output_apply_missing = std::process::Command::new(harness_exe)
+        .args(["--apply-live", "--target-model-name", "TEST"])
+        .output()
+        .expect("exec");
+    assert_eq!(output_apply_missing.status.code(), Some(3));
 }
