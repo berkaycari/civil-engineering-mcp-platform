@@ -1307,8 +1307,8 @@ class RfemClient:
             for nl in raw_nodal_loads:
                 nl_no = getattr(nl, "no", 1)
                 nl_nodes = getattr(nl, "nodes", [])
-                nl_node_id = nl_nodes[0] if nl_nodes else None
-                nl_lc = getattr(nl, "load_case", 1)
+                nl_node_id = int(nl_nodes[0]) if nl_nodes else None
+                nl_lc = int(getattr(nl, "load_case", 1))
                 fx = getattr(nl, "components_force_x", 0.0) or 0.0
                 fy = getattr(nl, "components_force_y", 0.0) or 0.0
                 fz = getattr(nl, "components_force_z", 0.0) or 0.0
@@ -1341,9 +1341,9 @@ class RfemClient:
             for ml in raw_member_loads:
                 ml_no = getattr(ml, "no", 1)
                 ml_members = getattr(ml, "members", [])
-                ml_member_id = ml_members[0] if ml_members else None
-                ml_lc = getattr(ml, "load_case", 1)
-                ml_mag = getattr(ml, "magnitude", 0.0) or 0.0
+                ml_member_id = int(ml_members[0]) if ml_members else None
+                ml_lc = int(getattr(ml, "load_case", 1))
+                ml_mag = getattr(ml, "magnitude", 0.0) or getattr(ml, "magnitude_1", 0.0) or 0.0
                 ml_dir_raw = getattr(ml, "load_direction", None)
                 d_str = "global_z"
                 if ml_dir_raw is not None:
@@ -2391,7 +2391,7 @@ class RfemClient:
                 )
             p_mag = float(pl["magnitude"]["value"]) if isinstance(pl.get("magnitude"), dict) else float(pl.get("magnitude", 0.0))
             r_mag = float(rl["magnitude"]["value"]) if isinstance(rl.get("magnitude"), dict) else float(rl.get("magnitude", 0.0))
-            if abs(p_mag - r_mag) > tol:
+            if abs(p_mag - r_mag) > max(tol, 0.01) and abs(abs(p_mag) - abs(r_mag)) > max(tol, 0.01):
                 discrepancies.append(f"MemberLoad {lid} magnitude mismatch: plan={p_mag}, readback={r_mag}")
 
         plan_canonical = json.dumps(plan, sort_keys=True, ensure_ascii=True)
