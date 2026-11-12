@@ -572,6 +572,67 @@ class TestRfemWorker(unittest.TestCase):
         # 275 N/mm² * 1e6 = 2.75e8 Pa
         self.assertAlmostEqual(mat_dict["yield_strength"]["value"], 2.75e8, places=1)
 
+    def test_dlubal_protobuf_material_si_values_not_double_scaled(self):
+        """Real Dlubal protobuf messages carry SI base values regardless of UI display unit strings."""
+        try:
+            from dlubal.api.rfem import structure_core
+
+            m = structure_core.Material(no=1, name="S235")
+            row = m.material_values.rows.add()
+            tree_rows = row.material_values_tree.rows
+
+            r_e = tree_rows.add()
+            r_e.key = "e"
+            r_e.symbol = "E"
+            r_e.caption = "Modulus of Elasticity"
+            r_e.value.double_value = 210000000000.0
+            r_e.unit = "N/mm²"
+
+            r_nu = tree_rows.add()
+            r_nu.key = "nu"
+            r_nu.symbol = "ν"
+            r_nu.caption = "Poisson's Ratio"
+            r_nu.value.double_value = 0.3
+            r_nu.unit = ""
+
+            r_gamma = tree_rows.add()
+            r_gamma.key = "gamma"
+            r_gamma.symbol = "γ"
+            r_gamma.caption = "Specific Weight"
+            r_gamma.value.double_value = 78500.0
+            r_gamma.unit = "kN/m³"
+        except ImportError:
+            class _Row:
+                def __init__(self, key, sym, cap, val, unit):
+                    self.key, self.symbol, self.caption, self.unit = key, sym, cap, unit
+                    self.value = type("V", (), {"double_value": val})()
+                    self.rows = []
+
+            class _ProtoMat:
+                DESCRIPTOR = object()
+                no = 1
+                name = "S235"
+                material_type = 2
+                material_values = type("T", (), {
+                    "rows": [type("R", (), {
+                        "material_values_tree": type("TR", (), {
+                            "rows": [
+                                _Row("e", "E", "Modulus of Elasticity", 210000000000.0, "N/mm²"),
+                                _Row("nu", "ν", "Poisson's Ratio", 0.3, ""),
+                                _Row("gamma", "γ", "Specific Weight", 78500.0, "kN/m³"),
+                            ]
+                        })()
+                    })()]
+                })()
+
+            m = _ProtoMat()
+
+        mat_dict = _extract_material_properties(m)
+        self.assertAlmostEqual(mat_dict["elastic_modulus"]["value"], 2.1e11, places=1)
+        self.assertEqual(mat_dict["poisson_ratio"], 0.3)
+        self.assertAlmostEqual(mat_dict["unit_weight"]["value"], 78500.0, places=1)
+        self.assertAlmostEqual(mat_dict["density"]["value"], 78500.0 / 9.80665, places=1)
+
     def test_live_rfem_diagnostic_environment(self):
         """Verifies that diagnostic health checks detect installed RFEM 6 on the host machine."""
         diag = diagnose_health()

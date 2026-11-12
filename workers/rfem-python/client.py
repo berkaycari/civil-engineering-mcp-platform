@@ -147,6 +147,11 @@ def _extract_material_properties(m: Any) -> Dict[str, Any]:
             cat = "aluminum"
 
     found_values: Dict[str, float] = {}
+    # Dlubal RFEM 6 gRPC protobufs always return physical values in SI base units
+    # (Pa for E/G/fy/fu, N/m^3 for gamma, kg/m^3 for rho), while `row.unit` holds
+    # the GUI display unit string (e.g. "N/mm^2", "kN/m^3"). Only apply display-unit
+    # scaling for non-protobuf inputs (e.g. synthetic mock objects).
+    is_dlubal_proto = hasattr(m, "DESCRIPTOR") or type(m).__module__.startswith("dlubal.api")
 
     def _walk_tree(rows: Any) -> None:
         for r in rows:
@@ -158,44 +163,52 @@ def _extract_material_properties(m: Any) -> Dict[str, Any]:
             val_obj = getattr(r, "value", None)
             num_val = None
             if val_obj is not None:
-                if hasattr(val_obj, "double_value"):
+                if hasattr(val_obj, "WhichOneof"):
+                    kind = val_obj.WhichOneof("kind")
+                    if kind == "double_value":
+                        num_val = float(val_obj.double_value)
+                    elif kind == "int_value":
+                        num_val = float(val_obj.int_value)
+                elif hasattr(val_obj, "double_value"):
                     num_val = float(val_obj.double_value)
                 elif isinstance(val_obj, (int, float)):
                     num_val = float(val_obj)
 
             if num_val is not None:
                 if key == "e" or sym == "e" or "modulus of elasticity" in cap or "elasticity modulus" in cap:
-                    if "kn/cm" in unit_str.lower():
-                        num_val *= 1e7
-                    elif "n/mm" in unit_str.lower() or "mpa" in unit_str.lower():
-                        num_val *= 1e6
-                    elif "gpa" in unit_str.lower() or "kn/mm" in unit_str.lower():
-                        num_val *= 1e9
+                    if not is_dlubal_proto:
+                        if "kn/cm" in unit_str.lower():
+                            num_val *= 1e7
+                        elif "n/mm" in unit_str.lower() or "mpa" in unit_str.lower():
+                            num_val *= 1e6
+                        elif "gpa" in unit_str.lower() or "kn/mm" in unit_str.lower():
+                            num_val *= 1e9
                     found_values["E"] = num_val
                 elif key in ("nu", "poisson") or sym in ("nu", "\u03bd") or "poisson" in cap:
                     found_values["nu"] = num_val
                 elif key in ("gamma", "specific_weight") or sym in ("gamma", "\u03b3") or "specific weight" in cap:
-                    if "kn/m" in unit_str.lower():
+                    if not is_dlubal_proto and "kn/m" in unit_str.lower():
                         num_val *= 1000.0
                     found_values["gamma"] = num_val
                 elif key in ("rho", "density") or sym in ("rho", "\u03c1") or "density" in cap or "mass density" in cap:
-                    if "g/cm" in unit_str.lower():
+                    if not is_dlubal_proto and "g/cm" in unit_str.lower():
                         num_val *= 1000.0
                     found_values["rho"] = num_val
                 elif key == "g" or sym == "g" or "shear modulus" in cap:
-                    if "kn/cm" in unit_str.lower():
-                        num_val *= 1e7
-                    elif "n/mm" in unit_str.lower() or "mpa" in unit_str.lower():
-                        num_val *= 1e6
-                    elif "gpa" in unit_str.lower() or "kn/mm" in unit_str.lower():
-                        num_val *= 1e9
+                    if not is_dlubal_proto:
+                        if "kn/cm" in unit_str.lower():
+                            num_val *= 1e7
+                        elif "n/mm" in unit_str.lower() or "mpa" in unit_str.lower():
+                            num_val *= 1e6
+                        elif "gpa" in unit_str.lower() or "kn/mm" in unit_str.lower():
+                            num_val *= 1e9
                     found_values["G"] = num_val
                 elif "yield" in cap or key in ("f_y", "fy"):
-                    if "n/mm" in unit_str.lower() or "mpa" in unit_str.lower():
+                    if not is_dlubal_proto and ("n/mm" in unit_str.lower() or "mpa" in unit_str.lower()):
                         num_val *= 1e6
                     found_values["fy"] = num_val
                 elif "ultimate" in cap or "tensile strength" in cap or key in ("f_u", "fu"):
-                    if "n/mm" in unit_str.lower() or "mpa" in unit_str.lower():
+                    if not is_dlubal_proto and ("n/mm" in unit_str.lower() or "mpa" in unit_str.lower()):
                         num_val *= 1e6
                     found_values["fu"] = num_val
 
