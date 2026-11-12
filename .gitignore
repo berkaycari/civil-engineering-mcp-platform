@@ -42,3 +42,6 @@ Desktop.ini
 # Local-only Graphify files and local skills
 /graphify-out/
 /.agents/skills/
+
+# Local runtime state and approval ledgers
+/.cemp/

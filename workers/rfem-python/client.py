@@ -1655,15 +1655,10 @@ class RfemClient:
             # d. Lines
             for line in plan.get("lines", []):
                 nids = line.get("node_ids", [])
-                l_type = (
-                    structure_core.Line.TYPE_POLYLINE
-                    if len(nids) > 2
-                    else structure_core.Line.TYPE_LINE
-                )
                 object_list.append(
                     structure_core.Line(
                         no=line["id"],
-                        type=l_type,
+                        type=structure_core.Line.TYPE_POLYLINE,
                         definition_nodes=nids,
                     )
                 )
