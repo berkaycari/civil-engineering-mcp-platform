@@ -87,6 +87,20 @@ def get_worker_capabilities() -> List[Dict[str, Any]]:
                 {"os": "windows", "arch": "x86_64"}
             ],
         },
+        {
+            "id": "rfem.analysis.reconcile",
+            "description": "Read-only solver state reconciliation checking target model reachability and has_results without retrying calculation.",
+            "required_permission": "ReadOnly",
+            "requires_approval": False,
+            "supports_preview": False,
+            "input_schema_id": "cemp.rfem.analysis.reconcile.in.v1",
+            "output_schema_id": "cemp.rfem.analysis.reconcile.out.v1",
+            "idempotency": "idempotent_read_only",
+            "retry_policy": "safe_read_only_retry",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
     ]
 
 

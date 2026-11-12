@@ -1872,13 +1872,17 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
 }
 
 pub use crate::workflows::rfem::{
-    apply_rfem_model_workflow, build_confirmation_phrase, build_harness_preview_details,
-    classify_apply_outcome, get_rfem_application_info_workflow, get_rfem_health_workflow,
-    inspect_rfem_model_workflow, preview_rfem_model_workflow, validate_harness_plan_hash,
-    verify_confirmation_phrase, RfemApplicationInfoParams, RfemApplicationInfoReport,
-    RfemHealthParams, RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport,
-    RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams,
-    RfemModelPreviewReport, RfemVerificationReport,
+    apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
+    build_harness_analysis_preview_details, build_harness_preview_details,
+    classify_analysis_outcome, classify_apply_outcome, get_rfem_application_info_workflow,
+    get_rfem_health_workflow, inspect_rfem_model_workflow, preview_rfem_analysis_workflow,
+    preview_rfem_model_workflow, reconcile_rfem_analysis_workflow, run_rfem_analysis_workflow,
+    validate_harness_plan_hash, verify_analysis_confirmation_phrase, verify_confirmation_phrase,
+    RfemAnalysisPreviewParams, RfemAnalysisPreviewReport, RfemAnalysisReconcileParams,
+    RfemAnalysisReconciliationReport, RfemAnalysisRunParams, RfemAnalysisRunReport,
+    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
+    RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport,
+    RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport, RfemVerificationReport,
 };
 
 pub async fn handle_rfem_health(
@@ -1920,6 +1924,31 @@ pub async fn handle_rfem_model_apply(
     params: &RfemModelApplyParams,
 ) -> Result<RfemModelApplyReport, String> {
     apply_rfem_model_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub fn handle_rfem_analysis_preview(
+    workspace: &Path,
+    params: &RfemAnalysisPreviewParams,
+) -> Result<RfemAnalysisPreviewReport, String> {
+    preview_rfem_analysis_workflow(workspace, params).map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_analysis_run(
+    workspace: &Path,
+    params: &RfemAnalysisRunParams,
+) -> Result<RfemAnalysisRunReport, String> {
+    run_rfem_analysis_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_analysis_reconcile(
+    workspace: &Path,
+    params: &RfemAnalysisReconcileParams,
+) -> Result<RfemAnalysisReconciliationReport, String> {
+    reconcile_rfem_analysis_workflow(workspace, params)
         .await
         .map_err(|e| e.to_string())
 }

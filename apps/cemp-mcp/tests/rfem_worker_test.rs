@@ -1,19 +1,23 @@
 //! Integration tests for RFEM 6 Python worker (M6.1).
 
 use cemp_mcp::workers::rfem::{
-    build_rfem_worker_spec, hmac_sha256, locate_rfem_python_exe, locate_rfem_worker_script,
-    set_test_approval_signing_key, validate_rfem_endpoint, ApprovalLedger, RfemAnalysisRunParams,
-    RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams, CAP_RFEM_ANALYSIS_RUN,
-    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
-    DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
+    build_rfem_worker_spec, compute_canonical_analysis_plan_hash, hmac_sha256,
+    locate_rfem_python_exe, locate_rfem_worker_script, rfem_capabilities,
+    set_test_approval_signing_key, validate_rfem_endpoint, ApprovalLedger,
+    RfemAnalysisPreviewParams, RfemAnalysisReconcileParams, RfemAnalysisRunParams,
+    RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams,
+    CAP_RFEM_ANALYSIS_RECONCILE, CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
+    CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
-    apply_rfem_model_workflow, build_confirmation_phrase, build_harness_preview_details,
-    classify_apply_outcome, create_benchmark_portal_frame, get_rfem_application_info_workflow,
-    get_rfem_health_workflow, inspect_rfem_model_workflow, preview_rfem_model_workflow,
-    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_confirmation_phrase,
-    RfemApplicationInfoParams, RfemHealthParams, RfemInspectModelParams, RfemModelApplyReport,
-    RfemVerificationReport, RfemWorkflowError,
+    apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
+    build_harness_analysis_preview_details, build_harness_preview_details,
+    classify_analysis_outcome, classify_apply_outcome, create_benchmark_portal_frame,
+    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
+    preview_rfem_analysis_workflow, preview_rfem_model_workflow, reconcile_rfem_analysis_workflow,
+    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_analysis_confirmation_phrase,
+    verify_confirmation_phrase, RfemApplicationInfoParams, RfemHealthParams,
+    RfemInspectModelParams, RfemModelApplyReport, RfemVerificationReport, RfemWorkflowError,
 };
 use cemp_structural::*;
 use cemp_units::{
@@ -114,7 +118,7 @@ fn test_rfem_worker_spec_validation() {
 
     let spec = build_rfem_worker_spec(&python_exe, &worker_script, td.path());
     assert_eq!(spec.worker_id, RFEM_WORKER_ID);
-    assert_eq!(spec.allowed_capabilities.len(), 5);
+    assert_eq!(spec.allowed_capabilities.len(), 6);
 
     let cap_ids: Vec<&str> = spec
         .allowed_capabilities
@@ -126,6 +130,7 @@ fn test_rfem_worker_spec_validation() {
     assert!(cap_ids.contains(&CAP_RFEM_MODEL_INSPECT));
     assert!(cap_ids.contains(&CAP_RFEM_MODEL_MUTATE));
     assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RUN));
+    assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RECONCILE));
 
     assert!(
         spec.validate().is_ok(),
@@ -1536,6 +1541,46 @@ fn test_harness_cli_flags_and_deprecated_approval() {
     assert_eq!(output_apply_missing.status.code(), Some(3));
 }
 
+fn build_authorized_analysis_params(
+    workspace: &std::path::Path,
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    port: u16,
+    auth_ref: Option<&str>,
+) -> RfemAnalysisRunParams {
+    let preview = preview_rfem_analysis_workflow(
+        workspace,
+        &RfemAnalysisPreviewParams {
+            host: Some("127.0.0.1".to_string()),
+            port: Some(port),
+            target_model_name: target_model_name.to_string(),
+            expected_model_id: expected_model_id.map(ToString::to_string),
+            calculate_all: true,
+            loading_ids: Vec::new(),
+            skip_warnings: true,
+            project_id: Some("CEMP-M6-4-TEST".to_string()),
+            revision: Some("1".to_string()),
+        },
+    )
+    .expect("preview_rfem_analysis_workflow");
+
+    RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(port),
+        target_model_name: Some(target_model_name.to_string()),
+        expected_model_id: expected_model_id.map(ToString::to_string),
+        project_id: Some("CEMP-M6-4-TEST".to_string()),
+        revision: Some("1".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        allow_active_model_fallback: false,
+        approval_token: Some(preview.approval_token),
+        approved: true,
+        client_authorization_reference: auth_ref.map(ToString::to_string),
+    }
+}
+
 #[tokio::test]
 async fn test_analysis_run_requires_approval() {
     let temp = tempdir().unwrap();
@@ -1543,11 +1588,8 @@ async fn test_analysis_run_requires_approval() {
         host: Some("127.0.0.1".to_string()),
         port: Some(9000),
         target_model_name: Some("TEST_MODEL".to_string()),
-        calculate_all: true,
-        loading_ids: Vec::new(),
-        skip_warnings: true,
         approved: false,
-        client_authorization_reference: None,
+        ..Default::default()
     };
 
     let result = run_rfem_analysis_workflow(temp.path(), &params).await;
@@ -1558,23 +1600,46 @@ async fn test_analysis_run_requires_approval() {
 }
 
 #[tokio::test]
-async fn test_analysis_run_mock_success_and_lifecycle() {
+async fn test_analysis_run_rejects_approved_without_token() {
     let _guard = ENV_LOCK.lock().await;
-    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
-    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
-    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
-
+    let _key_guard = TestKeyGuard::new();
     let temp = tempdir().unwrap();
     let params = RfemAnalysisRunParams {
         host: Some("127.0.0.1".to_string()),
         port: Some(9000),
-        target_model_name: Some("TEST_M64_FRAME".to_string()),
-        calculate_all: true,
-        loading_ids: Vec::new(),
-        skip_warnings: true,
+        target_model_name: Some("TEST_MODEL".to_string()),
         approved: true,
-        client_authorization_reference: Some("test-session-123".to_string()),
+        approval_token: None,
+        ..Default::default()
     };
+
+    let result = run_rfem_analysis_workflow(temp.path(), &params).await;
+    match result {
+        Err(RfemWorkflowError::InvalidApprovalToken(_)) => {}
+        other => {
+            panic!("Expected InvalidApprovalToken when approval_token is missing, got: {other:?}")
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_analysis_run_mock_success_and_lifecycle() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE");
+
+    let temp = tempdir().unwrap();
+    let params = build_authorized_analysis_params(
+        temp.path(),
+        "TEST_M64_FRAME",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        9000,
+        Some("test-session-123"),
+    );
 
     let report = run_rfem_analysis_workflow(temp.path(), &params)
         .await
@@ -1584,6 +1649,7 @@ async fn test_analysis_run_mock_success_and_lifecycle() {
 
     assert_eq!(report.status, "COMPLETED");
     assert_eq!(report.lifecycle_state, SolverLifecycleState::Completed);
+    assert_eq!(report.execution_mode, "mock");
     assert!(report.succeeded);
     assert!(report.has_results);
     assert!(
@@ -1593,6 +1659,9 @@ async fn test_analysis_run_mock_success_and_lifecycle() {
     assert_eq!(report.core_requests_consumed, 1);
     assert_eq!(report.service_requests_consumed, 1);
     assert!(report.diagnostics.is_empty());
+    assert!(!report.operation_id.is_empty());
+    assert!(!report.correlation_id.is_empty());
+    assert!(!report.analysis_plan_hash.is_empty());
 
     // Invariant: lifecycle progression NotStarted -> Preflight -> Submitted -> Running -> Completed
     let history = &report.lifecycle_history;
@@ -1610,21 +1679,21 @@ async fn test_analysis_run_mock_success_and_lifecycle() {
 #[tokio::test]
 async fn test_analysis_run_mock_singularity_diagnostic() {
     let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
     std::env::set_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY", "1");
     std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE");
 
     let temp = tempdir().unwrap();
-    let params = RfemAnalysisRunParams {
-        host: Some("127.0.0.1".to_string()),
-        port: Some(9000),
-        target_model_name: Some("TEST_M64_FRAME".to_string()),
-        calculate_all: true,
-        loading_ids: Vec::new(),
-        skip_warnings: true,
-        approved: true,
-        client_authorization_reference: Some("test-singularity-456".to_string()),
-    };
+    let params = build_authorized_analysis_params(
+        temp.path(),
+        "TEST_M64_FRAME",
+        None,
+        9000,
+        Some("test-singularity-456"),
+    );
 
     let report = run_rfem_analysis_workflow(temp.path(), &params)
         .await
@@ -1659,41 +1728,454 @@ async fn test_analysis_run_mock_singularity_diagnostic() {
 #[tokio::test]
 async fn test_analysis_run_mock_timeout_transition() {
     let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
     std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
     std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
     std::env::set_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT", "1");
+    std::env::set_var("CEMP_TEST_MOCK_RECONCILE_OUTCOME", "no_results");
 
     let temp = tempdir().unwrap();
-    let params = RfemAnalysisRunParams {
-        host: Some("127.0.0.1".to_string()),
-        port: Some(9000),
-        target_model_name: Some("TEST_M64_FRAME".to_string()),
-        calculate_all: true,
-        loading_ids: Vec::new(),
-        skip_warnings: true,
-        approved: true,
-        client_authorization_reference: Some("test-timeout-789".to_string()),
-    };
+    let params = build_authorized_analysis_params(
+        temp.path(),
+        "TEST_M64_FRAME",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        9000,
+        Some("test-timeout-789"),
+    );
 
     let report = run_rfem_analysis_workflow(temp.path(), &params)
         .await
-        .expect("run_rfem_analysis_workflow should handle worker timeout and transition state");
+        .expect("run_rfem_analysis_workflow should handle worker timeout and reconcile read-only");
 
     std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
     std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+    std::env::remove_var("CEMP_TEST_MOCK_RECONCILE_OUTCOME");
 
-    assert_eq!(report.status, "TIMED_OUT");
-    assert_eq!(report.lifecycle_state, SolverLifecycleState::TimedOut);
+    assert_eq!(report.status, "RECONCILIATION_REQUIRED");
+    assert_eq!(
+        report.lifecycle_state,
+        SolverLifecycleState::ReconciliationRequired
+    );
     assert!(report.lifecycle_state.requires_reconciliation());
     assert!(!report.succeeded);
     assert!(
         report.is_fake_solver,
         "Mock solver must report is_fake_solver: true"
     );
+    assert!(
+        report.reconciliation.is_some(),
+        "Timeout must run read-only reconciliation without solver retry"
+    );
+    let recon = report.reconciliation.as_ref().unwrap();
+    assert_eq!(recon.core_requests_attempted, 0);
+    assert_eq!(recon.core_requests_consumed, 0);
+    assert!(recon.reachable);
+    assert_eq!(recon.has_results, Some(false));
+    assert_eq!(
+        recon.operation_id.as_deref(),
+        Some(report.operation_id.as_str())
+    );
+    assert_eq!(
+        recon.correlation_id.as_deref(),
+        Some(report.correlation_id.as_str())
+    );
 
-    // Invariant: lifecycle progression NotStarted -> Preflight -> Submitted -> Running -> TimedOut
+    // Invariant: NotStarted -> Preflight -> Submitted -> Running -> TimedOut -> ReconciliationRequired
     let history = &report.lifecycle_history;
-    assert!(history.len() >= 4);
+    assert_eq!(history.len(), 5);
     assert_eq!(history[3].from_state, SolverLifecycleState::Running);
     assert_eq!(history[3].to_state, SolverLifecycleState::TimedOut);
+    assert_eq!(history[4].from_state, SolverLifecycleState::TimedOut);
+    assert_eq!(
+        history[4].to_state,
+        SolverLifecycleState::ReconciliationRequired
+    );
+}
+
+#[tokio::test]
+async fn test_analysis_run_mock_results_unavailable() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE", "1");
+
+    let temp = tempdir().unwrap();
+    let params = build_authorized_analysis_params(
+        temp.path(),
+        "TEST_M64_FRAME",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        9000,
+        Some("test-results-unavail"),
+    );
+
+    let report = run_rfem_analysis_workflow(temp.path(), &params)
+        .await
+        .expect("results_unavailable should return structured report");
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE");
+
+    assert_eq!(report.status, "RESULTS_UNAVAILABLE");
+    assert_eq!(
+        report.lifecycle_state,
+        SolverLifecycleState::ResultsUnavailable
+    );
+    assert!(report.succeeded);
+    assert!(!report.has_results);
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == SolverDiagnosticCode::ResultsNotAvailable));
+}
+
+#[tokio::test]
+async fn test_analysis_run_mock_connection_loss_and_duplicate_guard() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST", "1");
+    std::env::set_var("CEMP_TEST_MOCK_RECONCILE_OUTCOME", "completed");
+
+    let temp = tempdir().unwrap();
+    let guid = "85b552ab-1309-424e-add8-3b5a71fe3be9";
+    let params1 = build_authorized_analysis_params(
+        temp.path(),
+        "CEMP_SCRATCH_M63_20261112",
+        Some(guid),
+        9000,
+        Some("conn-loss"),
+    );
+
+    let report1 = run_rfem_analysis_workflow(temp.path(), &params1)
+        .await
+        .expect("connection loss should produce reconciliation report");
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST");
+
+    assert_eq!(report1.status, "RECONCILIATION_REQUIRED");
+    assert_eq!(
+        report1.lifecycle_state,
+        SolverLifecycleState::ReconciliationRequired
+    );
+    assert_eq!(report1.lifecycle_history.len(), 5);
+    assert_eq!(
+        report1.lifecycle_history[3].to_state,
+        SolverLifecycleState::ConnectionLost
+    );
+    assert_eq!(
+        report1.lifecycle_history[4].to_state,
+        SolverLifecycleState::ReconciliationRequired
+    );
+    assert_eq!(
+        report1.reconciliation.as_ref().unwrap().has_results,
+        Some(true)
+    );
+
+    // Duplicate retry must be blocked fail-closed by AnalysisOperationLedger!
+    let params2 = build_authorized_analysis_params(
+        temp.path(),
+        "CEMP_SCRATCH_M63_20261112",
+        Some(guid),
+        9000,
+        Some("dup-retry"),
+    );
+    let dup_res = run_rfem_analysis_workflow(temp.path(), &params2).await;
+    match dup_res {
+        Err(RfemWorkflowError::OperationFailed { code, .. }) => {
+            assert_eq!(code, "ERR_UNRESOLVED_ANALYSIS_OPERATION");
+        }
+        other => panic!("Expected ERR_UNRESOLVED_ANALYSIS_OPERATION block, got: {other:?}"),
+    }
+
+    // Standalone read-only reconciliation clears the guard when explicitly requested and verified
+    let recon = reconcile_rfem_analysis_workflow(
+        temp.path(),
+        &RfemAnalysisReconcileParams {
+            host: Some("127.0.0.1".to_string()),
+            port: Some(9000),
+            target_model_name: Some("CEMP_SCRATCH_M63_20261112".to_string()),
+            expected_model_id: Some(guid.to_string()),
+            has_results_before: Some(false),
+            clear_unresolved_if_verified: true,
+        },
+    )
+    .await
+    .expect("reconcile_rfem_analysis_workflow");
+    assert!(recon.unresolved_ledger_cleared);
+    assert_eq!(recon.core_requests_consumed, 0);
+
+    // Subsequent fresh authorized execution succeeds cleanly after clearance
+    let params3 = build_authorized_analysis_params(
+        temp.path(),
+        "CEMP_SCRATCH_M63_20261112",
+        Some(guid),
+        9000,
+        Some("post-clear"),
+    );
+    let report3 = run_rfem_analysis_workflow(temp.path(), &params3)
+        .await
+        .expect("run after reconciliation clearance should succeed");
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+    std::env::remove_var("CEMP_TEST_MOCK_RECONCILE_OUTCOME");
+
+    assert_eq!(report3.status, "COMPLETED");
+    assert_eq!(report3.lifecycle_state, SolverLifecycleState::Completed);
+}
+
+#[tokio::test]
+async fn test_analysis_run_live_failure_never_reports_fake_solver() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_TIMEOUT");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_SINGULARITY");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST");
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE");
+
+    let temp = tempdir().unwrap();
+    // Closed loopback port guarantees no live RFEM gRPC call succeeds, exercising real live failure path
+    let params = build_authorized_analysis_params(
+        temp.path(),
+        "CEMP_SCRATCH_M63_20261112",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        59999,
+        Some("live-failure-truthfulness"),
+    );
+
+    if locate_rfem_python_exe().is_some() && locate_rfem_worker_script().is_some() {
+        let report = run_rfem_analysis_workflow(temp.path(), &params)
+            .await
+            .expect("live preflight worker failure returns FAILED report");
+        assert_eq!(report.status, "FAILED");
+        assert_eq!(report.lifecycle_state, SolverLifecycleState::Failed);
+        assert_eq!(report.execution_mode, "live");
+        assert!(
+            !report.is_fake_solver,
+            "CRITICAL: live worker failures must NEVER report is_fake_solver: true!"
+        );
+        assert!(!report.succeeded);
+    }
+}
+
+#[tokio::test]
+async fn test_analysis_token_security_tamper_scope_replay_and_endpoint() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key_guard = TestKeyGuard::new();
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+
+    let temp = tempdir().unwrap();
+    let guid = "85b552ab-1309-424e-add8-3b5a71fe3be9";
+
+    // Non-loopback host rejected everywhere before touching any worker or token
+    let bad_preview = preview_rfem_analysis_workflow(
+        temp.path(),
+        &RfemAnalysisPreviewParams {
+            host: Some("10.0.0.5".to_string()),
+            port: Some(9000),
+            target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+            expected_model_id: Some(guid.to_string()),
+            calculate_all: true,
+            loading_ids: Vec::new(),
+            skip_warnings: true,
+            project_id: None,
+            revision: None,
+        },
+    );
+    assert!(matches!(
+        bad_preview,
+        Err(RfemWorkflowError::EndpointSecurity(_))
+    ));
+
+    let preview = preview_rfem_analysis_workflow(
+        temp.path(),
+        &RfemAnalysisPreviewParams {
+            host: Some("127.0.0.1".to_string()),
+            port: Some(9000),
+            target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+            expected_model_id: Some(guid.to_string()),
+            calculate_all: true,
+            loading_ids: Vec::new(),
+            skip_warnings: true,
+            project_id: Some("CEMP-M6-4".to_string()),
+            revision: Some("1".to_string()),
+        },
+    )
+    .expect("preview");
+
+    // Verify nonce namespace isolation ("analysis-" prefix vs M6.3.2 model creation nonces)
+    assert!(preview.approval_token.nonce.starts_with("analysis-"));
+
+    // 1. Tampered signature fails closed
+    let mut tampered = preview.approval_token.clone();
+    tampered.token_signature = "00".repeat(32);
+    let p_tamper = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("CEMP_SCRATCH_M63_20261112".to_string()),
+        expected_model_id: Some(guid.to_string()),
+        project_id: Some("CEMP-M6-4".to_string()),
+        revision: Some("1".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        allow_active_model_fallback: false,
+        approval_token: Some(tampered),
+        approved: true,
+        client_authorization_reference: None,
+    };
+    assert!(matches!(
+        run_rfem_analysis_workflow(temp.path(), &p_tamper).await,
+        Err(RfemWorkflowError::InvalidApprovalToken(_))
+    ));
+
+    // 2. Scope mismatch (changing calculate_all / expected_model_id after preview) fails closed
+    let p_scope = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("CEMP_SCRATCH_M63_20261112".to_string()),
+        expected_model_id: Some("00000000-0000-0000-0000-000000000000".to_string()),
+        project_id: Some("CEMP-M6-4".to_string()),
+        revision: Some("1".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        allow_active_model_fallback: false,
+        approval_token: Some(preview.approval_token.clone()),
+        approved: true,
+        client_authorization_reference: None,
+    };
+    assert!(matches!(
+        run_rfem_analysis_workflow(temp.path(), &p_scope).await,
+        Err(RfemWorkflowError::InvalidApprovalToken(_))
+    ));
+
+    // 3. Valid token consumes nonce once; replay rejected fail-closed!
+    let p_valid = RfemAnalysisRunParams {
+        host: Some("127.0.0.1".to_string()),
+        port: Some(9000),
+        target_model_name: Some("CEMP_SCRATCH_M63_20261112".to_string()),
+        expected_model_id: Some(guid.to_string()),
+        project_id: Some("CEMP-M6-4".to_string()),
+        revision: Some("1".to_string()),
+        calculate_all: true,
+        loading_ids: Vec::new(),
+        skip_warnings: true,
+        allow_active_model_fallback: false,
+        approval_token: Some(preview.approval_token.clone()),
+        approved: true,
+        client_authorization_reference: Some("first-use".to_string()),
+    };
+    let preview_summary = build_harness_analysis_preview_details(&preview);
+    assert_eq!(
+        preview_summary["target_model_name"],
+        "CEMP_SCRATCH_M63_20261112"
+    );
+    assert!(preview_summary["analyze_command"]
+        .as_str()
+        .unwrap()
+        .contains("--analyze-live"));
+
+    let ok_res = run_rfem_analysis_workflow(temp.path(), &p_valid)
+        .await
+        .expect("first valid analysis execution");
+    assert_eq!(ok_res.status, "COMPLETED");
+    let ok_wrapped = Ok(ok_res);
+    assert_eq!(classify_analysis_outcome(&ok_wrapped), ("COMPLETED", 0));
+
+    let replay_res = run_rfem_analysis_workflow(temp.path(), &p_valid).await;
+    assert!(matches!(
+        replay_res,
+        Err(RfemWorkflowError::InvalidApprovalToken(_))
+    ));
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+}
+
+#[test]
+fn test_analysis_confirmation_phrase_and_harness_cli_gates() {
+    let hash = compute_canonical_analysis_plan_hash(
+        "CEMP_SCRATCH_M63_20261112",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        true,
+        &[],
+        true,
+        "CEMP-M6-4",
+        "1",
+        "127.0.0.1:9000",
+    )
+    .expect("canonical hash");
+
+    let phrase = build_analysis_confirmation_phrase(
+        "CEMP_SCRATCH_M63_20261112",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        &hash,
+    );
+    assert_eq!(
+        phrase,
+        format!("ANALYZE CEMP_SCRATCH_M63_20261112 85b552ab {}", &hash[..8])
+    );
+    assert!(verify_analysis_confirmation_phrase(
+        "CEMP_SCRATCH_M63_20261112",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        &hash,
+        &format!("  {phrase}\n"),
+    ));
+    assert!(!verify_analysis_confirmation_phrase(
+        "CEMP_SCRATCH_M63_20261112",
+        Some("85b552ab-1309-424e-add8-3b5a71fe3be9"),
+        &hash,
+        "CREATE CEMP_SCRATCH_M63_20261112 bad",
+    ));
+
+    // Verify reconcile capability registered in rfem_capabilities
+    let cap_ids: Vec<String> = rfem_capabilities().into_iter().map(|c| c.id).collect();
+    assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RECONCILE.to_string()));
+
+    let blocked_err: Result<cemp_mcp::workflows::rfem::RfemAnalysisRunReport, RfemWorkflowError> =
+        Err(RfemWorkflowError::OperationFailed {
+            code: "ERR_UNRESOLVED_ANALYSIS_OPERATION".to_string(),
+            message: "pending".to_string(),
+        });
+    assert_eq!(
+        classify_analysis_outcome(&blocked_err),
+        ("RECONCILIATION_REQUIRED", 8)
+    );
+
+    // Verify harness binary rejects incomplete --preview-analysis / --analyze-live / --reconcile-analysis flags
+    let bin = env!("CARGO_BIN_EXE_cemp-rfem-harness");
+
+    let out_prev = std::process::Command::new(bin)
+        .arg("--preview-analysis")
+        .output()
+        .expect("exec");
+    assert_eq!(out_prev.status.code(), Some(3));
+
+    let out_analyze_missing_guid = std::process::Command::new(bin)
+        .args([
+            "--analyze-live",
+            "--target-model-name",
+            "CEMP_SCRATCH_M63_20261112",
+        ])
+        .output()
+        .expect("exec");
+    assert_eq!(out_analyze_missing_guid.status.code(), Some(3));
+
+    let out_analyze_missing_hash = std::process::Command::new(bin)
+        .args([
+            "--analyze-live",
+            "--target-model-name",
+            "CEMP_SCRATCH_M63_20261112",
+            "--expected-model-id",
+            "85b552ab-1309-424e-add8-3b5a71fe3be9",
+        ])
+        .output()
+        .expect("exec");
+    assert_eq!(out_analyze_missing_hash.status.code(), Some(3));
+
+    let out_reconcile_missing = std::process::Command::new(bin)
+        .arg("--reconcile-analysis")
+        .output()
+        .expect("exec");
+    assert_eq!(out_reconcile_missing.status.code(), Some(3));
 }

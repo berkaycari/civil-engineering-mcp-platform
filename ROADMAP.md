@@ -1085,15 +1085,13 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
 
-**Status:** Ready for Live Execution / Offline Preparation Complete ([Offline Preparation Record](docs/milestones/M6.4-offline-solver-lifecycle-preparation.md))
+**Status:** Hardened & Ready for Authorized Live Execution ([Offline Preparation](docs/milestones/M6.4-offline-solver-lifecycle-preparation.md), [Live Execution Plan](docs/milestones/M6.4-live-solver-execution-plan.md))
 
-- Offline preparation completed: implemented `cemp-structural::solver` with 11-state `SolverLifecycleState`, transition validator, structured diagnostics, and event audit history.
-- Registered capability `rfem.analysis.run` (`CAP_RFEM_ANALYSIS_RUN`) with typed DTOs `RfemAnalysisRunParams` and `RfemAnalysisRunReport`.
-- Enforced strict `is_fake_solver` flag reporting (`true` for all mocks/fakes, `false` for live RFEM).
-- Analyzed Column 3 rigid-body torsional mode ($\det \mathbf{K} = 0$, nullity 1) under small-displacement 1st-order linear 3D frame theory and established 4-tier scientific classification.
-- Inspected official Dlubal API calculation methods (`calculate_all`, `calculate_specific`, `has_results`) and documented quota consumption (1 Core request per solve).
-- All 39 Python worker tests, 21 `cemp-structural` tests, and 38 `rfem_worker_test` tests pass cleanly.
-- M6.3.2 gate is now ACCEPTED; M6.4 live solver execution is ready to proceed under operator authorization.
+- Offline preparation and pre-live hardening completed:
+  - Implemented `cemp-structural::solver` with 11-state `SolverLifecycleState`, transition validator, structured diagnostics, and event audit history.
+  - Hardened exact target model resolution (`ModelList.model_info[].name`/`.guid` -> `rfem.ModelId(guid=...)`) with fail-closed mismatch/missing errors (`ERR_MODEL_NOT_FOUND`, `ERR_MODEL_ID_MISMATCH`, `ERR_MODEL_LIST_FAILED`) and zero silent fallback to `app.get_active_model()`.
+  - Integrated `CoreRequestMeter` telemetry, pre/post `has_results()` tracking, truthful `is_fake_solver` propagation across all failure paths, read-only `rfem.analysis.reconcile` workflow, `AnalysisOperationLedger` duplicate-retry guard, and plan-bound HMAC `RfemAnalysisApprovalToken` + interactive `--preview-analysis` / `--analyze-live` CLI gates on `cemp-rfem-harness`.
+  - M6.3.2 gate is ACCEPTED (`CEMP_SCRATCH_M63_20261112`, `ModelId` `85b552ab-1309-424e-add8-3b5a71fe3be9`); M6.4 live solver execution awaits interactive operator authorization (NOT yet accepted).
 
 #### M6.5 — Results extraction and verification
 

@@ -546,6 +546,78 @@ impl CempServer {
     ) -> Result<CallToolResult, McpError> {
         self.cemp_model_apply(params).await
     }
+
+    #[tool(
+        name = "cemp_rfem_analysis_preview",
+        description = "Generate a deterministic non-mutating preview and plan-bound HMAC approval token before running RFEM 6 linear static analysis."
+    )]
+    pub async fn cemp_rfem_analysis_preview(
+        &self,
+        params: Parameters<tools::RfemAnalysisPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_analysis_preview(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Analysis preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM analysis preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_analysis_run",
+        description = "Execute RFEM 6 linear static analysis with strict model identity, plan-bound HMAC approval token, CoreRequestMeter accounting, and solver lifecycle tracking."
+    )]
+    pub async fn cemp_rfem_analysis_run(
+        &self,
+        params: Parameters<tools::RfemAnalysisRunParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_analysis_run(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Analysis report serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM analysis execution failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_analysis_reconcile",
+        description = "Read-only RFEM solver state reconciliation checking model reachability and has_results() without retrying calculation."
+    )]
+    pub async fn cemp_rfem_analysis_reconcile(
+        &self,
+        params: Parameters<tools::RfemAnalysisReconcileParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_analysis_reconcile(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Analysis reconciliation serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM analysis reconciliation failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

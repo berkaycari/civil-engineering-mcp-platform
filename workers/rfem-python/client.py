@@ -111,6 +111,136 @@ class CoreRequestMeter:
         }
 
 
+def _extract_model_guid(obj: Any) -> Optional[str]:
+    """Extracts a normalized model GUID string from a ModelId, ModelInfo, or string."""
+    if obj is None:
+        return None
+    if isinstance(obj, str):
+        raw = obj.strip()
+        if not raw:
+            return None
+        if raw.startswith("guid:"):
+            raw = raw[len("guid:"):].strip().strip('"').strip("'")
+        return raw or None
+    for attr in ("guid", "value"):
+        val = getattr(obj, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    nested = getattr(obj, "model_id", None)
+    if nested is not None and nested is not obj:
+        return _extract_model_guid(nested)
+    return None
+
+
+def _build_model_id(rfem_mod: Any, guid_str: str) -> Any:
+    """Constructs a dlubal.api ModelId using `.guid` with fallback for test mocks."""
+    try:
+        return rfem_mod.ModelId(guid=guid_str)
+    except TypeError:
+        return rfem_mod.ModelId(value=guid_str)
+
+
+def _meter_telemetry_fields(meter: CoreRequestMeter) -> Dict[str, Any]:
+    """Maps CoreRequestMeter totals onto worker report/detail field names."""
+    return {
+        "core_requests_consumed": meter.core_successes,
+        "core_requests_attempted": meter.core_attempts,
+        "core_requests_failed": meter.core_failures,
+        "service_requests_consumed": meter.service_successes,
+        "service_requests_attempted": meter.service_attempts,
+        "service_requests_failed": meter.service_failures,
+        "dlubal_subscription_requests_before": meter.initial_dlubal_count,
+        "dlubal_subscription_requests_after": meter.final_dlubal_count,
+        "dlubal_subscription_counter_delta": meter.subscription_delta,
+        "api_call_records": meter.records,
+    }
+
+
+def _classify_solver_exception(exc: Exception) -> Tuple[str, str]:
+    """Classifies solver gRPC/runtime exceptions into timeout, connection loss, or calculation failure."""
+    code_obj = getattr(exc, "code", None)
+    grpc_code_name = ""
+    if callable(code_obj):
+        try:
+            grpc_code_name = str(code_obj()).upper()
+        except Exception:
+            grpc_code_name = ""
+    msg_lower = str(exc).lower()
+    if (
+        "DEADLINE_EXCEEDED" in grpc_code_name
+        or "timed out" in msg_lower
+        or "timeout" in msg_lower
+        or "deadline" in msg_lower
+    ):
+        return "ERR_CALCULATION_TIMED_OUT", "timeout"
+    if (
+        "UNAVAILABLE" in grpc_code_name
+        or "CANCELLED" in grpc_code_name
+        or "connection" in msg_lower
+        or "unavailable" in msg_lower
+        or "broken pipe" in msg_lower
+        or "reset by peer" in msg_lower
+        or "channel closed" in msg_lower
+    ):
+        return "ERR_CONNECTION_LOST", "connection_lost"
+    return "ERR_CALCULATION_FAILED", "failed"
+
+
+def _classify_solver_diagnostics(
+    message: str,
+    warnings: List[str],
+    has_results: bool,
+    succeeded: bool,
+) -> List[Dict[str, Any]]:
+    """Builds structured SolverDiagnostic entries from RFEM messages, warnings, and result state."""
+    diagnostics: List[Dict[str, Any]] = []
+    combined_texts: List[Tuple[str, str]] = []
+    if message:
+        combined_texts.append((message, "error" if not succeeded else "warning"))
+    for w in warnings:
+        if w:
+            combined_texts.append((str(w), "warning"))
+
+    keyword_rules = [
+        (["singularity", "zero pivot", "factorization", "ill-conditioned"], "numerical_singularity"),
+        (["instab", "unstable", "mechanism", "rigid-body", "kinematic"], "geometric_instability"),
+        (["converg", "max iterations", "divergence"], "non_convergence"),
+        (["support", "boundary condition", "hinge", "constraint"], "invalid_boundary_condition"),
+        (["mesh", "discretiz"], "mesh_generation_failed"),
+        (["license", "quota", "subscription", "exhausted", "limit"], "license_or_quota_exhausted"),
+        (["not found", "missing model"], "model_not_found"),
+        (["timeout", "timed out", "deadline"], "timeout_exceeded"),
+    ]
+
+    seen_codes = set()
+    for text, default_sev in combined_texts:
+        lower = text.lower()
+        for keywords, code in keyword_rules:
+            if any(kw in lower for kw in keywords) and code not in seen_codes:
+                seen_codes.add(code)
+                sev = "fatal" if (not succeeded and code in ("numerical_singularity", "geometric_instability")) else default_sev
+                diagnostics.append({
+                    "code": code,
+                    "severity": sev,
+                    "message": redact_secrets(text),
+                })
+
+    if succeeded and not has_results and "results_not_available" not in seen_codes:
+        diagnostics.append({
+            "code": "results_not_available",
+            "severity": "error",
+            "message": "RFEM returned calculation succeeded=True, but app.has_results() returned False.",
+        })
+    elif not succeeded and not diagnostics:
+        diagnostics.append({
+            "code": "internal_solver_error",
+            "severity": "error",
+            "message": redact_secrets(message or "RFEM calculation returned succeeded=False without specific diagnostic."),
+        })
+
+    return diagnostics
+
+
 def _extract_material_properties(m: Any) -> Dict[str, Any]:
     """Extracts and strictly validates material engineering properties from RFEM material entity."""
     m_no = getattr(m, "no", "?")
@@ -788,12 +918,13 @@ class RfemClient:
             # Resolve target model: exact model_id if provided, else query active model
             if model_id is not None:
                 if isinstance(model_id, str):
-                    active_model = rfem.ModelId(value=model_id)
+                    guid_str = _extract_model_guid(model_id) or model_id
+                    active_model = _build_model_id(rfem, guid_str)
                 else:
                     active_model = model_id
             else:
                 active_model = app.get_active_model()
-                if not active_model or not getattr(active_model, "value", None):
+                if not active_model or not _extract_model_guid(active_model):
                     raise RfemClientError(
                         "ERR_NO_ACTIVE_MODEL",
                         "No model is currently open in RFEM 6. Please open a model before inspecting.",
@@ -811,7 +942,7 @@ class RfemClient:
                     meter.record_call("get_model_main_parameters", is_core=False, success=False, error=str(e))
                 raise
             model_name = getattr(main_params, "model_name", "RFEM Model") or "RFEM Model"
-            model_id_val = getattr(active_model, "value", None)
+            model_id_val = _extract_model_guid(active_model)
 
             # Read base data for orientation and coordinate system
             base_data = None
@@ -2421,26 +2552,297 @@ class RfemClient:
             "tolerance_used": tol,
         }
 
+    def _resolve_target_model(
+        self,
+        app: Any,
+        rfem_mod: Any,
+        meter: CoreRequestMeter,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        allow_active_model_fallback: bool = False,
+    ) -> Tuple[Any, str, str]:
+        """
+        Resolves the exact target RFEM model by name and/or GUID using ModelList.model_info.
+        Fails closed when target_model_name or expected_model_id is specified instead of
+        silently falling back to app.get_active_model().
+        """
+        target_name = (
+            target_model_name.strip()
+            if isinstance(target_model_name, str) and target_model_name.strip()
+            else None
+        )
+        expected_guid = _extract_model_guid(expected_model_id)
+
+        if target_name is None and expected_guid is None:
+            if not allow_active_model_fallback:
+                raise RfemClientError(
+                    "ERR_TARGET_MODEL_REQUIRED",
+                    "Explicit target_model_name or expected_model_id is required unless allow_active_model_fallback=True.",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                )
+            try:
+                active_model = app.get_active_model()
+                meter.record_call("get_active_model", is_core=False, success=True)
+            except Exception as exc:
+                meter.record_call("get_active_model", is_core=False, success=False, error=str(exc))
+                raise RfemClientError(
+                    "ERR_NO_ACTIVE_MODEL",
+                    f"Failed to query active RFEM model: {redact_secrets(str(exc))}",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                ) from exc
+
+            resolved_guid = _extract_model_guid(active_model)
+            if not active_model or not resolved_guid:
+                raise RfemClientError(
+                    "ERR_NO_ACTIVE_MODEL",
+                    "No model is currently open in RFEM 6 for calculation.",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                )
+
+            resolved_name = "active_model"
+            try:
+                main_params = app.get_model_main_parameters(active_model)
+                meter.record_call("get_model_main_parameters", is_core=False, success=True)
+                resolved_name = str(getattr(main_params, "model_name", "") or "active_model").strip()
+            except Exception as exc:
+                meter.record_call("get_model_main_parameters", is_core=False, success=False, error=str(exc))
+            return active_model, resolved_name, resolved_guid
+
+        # Explicit target name / GUID requested -> strictly inspect get_model_list()
+        try:
+            model_list = app.get_model_list()
+            meter.record_call("get_model_list", is_core=False, success=True)
+        except Exception as exc:
+            meter.record_call("get_model_list", is_core=False, success=False, error=str(exc))
+            raise RfemClientError(
+                "ERR_MODEL_LIST_FAILED",
+                f"Failed to retrieve open RFEM model list while resolving target model: {redact_secrets(str(exc))}",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "target_model_name": target_name,
+                    "expected_model_id": expected_guid,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            ) from exc
+
+        raw_entries = getattr(model_list, "model_info", None)
+        if raw_entries is None:
+            raw_entries = getattr(model_list, "model_information", [])
+
+        entries: List[Dict[str, Optional[str]]] = []
+        for entry in (raw_entries or []):
+            entry_name = getattr(entry, "name", None) or getattr(entry, "model_name", None)
+            if isinstance(entry_name, str):
+                entry_name = entry_name.strip()
+            entry_guid = _extract_model_guid(entry)
+            entries.append({
+                "name": entry_name,
+                "guid": entry_guid,
+                "path": getattr(entry, "path", None),
+            })
+
+        matched_entry: Optional[Dict[str, Optional[str]]] = None
+        if expected_guid is not None:
+            guid_matches = [
+                e for e in entries
+                if e["guid"] is not None and e["guid"].lower() == expected_guid.lower()
+            ]
+            if not guid_matches:
+                if target_name is not None:
+                    name_matches = [e for e in entries if e["name"] == target_name]
+                    if name_matches:
+                        found_guids = [e["guid"] for e in name_matches]
+                        raise RfemClientError(
+                            "ERR_MODEL_ID_MISMATCH",
+                            f"Target model '{target_name}' found in RFEM with ModelId(s) {found_guids}, expected '{expected_guid}'.",
+                            retryable=False,
+                            details={
+                                "phase": "preflight",
+                                "target_model_name": target_name,
+                                "expected_model_id": expected_guid,
+                                "found_model_ids": found_guids,
+                                "open_models": entries,
+                                "execution_mode": "live",
+                                "is_fake_solver": False,
+                                **_meter_telemetry_fields(meter),
+                            },
+                        )
+                raise RfemClientError(
+                    "ERR_MODEL_NOT_FOUND",
+                    f"Target model with ModelId '{expected_guid}' (name={target_name!r}) is not open in RFEM 6.",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "target_model_name": target_name,
+                        "expected_model_id": expected_guid,
+                        "open_models": entries,
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                )
+            matched_entry = guid_matches[0]
+            if target_name is not None and matched_entry["name"] != target_name:
+                raise RfemClientError(
+                    "ERR_MODEL_ID_MISMATCH",
+                    f"ModelId '{expected_guid}' belongs to RFEM model '{matched_entry['name']}', expected '{target_name}'.",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "target_model_name": target_name,
+                        "expected_model_id": expected_guid,
+                        "actual_model_name": matched_entry["name"],
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                )
+        else:
+            name_matches = [e for e in entries if e["name"] == target_name]
+            if not name_matches:
+                raise RfemClientError(
+                    "ERR_MODEL_NOT_FOUND",
+                    f"Target model '{target_name}' is not open in RFEM 6 (available: {[e['name'] for e in entries]}).",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "target_model_name": target_name,
+                        "open_models": entries,
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                )
+            if len(name_matches) > 1:
+                raise RfemClientError(
+                    "ERR_AMBIGUOUS_TARGET_MODEL",
+                    f"Multiple open RFEM models share name '{target_name}'. Specify expected_model_id to disambiguate.",
+                    retryable=False,
+                    details={
+                        "phase": "preflight",
+                        "target_model_name": target_name,
+                        "matches": name_matches,
+                        "execution_mode": "live",
+                        "is_fake_solver": False,
+                        **_meter_telemetry_fields(meter),
+                    },
+                )
+            matched_entry = name_matches[0]
+
+        resolved_guid = matched_entry.get("guid")
+        if not resolved_guid:
+            raise RfemClientError(
+                "ERR_MODEL_ID_MISMATCH",
+                f"Matched RFEM model '{matched_entry.get('name')}' returned an empty ModelId GUID.",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "target_model_name": target_name,
+                    "expected_model_id": expected_guid,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            )
+
+        target_model = _build_model_id(rfem_mod, resolved_guid)
+        resolved_name = matched_entry.get("name") or target_name or resolved_guid
+
+        # Cross-verify identity against get_model_main_parameters(model_id)
+        try:
+            main_params = app.get_model_main_parameters(target_model)
+            meter.record_call("get_model_main_parameters", is_core=False, success=True)
+        except Exception as exc:
+            meter.record_call("get_model_main_parameters", is_core=False, success=False, error=str(exc))
+            raise RfemClientError(
+                "ERR_MODEL_IDENTITY_CHECK_FAILED",
+                f"Failed to verify model main parameters for '{resolved_name}' ({resolved_guid}): {redact_secrets(str(exc))}",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "target_model_name": target_name,
+                    "expected_model_id": expected_guid,
+                    "rfem_model_id": resolved_guid,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            ) from exc
+
+        main_name = getattr(main_params, "model_name", None)
+        if isinstance(main_name, str) and main_name.strip():
+            main_name = main_name.strip()
+        else:
+            main_name = None
+        main_guid = _extract_model_guid(getattr(main_params, "model_id", None))
+
+        if target_name is not None and main_name is not None and main_name != target_name:
+            raise RfemClientError(
+                "ERR_MODEL_ID_MISMATCH",
+                f"RFEM model main parameters returned name '{main_name}' for GUID '{resolved_guid}', expected '{target_name}'.",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "target_model_name": target_name,
+                    "actual_model_name": main_name,
+                    "rfem_model_id": resolved_guid,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            )
+        if main_guid is not None and main_guid.lower() != resolved_guid.lower():
+            raise RfemClientError(
+                "ERR_MODEL_ID_MISMATCH",
+                f"RFEM model main parameters returned GUID '{main_guid}', expected '{resolved_guid}'.",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "target_model_name": resolved_name,
+                    "expected_model_id": resolved_guid,
+                    "actual_model_id": main_guid,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            )
+
+        return target_model, resolved_name, resolved_guid
+
     def run_analysis(
         self,
         target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
         calculate_all: bool = True,
         loading_ids: Optional[List[int]] = None,
         skip_warnings: bool = True,
+        allow_active_model_fallback: bool = False,
     ) -> Dict[str, Any]:
         """
-        Executes linear static analysis calculation on RFEM 6 (M6.4).
-        Supports offline deterministic mock execution via CEMP_TEST_MOCK_SOLVER=1.
-        In mock solver mode:
-          - If CEMP_TEST_MOCK_SOLVER_TIMEOUT=1: raises ERR_SOLVER_TIMEOUT.
-          - If CEMP_TEST_MOCK_SOLVER_SINGULARITY=1: reports NumericalSingularity on Column 3 phi_Z.
-          - Otherwise: reports COMPLETED with is_fake_solver=True.
-        In live RFEM mode:
-          - Validates host endpoint.
-          - Connects via dlubal.api.rfem.Application.
-          - Invokes calculate_all or calculate_specific.
-          - Verifies results via has_results.
-          - Reports with is_fake_solver=False.
+        Executes finite-element linear static analysis in RFEM 6 (M6.4) with exact
+        target model identity binding, pre/post has_results verification, and full
+        CoreRequestMeter API accounting.
         """
         validate_endpoint(self.host)
 
@@ -2448,50 +2850,86 @@ class RfemClient:
         if os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1":
             return self._mock_run_analysis(
                 target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
                 calculate_all=calculate_all,
                 loading_ids=loading_ids,
             )
 
+        if not calculate_all and not loading_ids:
+            raise RfemClientError(
+                "ERR_INVALID_ANALYSIS_PARAMS",
+                "calculate_all=False requires at least one load case / loading id in loading_ids.",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                },
+            )
+
         diag = diagnose_health(self.host, self.port)
+        diag_details = {**diag, "phase": "preflight", "execution_mode": "live", "is_fake_solver": False}
         if diag["status"] == "NOT_INSTALLED":
-            raise RfemClientError("ERR_NOT_INSTALLED", diag["details"], retryable=False, details=diag)
+            raise RfemClientError("ERR_NOT_INSTALLED", diag["details"], retryable=False, details=diag_details)
         if diag["status"] == "PROCESS_NOT_RUNNING":
-            raise RfemClientError("ERR_PROCESS_NOT_RUNNING", diag["details"], retryable=False, details=diag)
+            raise RfemClientError("ERR_PROCESS_NOT_RUNNING", diag["details"], retryable=False, details=diag_details)
         if diag["status"] == "GRPC_PORT_UNREACHABLE":
-            raise RfemClientError("ERR_GRPC_PORT_UNREACHABLE", diag["details"], retryable=False, details=diag)
+            raise RfemClientError("ERR_GRPC_PORT_UNREACHABLE", diag["details"], retryable=False, details=diag_details)
         if diag["status"] == "API_KEY_MISSING":
-            raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag)
+            raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag_details)
 
         import dlubal.api.rfem as rfem
-        from dlubal.api.rfem import Application
 
-        app = Application(
+        app = rfem.Application(
             api_key_value=self.api_key_value,
             url=self.host,
             port=self.port,
         )
+        meter = CoreRequestMeter(app)
+        meter.query_subscription_before()
 
-        target_model = None
-        if target_model_name:
-            try:
-                model_list = app.get_model_list()
-                for m in getattr(model_list, "model_information", []):
-                    if getattr(m, "model_name", None) == target_model_name:
-                        target_model = getattr(m, "model_id", None)
-                        break
-            except Exception as e:
-                sys.stderr.write(f"[rfem-client] notice: get_model_list error ({e})\n")
+        try:
+            target_model, resolved_name, resolved_guid = self._resolve_target_model(
+                app=app,
+                rfem_mod=rfem,
+                meter=meter,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                allow_active_model_fallback=allow_active_model_fallback,
+            )
+        except RfemClientError:
+            meter.query_subscription_after()
+            raise
 
-        if target_model is None:
-            target_model = app.get_active_model()
-            if not target_model or not getattr(target_model, "value", None):
-                raise RfemClientError(
-                    "ERR_NO_ACTIVE_MODEL",
-                    "No model is currently open in RFEM 6 for calculation.",
-                    retryable=False,
-                )
+        # Baseline result check before submitting calculation
+        has_results_before = False
+        try:
+            hr_before = app.has_results(model_id=target_model)
+            meter.record_call("has_results", is_core=False, success=True)
+            has_results_before = bool(
+                getattr(hr_before, "value", hr_before if isinstance(hr_before, bool) else False)
+            )
+        except Exception as exc:
+            meter.record_call("has_results", is_core=False, success=False, error=redact_secrets(str(exc)))
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_HAS_RESULTS_QUERY_FAILED",
+                f"Baseline has_results check failed before calculation: {redact_secrets(str(exc))}",
+                retryable=False,
+                details={
+                    "phase": "preflight",
+                    "model_name": resolved_name,
+                    "rfem_model_id": resolved_guid,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            ) from exc
 
+        calc_method_name = "calculate_all" if calculate_all else "calculate_specific"
         start_time = time.time()
+        running_started_epoch_ms = int(start_time * 1000)
+
         try:
             if calculate_all:
                 res = app.calculate_all(skip_warnings=skip_warnings, model_id=target_model)
@@ -2503,75 +2941,367 @@ class RfemClient:
                 res = app.calculate_specific(
                     loadings=load_objs, skip_warnings=skip_warnings, model_id=target_model
                 )
+            meter.record_call(calc_method_name, is_core=True, success=True)
         except Exception as exc:
             elapsed_ms = int((time.time() - start_time) * 1000)
             err_msg = redact_secrets(str(exc))
+            meter.record_call(calc_method_name, is_core=True, success=False, error=err_msg)
+            meter.query_subscription_after()
+            err_code, failure_kind = _classify_solver_exception(exc)
+            diag_code = "timeout_exceeded" if failure_kind == "timeout" else "internal_solver_error"
             raise RfemClientError(
-                "ERR_CALCULATION_FAILED",
+                err_code,
                 f"RFEM calculation raised exception: {err_msg}",
                 retryable=False,
-                details={"elapsed_ms": elapsed_ms},
-            )
+                details={
+                    "phase": "calculation",
+                    "failure_kind": failure_kind,
+                    "reconciliation_required": failure_kind in ("timeout", "connection_lost"),
+                    "running_started_epoch_ms": running_started_epoch_ms,
+                    "elapsed_ms": elapsed_ms,
+                    "model_name": resolved_name,
+                    "rfem_model_id": resolved_guid,
+                    "has_results_before": has_results_before,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    "diagnostics": [
+                        {
+                            "code": diag_code,
+                            "severity": "fatal",
+                            "message": err_msg,
+                        }
+                    ],
+                    **_meter_telemetry_fields(meter),
+                },
+            ) from exc
 
         elapsed_ms = int((time.time() - start_time) * 1000)
-        succeeded = getattr(res, "succeeded", False)
-        res_msg = getattr(res, "message", "")
+        succeeded = bool(getattr(res, "succeeded", False))
+        res_msg = redact_secrets(str(getattr(res, "message", "") or ""))
 
-        has_results = False
+        collected_warnings: List[str] = []
+        if hasattr(app, "get_warnings"):
+            try:
+                raw_warnings = app.get_warnings()
+                if raw_warnings:
+                    collected_warnings = [redact_secrets(str(w)) for w in raw_warnings]
+            except Exception as exc:
+                sys.stderr.write(f"[rfem-client] notice: get_warnings error ({exc})\n")
+
+        # Post-solve result verification (never silently swallow query failures)
         try:
             results_val = app.has_results(model_id=target_model)
-            has_results = bool(getattr(results_val, "value", False))
-        except Exception as e:
-            sys.stderr.write(f"[rfem-client] notice: has_results query error ({e})\n")
+            meter.record_call("has_results", is_core=False, success=True)
+            has_results = bool(
+                getattr(results_val, "value", results_val if isinstance(results_val, bool) else False)
+            )
+        except Exception as exc:
+            meter.record_call("has_results", is_core=False, success=False, error=redact_secrets(str(exc)))
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_HAS_RESULTS_QUERY_FAILED",
+                f"Calculation finished (succeeded={succeeded}) but post-solve app.has_results() failed: {redact_secrets(str(exc))}",
+                retryable=False,
+                details={
+                    "phase": "post_solve_verification",
+                    "reconciliation_required": True,
+                    "calculation_succeeded": succeeded,
+                    "calculation_message": res_msg,
+                    "running_started_epoch_ms": running_started_epoch_ms,
+                    "elapsed_ms": elapsed_ms,
+                    "model_name": resolved_name,
+                    "rfem_model_id": resolved_guid,
+                    "has_results_before": has_results_before,
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    "warnings": collected_warnings,
+                    **_meter_telemetry_fields(meter),
+                },
+            ) from exc
 
-        status = "COMPLETED" if (succeeded and has_results) else "FAILED"
-        lifecycle_state = "completed" if (succeeded and has_results) else "failed"
+        meter.query_subscription_after()
+
+        diagnostics = _classify_solver_diagnostics(
+            message=res_msg,
+            warnings=collected_warnings,
+            has_results=has_results,
+            succeeded=succeeded,
+        )
+
+        if succeeded and has_results:
+            status = "COMPLETED"
+            lifecycle_state = "completed"
+        elif succeeded and not has_results:
+            status = "RESULTS_UNAVAILABLE"
+            lifecycle_state = "results_unavailable"
+        else:
+            status = "FAILED"
+            lifecycle_state = "failed"
 
         return {
             "status": status,
             "lifecycle_state": lifecycle_state,
-            "model_name": target_model_name or "active_model",
+            "execution_mode": "live",
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
             "succeeded": succeeded,
+            "has_results_before": has_results_before,
             "has_results": has_results,
-            "message": res_msg or ("Calculation completed successfully" if succeeded else "Calculation failed"),
-            "diagnostics": [],
+            "running_started_epoch_ms": running_started_epoch_ms,
+            "message": res_msg or (
+                "Calculation completed successfully and results verified via has_results()"
+                if status == "COMPLETED"
+                else (
+                    "RFEM reported calculation success, but has_results() returned False"
+                    if status == "RESULTS_UNAVAILABLE"
+                    else "Calculation failed"
+                )
+            ),
+            "warnings": collected_warnings,
+            "diagnostics": diagnostics,
             "elapsed_ms": elapsed_ms,
-            "core_requests_consumed": 1,
-            "service_requests_consumed": 1,
+            **_meter_telemetry_fields(meter),
             "is_fake_solver": False,
+        }
+
+    def reconcile_analysis(
+        self,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        has_results_before: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """
+        Read-only solver state reconciliation after timeout, connection loss, or interrupted result query.
+        Never submits or retries calculate_all / calculate_specific (0 Core calls).
+        """
+        validate_endpoint(self.host)
+
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1":
+            return self._mock_reconcile_analysis(
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                has_results_before=has_results_before,
+            )
+
+        diag = diagnose_health(self.host, self.port)
+        if diag["status"] != "READY":
+            return {
+                "status": "RECONCILIATION_REQUIRED",
+                "reachable": False,
+                "model_found": False,
+                "model_name": target_model_name,
+                "rfem_model_id": _extract_model_guid(expected_model_id),
+                "has_results_before": has_results_before,
+                "has_results": None,
+                "reconciled_outcome": "UNREACHABLE_RECONCILIATION_REQUIRED",
+                "reconciliation_notes": [
+                    f"Host preflight status is '{diag['status']}': {diag.get('details', '')}"
+                ],
+                "warnings": [],
+                "execution_mode": "live",
+                "is_fake_solver": False,
+                "core_requests_consumed": 0,
+                "core_requests_attempted": 0,
+                "core_requests_failed": 0,
+                "service_requests_consumed": 0,
+                "service_requests_attempted": 0,
+                "service_requests_failed": 0,
+            }
+
+        import dlubal.api.rfem as rfem
+
+        app = rfem.Application(
+            api_key_value=self.api_key_value,
+            url=self.host,
+            port=self.port,
+        )
+        meter = CoreRequestMeter(app)
+        meter.query_subscription_before()
+        notes: List[str] = []
+
+        try:
+            target_model, resolved_name, resolved_guid = self._resolve_target_model(
+                app=app,
+                rfem_mod=rfem,
+                meter=meter,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                allow_active_model_fallback=False,
+            )
+        except RfemClientError as exc:
+            meter.query_subscription_after()
+            return {
+                "status": "RECONCILIATION_REQUIRED",
+                "reachable": exc.code not in ("ERR_CONNECTION_LOST", "ERR_MODEL_LIST_FAILED"),
+                "model_found": False,
+                "model_name": target_model_name,
+                "rfem_model_id": _extract_model_guid(expected_model_id),
+                "has_results_before": has_results_before,
+                "has_results": None,
+                "reconciled_outcome": f"MODEL_UNRESOLVED_{exc.code}",
+                "reconciliation_notes": [exc.message],
+                "warnings": [],
+                "execution_mode": "live",
+                "is_fake_solver": False,
+                **_meter_telemetry_fields(meter),
+            }
+
+        has_results: Optional[bool] = None
+        try:
+            hr = app.has_results(model_id=target_model)
+            meter.record_call("has_results", is_core=False, success=True)
+            has_results = bool(getattr(hr, "value", hr if isinstance(hr, bool) else False))
+            notes.append(f"Read-only has_results(model_id={resolved_guid}) returned {has_results}.")
+        except Exception as exc:
+            meter.record_call("has_results", is_core=False, success=False, error=redact_secrets(str(exc)))
+            notes.append(f"Read-only has_results check failed: {redact_secrets(str(exc))}")
+
+        collected_warnings: List[str] = []
+        if hasattr(app, "get_warnings"):
+            try:
+                raw_w = app.get_warnings()
+                if raw_w:
+                    collected_warnings = [redact_secrets(str(w)) for w in raw_w]
+            except Exception as exc:
+                notes.append(f"get_warnings notice: {redact_secrets(str(exc))}")
+
+        meter.query_subscription_after()
+
+        if has_results is True:
+            outcome_label = "RESULTS_PRESENT_OPERATOR_REVIEW_REQUIRED" if has_results_before else "RESULTS_DETECTED_AFTER_INTERRUPTION"
+        elif has_results is False:
+            outcome_label = "NO_RESULTS_PRESENT"
+        else:
+            outcome_label = "HAS_RESULTS_QUERY_FAILED"
+
+        return {
+            "status": "RECONCILIATION_REQUIRED",
+            "reachable": True,
+            "model_found": True,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "has_results_before": has_results_before,
+            "has_results": has_results,
+            "reconciled_outcome": outcome_label,
+            "reconciliation_notes": notes,
+            "warnings": collected_warnings,
+            "execution_mode": "live",
+            "is_fake_solver": False,
+            **_meter_telemetry_fields(meter),
         }
 
     def _mock_run_analysis(
         self,
         target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
         calculate_all: bool = True,
         loading_ids: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """Deterministic mock solver execution for testing and offline verification."""
+        resolved_guid = _extract_model_guid(expected_model_id)
+        resolved_name = (target_model_name or "").strip() or "MOCK_FRAME"
+
         if os.environ.get("CEMP_TEST_MOCK_SOLVER_TIMEOUT") == "1":
             raise RfemClientError(
                 "ERR_SOLVER_TIMEOUT",
                 "RFEM solver calculation timed out after 30000ms",
                 retryable=False,
                 details={
+                    "phase": "calculation",
+                    "failure_kind": "timeout",
+                    "reconciliation_required": True,
+                    "execution_mode": "mock",
+                    "is_fake_solver": True,
+                    "model_name": resolved_name,
+                    "rfem_model_id": resolved_guid,
+                    "has_results_before": False,
+                    "core_requests_attempted": 1,
+                    "core_requests_consumed": 0,
+                    "core_requests_failed": 1,
+                    "service_requests_attempted": 3,
+                    "service_requests_consumed": 3,
+                    "service_requests_failed": 0,
                     "diagnostics": [
                         {
                             "code": "timeout_exceeded",
                             "severity": "fatal",
                             "message": "Solver calculation exceeded maximum allowed time budget (30s)",
                         }
-                    ]
+                    ],
                 },
             )
+
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST") == "1":
+            raise RfemClientError(
+                "ERR_CONNECTION_LOST",
+                "RFEM gRPC connection dropped while awaiting solver result",
+                retryable=False,
+                details={
+                    "phase": "calculation",
+                    "failure_kind": "connection_lost",
+                    "reconciliation_required": True,
+                    "execution_mode": "mock",
+                    "is_fake_solver": True,
+                    "model_name": resolved_name,
+                    "rfem_model_id": resolved_guid,
+                    "has_results_before": False,
+                    "core_requests_attempted": 1,
+                    "core_requests_consumed": 0,
+                    "core_requests_failed": 1,
+                    "service_requests_attempted": 3,
+                    "service_requests_consumed": 3,
+                    "service_requests_failed": 0,
+                    "diagnostics": [
+                        {
+                            "code": "internal_solver_error",
+                            "severity": "fatal",
+                            "message": "gRPC channel closed unexpectedly during calculation",
+                        }
+                    ],
+                },
+            )
+
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE") == "1":
+            return {
+                "status": "RESULTS_UNAVAILABLE",
+                "lifecycle_state": "results_unavailable",
+                "execution_mode": "mock",
+                "model_name": resolved_name,
+                "rfem_model_id": resolved_guid,
+                "succeeded": True,
+                "has_results_before": False,
+                "has_results": False,
+                "message": "Mock solver reported succeeded=True, but has_results() returned False",
+                "warnings": [],
+                "diagnostics": [
+                    {
+                        "code": "results_not_available",
+                        "severity": "error",
+                        "message": "Calculation claimed completion, but results verification returned False.",
+                    }
+                ],
+                "elapsed_ms": 95,
+                "core_requests_consumed": 1,
+                "core_requests_attempted": 1,
+                "core_requests_failed": 0,
+                "service_requests_consumed": 1,
+                "service_requests_attempted": 1,
+                "service_requests_failed": 0,
+                "is_fake_solver": True,
+            }
 
         if os.environ.get("CEMP_TEST_MOCK_SOLVER_SINGULARITY") == "1":
             return {
                 "status": "FAILED",
                 "lifecycle_state": "failed",
-                "model_name": target_model_name or "MOCK_FRAME",
+                "execution_mode": "mock",
+                "model_name": resolved_name,
+                "rfem_model_id": resolved_guid,
                 "succeeded": False,
+                "has_results_before": False,
                 "has_results": False,
                 "message": "Calculation failed: zero pivot encountered during stiffness matrix factorization",
+                "warnings": [],
                 "diagnostics": [
                     {
                         "code": "numerical_singularity",
@@ -2584,20 +3314,89 @@ class RfemClient:
                 ],
                 "elapsed_ms": 120,
                 "core_requests_consumed": 1,
+                "core_requests_attempted": 1,
+                "core_requests_failed": 0,
                 "service_requests_consumed": 1,
+                "service_requests_attempted": 1,
+                "service_requests_failed": 0,
                 "is_fake_solver": True,
             }
 
         return {
             "status": "COMPLETED",
             "lifecycle_state": "completed",
-            "model_name": target_model_name or "MOCK_FRAME",
+            "execution_mode": "mock",
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
             "succeeded": True,
+            "has_results_before": False,
             "has_results": True,
             "message": "Analysis calculation completed successfully (mock solver)",
+            "warnings": [],
             "diagnostics": [],
             "elapsed_ms": 150,
             "core_requests_consumed": 1,
+            "core_requests_attempted": 1,
+            "core_requests_failed": 0,
             "service_requests_consumed": 1,
+            "service_requests_attempted": 1,
+            "service_requests_failed": 0,
             "is_fake_solver": True,
+        }
+
+    def _mock_reconcile_analysis(
+        self,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        has_results_before: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Deterministic read-only reconciliation mock helper."""
+        outcome_mode = os.environ.get("CEMP_TEST_MOCK_RECONCILE_OUTCOME", "no_results")
+        resolved_guid = _extract_model_guid(expected_model_id)
+        resolved_name = (target_model_name or "").strip() or "MOCK_FRAME"
+
+        if outcome_mode == "unreachable":
+            return {
+                "status": "RECONCILIATION_REQUIRED",
+                "reachable": False,
+                "model_found": False,
+                "model_name": resolved_name,
+                "rfem_model_id": resolved_guid,
+                "has_results_before": has_results_before,
+                "has_results": None,
+                "reconciled_outcome": "UNREACHABLE_RECONCILIATION_REQUIRED",
+                "reconciliation_notes": ["Mock reconciliation simulated unreachable RFEM server."],
+                "warnings": [],
+                "execution_mode": "mock",
+                "is_fake_solver": True,
+                "core_requests_consumed": 0,
+                "core_requests_attempted": 0,
+                "core_requests_failed": 0,
+                "service_requests_consumed": 0,
+                "service_requests_attempted": 0,
+                "service_requests_failed": 0,
+            }
+
+        has_results = outcome_mode in ("has_results", "completed")
+        return {
+            "status": "RECONCILIATION_REQUIRED",
+            "reachable": True,
+            "model_found": True,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "has_results_before": has_results_before,
+            "has_results": has_results,
+            "reconciled_outcome": "RESULTS_DETECTED_AFTER_INTERRUPTION" if has_results else "NO_RESULTS_PRESENT",
+            "reconciliation_notes": [
+                f"Mock read-only reconciliation inspected model '{resolved_name}'; has_results={has_results}."
+            ],
+            "warnings": [],
+            "execution_mode": "mock",
+            "is_fake_solver": True,
+            "core_requests_consumed": 0,
+            "core_requests_attempted": 0,
+            "core_requests_failed": 0,
+            "service_requests_consumed": 2,
+            "service_requests_attempted": 2,
+            "service_requests_failed": 0,
         }

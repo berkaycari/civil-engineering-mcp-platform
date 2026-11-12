@@ -3,13 +3,16 @@
 use crate::workers::audit::WorkerAuditLog;
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
-    locate_rfem_python_exe, locate_rfem_worker_script, register_rfem_worker,
-    validate_rfem_endpoint, ApprovalLedger, RfemAnalysisRunParams, RfemAnalysisRunReport,
-    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
-    RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport,
-    RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport, RfemVerificationReport,
-    CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
-    CAP_RFEM_MODEL_MUTATE, RFEM_WORKER_ID,
+    compute_canonical_analysis_plan_hash, locate_rfem_python_exe, locate_rfem_worker_script,
+    register_rfem_worker, validate_rfem_endpoint, AnalysisOperationLedger, ApprovalLedger,
+    RfemAnalysisApprovalToken, RfemAnalysisPreviewParams, RfemAnalysisPreviewReport,
+    RfemAnalysisReconcileParams, RfemAnalysisReconciliationReport, RfemAnalysisRunParams,
+    RfemAnalysisRunReport, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
+    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams,
+    RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
+    RfemVerificationReport, CAP_RFEM_ANALYSIS_RECONCILE, CAP_RFEM_ANALYSIS_RUN,
+    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
+    RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
@@ -981,15 +984,588 @@ pub fn classify_apply_outcome(
     }
 }
 
+/// Generates a non-mutating preview and plan-bound HMAC approval token for RFEM solver analysis (M6.4).
+///
+/// Consumes 0 Core/Service API requests and does not modify or solve any RFEM model.
+pub fn preview_rfem_analysis_workflow(
+    _workspace: &Path,
+    params: &RfemAnalysisPreviewParams,
+) -> Result<RfemAnalysisPreviewReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let target_name = params.target_model_name.trim();
+    if target_name.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "target_model_name cannot be empty or whitespace for analysis preview".to_string(),
+        ));
+    }
+
+    if !params.calculate_all && params.loading_ids.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "calculate_all=false requires non-empty loading_ids".to_string(),
+        ));
+    }
+
+    let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
+    let revision = params.revision.as_deref().unwrap_or("1").trim();
+    let host = params.host.as_deref().unwrap_or("127.0.0.1");
+    let port = params.port.unwrap_or(9000);
+    let endpoint = format!("{host}:{port}");
+    let expected_model_id = params
+        .expected_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    let analysis_plan_hash = compute_canonical_analysis_plan_hash(
+        target_name,
+        expected_model_id.as_deref(),
+        params.calculate_all,
+        &params.loading_ids,
+        params.skip_warnings,
+        project_id,
+        revision,
+        &endpoint,
+    )
+    .map_err(RfemWorkflowError::Serialization)?;
+
+    let estimated_core_requests = 1u32;
+    let estimated_service_requests = 4u32;
+
+    let approval_token = RfemAnalysisApprovalToken::generate(
+        &analysis_plan_hash,
+        target_name,
+        expected_model_id.as_deref(),
+        params.calculate_all,
+        &params.loading_ids,
+        params.skip_warnings,
+        project_id,
+        revision,
+        &endpoint,
+        estimated_core_requests,
+        900,
+    )
+    .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    let mut sorted_loadings = params.loading_ids.clone();
+    sorted_loadings.sort_unstable();
+
+    Ok(RfemAnalysisPreviewReport {
+        status: "ANALYSIS_PREVIEW_READY".to_string(),
+        target_model_name: target_name.to_string(),
+        expected_model_id,
+        calculate_all: params.calculate_all,
+        loading_ids: sorted_loadings,
+        skip_warnings: params.skip_warnings,
+        project_id: project_id.to_string(),
+        revision: revision.to_string(),
+        estimated_core_requests,
+        estimated_service_requests,
+        validation_passed: true,
+        diagnostics: Vec::new(),
+        analysis_plan_hash,
+        approval_token,
+    })
+}
+
+/// Builds the canonical operator confirmation phrase for live solver execution.
+/// Phrase format: `ANALYZE <TARGET_MODEL_NAME> <GUID_PREFIX> <HASH_PREFIX>` (8-char prefixes).
+pub fn build_analysis_confirmation_phrase(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    analysis_plan_hash: &str,
+) -> String {
+    let guid_prefix = expected_model_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| &g[..g.len().min(8)])
+        .unwrap_or("ANYGUID");
+    let hash_prefix = &analysis_plan_hash[..analysis_plan_hash.len().min(8)];
+    format!(
+        "ANALYZE {} {} {}",
+        target_model_name.trim(),
+        guid_prefix,
+        hash_prefix
+    )
+}
+
+/// Verifies whether the operator's input matches the canonical live analysis confirmation phrase.
+pub fn verify_analysis_confirmation_phrase(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    analysis_plan_hash: &str,
+    input: &str,
+) -> bool {
+    let expected = build_analysis_confirmation_phrase(
+        target_model_name,
+        expected_model_id,
+        analysis_plan_hash,
+    );
+    input.trim() == expected
+}
+
+/// Builds clean operator-facing JSON details from an analysis preview report.
+pub fn build_harness_analysis_preview_details(
+    preview: &RfemAnalysisPreviewReport,
+) -> serde_json::Value {
+    let guid_arg = preview
+        .expected_model_id
+        .as_deref()
+        .map(|g| format!(" --expected-model-id {g}"))
+        .unwrap_or_default();
+    serde_json::json!({
+        "status": preview.status,
+        "target_model_name": preview.target_model_name,
+        "expected_model_id": preview.expected_model_id,
+        "project_id": preview.project_id,
+        "revision": preview.revision,
+        "analysis_plan_hash": preview.analysis_plan_hash,
+        "calculate_all": preview.calculate_all,
+        "loading_ids": preview.loading_ids,
+        "skip_warnings": preview.skip_warnings,
+        "estimated_core_requests": preview.estimated_core_requests,
+        "estimated_service_requests": preview.estimated_service_requests,
+        "confirmation_phrase": build_analysis_confirmation_phrase(
+            &preview.target_model_name,
+            preview.expected_model_id.as_deref(),
+            &preview.analysis_plan_hash,
+        ),
+        "analyze_command": format!(
+            "cargo run -p cemp-mcp --bin cemp-rfem-harness -- --analyze-live --target-model-name {}{} --expected-plan-hash {}",
+            preview.target_model_name, guid_arg, preview.analysis_plan_hash
+        ),
+        "synchronous_rpc_note": "dlubal.api.rfem Application.calculate_all()/calculate_specific() execute synchronously over gRPC without intermediate progress callbacks.",
+    })
+}
+
+/// Classifies the analysis workflow result into a truthful status string and harness exit code.
+pub fn classify_analysis_outcome(
+    result: &Result<RfemAnalysisRunReport, RfemWorkflowError>,
+) -> (&'static str, i32) {
+    match result {
+        Ok(report) => match report.lifecycle_state {
+            cemp_structural::SolverLifecycleState::Completed => ("COMPLETED", 0),
+            cemp_structural::SolverLifecycleState::ResultsUnavailable => ("RESULTS_UNAVAILABLE", 7),
+            cemp_structural::SolverLifecycleState::TimedOut
+            | cemp_structural::SolverLifecycleState::ConnectionLost
+            | cemp_structural::SolverLifecycleState::ReconciliationRequired => {
+                ("RECONCILIATION_REQUIRED", 8)
+            }
+            cemp_structural::SolverLifecycleState::Failed => ("FAILED", 9),
+            cemp_structural::SolverLifecycleState::Cancelled => ("CANCELLED", 9),
+            _ => ("FAILED", 1),
+        },
+        Err(RfemWorkflowError::OperationFailed { code, .. })
+            if code == "ERR_UNRESOLVED_ANALYSIS_OPERATION" || code.contains("RECONCILIATION") =>
+        {
+            ("RECONCILIATION_REQUIRED", 8)
+        }
+        Err(_) => ("WORKFLOW_FAILED", 1),
+    }
+}
+
+fn current_epoch_ms() -> Result<u64, RfemWorkflowError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("System time error: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_telemetry_report_from_reconcile_value(
+    raw: &serde_json::Value,
+    default_model_name: Option<String>,
+    default_model_id: Option<String>,
+    default_has_results_before: Option<bool>,
+    env_mock_mode: bool,
+    operation_id: Option<String>,
+    correlation_id: Option<String>,
+    unresolved_ledger_cleared: bool,
+) -> RfemAnalysisReconciliationReport {
+    let execution_mode = raw["execution_mode"]
+        .as_str()
+        .unwrap_or(if env_mock_mode { "mock" } else { "live" })
+        .to_string();
+    let is_fake_solver = raw["is_fake_solver"]
+        .as_bool()
+        .unwrap_or(execution_mode == "mock");
+
+    RfemAnalysisReconciliationReport {
+        status: raw["status"]
+            .as_str()
+            .unwrap_or("RECONCILIATION_REQUIRED")
+            .to_string(),
+        reachable: raw["reachable"].as_bool().unwrap_or(false),
+        model_found: raw["model_found"].as_bool().unwrap_or(false),
+        model_name: raw["model_name"]
+            .as_str()
+            .map(ToString::to_string)
+            .or(default_model_name),
+        rfem_model_id: raw["rfem_model_id"]
+            .as_str()
+            .map(ToString::to_string)
+            .or(default_model_id),
+        has_results_before: raw["has_results_before"]
+            .as_bool()
+            .or(default_has_results_before),
+        has_results: raw["has_results"].as_bool(),
+        reconciled_outcome: raw["reconciled_outcome"]
+            .as_str()
+            .unwrap_or("UNRESOLVED_RECONCILIATION_REQUIRED")
+            .to_string(),
+        reconciliation_notes: serde_json::from_value(raw["reconciliation_notes"].clone())
+            .unwrap_or_default(),
+        warnings: serde_json::from_value(raw["warnings"].clone()).unwrap_or_default(),
+        execution_mode,
+        is_fake_solver,
+        core_requests_consumed: raw["core_requests_consumed"].as_u64().unwrap_or(0) as u32,
+        core_requests_attempted: raw["core_requests_attempted"].as_u64().unwrap_or(0) as u32,
+        core_requests_failed: raw["core_requests_failed"].as_u64().unwrap_or(0) as u32,
+        service_requests_consumed: raw["service_requests_consumed"].as_u64().unwrap_or(0) as u32,
+        service_requests_attempted: raw["service_requests_attempted"].as_u64().unwrap_or(0) as u32,
+        service_requests_failed: raw["service_requests_failed"].as_u64().unwrap_or(0) as u32,
+        dlubal_subscription_requests_before: raw["dlubal_subscription_requests_before"].as_i64(),
+        dlubal_subscription_requests_after: raw["dlubal_subscription_requests_after"].as_i64(),
+        dlubal_subscription_counter_delta: raw["dlubal_subscription_counter_delta"].as_i64(),
+        operation_id,
+        correlation_id,
+        unresolved_ledger_cleared,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_reconcile_worker_call(
+    workspace: &Path,
+    host: Option<&str>,
+    port: Option<u16>,
+    target_model_name: Option<&str>,
+    expected_model_id: Option<&str>,
+    has_results_before: Option<bool>,
+    operation_id: Option<String>,
+    correlation_id: Option<String>,
+    clear_unresolved_if_verified: bool,
+) -> RfemAnalysisReconciliationReport {
+    let env_mock_mode = std::env::var("CEMP_TEST_MOCK_SOLVER").ok().as_deref() == Some("1");
+    let execution_mode = if env_mock_mode { "mock" } else { "live" }.to_string();
+
+    let Some(python_exe) = locate_rfem_python_exe() else {
+        return RfemAnalysisReconciliationReport {
+            status: "RECONCILIATION_REQUIRED".to_string(),
+            reachable: false,
+            model_found: false,
+            model_name: target_model_name.map(ToString::to_string),
+            rfem_model_id: expected_model_id.map(ToString::to_string),
+            has_results_before,
+            has_results: None,
+            reconciled_outcome: "RECONCILE_UNAVAILABLE_PYTHON_MISSING".to_string(),
+            reconciliation_notes: vec![
+                "RFEM Python executable not found during reconciliation.".to_string()
+            ],
+            warnings: Vec::new(),
+            execution_mode,
+            is_fake_solver: env_mock_mode,
+            core_requests_consumed: 0,
+            core_requests_attempted: 0,
+            core_requests_failed: 0,
+            service_requests_consumed: 0,
+            service_requests_attempted: 0,
+            service_requests_failed: 0,
+            dlubal_subscription_requests_before: None,
+            dlubal_subscription_requests_after: None,
+            dlubal_subscription_counter_delta: None,
+            operation_id,
+            correlation_id,
+            unresolved_ledger_cleared: false,
+        };
+    };
+
+    let Some(worker_script) = locate_rfem_worker_script() else {
+        return RfemAnalysisReconciliationReport {
+            status: "RECONCILIATION_REQUIRED".to_string(),
+            reachable: false,
+            model_found: false,
+            model_name: target_model_name.map(ToString::to_string),
+            rfem_model_id: expected_model_id.map(ToString::to_string),
+            has_results_before,
+            has_results: None,
+            reconciled_outcome: "RECONCILE_UNAVAILABLE_SCRIPT_MISSING".to_string(),
+            reconciliation_notes: vec![
+                "RFEM worker script not found during reconciliation.".to_string()
+            ],
+            warnings: Vec::new(),
+            execution_mode,
+            is_fake_solver: env_mock_mode,
+            core_requests_consumed: 0,
+            core_requests_attempted: 0,
+            core_requests_failed: 0,
+            service_requests_consumed: 0,
+            service_requests_attempted: 0,
+            service_requests_failed: 0,
+            dlubal_subscription_requests_before: None,
+            dlubal_subscription_requests_after: None,
+            dlubal_subscription_counter_delta: None,
+            operation_id,
+            correlation_id,
+            unresolved_ledger_cleared: false,
+        };
+    };
+
+    let mut runtime = match create_rfem_worker_runtime(workspace, &python_exe, &worker_script) {
+        Ok(rt) => rt,
+        Err(e) => {
+            return RfemAnalysisReconciliationReport {
+                status: "RECONCILIATION_REQUIRED".to_string(),
+                reachable: false,
+                model_found: false,
+                model_name: target_model_name.map(ToString::to_string),
+                rfem_model_id: expected_model_id.map(ToString::to_string),
+                has_results_before,
+                has_results: None,
+                reconciled_outcome: "RECONCILE_RUNTIME_INIT_FAILED".to_string(),
+                reconciliation_notes: vec![e.to_string()],
+                warnings: Vec::new(),
+                execution_mode,
+                is_fake_solver: env_mock_mode,
+                core_requests_consumed: 0,
+                core_requests_attempted: 0,
+                core_requests_failed: 0,
+                service_requests_consumed: 0,
+                service_requests_attempted: 0,
+                service_requests_failed: 0,
+                dlubal_subscription_requests_before: None,
+                dlubal_subscription_requests_after: None,
+                dlubal_subscription_counter_delta: None,
+                operation_id,
+                correlation_id,
+                unresolved_ledger_cleared: false,
+            };
+        }
+    };
+
+    if let Err(e) = runtime.start_worker(RFEM_WORKER_ID).await {
+        return RfemAnalysisReconciliationReport {
+            status: "RECONCILIATION_REQUIRED".to_string(),
+            reachable: false,
+            model_found: false,
+            model_name: target_model_name.map(ToString::to_string),
+            rfem_model_id: expected_model_id.map(ToString::to_string),
+            has_results_before,
+            has_results: None,
+            reconciled_outcome: "RECONCILE_WORKER_START_FAILED".to_string(),
+            reconciliation_notes: vec![format!("Failed to start reconciliation worker: {e}")],
+            warnings: Vec::new(),
+            execution_mode,
+            is_fake_solver: env_mock_mode,
+            core_requests_consumed: 0,
+            core_requests_attempted: 0,
+            core_requests_failed: 0,
+            service_requests_consumed: 0,
+            service_requests_attempted: 0,
+            service_requests_failed: 0,
+            dlubal_subscription_requests_before: None,
+            dlubal_subscription_requests_after: None,
+            dlubal_subscription_counter_delta: None,
+            operation_id,
+            correlation_id,
+            unresolved_ledger_cleared: false,
+        };
+    }
+
+    let op_id = operation_id
+        .clone()
+        .unwrap_or_else(|| format!("op-rfem-reconcile-{}", uuid::Uuid::new_v4()));
+    let ctx = OperationContext::default();
+
+    let payload = serde_json::json!({
+        "host": host,
+        "port": port,
+        "target_model_name": target_model_name,
+        "expected_model_id": expected_model_id,
+        "has_results_before": has_results_before,
+    });
+
+    let outcome_res = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: RFEM_WORKER_ID.to_string(),
+            operation_id: op_id.clone(),
+            capability_id: CAP_RFEM_ANALYSIS_RECONCILE.to_string(),
+            operation_context: ctx,
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: Some("read-only-reconciliation".to_string()),
+            },
+            timeout_ms: 30_000,
+            payload,
+        })
+        .await;
+
+    let _ = runtime
+        .stop_worker(RFEM_WORKER_ID, "reconciliation completed")
+        .await;
+
+    match outcome_res {
+        Ok(out) if out.state == OperationState::Succeeded => {
+            let raw = out.data.unwrap_or_default();
+            let can_clear = clear_unresolved_if_verified
+                && raw["reachable"].as_bool().unwrap_or(false)
+                && raw["model_found"].as_bool().unwrap_or(false)
+                && raw["has_results"].as_bool().is_some();
+            let cleared = if can_clear {
+                AnalysisOperationLedger::resolve_unresolved_operation(
+                    workspace,
+                    target_model_name,
+                    expected_model_id,
+                    &format!(
+                        "Cleared after read-only reconciliation: outcome={}, has_results={:?}",
+                        raw["reconciled_outcome"].as_str().unwrap_or("unknown"),
+                        raw["has_results"].as_bool()
+                    ),
+                )
+                .unwrap_or(false)
+            } else {
+                false
+            };
+
+            build_telemetry_report_from_reconcile_value(
+                &raw,
+                target_model_name.map(ToString::to_string),
+                expected_model_id.map(ToString::to_string),
+                has_results_before,
+                env_mock_mode,
+                Some(op_id),
+                correlation_id,
+                cleared,
+            )
+        }
+        Ok(out) => {
+            let msg = out
+                .error
+                .map(|e| format!("{}: {}", e.code, e.message))
+                .unwrap_or_else(|| "Reconciliation worker call failed".to_string());
+            RfemAnalysisReconciliationReport {
+                status: "RECONCILIATION_REQUIRED".to_string(),
+                reachable: false,
+                model_found: false,
+                model_name: target_model_name.map(ToString::to_string),
+                rfem_model_id: expected_model_id.map(ToString::to_string),
+                has_results_before,
+                has_results: None,
+                reconciled_outcome: "RECONCILE_FAILED".to_string(),
+                reconciliation_notes: vec![msg],
+                warnings: Vec::new(),
+                execution_mode,
+                is_fake_solver: env_mock_mode,
+                core_requests_consumed: 0,
+                core_requests_attempted: 0,
+                core_requests_failed: 0,
+                service_requests_consumed: 0,
+                service_requests_attempted: 0,
+                service_requests_failed: 0,
+                dlubal_subscription_requests_before: None,
+                dlubal_subscription_requests_after: None,
+                dlubal_subscription_counter_delta: None,
+                operation_id: Some(op_id),
+                correlation_id,
+                unresolved_ledger_cleared: false,
+            }
+        }
+        Err(e) => RfemAnalysisReconciliationReport {
+            status: "RECONCILIATION_REQUIRED".to_string(),
+            reachable: false,
+            model_found: false,
+            model_name: target_model_name.map(ToString::to_string),
+            rfem_model_id: expected_model_id.map(ToString::to_string),
+            has_results_before,
+            has_results: None,
+            reconciled_outcome: "RECONCILE_RUNTIME_ERROR".to_string(),
+            reconciliation_notes: vec![format!("Reconciliation runtime error: {e}")],
+            warnings: Vec::new(),
+            execution_mode,
+            is_fake_solver: env_mock_mode,
+            core_requests_consumed: 0,
+            core_requests_attempted: 0,
+            core_requests_failed: 0,
+            service_requests_consumed: 0,
+            service_requests_attempted: 0,
+            service_requests_failed: 0,
+            dlubal_subscription_requests_before: None,
+            dlubal_subscription_requests_after: None,
+            dlubal_subscription_counter_delta: None,
+            operation_id: Some(op_id),
+            correlation_id,
+            unresolved_ledger_cleared: false,
+        },
+    }
+}
+
+/// Orchestrates standalone read-only RFEM analysis reconciliation (0 Core quota).
+pub async fn reconcile_rfem_analysis_workflow(
+    workspace: &Path,
+    params: &RfemAnalysisReconcileParams,
+) -> Result<RfemAnalysisReconciliationReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let existing = AnalysisOperationLedger::get_record(
+        workspace,
+        params.target_model_name.as_deref(),
+        params.expected_model_id.as_deref(),
+    )
+    .ok()
+    .flatten();
+
+    let op_id = existing.as_ref().map(|r| r.operation_id.clone());
+    let corr_id = existing
+        .as_ref()
+        .map(|r| r.correlation_id.clone())
+        .or_else(|| Some(format!("corr-rfem-reconcile-{}", uuid::Uuid::new_v4())));
+
+    Ok(execute_reconcile_worker_call(
+        workspace,
+        params.host.as_deref(),
+        params.port,
+        params.target_model_name.as_deref(),
+        params.expected_model_id.as_deref(),
+        params.has_results_before,
+        op_id,
+        corr_id,
+        params.clear_unresolved_if_verified,
+    )
+    .await)
+}
+
 /// Orchestrates finite-element linear static analysis calculation on RFEM 6 (M6.4).
 ///
-/// Tracks execution using `cemp_structural::SolverLifecycleStateMachine`,
-/// recording audit transitions:
-/// `NotStarted` -> `Preflight` -> `Submitted` -> `Running` -> `Completed` / `Failed` / `TimedOut`.
+/// Enforces:
+/// - Explicit human approval (`approved: true`) AND plan-bound HMAC `RfemAnalysisApprovalToken`
+///   with single-use `ApprovalLedger` nonce replay protection.
+/// - Duplicate-submission guard via `AnalysisOperationLedger` (blocks retries while unresolved).
+/// - Strict `SolverLifecycleStateMachine` progression and error propagation (no ignored transitions).
+/// - Truthful `is_fake_solver` reporting across all success, error, timeout, and reconciliation paths.
+/// - Read-only reconciliation (`rfem.analysis.reconcile`) on timeout or connection loss without auto-retrying calculation.
 pub async fn run_rfem_analysis_workflow(
     workspace: &Path,
     params: &RfemAnalysisRunParams,
 ) -> Result<RfemAnalysisRunReport, RfemWorkflowError> {
+    // Capture baseline execution mode early so no error path ever invents is_fake_solver=true for live failures
+    let env_mock_mode = std::env::var("CEMP_TEST_MOCK_SOLVER").ok().as_deref() == Some("1");
+    let baseline_execution_mode = if env_mock_mode { "mock" } else { "live" };
+
     // 1. Mandatory approval check
     if !params.approved {
         return Err(RfemWorkflowError::ApprovalRequired);
@@ -1004,74 +1580,210 @@ pub async fn run_rfem_analysis_workflow(
         ));
     }
 
-    // 2. Lifecycle state machine initialization
-    let mut sm = cemp_structural::SolverLifecycleStateMachine::new();
-    let start_epoch_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
-        .as_millis() as u64;
+    let target_name_opt = params
+        .target_model_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let expected_guid_opt = params
+        .expected_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
 
-    // Transition: NotStarted -> Preflight
+    if target_name_opt.is_none()
+        && expected_guid_opt.is_none()
+        && !params.allow_active_model_fallback
+    {
+        return Err(RfemWorkflowError::ModelValidation(
+            "target_model_name or expected_model_id is required unless allow_active_model_fallback=true"
+                .to_string(),
+        ));
+    }
+
+    if !params.calculate_all && params.loading_ids.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "calculate_all=false requires non-empty loading_ids".to_string(),
+        ));
+    }
+
+    let target_name_for_hash = target_name_opt.unwrap_or("active_model");
+    let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
+    let revision = params.revision.as_deref().unwrap_or("1").trim();
+    let host_str = params.host.as_deref().unwrap_or("127.0.0.1");
+    let port_val = params.port.unwrap_or(9000);
+    let endpoint = format!("{host_str}:{port_val}");
+
+    let analysis_plan_hash = compute_canonical_analysis_plan_hash(
+        target_name_for_hash,
+        expected_guid_opt.as_deref(),
+        params.calculate_all,
+        &params.loading_ids,
+        params.skip_warnings,
+        project_id,
+        revision,
+        &endpoint,
+    )
+    .map_err(RfemWorkflowError::Serialization)?;
+
+    // 2. Plan-bound HMAC approval token verification + single-use nonce consumption
+    let token = params.approval_token.as_ref().ok_or_else(|| {
+        RfemWorkflowError::InvalidApprovalToken(
+            "Plan-bound RfemAnalysisApprovalToken is required; arbitrary `approved: true` without preview token is rejected."
+                .to_string(),
+        )
+    })?;
+
+    token
+        .verify(
+            &analysis_plan_hash,
+            target_name_for_hash,
+            expected_guid_opt.as_deref(),
+            params.calculate_all,
+            &params.loading_ids,
+            params.skip_warnings,
+            project_id,
+            revision,
+            &endpoint,
+        )
+        .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    ApprovalLedger::consume_nonce(Some(workspace), &token.nonce)
+        .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    // 3. Operation & correlation IDs + duplicate/unresolved submission guard
+    let operation_id = format!("op-rfem-analysis-{}", uuid::Uuid::new_v4());
+    let correlation_id = format!("corr-rfem-analysis-{}", uuid::Uuid::new_v4());
+
+    AnalysisOperationLedger::begin_operation(
+        workspace,
+        target_name_for_hash,
+        expected_guid_opt.as_deref(),
+        &operation_id,
+        &correlation_id,
+        &analysis_plan_hash,
+    )
+    .map_err(|msg| RfemWorkflowError::OperationFailed {
+        code: "ERR_UNRESOLVED_ANALYSIS_OPERATION".to_string(),
+        message: msg,
+    })?;
+
+    // Helper closure to cleanly release ledger when preflight fails before worker dispatch
+    let release_preflight_failure = |reason: &str| {
+        let _ = AnalysisOperationLedger::finish_operation(
+            workspace,
+            target_name_for_hash,
+            expected_guid_opt.as_deref(),
+            &operation_id,
+            "FAILED",
+            cemp_structural::SolverLifecycleState::Failed,
+            Some(reason.to_string()),
+        );
+    };
+
+    // 4. Lifecycle state machine initialization: NotStarted -> Preflight
+    let mut sm = cemp_structural::SolverLifecycleStateMachine::new();
+    let start_epoch_ms = match current_epoch_ms() {
+        Ok(t) => t,
+        Err(e) => {
+            release_preflight_failure(&e.to_string());
+            return Err(e);
+        }
+    };
+
     sm.transition_to(
         cemp_structural::SolverLifecycleState::Preflight,
         start_epoch_ms,
-        Some("Initiating solver preflight and readiness checks".to_string()),
+        Some("Initiating solver preflight and target model authorization checks".to_string()),
     )
-    .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+    .map_err(|e| {
+        release_preflight_failure(&e.to_string());
+        RfemWorkflowError::WorkerRuntime(e.to_string())
+    })?;
 
-    let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
-    let worker_script =
-        locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
-
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
+    let Some(python_exe) = locate_rfem_python_exe() else {
+        let fail_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
+        sm.transition_to(
+            cemp_structural::SolverLifecycleState::Failed,
+            fail_ms,
+            Some("Python executable not found".to_string()),
+        )
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+        release_preflight_failure("Python executable not found");
+        return Err(RfemWorkflowError::PythonExecutableNotFound);
+    };
 
-    // Transition: Preflight -> Submitted
-    let submit_epoch_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
-        .as_millis() as u64;
+    let Some(worker_script) = locate_rfem_worker_script() else {
+        let fail_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
+        sm.transition_to(
+            cemp_structural::SolverLifecycleState::Failed,
+            fail_ms,
+            Some("RFEM worker script not found".to_string()),
+        )
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+        release_preflight_failure("Worker script not found");
+        return Err(RfemWorkflowError::WorkerScriptNotFound);
+    };
+
+    let mut runtime = match create_rfem_worker_runtime(workspace, &python_exe, &worker_script) {
+        Ok(rt) => rt,
+        Err(e) => {
+            release_preflight_failure(&e.to_string());
+            return Err(e);
+        }
+    };
+
+    if let Err(e) = runtime.start_worker(RFEM_WORKER_ID).await {
+        let fail_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
+        let _ = sm.transition_to(
+            cemp_structural::SolverLifecycleState::Failed,
+            fail_ms,
+            Some(format!("Failed to start worker: {e}")),
+        );
+        release_preflight_failure(&e.to_string());
+        return Err(RfemWorkflowError::WorkerRuntime(e.to_string()));
+    }
+
+    // 5. Transition: Preflight -> Submitted (dispatched to worker; synchronous RPC limitation documented)
+    let submit_epoch_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
     sm.transition_to(
         cemp_structural::SolverLifecycleState::Submitted,
         submit_epoch_ms,
-        Some("Analysis calculation submitted to RFEM worker".to_string()),
-    )
-    .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
-
-    // Transition: Submitted -> Running
-    let running_epoch_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
-        .as_millis() as u64;
-    sm.transition_to(
-        cemp_structural::SolverLifecycleState::Running,
-        running_epoch_ms,
-        Some("Solver calculation execution actively running".to_string()),
+        Some("Analysis request dispatched to RFEM worker".to_string()),
     )
     .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
     let payload = serde_json::json!({
         "host": params.host,
         "port": params.port,
-        "target_model_name": params.target_model_name,
+        "target_model_name": target_name_opt,
+        "expected_model_id": expected_guid_opt,
         "calculate_all": params.calculate_all,
         "loading_ids": params.loading_ids,
         "skip_warnings": params.skip_warnings,
+        "allow_active_model_fallback": params.allow_active_model_fallback,
     });
+
+    let op_ctx = OperationContext::default();
 
     let outcome_result = runtime
         .execute_operation(WorkerExecutionRequest {
             worker_id: RFEM_WORKER_ID.to_string(),
-            operation_id: format!("op-rfem-analysis-{}", uuid::Uuid::new_v4()),
+            operation_id: operation_id.clone(),
             capability_id: CAP_RFEM_ANALYSIS_RUN.to_string(),
-            operation_context: OperationContext::default(),
+            operation_context: op_ctx,
             permission_context: PermissionContext {
                 granted_scope: PermissionScope::MutationApply,
                 approved: true,
-                approval_reference: params.client_authorization_reference.clone(),
+                approval_reference: Some(format!(
+                    "analysis_token:{}|client_ref:{}",
+                    token.token_signature,
+                    params
+                        .client_authorization_reference
+                        .as_deref()
+                        .unwrap_or("none")
+                )),
             },
             timeout_ms: 120_000,
             payload,
@@ -1082,10 +1794,10 @@ pub async fn run_rfem_analysis_workflow(
         .stop_worker(RFEM_WORKER_ID, "analysis workflow completed")
         .await;
 
-    let finish_epoch_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?
-        .as_millis() as u64;
+    let finish_epoch_ms = current_epoch_ms().unwrap_or(submit_epoch_ms);
+    let sync_note = Some(
+        "dlubal.api.rfem.Application.calculate_all()/calculate_specific() is a blocking synchronous gRPC RPC without intermediate progress callbacks; Submitted->Running covers worker execution across that RPC.".to_string(),
+    );
 
     let outcome = match outcome_result {
         Ok(out) => out,
@@ -1093,37 +1805,159 @@ pub async fn run_rfem_analysis_workflow(
             let msg = e.to_string();
             let is_timeout =
                 msg.to_lowercase().contains("timeout") || msg.to_lowercase().contains("timed out");
-            let target_state = if is_timeout {
+            let inter_state = if is_timeout {
                 cemp_structural::SolverLifecycleState::TimedOut
             } else {
                 cemp_structural::SolverLifecycleState::ConnectionLost
             };
-            let _ = sm.transition_to(target_state, finish_epoch_ms, Some(msg.clone()));
-            return Err(RfemWorkflowError::WorkerRuntime(format!(
-                "Worker execution failed in state {:?}: {}",
-                target_state, msg
-            )));
+
+            sm.transition_to(
+                cemp_structural::SolverLifecycleState::Running,
+                submit_epoch_ms,
+                Some(
+                    "Worker execution entered synchronous RPC wait before interruption".to_string(),
+                ),
+            )
+            .map_err(|te| RfemWorkflowError::WorkerRuntime(te.to_string()))?;
+
+            sm.transition_to(inter_state, finish_epoch_ms, Some(msg.clone()))
+                .map_err(|te| RfemWorkflowError::WorkerRuntime(te.to_string()))?;
+
+            // Read-only reconciliation without retrying solver
+            let reconcile_report = execute_reconcile_worker_call(
+                workspace,
+                params.host.as_deref(),
+                params.port,
+                target_name_opt,
+                expected_guid_opt.as_deref(),
+                None,
+                Some(operation_id.clone()),
+                Some(correlation_id.clone()),
+                false,
+            )
+            .await;
+
+            let reconcile_epoch_ms = current_epoch_ms().unwrap_or(finish_epoch_ms);
+            sm.transition_to(
+                cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                reconcile_epoch_ms,
+                Some(format!(
+                    "Read-only reconciliation completed after {:?}: outcome={}",
+                    inter_state, reconcile_report.reconciled_outcome
+                )),
+            )
+            .map_err(|te| RfemWorkflowError::WorkerRuntime(te.to_string()))?;
+
+            let _ = AnalysisOperationLedger::finish_operation(
+                workspace,
+                target_name_for_hash,
+                expected_guid_opt.as_deref(),
+                &operation_id,
+                "RECONCILIATION_REQUIRED",
+                cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                Some(msg.clone()),
+            );
+
+            return Ok(RfemAnalysisRunReport {
+                status: "RECONCILIATION_REQUIRED".to_string(),
+                lifecycle_state: cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                execution_mode: baseline_execution_mode.to_string(),
+                operation_id,
+                correlation_id,
+                analysis_plan_hash,
+                model_name: target_name_opt.unwrap_or("").to_string(),
+                rfem_model_id: reconcile_report
+                    .rfem_model_id
+                    .clone()
+                    .or(expected_guid_opt),
+                succeeded: false,
+                has_results_before: reconcile_report.has_results_before,
+                has_results: reconcile_report.has_results.unwrap_or(false),
+                message: format!(
+                    "Worker interruption ({:?}) triggered read-only reconciliation without retry: {}",
+                    inter_state, msg
+                ),
+                warnings: reconcile_report.warnings.clone(),
+                diagnostics: vec![cemp_structural::SolverDiagnostic::fatal(
+                    if is_timeout {
+                        cemp_structural::SolverDiagnosticCode::TimeoutExceeded
+                    } else {
+                        cemp_structural::SolverDiagnosticCode::InternalSolverError
+                    },
+                    msg,
+                )],
+                lifecycle_history: sm.history().to_vec(),
+                elapsed_ms: finish_epoch_ms.saturating_sub(start_epoch_ms),
+                core_requests_consumed: 0,
+                service_requests_consumed: reconcile_report.service_requests_consumed,
+                core_requests_attempted: Some(1),
+                core_requests_failed: Some(1),
+                service_requests_attempted: Some(reconcile_report.service_requests_attempted),
+                service_requests_failed: Some(reconcile_report.service_requests_failed),
+                dlubal_subscription_requests_before: reconcile_report
+                    .dlubal_subscription_requests_before,
+                dlubal_subscription_requests_after: reconcile_report
+                    .dlubal_subscription_requests_after,
+                dlubal_subscription_counter_delta: reconcile_report
+                    .dlubal_subscription_counter_delta,
+                reconciliation: Some(reconcile_report),
+                synchronous_rpc_observation_note: sync_note,
+                is_fake_solver: env_mock_mode,
+            });
         }
     };
 
     if outcome.state == OperationState::Succeeded {
         let raw_report: serde_json::Value = outcome.data.unwrap_or_default();
-        let status = raw_report["status"]
+        let execution_mode = raw_report["execution_mode"]
             .as_str()
-            .unwrap_or("COMPLETED")
+            .unwrap_or(baseline_execution_mode)
             .to_string();
+        let is_fake_solver = raw_report["is_fake_solver"]
+            .as_bool()
+            .unwrap_or(execution_mode == "mock");
+
         let model_name = raw_report["model_name"].as_str().unwrap_or("").to_string();
-        let succeeded = raw_report["succeeded"].as_bool().unwrap_or(true);
+        let rfem_model_id = raw_report["rfem_model_id"]
+            .as_str()
+            .map(ToString::to_string)
+            .or(expected_guid_opt.clone());
+        let succeeded = raw_report["succeeded"].as_bool().unwrap_or(false);
+        let has_results_before = raw_report["has_results_before"].as_bool();
         let has_results = raw_report["has_results"].as_bool().unwrap_or(false);
         let message = raw_report["message"].as_str().unwrap_or("").to_string();
         let elapsed_ms = raw_report["elapsed_ms"].as_u64().unwrap_or(0);
+        let running_epoch_ms = raw_report["running_started_epoch_ms"]
+            .as_u64()
+            .map(|t| t.clamp(submit_epoch_ms, finish_epoch_ms))
+            .unwrap_or(submit_epoch_ms);
+
         let core_requests_consumed =
             raw_report["core_requests_consumed"].as_u64().unwrap_or(0) as u32;
         let service_requests_consumed = raw_report["service_requests_consumed"]
             .as_u64()
             .unwrap_or(0) as u32;
-        let is_fake_solver = raw_report["is_fake_solver"].as_bool().unwrap_or(false);
+        let core_requests_attempted = raw_report["core_requests_attempted"]
+            .as_u64()
+            .map(|v| v as u32);
+        let core_requests_failed = raw_report["core_requests_failed"]
+            .as_u64()
+            .map(|v| v as u32);
+        let service_requests_attempted = raw_report["service_requests_attempted"]
+            .as_u64()
+            .map(|v| v as u32);
+        let service_requests_failed = raw_report["service_requests_failed"]
+            .as_u64()
+            .map(|v| v as u32);
+        let dlubal_subscription_requests_before =
+            raw_report["dlubal_subscription_requests_before"].as_i64();
+        let dlubal_subscription_requests_after =
+            raw_report["dlubal_subscription_requests_after"].as_i64();
+        let dlubal_subscription_counter_delta =
+            raw_report["dlubal_subscription_counter_delta"].as_i64();
 
+        let warnings: Vec<String> =
+            serde_json::from_value(raw_report["warnings"].clone()).unwrap_or_default();
         let diagnostics: Vec<cemp_structural::SolverDiagnostic> =
             serde_json::from_value(raw_report["diagnostics"].clone()).unwrap_or_default();
 
@@ -1135,20 +1969,62 @@ pub async fn run_rfem_analysis_workflow(
             cemp_structural::SolverLifecycleState::Completed
         };
 
-        let _ = sm.transition_to(final_state, finish_epoch_ms, Some(message.clone()));
+        let status = match final_state {
+            cemp_structural::SolverLifecycleState::Completed => "COMPLETED".to_string(),
+            cemp_structural::SolverLifecycleState::ResultsUnavailable => {
+                "RESULTS_UNAVAILABLE".to_string()
+            }
+            _ => "FAILED".to_string(),
+        };
+
+        sm.transition_to(
+            cemp_structural::SolverLifecycleState::Running,
+            running_epoch_ms,
+            Some("Worker invoked Dlubal calculation RPC".to_string()),
+        )
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+        sm.transition_to(final_state, finish_epoch_ms, Some(message.clone()))
+            .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+        let _ = AnalysisOperationLedger::finish_operation(
+            workspace,
+            target_name_for_hash,
+            expected_guid_opt.as_deref(),
+            &operation_id,
+            &status,
+            final_state,
+            Some(message.clone()),
+        );
 
         Ok(RfemAnalysisRunReport {
             status,
             lifecycle_state: final_state,
+            execution_mode,
+            operation_id,
+            correlation_id,
+            analysis_plan_hash,
             model_name,
+            rfem_model_id,
             succeeded,
+            has_results_before,
             has_results,
             message,
+            warnings,
             diagnostics,
             lifecycle_history: sm.history().to_vec(),
             elapsed_ms,
             core_requests_consumed,
             service_requests_consumed,
+            core_requests_attempted,
+            core_requests_failed,
+            service_requests_attempted,
+            service_requests_failed,
+            dlubal_subscription_requests_before,
+            dlubal_subscription_requests_after,
+            dlubal_subscription_counter_delta,
+            reconciliation: None,
+            synchronous_rpc_observation_note: sync_note,
             is_fake_solver,
         })
     } else {
@@ -1160,47 +2036,284 @@ pub async fn run_rfem_analysis_workflow(
         });
         let code = err_obj.code;
         let message = err_obj.message;
-        let is_timeout = code.contains("TIMEOUT") || message.to_lowercase().contains("timed out");
-        let target_state = if is_timeout {
+        let details = err_obj.details.unwrap_or(serde_json::Value::Null);
+
+        let execution_mode = details["execution_mode"]
+            .as_str()
+            .unwrap_or(baseline_execution_mode)
+            .to_string();
+        // CRITICAL: Never fabricate is_fake_solver=true when execution_mode is "live"!
+        let is_fake_solver = details["is_fake_solver"]
+            .as_bool()
+            .unwrap_or(execution_mode == "mock");
+
+        let phase = details["phase"].as_str().unwrap_or("");
+        let is_timeout = code.contains("TIMEOUT")
+            || details["failure_kind"].as_str() == Some("timeout")
+            || message.to_lowercase().contains("timed out");
+        let is_connection_lost = code.contains("CONNECTION_LOST")
+            || details["failure_kind"].as_str() == Some("connection_lost");
+        let needs_reconcile = is_timeout
+            || is_connection_lost
+            || details["reconciliation_required"]
+                .as_bool()
+                .unwrap_or(false);
+
+        let model_name = details["model_name"]
+            .as_str()
+            .map(ToString::to_string)
+            .or_else(|| target_name_opt.map(ToString::to_string))
+            .unwrap_or_default();
+        let rfem_model_id = details["rfem_model_id"]
+            .as_str()
+            .map(ToString::to_string)
+            .or(expected_guid_opt.clone());
+        let has_results_before = details["has_results_before"].as_bool();
+        let elapsed_ms = details["elapsed_ms"]
+            .as_u64()
+            .unwrap_or_else(|| finish_epoch_ms.saturating_sub(start_epoch_ms));
+        let core_requests_consumed = details["core_requests_consumed"].as_u64().unwrap_or(0) as u32;
+        let service_requests_consumed =
+            details["service_requests_consumed"].as_u64().unwrap_or(0) as u32;
+        let core_requests_attempted = details["core_requests_attempted"]
+            .as_u64()
+            .map(|v| v as u32);
+        let core_requests_failed = details["core_requests_failed"].as_u64().map(|v| v as u32);
+        let service_requests_attempted = details["service_requests_attempted"]
+            .as_u64()
+            .map(|v| v as u32);
+        let service_requests_failed = details["service_requests_failed"]
+            .as_u64()
+            .map(|v| v as u32);
+        let dlubal_subscription_requests_before =
+            details["dlubal_subscription_requests_before"].as_i64();
+        let dlubal_subscription_requests_after =
+            details["dlubal_subscription_requests_after"].as_i64();
+        let dlubal_subscription_counter_delta =
+            details["dlubal_subscription_counter_delta"].as_i64();
+        let warnings: Vec<String> =
+            serde_json::from_value(details["warnings"].clone()).unwrap_or_default();
+
+        let mut diagnostics: Vec<cemp_structural::SolverDiagnostic> =
+            if let Ok(diag_list) = serde_json::from_value(details.clone()) {
+                diag_list
+            } else if let Some(diag_val) = details.get("diagnostics") {
+                serde_json::from_value(diag_val.clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
+        if diagnostics.is_empty() {
+            let diag_code = match code.as_str() {
+                "ERR_MODEL_NOT_FOUND"
+                | "ERR_MODEL_ID_MISMATCH"
+                | "ERR_AMBIGUOUS_TARGET_MODEL"
+                | "ERR_NO_ACTIVE_MODEL"
+                | "ERR_TARGET_MODEL_REQUIRED" => {
+                    cemp_structural::SolverDiagnosticCode::ModelNotFound
+                }
+                "ERR_SOLVER_TIMEOUT" | "ERR_CALCULATION_TIMED_OUT" => {
+                    cemp_structural::SolverDiagnosticCode::TimeoutExceeded
+                }
+                _ => cemp_structural::SolverDiagnosticCode::InternalSolverError,
+            };
+            diagnostics.push(cemp_structural::SolverDiagnostic::fatal(
+                diag_code,
+                format!("{code}: {message}"),
+            ));
+        }
+
+        if phase == "preflight" {
+            sm.transition_to(
+                cemp_structural::SolverLifecycleState::Failed,
+                finish_epoch_ms,
+                Some(format!(
+                    "Worker preflight rejected request ({code}): {message}"
+                )),
+            )
+            .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+            let _ = AnalysisOperationLedger::finish_operation(
+                workspace,
+                target_name_for_hash,
+                expected_guid_opt.as_deref(),
+                &operation_id,
+                "FAILED",
+                cemp_structural::SolverLifecycleState::Failed,
+                Some(message.clone()),
+            );
+
+            return Ok(RfemAnalysisRunReport {
+                status: "FAILED".to_string(),
+                lifecycle_state: cemp_structural::SolverLifecycleState::Failed,
+                execution_mode,
+                operation_id,
+                correlation_id,
+                analysis_plan_hash,
+                model_name,
+                rfem_model_id,
+                succeeded: false,
+                has_results_before,
+                has_results: false,
+                message,
+                warnings,
+                diagnostics,
+                lifecycle_history: sm.history().to_vec(),
+                elapsed_ms,
+                core_requests_consumed,
+                service_requests_consumed,
+                core_requests_attempted,
+                core_requests_failed,
+                service_requests_attempted,
+                service_requests_failed,
+                dlubal_subscription_requests_before,
+                dlubal_subscription_requests_after,
+                dlubal_subscription_counter_delta,
+                reconciliation: None,
+                synchronous_rpc_observation_note: sync_note,
+                is_fake_solver,
+            });
+        }
+
+        let running_epoch_ms = details["running_started_epoch_ms"]
+            .as_u64()
+            .map(|t| t.clamp(submit_epoch_ms, finish_epoch_ms))
+            .unwrap_or(submit_epoch_ms);
+        sm.transition_to(
+            cemp_structural::SolverLifecycleState::Running,
+            running_epoch_ms,
+            Some("Worker initiated solver RPC".to_string()),
+        )
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+        let intermediate_state = if is_timeout {
             cemp_structural::SolverLifecycleState::TimedOut
+        } else if is_connection_lost {
+            cemp_structural::SolverLifecycleState::ConnectionLost
         } else {
             cemp_structural::SolverLifecycleState::Failed
         };
-        let _ = sm.transition_to(target_state, finish_epoch_ms, Some(message.clone()));
 
-        let mut diagnostics = Vec::new();
-        if let Some(details) = err_obj.details {
-            if let Ok(diag_list) =
-                serde_json::from_value::<Vec<cemp_structural::SolverDiagnostic>>(details.clone())
-            {
-                diagnostics = diag_list;
-            } else if let Some(diag_val) = details.get("diagnostics") {
-                if let Ok(diag_list) = serde_json::from_value::<
-                    Vec<cemp_structural::SolverDiagnostic>,
-                >(diag_val.clone())
-                {
-                    diagnostics = diag_list;
-                }
-            }
+        sm.transition_to(intermediate_state, finish_epoch_ms, Some(message.clone()))
+            .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+        if needs_reconcile {
+            let reconcile_report = execute_reconcile_worker_call(
+                workspace,
+                params.host.as_deref(),
+                params.port,
+                target_name_opt,
+                expected_guid_opt.as_deref(),
+                has_results_before,
+                Some(operation_id.clone()),
+                Some(correlation_id.clone()),
+                false,
+            )
+            .await;
+
+            let reconcile_ms = current_epoch_ms().unwrap_or(finish_epoch_ms);
+            sm.transition_to(
+                cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                reconcile_ms,
+                Some(format!(
+                    "Read-only reconciliation checked RFEM state: {}",
+                    reconcile_report.reconciled_outcome
+                )),
+            )
+            .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+            let _ = AnalysisOperationLedger::finish_operation(
+                workspace,
+                target_name_for_hash,
+                expected_guid_opt.as_deref(),
+                &operation_id,
+                "RECONCILIATION_REQUIRED",
+                cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                Some(message.clone()),
+            );
+
+            let total_svc_consumed =
+                service_requests_consumed + reconcile_report.service_requests_consumed;
+            let total_svc_attempted = service_requests_attempted.unwrap_or(0)
+                + reconcile_report.service_requests_attempted;
+            let total_svc_failed =
+                service_requests_failed.unwrap_or(0) + reconcile_report.service_requests_failed;
+
+            return Ok(RfemAnalysisRunReport {
+                status: "RECONCILIATION_REQUIRED".to_string(),
+                lifecycle_state: cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                execution_mode,
+                operation_id,
+                correlation_id,
+                analysis_plan_hash,
+                model_name,
+                rfem_model_id: reconcile_report.rfem_model_id.clone().or(rfem_model_id),
+                succeeded: details["calculation_succeeded"].as_bool().unwrap_or(false),
+                has_results_before,
+                has_results: reconcile_report.has_results.unwrap_or(false),
+                message,
+                warnings,
+                diagnostics,
+                lifecycle_history: sm.history().to_vec(),
+                elapsed_ms,
+                core_requests_consumed,
+                service_requests_consumed: total_svc_consumed,
+                core_requests_attempted,
+                core_requests_failed,
+                service_requests_attempted: Some(total_svc_attempted),
+                service_requests_failed: Some(total_svc_failed),
+                dlubal_subscription_requests_before: dlubal_subscription_requests_before
+                    .or(reconcile_report.dlubal_subscription_requests_before),
+                dlubal_subscription_requests_after: reconcile_report
+                    .dlubal_subscription_requests_after
+                    .or(dlubal_subscription_requests_after),
+                dlubal_subscription_counter_delta: dlubal_subscription_counter_delta
+                    .or(reconcile_report.dlubal_subscription_counter_delta),
+                reconciliation: Some(reconcile_report),
+                synchronous_rpc_observation_note: sync_note,
+                is_fake_solver,
+            });
         }
 
+        let _ = AnalysisOperationLedger::finish_operation(
+            workspace,
+            target_name_for_hash,
+            expected_guid_opt.as_deref(),
+            &operation_id,
+            "FAILED",
+            cemp_structural::SolverLifecycleState::Failed,
+            Some(message.clone()),
+        );
+
         Ok(RfemAnalysisRunReport {
-            status: if is_timeout {
-                "TIMED_OUT".to_string()
-            } else {
-                "FAILED".to_string()
-            },
-            lifecycle_state: target_state,
-            model_name: params.target_model_name.clone().unwrap_or_default(),
+            status: "FAILED".to_string(),
+            lifecycle_state: cemp_structural::SolverLifecycleState::Failed,
+            execution_mode,
+            operation_id,
+            correlation_id,
+            analysis_plan_hash,
+            model_name,
+            rfem_model_id,
             succeeded: false,
+            has_results_before,
             has_results: false,
-            message: message.clone(),
+            message,
+            warnings,
             diagnostics,
             lifecycle_history: sm.history().to_vec(),
-            elapsed_ms: finish_epoch_ms.saturating_sub(start_epoch_ms),
-            core_requests_consumed: 0,
-            service_requests_consumed: 0,
-            is_fake_solver: true,
+            elapsed_ms,
+            core_requests_consumed,
+            service_requests_consumed,
+            core_requests_attempted,
+            core_requests_failed,
+            service_requests_attempted,
+            service_requests_failed,
+            dlubal_subscription_requests_before,
+            dlubal_subscription_requests_after,
+            dlubal_subscription_counter_delta,
+            reconciliation: None,
+            synchronous_rpc_observation_note: sync_note,
+            is_fake_solver,
         })
     }
 }

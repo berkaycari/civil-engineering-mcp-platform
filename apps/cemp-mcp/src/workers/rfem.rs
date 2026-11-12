@@ -34,6 +34,9 @@ pub const CAP_RFEM_MODEL_MUTATE: &str = "rfem.model.mutate";
 /// M6.4 capability: run finite-element linear static analysis on RFEM 6 model with solver lifecycle tracking.
 pub const CAP_RFEM_ANALYSIS_RUN: &str = "rfem.analysis.run";
 
+/// M6.4 capability: read-only solver state reconciliation checking target model reachability and `has_results` without retrying solver.
+pub const CAP_RFEM_ANALYSIS_RECONCILE: &str = "rfem.analysis.reconcile";
+
 /// Standard installation paths for RFEM 6 on Windows.
 pub const DEFAULT_RFEM_6_16_PYTHON_EXE: &str = r"D:\Dlubal\RFEM 6.16\bin\python.exe";
 pub const DEFAULT_PROGRAMFILES_RFEM_PYTHON_EXE: &str =
@@ -869,11 +872,684 @@ pub struct RfemModelApplyReport {
 }
 
 // -----------------------------------------------------------------------------
-// Typed DTOs for M6.4 Operations (Analysis Run & Solver Lifecycle)
+// Typed DTOs for M6.4 Operations (Analysis Preview, Run, Reconciliation & Ledger)
 // -----------------------------------------------------------------------------
+
+pub const ANALYSIS_APPROVAL_TOKEN_VERSION: &str = "cemp-rfem-analysis-approval-v1";
+pub const ANALYSIS_LEDGER_SCHEMA_VERSION: u32 = 1;
+pub const ANALYSIS_LEDGER_ID: &str = "cemp.rfem.analysis_ledger";
 
 fn default_analysis_true() -> bool {
     true
+}
+
+/// Computes the deterministic SHA-256 canonical hash of an RFEM analysis execution plan.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_canonical_analysis_plan_hash(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    calculate_all: bool,
+    loading_ids: &[i32],
+    skip_warnings: bool,
+    project_id: &str,
+    revision: &str,
+    endpoint: &str,
+) -> Result<String, String> {
+    let mut sorted_loadings = loading_ids.to_vec();
+    sorted_loadings.sort_unstable();
+    let canonical = serde_json::json!({
+        "schema": "cemp.rfem.analysis.plan.v1",
+        "target_model_name": target_model_name.trim(),
+        "expected_model_id": expected_model_id.map(|s| s.trim().to_ascii_lowercase()),
+        "calculate_all": calculate_all,
+        "loading_ids": sorted_loadings,
+        "skip_warnings": skip_warnings,
+        "project_id": project_id.trim(),
+        "revision": revision.trim(),
+        "endpoint": endpoint.trim(),
+    });
+    let json = serde_json::to_string(&canonical)
+        .map_err(|e| format!("Failed to canonicalize analysis plan: {e}"))?;
+    Ok(format!("{:x}", sha2::Sha256::digest(json.as_bytes())))
+}
+
+/// Cryptographically bound approval token for RFEM solver analysis execution.
+///
+/// Bound to canonical analysis plan hash, target model name, optional expected RFEM GUID,
+/// loading scope, project metadata, endpoint, and single-use `analysis-<uuid>` nonce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemAnalysisApprovalToken {
+    pub token_version: String,
+    pub analysis_plan_hash: String,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    pub calculate_all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_ids: Vec<i32>,
+    pub skip_warnings: bool,
+    pub project_id: String,
+    pub revision: String,
+    pub endpoint: String,
+    pub nonce: String,
+    pub issued_at_epoch_s: u64,
+    pub expires_at_epoch_s: u64,
+    pub estimated_core_requests: u32,
+    pub token_signature: String,
+}
+
+impl RfemAnalysisApprovalToken {
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate(
+        analysis_plan_hash: &str,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        calculate_all: bool,
+        loading_ids: &[i32],
+        skip_warnings: bool,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        estimated_core_requests: u32,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        let key = get_approval_signing_key()?;
+        Self::generate_with_key(
+            &key,
+            analysis_plan_hash,
+            target_model_name,
+            expected_model_id,
+            calculate_all,
+            loading_ids,
+            skip_warnings,
+            project_id,
+            revision,
+            endpoint,
+            estimated_core_requests,
+            ttl_seconds,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_key(
+        key: &[u8],
+        analysis_plan_hash: &str,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        calculate_all: bool,
+        loading_ids: &[i32],
+        skip_warnings: bool,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        estimated_core_requests: u32,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        if key.len() < 32 {
+            return Err("Signing key must be at least 32 bytes.".into());
+        }
+        if ttl_seconds == 0 || ttl_seconds > MAX_TOKEN_TTL_SECONDS {
+            return Err(format!(
+                "TTL must be between 1 and {} seconds (requested: {}).",
+                MAX_TOKEN_TTL_SECONDS, ttl_seconds
+            ));
+        }
+
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+        let expires = now + ttl_seconds;
+        let nonce = format!("analysis-{}", uuid::Uuid::new_v4());
+        let mut sorted_loadings = loading_ids.to_vec();
+        sorted_loadings.sort_unstable();
+
+        let mut token = Self {
+            token_version: ANALYSIS_APPROVAL_TOKEN_VERSION.to_string(),
+            analysis_plan_hash: analysis_plan_hash.to_string(),
+            target_model_name: target_model_name.trim().to_string(),
+            expected_model_id: expected_model_id
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+            calculate_all,
+            loading_ids: sorted_loadings,
+            skip_warnings,
+            project_id: project_id.trim().to_string(),
+            revision: revision.trim().to_string(),
+            endpoint: endpoint.trim().to_string(),
+            nonce,
+            issued_at_epoch_s: now,
+            expires_at_epoch_s: expires,
+            estimated_core_requests,
+            token_signature: String::new(),
+        };
+
+        let payload = token.canonical_payload_to_sign();
+        let sig = hmac_sha256(key, payload.as_bytes());
+        token.token_signature = hex::encode(sig);
+        Ok(token)
+    }
+
+    pub fn canonical_payload_to_sign(&self) -> String {
+        let loadings_str = self
+            .loading_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.token_version,
+            self.analysis_plan_hash,
+            self.target_model_name,
+            self.expected_model_id.as_deref().unwrap_or(""),
+            self.calculate_all,
+            loadings_str,
+            self.skip_warnings,
+            self.project_id,
+            self.revision,
+            self.endpoint,
+            self.estimated_core_requests,
+            self.issued_at_epoch_s,
+            self.expires_at_epoch_s,
+            self.nonce,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_model_id: Option<&str>,
+        expected_calculate_all: bool,
+        expected_loading_ids: &[i32],
+        expected_skip_warnings: bool,
+        expected_project_id: &str,
+        expected_revision: &str,
+        expected_endpoint: &str,
+    ) -> Result<(), String> {
+        let key = get_approval_signing_key()?;
+        self.verify_with_key(
+            &key,
+            expected_plan_hash,
+            expected_target_model_name,
+            expected_model_id,
+            expected_calculate_all,
+            expected_loading_ids,
+            expected_skip_warnings,
+            expected_project_id,
+            expected_revision,
+            expected_endpoint,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_with_key(
+        &self,
+        key: &[u8],
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_model_id: Option<&str>,
+        expected_calculate_all: bool,
+        expected_loading_ids: &[i32],
+        expected_skip_warnings: bool,
+        expected_project_id: &str,
+        expected_revision: &str,
+        expected_endpoint: &str,
+    ) -> Result<(), String> {
+        if self.token_version != ANALYSIS_APPROVAL_TOKEN_VERSION {
+            return Err(format!(
+                "Unsupported analysis approval token version: '{}'. Expected: '{}'.",
+                self.token_version, ANALYSIS_APPROVAL_TOKEN_VERSION
+            ));
+        }
+
+        if !self.nonce.starts_with("analysis-") {
+            return Err(
+                "Analysis approval token nonce must belong to the 'analysis-' domain.".to_string(),
+            );
+        }
+
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+
+        if self.issued_at_epoch_s > now + 5 {
+            return Err("Analysis approval token has invalid future issue timestamp.".into());
+        }
+
+        if self.expires_at_epoch_s <= self.issued_at_epoch_s
+            || self
+                .expires_at_epoch_s
+                .saturating_sub(self.issued_at_epoch_s)
+                > MAX_TOKEN_TTL_SECONDS
+        {
+            return Err("Analysis approval token TTL violates permitted boundaries.".into());
+        }
+
+        if now > self.expires_at_epoch_s {
+            return Err(
+                "Analysis approval token has expired. Re-run preview to obtain a fresh token."
+                    .into(),
+            );
+        }
+
+        if self.analysis_plan_hash != expected_plan_hash {
+            return Err(format!(
+                "Analysis approval token plan_hash mismatch: token has '{}', but request computes '{}'.",
+                self.analysis_plan_hash, expected_plan_hash
+            ));
+        }
+
+        if self.target_model_name != expected_target_model_name.trim() {
+            return Err(format!(
+                "Analysis approval token target_model_name mismatch: token has '{}', but execution requested '{}'.",
+                self.target_model_name, expected_target_model_name
+            ));
+        }
+
+        let norm_expected_id = expected_model_id
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        if self.expected_model_id != norm_expected_id {
+            return Err(format!(
+                "Analysis approval token expected_model_id mismatch: token has '{:?}', but execution requested '{:?}'.",
+                self.expected_model_id, norm_expected_id
+            ));
+        }
+
+        let mut sorted_req_loadings = expected_loading_ids.to_vec();
+        sorted_req_loadings.sort_unstable();
+        if self.calculate_all != expected_calculate_all
+            || self.loading_ids != sorted_req_loadings
+            || self.skip_warnings != expected_skip_warnings
+        {
+            return Err(
+                "Analysis approval token calculation scope (calculate_all/loading_ids/skip_warnings) does not match request."
+                    .into(),
+            );
+        }
+
+        if self.project_id != expected_project_id.trim()
+            || self.revision != expected_revision.trim()
+            || self.endpoint != expected_endpoint.trim()
+        {
+            return Err(
+                "Analysis approval token project/revision/endpoint binding mismatch.".into(),
+            );
+        }
+
+        let payload = self.canonical_payload_to_sign();
+        let expected_sig = hmac_sha256(key, payload.as_bytes());
+        let provided_sig = hex::decode(&self.token_signature)
+            .map_err(|_| "Analysis approval token signature is not valid hex.".to_string())?;
+
+        if !constant_time_eq(&expected_sig, &provided_sig) {
+            return Err(
+                "Analysis approval token HMAC signature verification failed (tampered token or invalid key)."
+                    .into(),
+            );
+        }
+
+        Ok(())
+    }
+}
+
+/// Persistent operation record stored in `.cemp/rfem_analysis_ledger.json` to prevent duplicate
+/// solver submissions while an operation is in-flight or requires reconciliation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnalysisLedgerRecord {
+    pub target_key: String,
+    pub operation_id: String,
+    pub correlation_id: String,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    pub analysis_plan_hash: String,
+    pub status: String,
+    pub lifecycle_state: cemp_structural::SolverLifecycleState,
+    pub unresolved: bool,
+    pub updated_at_epoch_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnalysisLedgerSchema {
+    pub version: u32,
+    pub ledger_id: String,
+    pub updated_at_epoch_ms: u64,
+    pub operations: std::collections::HashMap<String, AnalysisLedgerRecord>,
+}
+
+/// Persistent single-target guard preventing duplicate `calculate_all`/`calculate_specific` retries
+/// when an analysis operation is in-flight or unresolved (`TIMED_OUT` / `CONNECTION_LOST` / `RECONCILIATION_REQUIRED`).
+pub struct AnalysisOperationLedger;
+
+impl AnalysisOperationLedger {
+    pub fn canonical_target_key(
+        target_model_name: Option<&str>,
+        expected_model_id: Option<&str>,
+    ) -> String {
+        let name = target_model_name.unwrap_or("").trim();
+        let guid = expected_model_id
+            .map(|g| g.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        format!("model:{name}|guid:{guid}")
+    }
+
+    fn read_and_update<F, R>(workspace: &Path, mut op: F) -> Result<R, String>
+    where
+        F: FnMut(&mut AnalysisLedgerSchema, u64) -> Result<R, String>,
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_millis() as u64;
+
+        let ledger_dir = workspace.join(".cemp");
+        std::fs::create_dir_all(&ledger_dir).map_err(|e| {
+            format!(
+                "Failed to create analysis ledger directory '{}': {e}",
+                ledger_dir.display()
+            )
+        })?;
+
+        let lock_path = ledger_dir.join("rfem_analysis_ledger.lock");
+        let _lock = acquire_cross_process_file_lock(&lock_path, std::time::Duration::from_secs(5))?;
+
+        let ledger_file = ledger_dir.join("rfem_analysis_ledger.json");
+        let mut ledger = if ledger_file.exists() {
+            let contents = std::fs::read_to_string(&ledger_file).map_err(|e| {
+                format!(
+                    "Failed to read analysis ledger '{}': {e}. Fail-closed.",
+                    ledger_file.display()
+                )
+            })?;
+            let parsed: AnalysisLedgerSchema = serde_json::from_str(&contents).map_err(|e| {
+                format!(
+                    "Analysis ledger '{}' is corrupted: {e}. Fail-closed.",
+                    ledger_file.display()
+                )
+            })?;
+            if parsed.version != ANALYSIS_LEDGER_SCHEMA_VERSION
+                || parsed.ledger_id != ANALYSIS_LEDGER_ID
+            {
+                return Err(format!(
+                    "Unsupported analysis ledger version/identity in '{}'. Fail-closed.",
+                    ledger_file.display()
+                ));
+            }
+            parsed
+        } else {
+            AnalysisLedgerSchema {
+                version: ANALYSIS_LEDGER_SCHEMA_VERSION,
+                ledger_id: ANALYSIS_LEDGER_ID.to_string(),
+                updated_at_epoch_ms: now_ms,
+                operations: std::collections::HashMap::new(),
+            }
+        };
+
+        let result = op(&mut ledger, now_ms)?;
+        ledger.updated_at_epoch_ms = now_ms;
+
+        let tmp_path = ledger_dir.join(format!(
+            "rfem_analysis_ledger.json.tmp.{}",
+            uuid::Uuid::new_v4()
+        ));
+        let bytes = serde_json::to_vec_pretty(&ledger)
+            .map_err(|e| format!("Failed to serialize analysis ledger: {e}"))?;
+
+        let write_res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut tmp_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            tmp_file.write_all(&bytes)?;
+            tmp_file.flush()?;
+            tmp_file.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Failed to write temporary analysis ledger '{}': {e}",
+                tmp_path.display()
+            ));
+        }
+
+        if let Err(e) = std::fs::rename(&tmp_path, &ledger_file) {
+            return Err(format!(
+                "Failed to atomically commit analysis ledger '{}': {e}",
+                ledger_file.display()
+            ));
+        }
+
+        Ok(result)
+    }
+
+    /// Checks whether an unresolved operation already exists for `(target_model_name, expected_model_id)`,
+    /// and if none exists, registers the new operation as active (`Submitted`).
+    pub fn begin_operation(
+        workspace: &Path,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        operation_id: &str,
+        correlation_id: &str,
+        analysis_plan_hash: &str,
+    ) -> Result<(), String> {
+        let key = Self::canonical_target_key(Some(target_model_name), expected_model_id);
+        Self::read_and_update(workspace, |ledger, now_ms| {
+            if let Some(existing) = ledger.operations.get(&key) {
+                if existing.unresolved {
+                    return Err(format!(
+                        "Unresolved solver operation '{}' (correlation_id='{}', state={:?}, status='{}') exists for target '{}' (GUID={:?}). Automatic solver retry is strictly forbidden; run read-only reconciliation first.",
+                        existing.operation_id,
+                        existing.correlation_id,
+                        existing.lifecycle_state,
+                        existing.status,
+                        existing.target_model_name,
+                        existing.expected_model_id,
+                    ));
+                }
+            }
+            ledger.operations.insert(
+                key.clone(),
+                AnalysisLedgerRecord {
+                    target_key: key.clone(),
+                    operation_id: operation_id.to_string(),
+                    correlation_id: correlation_id.to_string(),
+                    target_model_name: target_model_name.to_string(),
+                    expected_model_id: expected_model_id.map(|s| s.to_string()),
+                    analysis_plan_hash: analysis_plan_hash.to_string(),
+                    status: "SUBMITTED".to_string(),
+                    lifecycle_state: cemp_structural::SolverLifecycleState::Submitted,
+                    unresolved: true,
+                    updated_at_epoch_ms: now_ms,
+                    message: Some("Operation registered before solver submission".to_string()),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    /// Updates operation state in the ledger. Only terminal non-reconciliation outcomes clear `unresolved`.
+    pub fn finish_operation(
+        workspace: &Path,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        operation_id: &str,
+        status: &str,
+        lifecycle_state: cemp_structural::SolverLifecycleState,
+        message: Option<String>,
+    ) -> Result<(), String> {
+        let key = Self::canonical_target_key(Some(target_model_name), expected_model_id);
+        let remains_unresolved = lifecycle_state.requires_reconciliation();
+        Self::read_and_update(workspace, |ledger, now_ms| {
+            if let Some(existing) = ledger.operations.get_mut(&key) {
+                if existing.operation_id == operation_id {
+                    existing.status = status.to_string();
+                    existing.lifecycle_state = lifecycle_state;
+                    existing.unresolved = remains_unresolved;
+                    existing.updated_at_epoch_ms = now_ms;
+                    existing.message = message.clone();
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Marks an unresolved operation as acknowledged/cleared after operator/reconciliation inspection.
+    pub fn resolve_unresolved_operation(
+        workspace: &Path,
+        target_model_name: Option<&str>,
+        expected_model_id: Option<&str>,
+        resolution_note: &str,
+    ) -> Result<bool, String> {
+        let key = Self::canonical_target_key(target_model_name, expected_model_id);
+        Self::read_and_update(workspace, |ledger, now_ms| {
+            if let Some(existing) = ledger.operations.get_mut(&key) {
+                if existing.unresolved {
+                    existing.unresolved = false;
+                    existing.status = "RECONCILED_CLEARED".to_string();
+                    existing.updated_at_epoch_ms = now_ms;
+                    existing.message = Some(resolution_note.to_string());
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Reads an existing record if present without mutating state.
+    pub fn get_record(
+        workspace: &Path,
+        target_model_name: Option<&str>,
+        expected_model_id: Option<&str>,
+    ) -> Result<Option<AnalysisLedgerRecord>, String> {
+        let ledger_file = workspace.join(".cemp").join("rfem_analysis_ledger.json");
+        if !ledger_file.exists() {
+            return Ok(None);
+        }
+        let contents = std::fs::read_to_string(&ledger_file).map_err(|e| e.to_string())?;
+        let parsed: AnalysisLedgerSchema =
+            serde_json::from_str(&contents).map_err(|e| e.to_string())?;
+        let key = Self::canonical_target_key(target_model_name, expected_model_id);
+        Ok(parsed.operations.get(&key).cloned())
+    }
+}
+
+/// Parameters for non-mutating `preview_rfem_analysis_workflow` and harness `--preview-analysis`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemAnalysisPreviewParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    #[serde(default = "default_analysis_true")]
+    pub calculate_all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_ids: Vec<i32>,
+    #[serde(default = "default_analysis_true")]
+    pub skip_warnings: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
+/// Non-mutating preview report returned before authorizing live solver execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemAnalysisPreviewReport {
+    pub status: String,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    pub calculate_all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_ids: Vec<i32>,
+    pub skip_warnings: bool,
+    pub project_id: String,
+    pub revision: String,
+    pub estimated_core_requests: u32,
+    pub estimated_service_requests: u32,
+    pub validation_passed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+    pub analysis_plan_hash: String,
+    pub approval_token: RfemAnalysisApprovalToken,
+}
+
+/// Parameters for read-only `rfem.analysis.reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemAnalysisReconcileParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_results_before: Option<bool>,
+    #[serde(default)]
+    pub clear_unresolved_if_verified: bool,
+}
+
+/// Read-only reconciliation report emitted when solver state is uncertain after timeout or connection loss.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemAnalysisReconciliationReport {
+    pub status: String,
+    pub reachable: bool,
+    pub model_found: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfem_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_results_before: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_results: Option<bool>,
+    pub reconciled_outcome: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reconciliation_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    pub execution_mode: String,
+    pub is_fake_solver: bool,
+    pub core_requests_consumed: u32,
+    pub core_requests_attempted: u32,
+    pub core_requests_failed: u32,
+    pub service_requests_consumed: u32,
+    pub service_requests_attempted: u32,
+    pub service_requests_failed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_counter_delta: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
+    #[serde(default)]
+    pub unresolved_ledger_cleared: bool,
 }
 
 /// Parameters for `cemp_rfem_analysis_run`.
@@ -886,9 +1562,18 @@ pub struct RfemAnalysisRunParams {
     /// Target gRPC port (default: 9000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    /// Target RFEM model name or identifier. If omitted, targets the currently active model.
+    /// Target RFEM model name. Strongly bound during target resolution (no silent active-model fallback).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_model_name: Option<String>,
+    /// Optional exact RFEM ModelId GUID to enforce model identity (`ERR_MODEL_ID_MISMATCH` on mismatch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    /// CEMP project identity (default: "DEFAULT").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// CEMP revision (default: "1").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// Whether to calculate all load cases and combinations (default: true).
     #[serde(default = "default_analysis_true")]
     pub calculate_all: bool,
@@ -898,6 +1583,13 @@ pub struct RfemAnalysisRunParams {
     /// Whether to skip warning dialogs in RFEM (default: true).
     #[serde(default = "default_analysis_true")]
     pub skip_warnings: bool,
+    /// Explicit opt-in required only if neither `target_model_name` nor `expected_model_id` is supplied (default: false).
+    #[serde(default)]
+    pub allow_active_model_fallback: bool,
+    /// Plan-bound HMAC approval token issued by `preview_rfem_analysis_workflow`.
+    /// Required for analysis execution (`approved: true` without valid token fails closed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_token: Option<RfemAnalysisApprovalToken>,
     /// Explicit human authorization confirmation from trusted MCP host.
     pub approved: bool,
     /// Optional client-side authorization reference or audit identifier.
@@ -905,21 +1597,62 @@ pub struct RfemAnalysisRunParams {
     pub client_authorization_reference: Option<String>,
 }
 
+impl Default for RfemAnalysisRunParams {
+    fn default() -> Self {
+        Self {
+            host: None,
+            port: None,
+            target_model_name: None,
+            expected_model_id: None,
+            project_id: None,
+            revision: None,
+            calculate_all: true,
+            loading_ids: Vec::new(),
+            skip_warnings: true,
+            allow_active_model_fallback: false,
+            approval_token: None,
+            approved: false,
+            client_authorization_reference: None,
+        }
+    }
+}
+
 /// Execution report returned by `cemp_rfem_analysis_run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemAnalysisRunReport {
-    /// High-level status ("COMPLETED", "FAILED", "TIMED_OUT", "CANCELLED", etc.).
+    /// High-level status ("COMPLETED", "FAILED", "RESULTS_UNAVAILABLE", "RECONCILIATION_REQUIRED", "TIMED_OUT", "CANCELLED").
     pub status: String,
     /// Formal lifecycle state.
     pub lifecycle_state: cemp_structural::SolverLifecycleState,
+    /// Execution mode ("live" or "mock").
+    #[serde(default)]
+    pub execution_mode: String,
+    /// Unique operation identifier for audit correlation.
+    #[serde(default)]
+    pub operation_id: String,
+    /// Unique correlation identifier across worker and reconciliation calls.
+    #[serde(default)]
+    pub correlation_id: String,
+    /// Canonical SHA-256 hash of the authorized analysis plan.
+    #[serde(default)]
+    pub analysis_plan_hash: String,
     /// Target RFEM model name.
     pub model_name: String,
+    /// Exact RFEM ModelId GUID resolved by worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfem_model_id: Option<String>,
     /// Whether the solver execution succeeded.
     pub succeeded: bool,
+    /// Baseline `has_results()` state recorded BEFORE submitting solver execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_results_before: Option<bool>,
     /// Whether results were verified to exist in the model after calculation.
     pub has_results: bool,
     /// Summary message or calculation exit note.
     pub message: String,
+    /// Raw warnings collected from Dlubal API warning collector.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Structured diagnostics emitted by solver or preflight checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<cemp_structural::SolverDiagnostic>,
@@ -928,10 +1661,37 @@ pub struct RfemAnalysisRunReport {
     pub lifecycle_history: Vec<cemp_structural::SolverLifecycleEvent>,
     /// Calculation wall-clock elapsed time in milliseconds.
     pub elapsed_ms: u64,
-    /// Core API requests consumed by calculation (1 Core request per calculate operation in live RFEM).
+    /// Core API requests succeeded/consumed by calculation (1 Core request per calculate operation in live RFEM).
     pub core_requests_consumed: u32,
-    /// Service API queries consumed (e.g. has_results check).
+    /// Service API queries succeeded/consumed (e.g. `get_model_list`, `get_model_main_parameters`, `has_results`).
     pub service_requests_consumed: u32,
+    /// Total Core API attempts (including failures).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_requests_attempted: Option<u32>,
+    /// Failed Core API calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_requests_failed: Option<u32>,
+    /// Total Service API attempts (including failures).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_requests_attempted: Option<u32>,
+    /// Failed Service API calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_requests_failed: Option<u32>,
+    /// Dlubal `SubscriptionInfo.api_requests_count` before calculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_before: Option<i64>,
+    /// Dlubal `SubscriptionInfo.api_requests_count` after calculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_after: Option<i64>,
+    /// Observed server subscription delta (`after - before`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_counter_delta: Option<i64>,
+    /// Read-only reconciliation report when timeout/connection-loss/interrupted verification occurred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciliation: Option<RfemAnalysisReconciliationReport>,
+    /// Explicit note documenting synchronous Dlubal gRPC RPC observation boundaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synchronous_rpc_observation_note: Option<String>,
     /// CRITICAL AUDIT FLAG: True if calculation was executed against a simulated/fake/mock solver.
     /// Under no circumstances may a mock or fake solver report `is_fake_solver: false`.
     pub is_fake_solver: bool,
@@ -1040,6 +1800,9 @@ pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
             "CEMP_TEST_MOCK_SOLVER".to_string(),
             "CEMP_TEST_MOCK_SOLVER_SINGULARITY".to_string(),
             "CEMP_TEST_MOCK_SOLVER_TIMEOUT".to_string(),
+            "CEMP_TEST_MOCK_SOLVER_CONNECTION_LOST".to_string(),
+            "CEMP_TEST_MOCK_SOLVER_RESULTS_UNAVAILABLE".to_string(),
+            "CEMP_TEST_MOCK_RECONCILE_OUTCOME".to_string(),
             "CEMP_TEST_MOCK_PROCESS_RUNNING".to_string(),
             "CEMP_TEST_MOCK_PORT_REACHABLE".to_string(),
         ],
@@ -1123,6 +1886,21 @@ pub fn rfem_capabilities() -> Vec<CapabilityContract> {
             output_schema_id: "cemp.rfem.analysis.run.out.v1".into(),
             idempotency: IdempotencyClassification::NonIdempotentMutation,
             retry_policy: RetryClassification::NeverRetryAutomatically,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_ANALYSIS_RECONCILE.to_string(),
+            description: "Read-only solver state reconciliation checking target model reachability and has_results without retrying calculation.".into(),
+            required_permission: PermissionScope::ReadOnly,
+            requires_approval: false,
+            supports_preview: false,
+            input_schema_id: "cemp.rfem.analysis.reconcile.in.v1".into(),
+            output_schema_id: "cemp.rfem.analysis.reconcile.out.v1".into(),
+            idempotency: IdempotencyClassification::IdempotentReadOnly,
+            retry_policy: RetryClassification::SafeReadOnlyRetry,
             platform_constraints: vec![PlatformConstraint::new(
                 SupportedOs::Windows,
                 SupportedArch::X86_64,

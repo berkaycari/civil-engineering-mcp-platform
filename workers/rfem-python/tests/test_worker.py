@@ -4,8 +4,10 @@ import json
 import os
 import subprocess
 import sys
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 # Add worker root to sys.path
 WORKER_ROOT = Path(__file__).resolve().parent.parent
@@ -1264,9 +1266,521 @@ class TestRfemWorker(unittest.TestCase):
             self.assertIsNotNone(err)
             self.assertEqual(err["code"], "ERR_SOLVER_TIMEOUT")
             self.assertIn("timed out", err["message"])
+            self.assertTrue(err["details"]["is_fake_solver"])
+            self.assertEqual(err["details"]["execution_mode"], "mock")
         finally:
             del os.environ["CEMP_TEST_MOCK_SOLVER"]
             del os.environ["CEMP_TEST_MOCK_SOLVER_TIMEOUT"]
+
+    def _build_fake_rfem_module(self, fake_app_factory):
+        """Constructs a protobuf-faithful fake `dlubal.api.rfem` module using `.model_info` and `ModelId(guid=...)`."""
+        fake_rfem = types.ModuleType("dlubal.api.rfem")
+
+        class FakeModelId:
+            def __init__(self, guid=""):
+                self.guid = guid
+
+        class FakeModelInfo:
+            def __init__(self, name, guid, path=""):
+                self.name = name
+                self.guid = guid
+                self.path = path
+
+        class FakeModelList:
+            def __init__(self, entries):
+                self.model_info = entries
+
+        class FakeMainParams:
+            def __init__(self, model_id_obj, model_name):
+                self.model_id = model_id_obj
+                self.model_name = model_name
+
+        class FakeOperationResult:
+            def __init__(self, succeeded=True, message="", data=""):
+                self.succeeded = succeeded
+                self.message = message
+                self.data = data
+
+        class FakeBoolValue:
+            def __init__(self, value=False):
+                self.value = value
+
+        class FakeSubscriptionInfo:
+            def __init__(self, api_requests_count=46, api_requests_limit=1000, subscription_plan="Trial"):
+                self.api_requests_count = api_requests_count
+                self.api_requests_limit = api_requests_limit
+                self.subscription_plan = subscription_plan
+
+        class FakeObjectId:
+            def __init__(self, object_type=None, no=0):
+                self.object_type = object_type
+                self.no = no
+
+        fake_rfem.ModelId = FakeModelId
+        fake_rfem.ModelInfo = FakeModelInfo
+        fake_rfem.ModelList = FakeModelList
+        fake_rfem.ModelMainParameters = FakeMainParams
+        fake_rfem.OperationResult = FakeOperationResult
+        fake_rfem.BoolValue = FakeBoolValue
+        fake_rfem.SubscriptionInfo = FakeSubscriptionInfo
+        fake_rfem.ObjectId = FakeObjectId
+        fake_rfem.OBJECT_TYPE_LOAD_CASE = 1
+        fake_rfem.Application = fake_app_factory(fake_rfem)
+        return fake_rfem
+
+    def _patch_live_client_env(self, fake_rfem):
+        """Returns context manager patching health + `dlubal.api.rfem` without live RFEM network calls."""
+        fake_dlubal = types.ModuleType("dlubal")
+        fake_dlubal_api = types.ModuleType("dlubal.api")
+        fake_dlubal.api = fake_dlubal_api
+        fake_dlubal_api.rfem = fake_rfem
+        return unittest.mock.ExitStack()
+
+    def test_live_exact_model_info_resolution_and_telemetry(self):
+        """M6.4: Exact lookup resolves `ModelList.model_info[].name`/`.guid` and passes `ModelId(guid=...)` even when another model is active."""
+        recorded = {
+            "get_active_model_called": False,
+            "calc_model_ids": [],
+            "has_results_calls": [],
+        }
+        target_guid = "85b552ab-1309-424e-add8-3b5a71fe3be9"
+        other_guid = "11111111-2222-3333-4444-555555555555"
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    self.sub_count = 46
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(api_requests_count=self.sub_count)
+
+                def get_active_model(self):
+                    recorded["get_active_model_called"] = True
+                    return rfem_mod.ModelId(guid=other_guid)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([
+                        rfem_mod.ModelInfo("ACTIVE_OTHER_MODEL", other_guid),
+                        rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid),
+                    ])
+
+                def get_model_main_parameters(self, model_id):
+                    name = "CEMP_SCRATCH_M63_20261112" if model_id.guid == target_guid else "ACTIVE_OTHER_MODEL"
+                    return rfem_mod.ModelMainParameters(model_id, name)
+
+                def has_results(self, loading=None, model_id=None):
+                    recorded["has_results_calls"].append(model_id.guid)
+                    # False before solve, True after calculate_all
+                    return rfem_mod.BoolValue(len(recorded["calc_model_ids"]) > 0)
+
+                def calculate_all(self, skip_warnings=True, model_id=None):
+                    recorded["calc_model_ids"].append(model_id.guid)
+                    self.sub_count += 1
+                    return rfem_mod.OperationResult(succeeded=True, message="Solved cleanly")
+
+                def get_warnings(self):
+                    return []
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            os.environ.pop("CEMP_TEST_MOCK_SOLVER", None)
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            report = client_inst.run_analysis(
+                target_model_name="CEMP_SCRATCH_M63_20261112",
+                expected_model_id=target_guid,
+                calculate_all=True,
+            )
+
+        self.assertFalse(recorded["get_active_model_called"], "Must never fall back to get_active_model")
+        self.assertEqual(recorded["calc_model_ids"], [target_guid])
+        self.assertEqual(recorded["has_results_calls"], [target_guid, target_guid])
+        self.assertEqual(report["status"], "COMPLETED")
+        self.assertEqual(report["lifecycle_state"], "completed")
+        self.assertEqual(report["execution_mode"], "live")
+        self.assertFalse(report["is_fake_solver"])
+        self.assertEqual(report["rfem_model_id"], target_guid)
+        self.assertFalse(report["has_results_before"])
+        self.assertTrue(report["has_results"])
+        self.assertEqual(report["core_requests_attempted"], 1)
+        self.assertEqual(report["core_requests_consumed"], 1)
+        self.assertEqual(report["core_requests_failed"], 0)
+        # Service: get_model_list, get_model_main_parameters, pre has_results, post has_results = 4
+        self.assertEqual(report["service_requests_attempted"], 4)
+        self.assertEqual(report["service_requests_consumed"], 4)
+        self.assertEqual(report["service_requests_failed"], 0)
+        self.assertEqual(report["dlubal_subscription_requests_before"], 46)
+        self.assertEqual(report["dlubal_subscription_requests_after"], 47)
+        self.assertEqual(report["dlubal_subscription_counter_delta"], 1)
+
+    def test_live_missing_model_fails_closed_without_active_fallback(self):
+        """M6.4: Missing target_model_name fails with ERR_MODEL_NOT_FOUND and never calls get_active_model or calculate."""
+        recorded = {"get_active_model_called": False, "calc_called": False}
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_active_model(self):
+                    recorded["get_active_model_called"] = True
+                    return rfem_mod.ModelId(guid="99999999-9999-9999-9999-999999999999")
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([
+                        rfem_mod.ModelInfo("UNRELATED_MODEL", "99999999-9999-9999-9999-999999999999")
+                    ])
+
+                def calculate_all(self, **kwargs):
+                    recorded["calc_called"] = True
+                    return rfem_mod.OperationResult(succeeded=True)
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112")
+
+        self.assertEqual(ctx.exception.code, "ERR_MODEL_NOT_FOUND")
+        self.assertFalse(recorded["get_active_model_called"])
+        self.assertFalse(recorded["calc_called"])
+        self.assertEqual(ctx.exception.details["phase"], "preflight")
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
+        self.assertEqual(ctx.exception.details["execution_mode"], "live")
+
+    def test_live_wrong_guid_fails_with_model_id_mismatch(self):
+        """M6.4: Matching model name with different GUID fails with ERR_MODEL_ID_MISMATCH and never solves."""
+        recorded = {"calc_called": False}
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([
+                        rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    ])
+
+                def calculate_all(self, **kwargs):
+                    recorded["calc_called"] = True
+                    return rfem_mod.OperationResult(succeeded=True)
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(
+                    target_model_name="CEMP_SCRATCH_M63_20261112",
+                    expected_model_id="85b552ab-1309-424e-add8-3b5a71fe3be9",
+                )
+
+        self.assertEqual(ctx.exception.code, "ERR_MODEL_ID_MISMATCH")
+        self.assertFalse(recorded["calc_called"])
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
+
+    def test_live_get_model_list_failure_fails_closed(self):
+        """M6.4: Exception from get_model_list fails closed with ERR_MODEL_LIST_FAILED (no active fallback)."""
+        recorded = {"get_active_model_called": False}
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    raise RuntimeError("gRPC list failed")
+
+                def get_active_model(self):
+                    recorded["get_active_model_called"] = True
+                    return rfem_mod.ModelId(guid="85b552ab-1309-424e-add8-3b5a71fe3be9")
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112")
+
+        self.assertEqual(ctx.exception.code, "ERR_MODEL_LIST_FAILED")
+        self.assertFalse(recorded["get_active_model_called"])
+        self.assertEqual(ctx.exception.details["service_requests_failed"], 1)
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
+
+    def test_live_results_unavailable_and_failed_states_distinguished(self):
+        """M6.4: succeeded=True, has_results=False yields RESULTS_UNAVAILABLE; succeeded=False yields FAILED with diagnostics and baseline tracking."""
+        target_guid = "85b552ab-1309-424e-add8-3b5a71fe3be9"
+
+        # Case 1: succeeded=True, has_results=False -> RESULTS_UNAVAILABLE
+        def factory_no_results(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    return rfem_mod.BoolValue(False)
+
+                def calculate_all(self, skip_warnings=True, model_id=None):
+                    return rfem_mod.OperationResult(succeeded=True, message="Completed cleanly")
+
+                def get_warnings(self):
+                    return []
+
+            return FakeApp
+
+        fake_rfem_1 = self._build_fake_rfem_module(factory_no_results)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem_1}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            rep1 = client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112", expected_model_id=target_guid)
+
+        self.assertEqual(rep1["status"], "RESULTS_UNAVAILABLE")
+        self.assertEqual(rep1["lifecycle_state"], "results_unavailable")
+        self.assertTrue(rep1["succeeded"])
+        self.assertFalse(rep1["has_results"])
+        self.assertFalse(rep1["is_fake_solver"])
+        self.assertEqual(rep1["diagnostics"][0]["code"], "results_not_available")
+
+        # Case 2: pre-existing results before failed singularity solve -> FAILED + has_results_before=True preserved
+        def factory_failed_with_prior(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    self.hr_calls = 0
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    self.hr_calls += 1
+                    # Baseline True before new run invalidates/re-solves -> False after failure
+                    return rfem_mod.BoolValue(self.hr_calls == 1)
+
+                def calculate_all(self, skip_warnings=True, model_id=None):
+                    return rfem_mod.OperationResult(succeeded=False, message="Stiffness matrix singularity at torsion DOF")
+
+                def get_warnings(self):
+                    return ["Column 3 mechanism warning"]
+
+            return FakeApp
+
+        fake_rfem_2 = self._build_fake_rfem_module(factory_failed_with_prior)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem_2}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            rep2 = client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112", expected_model_id=target_guid)
+
+        self.assertEqual(rep2["status"], "FAILED")
+        self.assertEqual(rep2["lifecycle_state"], "failed")
+        self.assertFalse(rep2["succeeded"])
+        self.assertTrue(rep2["has_results_before"])
+        self.assertFalse(rep2["has_results"])
+        self.assertFalse(rep2["is_fake_solver"])
+        self.assertTrue(any(d["code"] == "numerical_singularity" for d in rep2["diagnostics"]))
+
+    def test_live_post_solve_has_results_exception_recorded_as_failed_service_call(self):
+        """M6.4: Exception from post-solve app.has_results() raises ERR_HAS_RESULTS_QUERY_FAILED with reconciliation_required=True and service_requests_failed=1."""
+        target_guid = "85b552ab-1309-424e-add8-3b5a71fe3be9"
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    self.hr_calls = 0
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    self.hr_calls += 1
+                    if self.hr_calls == 1:
+                        return rfem_mod.BoolValue(False)
+                    raise RuntimeError("gRPC channel closed during post-solve has_results")
+
+                def calculate_all(self, skip_warnings=True, model_id=None):
+                    return rfem_mod.OperationResult(succeeded=True, message="Solved")
+
+                def get_warnings(self):
+                    return []
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112", expected_model_id=target_guid)
+
+        self.assertEqual(ctx.exception.code, "ERR_HAS_RESULTS_QUERY_FAILED")
+        self.assertTrue(ctx.exception.details["reconciliation_required"])
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
+        self.assertEqual(ctx.exception.details["core_requests_consumed"], 1)
+        self.assertEqual(ctx.exception.details["service_requests_failed"], 1)
+
+    def test_live_reconcile_analysis_readonly_zero_core_calls(self):
+        """M6.4: reconcile_analysis verifies reachability and has_results read-only without calling calculate_all or calculate_specific."""
+        target_guid = "85b552ab-1309-424e-add8-3b5a71fe3be9"
+        recorded = {"calc_called": False}
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    return rfem_mod.BoolValue(True)
+
+                def calculate_all(self, **kwargs):
+                    recorded["calc_called"] = True
+                    return rfem_mod.OperationResult(succeeded=True)
+
+                def calculate_specific(self, **kwargs):
+                    recorded["calc_called"] = True
+                    return rfem_mod.OperationResult(succeeded=True)
+
+                def get_warnings(self):
+                    return []
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            rec = client_inst.reconcile_analysis(
+                target_model_name="CEMP_SCRATCH_M63_20261112",
+                expected_model_id=target_guid,
+                has_results_before=False,
+            )
+
+        self.assertFalse(recorded["calc_called"])
+        self.assertTrue(rec["reachable"])
+        self.assertTrue(rec["model_found"])
+        self.assertTrue(rec["has_results"])
+        self.assertEqual(rec["core_requests_attempted"], 0)
+        self.assertEqual(rec["core_requests_consumed"], 0)
+        self.assertGreaterEqual(rec["service_requests_consumed"], 3)
+        self.assertFalse(rec["is_fake_solver"])
+
+    def test_live_calculation_exception_records_core_failure_and_reconcile_flag(self):
+        """M6.4: Connection loss/timeout exception in calculate_all records core failure and reconciliation_required=True with is_fake_solver=False."""
+        target_guid = "85b552ab-1309-424e-add8-3b5a71fe3be9"
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    return rfem_mod.BoolValue(False)
+
+                def calculate_all(self, **kwargs):
+                    raise RuntimeError("UNAVAILABLE: gRPC transport connection closed during calculation")
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112", expected_model_id=target_guid)
+
+        self.assertEqual(ctx.exception.code, "ERR_CONNECTION_LOST")
+        self.assertTrue(ctx.exception.details["reconciliation_required"])
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
+        self.assertEqual(ctx.exception.details["core_requests_attempted"], 1)
+        self.assertEqual(ctx.exception.details["core_requests_consumed"], 0)
+        self.assertEqual(ctx.exception.details["core_requests_failed"], 1)
+
+    def test_live_omitted_target_fails_without_explicit_fallback_flag(self):
+        """M6.4: Omitting both target_model_name and expected_model_id fails closed unless allow_active_model_fallback=True."""
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(46)
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(target_model_name=None, expected_model_id=None)
+
+        self.assertEqual(ctx.exception.code, "ERR_TARGET_MODEL_REQUIRED")
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
 
 
 if __name__ == "__main__":

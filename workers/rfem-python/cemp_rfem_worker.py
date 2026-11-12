@@ -134,24 +134,33 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
         host = payload.get("host") or "127.0.0.1"
         port = int(payload.get("port") or 9000)
         target_model_name = payload.get("target_model_name")
+        expected_model_id = payload.get("expected_model_id")
         calculate_all = bool(payload.get("calculate_all", True))
         loading_ids = payload.get("loading_ids")
         skip_warnings = bool(payload.get("skip_warnings", True))
+        allow_active_model_fallback = bool(payload.get("allow_active_model_fallback", False))
+        is_mock_mode = os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1"
+        execution_mode = "mock" if is_mock_mode else "live"
         client = RfemClient(host=host, port=port)
         try:
             report = client.run_analysis(
                 target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
                 calculate_all=calculate_all,
                 loading_ids=loading_ids,
                 skip_warnings=skip_warnings,
+                allow_active_model_fallback=allow_active_model_fallback,
             )
             return "succeeded", report, None, "ContractVerified"
         except RfemClientError as exc:
+            details = dict(exc.details or {})
+            details.setdefault("execution_mode", execution_mode)
+            details.setdefault("is_fake_solver", is_mock_mode)
             err = {
                 "code": exc.code,
                 "message": exc.message,
                 "retryable": exc.retryable,
-                "details": exc.details,
+                "details": details,
             }
             return "failed", None, err, "Called"
         except Exception as exc:
@@ -160,7 +169,52 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
                 "code": "ERR_UNHANDLED_EXCEPTION",
                 "message": f"Unexpected error during analysis execution: {err_msg}",
                 "retryable": False,
-                "details": {"exception_type": type(exc).__name__},
+                "details": {
+                    "exception_type": type(exc).__name__,
+                    "execution_mode": execution_mode,
+                    "is_fake_solver": is_mock_mode,
+                },
+            }
+            return "failed", None, err, "Called"
+
+    if capability_id == "rfem.analysis.reconcile":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        target_model_name = payload.get("target_model_name")
+        expected_model_id = payload.get("expected_model_id")
+        has_results_before = payload.get("has_results_before")
+        is_mock_mode = os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1"
+        execution_mode = "mock" if is_mock_mode else "live"
+        client = RfemClient(host=host, port=port)
+        try:
+            report = client.reconcile_analysis(
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                has_results_before=has_results_before,
+            )
+            return "succeeded", report, None, "ContractVerified"
+        except RfemClientError as exc:
+            details = dict(exc.details or {})
+            details.setdefault("execution_mode", execution_mode)
+            details.setdefault("is_fake_solver", is_mock_mode)
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during analysis reconciliation: {err_msg}",
+                "retryable": False,
+                "details": {
+                    "exception_type": type(exc).__name__,
+                    "execution_mode": execution_mode,
+                    "is_fake_solver": is_mock_mode,
+                },
             }
             return "failed", None, err, "Called"
 
