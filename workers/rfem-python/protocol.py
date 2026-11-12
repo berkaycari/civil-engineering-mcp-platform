@@ -101,6 +101,34 @@ def get_worker_capabilities() -> List[Dict[str, Any]]:
                 {"os": "windows", "arch": "x86_64"}
             ],
         },
+        {
+            "id": "rfem.results.preview",
+            "description": "Read-only results extraction preview verifying target model identity, has_results(), loading inventory, and Core quota plan (0 Core quota cost).",
+            "required_permission": "ReadOnly",
+            "requires_approval": False,
+            "supports_preview": False,
+            "input_schema_id": "cemp.rfem.results.preview.in.v1",
+            "output_schema_id": "cemp.rfem.results.preview.out.v1",
+            "idempotency": "idempotent_read_only",
+            "retry_policy": "safe_read_only_retry",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
+        {
+            "id": "rfem.results.extract",
+            "description": "Extract and normalize RFEM 6 static analysis results (nodal displacements/rotations, global support reactions, member-local internal forces) into SI CEMP DTOs.",
+            "required_permission": "DeliverableExport",
+            "requires_approval": True,
+            "supports_preview": False,
+            "input_schema_id": "cemp.rfem.results.extract.in.v1",
+            "output_schema_id": "cemp.rfem.results.extract.out.v1",
+            "idempotency": "non_idempotent_analysis",
+            "retry_policy": "reconciliation_required_before_retry",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
     ]
 
 

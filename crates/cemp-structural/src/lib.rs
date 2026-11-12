@@ -16,7 +16,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
+pub mod results;
 pub mod solver;
+pub use results::{
+    RawResultUnitMetadata, StructuralEngineeringTables, StructuralMemberInternalForce,
+    StructuralNodalDisplacement, StructuralResultBundle, StructuralResultSet,
+    StructuralResultSource, StructuralResultSummary, StructuralResultValidationError,
+    StructuralSupportReaction, STRUCTURAL_RESULTS_SCHEMA_VERSION,
+    STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION,
+};
 pub use solver::{
     DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,
     SolverLifecycleState, SolverLifecycleStateMachine, SolverTransitionError,

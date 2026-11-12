@@ -200,9 +200,11 @@ name = "cemp-structural"
 version = "0.1.0"
 dependencies = [
  "cemp-units",
+ "hex",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 

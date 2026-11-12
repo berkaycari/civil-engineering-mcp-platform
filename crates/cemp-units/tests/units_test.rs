@@ -361,3 +361,33 @@ fn test_specific_weight_and_density_conversions_and_schema() {
     assert_eq!(eu_n.convert(78500.0, eu_kn).unwrap(), 78.5);
     assert_eq!(eu_kn.convert(78.5, eu_n).unwrap(), 78500.0);
 }
+
+#[test]
+fn test_angle_and_moment_result_units() {
+    use cemp_units::{Angle, AngleDeg, AngleMrad, AngleRad};
+
+    let rot_rad = Angle::radians(0.015);
+    assert_eq!(rot_rad.dimension(), Dimension::Angle);
+    let rot_mrad: AngleMrad = rot_rad.to();
+    assert!((rot_mrad.value() - 15.0).abs() < 1e-12);
+    let rot_deg: AngleDeg = Angle::radians(std::f64::consts::PI / 2.0).to();
+    assert!((rot_deg.value() - 90.0).abs() < 1e-12);
+    let back_rad: AngleRad = rot_deg.to();
+    assert!((back_rad.value() - std::f64::consts::PI / 2.0).abs() < 1e-12);
+
+    let eu_rad = EngineeringUnit::parse("rad").unwrap();
+    let eu_mrad = EngineeringUnit::parse("mrad").unwrap();
+    let eu_deg = EngineeringUnit::parse("deg").unwrap();
+    assert_eq!(eu_rad.dimension(), Dimension::Angle);
+    assert!((eu_rad.convert(0.002, eu_mrad).unwrap() - 2.0).abs() < 1e-12);
+    assert!((eu_deg.convert(180.0, eu_rad).unwrap() - std::f64::consts::PI).abs() < 1e-12);
+    assert!(eu_rad.convert(1.0, EngineeringUnit::M).is_err());
+
+    let eu_nm = EngineeringUnit::parse("N·m").unwrap();
+    let eu_knm = EngineeringUnit::parse("kN·m").unwrap();
+    assert_eq!(eu_nm.dimension(), Dimension::Moment);
+    assert_eq!(eu_knm.dimension(), Dimension::Moment);
+    assert!((eu_nm.convert(12_500.0, eu_knm).unwrap() - 12.5).abs() < 1e-12);
+    assert!((eu_knm.convert(-42.0, eu_nm).unwrap() - (-42_000.0)).abs() < 1e-12);
+    assert!(eu_nm.convert(1.0, EngineeringUnit::KN).is_err());
+}

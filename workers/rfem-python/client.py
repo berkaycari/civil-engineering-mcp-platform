@@ -3619,3 +3619,905 @@ class RfemClient:
             "service_requests_attempted": 2,
             "service_requests_failed": 0,
         }
+
+    def preview_results(
+        self,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        loading_filter: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Read-only preflight inspection before live RFEM Core result extraction.
+        Verifies target model identity, has_results(), and loading IDs at 0 Core quota cost.
+        Never runs calculate_all() or get_results().
+        """
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1":
+            return self._mock_preview_results(
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                loading_filter=loading_filter,
+            )
+
+        diag = diagnose_health(self.host, self.port)
+        diag_details = {**diag, "phase": "preflight", "execution_mode": "live", "is_fake_solver": False}
+        if diag["status"] == "NOT_INSTALLED":
+            raise RfemClientError("ERR_NOT_INSTALLED", diag["details"], retryable=False, details=diag_details)
+        if diag["status"] == "PROCESS_NOT_RUNNING":
+            raise RfemClientError("ERR_PROCESS_NOT_RUNNING", diag["details"], retryable=False, details=diag_details)
+        if diag["status"] == "GRPC_PORT_UNREACHABLE":
+            raise RfemClientError("ERR_GRPC_PORT_UNREACHABLE", diag["details"], retryable=False, details=diag_details)
+        if diag["status"] == "API_KEY_MISSING":
+            raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag_details)
+
+        import dlubal.api.rfem as rfem_mod
+
+        app = None
+        try:
+            app = _connect_rfem_application(rfem_mod.Application, self.api_key_value, self.host, self.port)
+            return self._preview_results_connected(
+                app=app,
+                rfem_mod=rfem_mod,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                loading_filter=loading_filter,
+            )
+        finally:
+            _close_rfem_application(app)
+
+    def _preview_results_connected(
+        self,
+        app: Any,
+        rfem_mod: Any,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        loading_filter: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Connected implementation of read-only results extraction preview."""
+        meter = CoreRequestMeter(app)
+        meter.query_subscription_before()
+
+        target_model, resolved_name, resolved_guid = self._resolve_target_model(
+            app=app,
+            rfem_mod=rfem_mod,
+            meter=meter,
+            target_model_name=target_model_name,
+            expected_model_id=expected_model_id,
+            allow_active_model_fallback=False,
+        )
+
+        try:
+            has_res_raw = app.has_results(model_id=target_model)
+            meter.record_call("has_results", is_core=False, success=True)
+            has_results = bool(has_res_raw.value) if hasattr(has_res_raw, "value") else bool(has_res_raw)
+        except Exception as exc:
+            meter.record_call("has_results", is_core=False, success=False, error=redact_secrets(str(exc)))
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_RESULTS_PREVIEW_FAILED",
+                f"Failed to query has_results() during read-only preview: {redact_secrets(str(exc))}",
+                retryable=False,
+                details=_meter_telemetry_fields(meter),
+            )
+
+        load_case_ids: List[int] = []
+        load_combination_ids: List[int] = []
+        try:
+            id_list_resp = app.get_object_id_list(model_id=target_model)
+            meter.record_call("get_object_id_list", is_core=False, success=True)
+            lc_type = getattr(rfem_mod, "OBJECT_TYPE_LOAD_CASE", None)
+            co_type = getattr(rfem_mod, "OBJECT_TYPE_LOAD_COMBINATION", None)
+            for oid in getattr(id_list_resp, "object_id", []) or []:
+                otype = getattr(oid, "object_type", None)
+                no = getattr(oid, "no", None)
+                if no is None:
+                    continue
+                if lc_type is not None and otype == lc_type:
+                    load_case_ids.append(int(no))
+                elif co_type is not None and otype == co_type:
+                    load_combination_ids.append(int(no))
+            load_case_ids = sorted(set(load_case_ids))
+            load_combination_ids = sorted(set(load_combination_ids))
+        except Exception as exc:
+            meter.record_call("get_object_id_list", is_core=False, success=False, error=redact_secrets(str(exc)))
+
+        meter.query_subscription_after()
+        telemetry = _meter_telemetry_fields(meter)
+        normalized_filter = _normalize_loading_filter(loading_filter)
+
+        return {
+            "status": "RESULTS_PREVIEW_READY" if has_results else "RESULTS_UNAVAILABLE",
+            "execution_mode": "live",
+            "is_fake_solver": False,
+            "reachable": True,
+            "model_found": True,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "has_results": has_results,
+            "load_case_ids": load_case_ids,
+            "load_combination_ids": load_combination_ids,
+            "loading_filter": normalized_filter,
+            "planned_result_types": [
+                "STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS",
+                "STATIC_ANALYSIS_NODES_SUPPORT_FORCES",
+                "STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES",
+            ],
+            "estimated_core_requests": 3,
+            "estimated_service_requests": 4,
+            **telemetry,
+        }
+
+    def extract_results(
+        self,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        loading_filter: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Extracts normalized linear-static structural results from an already-solved RFEM 6 model:
+        1. Global nodal displacements & rotations (m, rad)
+        2. Global nodal support reactions (N, N·m)
+        3. Member-local internal forces along member stations (m, N, N·m)
+
+        Strictly read/extracts existing solver results (never executes calculate_all/specific).
+        """
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1":
+            return self._mock_extract_results(
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                loading_filter=loading_filter,
+            )
+
+        diag = diagnose_health(self.host, self.port)
+        diag_details = {**diag, "phase": "preflight", "execution_mode": "live", "is_fake_solver": False}
+        if diag["status"] == "NOT_INSTALLED":
+            raise RfemClientError("ERR_NOT_INSTALLED", diag["details"], retryable=False, details=diag_details)
+        if diag["status"] == "PROCESS_NOT_RUNNING":
+            raise RfemClientError("ERR_PROCESS_NOT_RUNNING", diag["details"], retryable=False, details=diag_details)
+        if diag["status"] == "GRPC_PORT_UNREACHABLE":
+            raise RfemClientError("ERR_GRPC_PORT_UNREACHABLE", diag["details"], retryable=False, details=diag_details)
+        if diag["status"] == "API_KEY_MISSING":
+            raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag_details)
+
+        import dlubal.api.rfem as rfem_mod
+
+        app = None
+        try:
+            app = _connect_rfem_application(rfem_mod.Application, self.api_key_value, self.host, self.port)
+            return self._extract_results_connected(
+                app=app,
+                rfem_mod=rfem_mod,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                loading_filter=loading_filter,
+            )
+        finally:
+            _close_rfem_application(app)
+
+    def _extract_results_connected(
+        self,
+        app: Any,
+        rfem_mod: Any,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        loading_filter: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Connected implementation of RFEM 6 result extraction using an injected or live Application."""
+        from dlubal.api.rfem import results as rfem_results
+        from dlubal.api.rfem.results import settings as rfem_results_settings
+
+        meter = CoreRequestMeter(app)
+        meter.query_subscription_before()
+
+        target_model, resolved_name, resolved_guid = self._resolve_target_model(
+            app=app,
+            rfem_mod=rfem_mod,
+            meter=meter,
+            target_model_name=target_model_name,
+            expected_model_id=expected_model_id,
+            allow_active_model_fallback=False,
+        )
+
+        try:
+            has_res_raw = app.has_results(model_id=target_model)
+            meter.record_call("has_results", is_core=False, success=True)
+            has_results = bool(has_res_raw.value) if hasattr(has_res_raw, "value") else bool(has_res_raw)
+        except Exception as exc:
+            meter.record_call("has_results", is_core=False, success=False, error=redact_secrets(str(exc)))
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_RESULTS_CHECK_FAILED",
+                f"Failed to verify has_results() before extraction: {redact_secrets(str(exc))}",
+                retryable=False,
+                details=_meter_telemetry_fields(meter),
+            )
+
+        if not has_results:
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_RESULTS_UNAVAILABLE",
+                f"Target RFEM model '{resolved_name}' ({resolved_guid}) has_results=False; refusing extraction.",
+                retryable=False,
+                details={
+                    "model_name": resolved_name,
+                    "rfem_model_id": resolved_guid,
+                    "has_results": False,
+                    **_meter_telemetry_fields(meter),
+                },
+            )
+
+        app_version = None
+        if hasattr(app, "get_application_info"):
+            try:
+                info = app.get_application_info()
+                meter.record_call("get_application_info", is_core=False, success=True)
+                app_version = getattr(info, "full_version", None) or getattr(info, "version", None)
+            except Exception as exc:
+                meter.record_call("get_application_info", is_core=False, success=False, error=redact_secrets(str(exc)))
+
+        normalized_filter = _normalize_loading_filter(loading_filter)
+        rpc_filters = None
+        if len(normalized_filter) == 1 and hasattr(rfem_results, "ResultsFilter"):
+            rpc_filters = [
+                rfem_results.ResultsFilter(
+                    column_id="loading",
+                    filter_expression=normalized_filter[0],
+                )
+            ]
+
+        warnings: List[str] = []
+
+        # 1. Global nodal displacements & rotations (1 Core request)
+        try:
+            disp_table = app.get_results(
+                results_type=rfem_results.STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS,
+                filters=rpc_filters,
+                model_id=target_model,
+            )
+            meter.record_call("get_results:STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS", is_core=True, success=True)
+        except Exception as exc:
+            meter.record_call(
+                "get_results:STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS",
+                is_core=True,
+                success=False,
+                error=redact_secrets(str(exc)),
+            )
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_RESULTS_EXTRACTION_FAILED",
+                f"Failed to retrieve STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS: {redact_secrets(str(exc))}",
+                retryable=False,
+                details=_meter_telemetry_fields(meter),
+            )
+
+        # 2. Global support reactions (1 Core request)
+        support_cs = rfem_results_settings.COORDINATE_SYSTEM_GLOBAL
+        try:
+            react_table = app.get_results(
+                results_type=rfem_results.STATIC_ANALYSIS_NODES_SUPPORT_FORCES,
+                filters=rpc_filters,
+                support_coordinate_system=support_cs,
+                model_id=target_model,
+            )
+            meter.record_call("get_results:STATIC_ANALYSIS_NODES_SUPPORT_FORCES", is_core=True, success=True)
+        except Exception as exc:
+            meter.record_call(
+                "get_results:STATIC_ANALYSIS_NODES_SUPPORT_FORCES",
+                is_core=True,
+                success=False,
+                error=redact_secrets(str(exc)),
+            )
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_RESULTS_EXTRACTION_FAILED",
+                f"Failed to retrieve STATIC_ANALYSIS_NODES_SUPPORT_FORCES: {redact_secrets(str(exc))}",
+                retryable=False,
+                details=_meter_telemetry_fields(meter),
+            )
+
+        # 3. Member-local internal forces along stations (1 Core request)
+        member_axes = rfem_results_settings.MEMBER_AXES_SYSTEM_MEMBER_AXES_X_Y_Z
+        try:
+            force_table = app.get_results(
+                results_type=rfem_results.STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES,
+                filters=rpc_filters,
+                member_axes_system=member_axes,
+                model_id=target_model,
+            )
+            meter.record_call("get_results:STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES", is_core=True, success=True)
+        except Exception as exc:
+            meter.record_call(
+                "get_results:STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES",
+                is_core=True,
+                success=False,
+                error=redact_secrets(str(exc)),
+            )
+            meter.query_subscription_after()
+            raise RfemClientError(
+                "ERR_RESULTS_EXTRACTION_FAILED",
+                f"Failed to retrieve STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES: {redact_secrets(str(exc))}",
+                retryable=False,
+                details=_meter_telemetry_fields(meter),
+            )
+
+        meter.query_subscription_after()
+        telemetry = _meter_telemetry_fields(meter)
+
+        for tbl_name, tbl in (
+            ("nodal_displacements", disp_table),
+            ("support_reactions", react_table),
+            ("member_internal_forces", force_table),
+        ):
+            w = getattr(tbl, "warning", "") or getattr(getattr(tbl, "data", None), "attrs", {}).get("dlubal_table_warning", "")
+            if isinstance(w, str) and w.strip():
+                warnings.append(f"{tbl_name}: {redact_secrets(w.strip())}")
+
+        normalized = normalize_rfem_result_tables(
+            displacements_table=disp_table,
+            reactions_table=react_table,
+            internal_forces_table=force_table,
+            model_name=resolved_name,
+            model_id=resolved_guid,
+            application_version=str(app_version) if app_version else None,
+            loading_filter=normalized_filter,
+            warnings=warnings,
+        )
+
+        return {
+            "status": "RESULTS_EXTRACTED",
+            "execution_mode": "live",
+            "is_fake_solver": False,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "has_results": True,
+            "result_set": normalized,
+            **telemetry,
+        }
+
+    def _mock_preview_results(
+        self,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        loading_filter: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Deterministic read-only results preview mock helper (marked mock/fake)."""
+        outcome_mode = os.environ.get("CEMP_TEST_MOCK_RESULTS_OUTCOME", "ready")
+        resolved_name = (target_model_name or "").strip() or "MOCK_FRAME"
+        resolved_guid = _extract_model_guid(expected_model_id) or "00000000-0000-0000-0000-000000000000"
+        normalized_filter = _normalize_loading_filter(loading_filter)
+
+        if outcome_mode == "no_results":
+            return {
+                "status": "RESULTS_UNAVAILABLE",
+                "execution_mode": "mock",
+                "is_fake_solver": True,
+                "reachable": True,
+                "model_found": True,
+                "model_name": resolved_name,
+                "rfem_model_id": resolved_guid,
+                "has_results": False,
+                "load_case_ids": [1, 2],
+                "load_combination_ids": [1],
+                "loading_filter": normalized_filter,
+                "planned_result_types": [
+                    "STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS",
+                    "STATIC_ANALYSIS_NODES_SUPPORT_FORCES",
+                    "STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES",
+                ],
+                "estimated_core_requests": 3,
+                "estimated_service_requests": 4,
+                "core_requests_consumed": 0,
+                "core_requests_attempted": 0,
+                "core_requests_failed": 0,
+                "service_requests_consumed": 3,
+                "service_requests_attempted": 3,
+                "service_requests_failed": 0,
+            }
+
+        return {
+            "status": "RESULTS_PREVIEW_READY",
+            "execution_mode": "mock",
+            "is_fake_solver": True,
+            "reachable": True,
+            "model_found": True,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "has_results": True,
+            "load_case_ids": [1, 2],
+            "load_combination_ids": [1],
+            "loading_filter": normalized_filter,
+            "planned_result_types": [
+                "STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS",
+                "STATIC_ANALYSIS_NODES_SUPPORT_FORCES",
+                "STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES",
+            ],
+            "estimated_core_requests": 3,
+            "estimated_service_requests": 4,
+            "core_requests_consumed": 0,
+            "core_requests_attempted": 0,
+            "core_requests_failed": 0,
+            "service_requests_consumed": 3,
+            "service_requests_attempted": 3,
+            "service_requests_failed": 0,
+        }
+
+    def _mock_extract_results(
+        self,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        loading_filter: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Deterministic synthetic results extraction helper for test environments only."""
+        import pandas as pd
+        from types import SimpleNamespace
+
+        outcome_mode = os.environ.get("CEMP_TEST_MOCK_RESULTS_OUTCOME", "ready")
+        resolved_name = (target_model_name or "").strip() or "MOCK_FRAME"
+        resolved_guid = _extract_model_guid(expected_model_id) or "00000000-0000-0000-0000-000000000000"
+        if outcome_mode == "no_results":
+            raise RfemClientError(
+                "ERR_RESULTS_UNAVAILABLE",
+                f"Mock RFEM model '{resolved_name}' ({resolved_guid}) has_results=False.",
+                retryable=False,
+                details={"execution_mode": "mock", "is_fake_solver": True},
+            )
+
+        disp_df = pd.DataFrame([
+            {"loading": "CO1", "node_no": 1, "u_x": 0.0, "u_y": 0.0, "u_z": 0.0, "phi_x": 0.0, "phi_y": 0.0, "phi_z": 0.0},
+            {"loading": "CO1", "node_no": 3, "u_x": 0.0254, "u_y": 0.0, "u_z": -0.0081, "phi_x": 0.0, "phi_y": -0.0042, "phi_z": 0.0},
+        ])
+        react_df = pd.DataFrame([
+            {"loading": "CO1", "node_no": 1, "p_x": -7500.0, "p_y": 0.0, "p_z": 61215.0, "m_x": 0.0, "m_y": 18500.0, "m_z": 0.0},
+        ])
+        force_df = pd.DataFrame([
+            {"loading": "CO1", "member_no": 1, "location_x": 0.0, "n": -61215.0, "v_y": 0.0, "v_z": 7500.0, "m_t": 0.0, "m_y": -18500.0, "m_z": 0.0},
+            {"loading": "CO1", "member_no": 1, "location_x": 3.0, "n": -61215.0, "v_y": 0.0, "v_z": 7500.0, "m_t": 0.0, "m_y": 4000.0, "m_z": 0.0},
+        ])
+
+        normalized_filter = _normalize_loading_filter(loading_filter)
+        normalized = normalize_rfem_result_tables(
+            displacements_table=SimpleNamespace(data=disp_df, columns=[], warning=""),
+            reactions_table=SimpleNamespace(data=react_df, columns=[], warning=""),
+            internal_forces_table=SimpleNamespace(data=force_df, columns=[], warning=""),
+            model_name=resolved_name,
+            model_id=resolved_guid,
+            application_version="6.16.0006.370 (mock)",
+            loading_filter=normalized_filter,
+            warnings=[],
+        )
+
+        return {
+            "status": "RESULTS_EXTRACTED",
+            "execution_mode": "mock",
+            "is_fake_solver": True,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "has_results": True,
+            "result_set": normalized,
+            "core_requests_consumed": 3,
+            "core_requests_attempted": 3,
+            "core_requests_failed": 0,
+            "service_requests_consumed": 3,
+            "service_requests_attempted": 3,
+            "service_requests_failed": 0,
+        }
+
+
+_LENGTH_TO_M = {
+    "m": 1.0,
+    "mm": 1e-3,
+    "cm": 1e-2,
+    "dm": 0.1,
+}
+
+_ANGLE_TO_RAD = {
+    "rad": 1.0,
+    "mrad": 1e-3,
+    "deg": math.pi / 180.0,
+    "°": math.pi / 180.0,
+}
+
+_FORCE_TO_N = {
+    "n": 1.0,
+    "kn": 1e3,
+    "mn": 1e6,
+}
+
+_MOMENT_TO_NM = {
+    "nm": 1.0,
+    "n·m": 1.0,
+    "n*m": 1.0,
+    "n m": 1.0,
+    "n-m": 1.0,
+    "knm": 1e3,
+    "kn·m": 1e3,
+    "kn*m": 1e3,
+    "kn m": 1e3,
+    "kn-m": 1e3,
+    "nmm": 1e-3,
+    "n·mm": 1e-3,
+    "knmm": 1.0,
+}
+
+
+def _normalize_loading_filter(loading_filter: Optional[Any]) -> List[str]:
+    if loading_filter is None:
+        return []
+    if isinstance(loading_filter, str):
+        items = [loading_filter]
+    elif isinstance(loading_filter, (list, tuple, set)):
+        items = list(loading_filter)
+    else:
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_FILTER",
+            f"Unsupported loading_filter type '{type(loading_filter).__name__}'",
+            retryable=False,
+        )
+    out: List[str] = []
+    for item in items:
+        s = str(item).strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _clean_zero(val: float) -> float:
+    return 0.0 if val == 0.0 else float(val)
+
+
+def _is_pandas_na(val: Any) -> bool:
+    if val is None:
+        return True
+    if type(val).__name__ == "NAType":
+        return True
+    return False
+
+
+def _to_finite_float(raw: Any, field: str, row_ctx: str) -> float:
+    if isinstance(raw, bool) or _is_pandas_na(raw):
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_VALUE",
+            f"Missing or invalid boolean value in required field '{field}' ({row_ctx})",
+            retryable=False,
+        )
+    try:
+        val = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_VALUE",
+            f"Non-numeric value '{raw}' in required field '{field}' ({row_ctx}): {exc}",
+            retryable=False,
+        )
+    if not math.isfinite(val):
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_VALUE",
+            f"Non-finite floating-point value ({val}) in required field '{field}' ({row_ctx})",
+            retryable=False,
+        )
+    return _clean_zero(val)
+
+
+def _to_positive_int(raw: Any, field: str, row_ctx: str) -> int:
+    if isinstance(raw, bool) or _is_pandas_na(raw):
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_VALUE",
+            f"Missing or invalid identifier in '{field}' ({row_ctx})",
+            retryable=False,
+        )
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise RfemClientError(
+                "ERR_INVALID_RESULT_VALUE",
+                f"Expected integer ID in '{field}' ({row_ctx}), got {raw}",
+                retryable=False,
+            )
+    try:
+        ival = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_VALUE",
+            f"Expected integer ID in '{field}' ({row_ctx}), got '{raw}': {exc}",
+            retryable=False,
+        )
+    if ival <= 0:
+        raise RfemClientError(
+            "ERR_INVALID_RESULT_VALUE",
+            f"Expected positive integer ID in '{field}' ({row_ctx}), got {ival}",
+            retryable=False,
+        )
+    return ival
+
+
+def _resolve_df_column(
+    df: Any,
+    candidates: List[str],
+    table_label: str,
+    required: bool = True,
+) -> Optional[str]:
+    col_names = [str(c) for c in getattr(df, "columns", [])]
+    exact_map = {str(c): c for c in getattr(df, "columns", [])}
+    lower_map = {str(c).strip().lower(): c for c in getattr(df, "columns", [])}
+
+    for cand in candidates:
+        if cand in exact_map:
+            return exact_map[cand]
+    for cand in candidates:
+        key = cand.strip().lower()
+        if key in lower_map:
+            return lower_map[key]
+
+    if required:
+        raise RfemClientError(
+            "ERR_RESULTS_SCHEMA_INVALID",
+            f"Required column matching {candidates} not found in RFEM '{table_label}' table (columns={col_names})",
+            retryable=False,
+        )
+    return None
+
+
+def _extract_table_unit_info(table_obj: Any, df: Any) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
+    cols_meta = getattr(table_obj, "columns", None)
+    if not cols_meta and hasattr(df, "attrs"):
+        cols_meta = df.attrs.get("dlubal_table_columns")
+    unit_by_col: Dict[str, str] = {}
+    meta_records: List[Dict[str, Any]] = []
+    if cols_meta:
+        for col in cols_meta:
+            col_id = str(getattr(col, "id", "") or "").strip()
+            raw_unit = str(getattr(col, "unit", "") or "").strip()
+            if col_id:
+                unit_by_col[col_id] = raw_unit
+                meta_records.append({
+                    "column_id": col_id,
+                    "raw_unit": raw_unit if raw_unit else None,
+                    "unit_source": "rfem_table_column" if raw_unit else "rfem_api_default_si",
+                })
+    return unit_by_col, meta_records
+
+
+def _resolve_unit_scale(
+    unit_by_col: Dict[str, str],
+    col_name: str,
+    factor_table: Dict[str, float],
+    dimension_label: str,
+) -> float:
+    raw_unit = unit_by_col.get(str(col_name), "").strip()
+    if not raw_unit:
+        return 1.0
+    normalized = raw_unit.strip("[]() ").lower()
+    if normalized in factor_table:
+        return factor_table[normalized]
+    raise RfemClientError(
+        "ERR_UNSUPPORTED_RESULT_UNIT",
+        f"Unsupported {dimension_label} unit '{raw_unit}' reported for column '{col_name}'",
+        retryable=False,
+    )
+
+
+def _extract_loading_str(row_dict: Dict[Any, Any], loading_col: Optional[str], fallback_single: Optional[str], row_ctx: str) -> str:
+    if loading_col is not None:
+        raw = row_dict.get(loading_col)
+        if not _is_pandas_na(raw):
+            s = str(raw).strip()
+            if s:
+                return s
+    if fallback_single is not None:
+        return fallback_single
+    raise RfemClientError(
+        "ERR_INVALID_RESULT_VALUE",
+        f"Missing loading identifier in RFEM result row ({row_ctx})",
+        retryable=False,
+    )
+
+
+def _extract_optional_tag(row_dict: Dict[Any, Any], tag_col: Optional[str]) -> Optional[str]:
+    if tag_col is None:
+        return None
+    raw = row_dict.get(tag_col)
+    if _is_pandas_na(raw):
+        return None
+    s = str(raw).strip()
+    return s if s else None
+
+
+def normalize_rfem_result_tables(
+    displacements_table: Any,
+    reactions_table: Any,
+    internal_forces_table: Any,
+    model_name: str,
+    model_id: Optional[str],
+    application_version: Optional[str] = None,
+    loading_filter: Optional[List[str]] = None,
+    warnings: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Normalizes raw RFEM 6 Table/DataFrame result responses into CEMP SI domain DTOs.
+    Preserves zero values verbatim and strictly rejects missing, NaN, or non-finite values.
+    """
+    from datetime import datetime, timezone
+
+    filter_set = set(loading_filter or [])
+    single_fallback = loading_filter[0] if loading_filter and len(loading_filter) == 1 else None
+    timestamp_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    unit_metadata: Dict[str, List[Dict[str, Any]]] = {}
+
+    # 1. Global Nodal Displacements & Rotations
+    disp_df = getattr(displacements_table, "data", displacements_table)
+    disp_units, disp_meta = _extract_table_unit_info(displacements_table, disp_df)
+    if disp_meta:
+        unit_metadata["nodal_displacements"] = disp_meta
+
+    nodal_displacements: List[Dict[str, Any]] = []
+    if len(getattr(disp_df, "index", [])) > 0:
+        d_node_col = _resolve_df_column(disp_df, ["node_no", "node_id", "no", "node"], "nodal_displacements", required=True)
+        d_load_col = _resolve_df_column(disp_df, ["loading", "loading_no", "load_case", "load_combination"], "nodal_displacements", required=single_fallback is None)
+        d_tag_col = _resolve_df_column(disp_df, ["tag"], "nodal_displacements", required=False)
+        d_ux_col = _resolve_df_column(disp_df, ["u_x", "ux"], "nodal_displacements", required=True)
+        d_uy_col = _resolve_df_column(disp_df, ["u_y", "uy"], "nodal_displacements", required=True)
+        d_uz_col = _resolve_df_column(disp_df, ["u_z", "uz"], "nodal_displacements", required=True)
+        d_phix_col = _resolve_df_column(disp_df, ["phi_x", "phix", "rotation_x"], "nodal_displacements", required=True)
+        d_phiy_col = _resolve_df_column(disp_df, ["phi_y", "phiy", "rotation_y"], "nodal_displacements", required=True)
+        d_phiz_col = _resolve_df_column(disp_df, ["phi_z", "phiz", "rotation_z"], "nodal_displacements", required=True)
+
+        ux_scale = _resolve_unit_scale(disp_units, d_ux_col, _LENGTH_TO_M, "length")
+        uy_scale = _resolve_unit_scale(disp_units, d_uy_col, _LENGTH_TO_M, "length")
+        uz_scale = _resolve_unit_scale(disp_units, d_uz_col, _LENGTH_TO_M, "length")
+        phix_scale = _resolve_unit_scale(disp_units, d_phix_col, _ANGLE_TO_RAD, "angle")
+        phiy_scale = _resolve_unit_scale(disp_units, d_phiy_col, _ANGLE_TO_RAD, "angle")
+        phiz_scale = _resolve_unit_scale(disp_units, d_phiz_col, _ANGLE_TO_RAD, "angle")
+
+        for idx, row_dict in enumerate(disp_df.to_dict(orient="records")):
+            ctx = f"nodal_displacements[{idx}]"
+            loading_val = _extract_loading_str(row_dict, d_load_col, single_fallback, ctx)
+            if filter_set and loading_val not in filter_set:
+                continue
+            node_id = _to_positive_int(row_dict.get(d_node_col), str(d_node_col), ctx)
+            nodal_displacements.append({
+                "loading": loading_val,
+                "node_id": node_id,
+                "u_x": {"value": _clean_zero(_to_finite_float(row_dict.get(d_ux_col), "u_x", ctx) * ux_scale), "unit": "m"},
+                "u_y": {"value": _clean_zero(_to_finite_float(row_dict.get(d_uy_col), "u_y", ctx) * uy_scale), "unit": "m"},
+                "u_z": {"value": _clean_zero(_to_finite_float(row_dict.get(d_uz_col), "u_z", ctx) * uz_scale), "unit": "m"},
+                "phi_x": {"value": _clean_zero(_to_finite_float(row_dict.get(d_phix_col), "phi_x", ctx) * phix_scale), "unit": "rad"},
+                "phi_y": {"value": _clean_zero(_to_finite_float(row_dict.get(d_phiy_col), "phi_y", ctx) * phiy_scale), "unit": "rad"},
+                "phi_z": {"value": _clean_zero(_to_finite_float(row_dict.get(d_phiz_col), "phi_z", ctx) * phiz_scale), "unit": "rad"},
+                "coordinate_system": "global_xyz",
+                "tag": _extract_optional_tag(row_dict, d_tag_col),
+            })
+
+    # 2. Global Support Reactions (only actual supported rows returned by RFEM)
+    react_df = getattr(reactions_table, "data", reactions_table)
+    react_units, react_meta = _extract_table_unit_info(reactions_table, react_df)
+    if react_meta:
+        unit_metadata["support_reactions"] = react_meta
+
+    support_reactions: List[Dict[str, Any]] = []
+    if len(getattr(react_df, "index", [])) > 0:
+        r_node_col = _resolve_df_column(react_df, ["node_no", "node_id", "no", "node"], "support_reactions", required=True)
+        r_load_col = _resolve_df_column(react_df, ["loading", "loading_no", "load_case", "load_combination"], "support_reactions", required=single_fallback is None)
+        r_tag_col = _resolve_df_column(react_df, ["tag"], "support_reactions", required=False)
+        r_rx_col = _resolve_df_column(react_df, ["r_x", "p_x", "rx", "px", "support_force_x", "force_x"], "support_reactions", required=True)
+        r_ry_col = _resolve_df_column(react_df, ["r_y", "p_y", "ry", "py", "support_force_y", "force_y"], "support_reactions", required=True)
+        r_rz_col = _resolve_df_column(react_df, ["r_z", "p_z", "rz", "pz", "support_force_z", "force_z"], "support_reactions", required=True)
+        r_mx_col = _resolve_df_column(react_df, ["m_x", "mx", "support_moment_x", "moment_x"], "support_reactions", required=True)
+        r_my_col = _resolve_df_column(react_df, ["m_y", "my", "support_moment_y", "moment_y"], "support_reactions", required=True)
+        r_mz_col = _resolve_df_column(react_df, ["m_z", "mz", "support_moment_z", "moment_z"], "support_reactions", required=True)
+
+        rx_scale = _resolve_unit_scale(react_units, r_rx_col, _FORCE_TO_N, "force")
+        ry_scale = _resolve_unit_scale(react_units, r_ry_col, _FORCE_TO_N, "force")
+        rz_scale = _resolve_unit_scale(react_units, r_rz_col, _FORCE_TO_N, "force")
+        mx_scale = _resolve_unit_scale(react_units, r_mx_col, _MOMENT_TO_NM, "moment")
+        my_scale = _resolve_unit_scale(react_units, r_my_col, _MOMENT_TO_NM, "moment")
+        mz_scale = _resolve_unit_scale(react_units, r_mz_col, _MOMENT_TO_NM, "moment")
+
+        for idx, row_dict in enumerate(react_df.to_dict(orient="records")):
+            ctx = f"support_reactions[{idx}]"
+            loading_val = _extract_loading_str(row_dict, r_load_col, single_fallback, ctx)
+            if filter_set and loading_val not in filter_set:
+                continue
+            node_id = _to_positive_int(row_dict.get(r_node_col), str(r_node_col), ctx)
+            support_reactions.append({
+                "loading": loading_val,
+                "node_id": node_id,
+                "r_x": {"value": _clean_zero(_to_finite_float(row_dict.get(r_rx_col), "r_x", ctx) * rx_scale), "unit": "N"},
+                "r_y": {"value": _clean_zero(_to_finite_float(row_dict.get(r_ry_col), "r_y", ctx) * ry_scale), "unit": "N"},
+                "r_z": {"value": _clean_zero(_to_finite_float(row_dict.get(r_rz_col), "r_z", ctx) * rz_scale), "unit": "N"},
+                "m_x": {"value": _clean_zero(_to_finite_float(row_dict.get(r_mx_col), "m_x", ctx) * mx_scale), "unit": "N\u00b7m"},
+                "m_y": {"value": _clean_zero(_to_finite_float(row_dict.get(r_my_col), "m_y", ctx) * my_scale), "unit": "N\u00b7m"},
+                "m_z": {"value": _clean_zero(_to_finite_float(row_dict.get(r_mz_col), "m_z", ctx) * mz_scale), "unit": "N\u00b7m"},
+                "coordinate_system": "global_xyz",
+                "tag": _extract_optional_tag(row_dict, r_tag_col),
+            })
+
+    # 3. Member-Local Internal Forces Along Stations (preserving exact RFEM stations & order)
+    force_df = getattr(internal_forces_table, "data", internal_forces_table)
+    force_units, force_meta = _extract_table_unit_info(internal_forces_table, force_df)
+    if force_meta:
+        unit_metadata["member_internal_forces"] = force_meta
+
+    member_internal_forces: List[Dict[str, Any]] = []
+    if len(getattr(force_df, "index", [])) > 0:
+        f_mem_col = _resolve_df_column(force_df, ["member_no", "member_id", "no", "member"], "member_internal_forces", required=True)
+        f_load_col = _resolve_df_column(force_df, ["loading", "loading_no", "load_case", "load_combination"], "member_internal_forces", required=single_fallback is None)
+        f_tag_col = _resolve_df_column(force_df, ["tag"], "member_internal_forces", required=False)
+        f_loc_col = _resolve_df_column(force_df, ["location_x", "x", "position_x", "location"], "member_internal_forces", required=True)
+        f_n_col = _resolve_df_column(force_df, ["n", "n_x", "axial_force"], "member_internal_forces", required=True)
+        f_vy_col = _resolve_df_column(force_df, ["v_y", "vy", "shear_y"], "member_internal_forces", required=True)
+        f_vz_col = _resolve_df_column(force_df, ["v_z", "vz", "shear_z"], "member_internal_forces", required=True)
+        f_mt_col = _resolve_df_column(force_df, ["m_t", "mt", "torsion_moment", "torsion"], "member_internal_forces", required=False)
+        f_my_col = _resolve_df_column(force_df, ["m_y", "my", "bending_moment_y"], "member_internal_forces", required=True)
+        f_mz_col = _resolve_df_column(force_df, ["m_z", "mz", "bending_moment_z"], "member_internal_forces", required=True)
+
+        loc_scale = _resolve_unit_scale(force_units, f_loc_col, _LENGTH_TO_M, "length")
+        n_scale = _resolve_unit_scale(force_units, f_n_col, _FORCE_TO_N, "force")
+        vy_scale = _resolve_unit_scale(force_units, f_vy_col, _FORCE_TO_N, "force")
+        vz_scale = _resolve_unit_scale(force_units, f_vz_col, _FORCE_TO_N, "force")
+        mt_scale = _resolve_unit_scale(force_units, f_mt_col, _MOMENT_TO_NM, "moment") if f_mt_col is not None else 1.0
+        my_scale = _resolve_unit_scale(force_units, f_my_col, _MOMENT_TO_NM, "moment")
+        mz_scale = _resolve_unit_scale(force_units, f_mz_col, _MOMENT_TO_NM, "moment")
+
+        station_counters: Dict[Tuple[str, int, Optional[str]], int] = {}
+        for idx, row_dict in enumerate(force_df.to_dict(orient="records")):
+            ctx = f"member_internal_forces[{idx}]"
+            loading_val = _extract_loading_str(row_dict, f_load_col, single_fallback, ctx)
+            if filter_set and loading_val not in filter_set:
+                continue
+            member_id = _to_positive_int(row_dict.get(f_mem_col), str(f_mem_col), ctx)
+            tag_val = _extract_optional_tag(row_dict, f_tag_col)
+            grp_key = (loading_val, member_id, tag_val)
+            station_idx = station_counters.get(grp_key, 0)
+            station_counters[grp_key] = station_idx + 1
+
+            loc_m = _clean_zero(_to_finite_float(row_dict.get(f_loc_col), "location_x", ctx) * loc_scale)
+            if loc_m < 0.0:
+                raise RfemClientError(
+                    "ERR_INVALID_RESULT_VALUE",
+                    f"Negative member station location_x ({loc_m}) in {ctx}",
+                    retryable=False,
+                )
+
+            m_t_obj = None
+            if f_mt_col is not None:
+                raw_mt = row_dict.get(f_mt_col)
+                if raw_mt is not None and type(raw_mt).__name__ != "NAType":
+                    if isinstance(raw_mt, float) and not math.isfinite(raw_mt):
+                        raise RfemClientError(
+                            "ERR_INVALID_RESULT_VALUE",
+                            f"Non-finite floating-point value ({raw_mt}) in optional field 'm_t' ({ctx})",
+                            retryable=False,
+                        )
+                    m_t_obj = {
+                        "value": _clean_zero(_to_finite_float(raw_mt, "m_t", ctx) * mt_scale),
+                        "unit": "N\u00b7m",
+                    }
+
+            member_internal_forces.append({
+                "loading": loading_val,
+                "member_id": member_id,
+                "station_index": station_idx,
+                "location_x": {"value": loc_m, "unit": "m"},
+                "n": {"value": _clean_zero(_to_finite_float(row_dict.get(f_n_col), "n", ctx) * n_scale), "unit": "N"},
+                "v_y": {"value": _clean_zero(_to_finite_float(row_dict.get(f_vy_col), "v_y", ctx) * vy_scale), "unit": "N"},
+                "v_z": {"value": _clean_zero(_to_finite_float(row_dict.get(f_vz_col), "v_z", ctx) * vz_scale), "unit": "N"},
+                "m_t": m_t_obj,
+                "m_y": {"value": _clean_zero(_to_finite_float(row_dict.get(f_my_col), "m_y", ctx) * my_scale), "unit": "N\u00b7m"},
+                "m_z": {"value": _clean_zero(_to_finite_float(row_dict.get(f_mz_col), "m_z", ctx) * mz_scale), "unit": "N\u00b7m"},
+                "axes_system": "member_local_xyz",
+                "tag": tag_val,
+            })
+
+    return {
+        "schema_version": "cemp.structural.results.v1",
+        "source": {
+            "application": "RFEM 6",
+            "application_version": application_version,
+            "model_name": model_name,
+            "model_id": model_id,
+            "extraction_timestamp_utc": timestamp_utc,
+        },
+        "nodal_displacements": nodal_displacements,
+        "support_reactions": support_reactions,
+        "member_internal_forces": member_internal_forces,
+        "unit_metadata": unit_metadata,
+        "warnings": list(warnings or []),
+    }

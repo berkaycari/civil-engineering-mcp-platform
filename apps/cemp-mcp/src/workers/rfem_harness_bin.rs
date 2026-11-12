@@ -40,6 +40,20 @@
 //!    Read-only reconciliation query checking target model reachability and `has_results()` without
 //!    calling `calculate_all` or `calculate_specific` (0 Core quota).
 //!
+//! 7. `--preview-results --target-model-name <NAME> [--expected-model-id <GUID>] [--loading-filter <ID>] [--results-output <REL_PATH>]`:
+//!    Runs read-only preflight and `rfem.results.preview` observation (`0` Core quota), verifying target model
+//!    identity and `has_results() == true`, and generating a deterministic results plan SHA-256 hash and
+//!    `EXTRACT` confirmation phrase without reading Core result tables.
+//!    Exits 0 on RESULTS_PREVIEW_READY, 2 on preflight/target blockers, 3 on invalid arguments, 7 if `has_results == false`.
+//!
+//! 8. `--extract-results-live --target-model-name <NAME> --expected-model-id <GUID> --expected-plan-hash <HASH> [--loading-filter <ID>] [--results-output <REL_PATH>]`:
+//!    Runs preflight + read-only `has_results` check, verifies plan hash equality, requires interactive TTY
+//!    confirmation (`EXTRACT <NAME> <GUID_PREFIX> <HASH_PREFIX>`), consumes single-use HMAC results token,
+//!    extracts nodal displacements, support reactions, and member internal forces (3 batched Core calls),
+//!    validates `EngineeringTable` contracts, atomically writes the JSON bundle, and verifies disk readback SHA-256.
+//!    Exits 0 on WORKFLOW_VERIFIED, 4 on plan hash mismatch, 5 on non-interactive terminal, 6 on confirmation
+//!    mismatch, 7 on NO_RESULTS_AVAILABLE, 8 on failed/unverified extraction.
+//!
 //! Deprecated:
 //! - `--approve-live-creation`: Rejected with exit 3 and migration guidance.
 
@@ -47,15 +61,18 @@ use cemp_mcp::workers::rfem::{
     get_approval_signing_key, locate_rfem_python_exe, locate_rfem_worker_script,
     AnalysisOperationLedger, RfemAnalysisPreviewParams, RfemAnalysisReconcileParams,
     RfemAnalysisRunParams, RfemHealthParams, RfemHealthReport, RfemModelApplyParams,
-    RfemModelPreviewParams,
+    RfemModelPreviewParams, RfemResultsExtractParams, RfemResultsPreviewParams,
 };
 use cemp_mcp::workflows::rfem::{
     apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
     build_harness_analysis_preview_details, build_harness_preview_details,
+    build_harness_results_preview_details, build_results_confirmation_phrase,
     classify_analysis_outcome, classify_apply_outcome, create_benchmark_portal_frame,
-    get_rfem_health_workflow, preview_rfem_analysis_workflow, preview_rfem_model_workflow,
+    extract_rfem_results_workflow, get_rfem_health_workflow, observe_rfem_results_preview_workflow,
+    preview_rfem_analysis_workflow, preview_rfem_model_workflow, preview_rfem_results_workflow,
     reconcile_rfem_analysis_workflow, run_rfem_analysis_workflow, validate_harness_plan_hash,
     verify_analysis_confirmation_phrase, verify_confirmation_phrase,
+    verify_results_confirmation_phrase,
 };
 use serde_json::json;
 use std::env;
@@ -76,12 +93,18 @@ fn print_help() {
          --analyze-live --target-model-name <NAME> --expected-model-id <GUID> --expected-plan-hash <HASH>\n\
                                                       Verify plan hash, prompt for confirmation, and execute live solver calculation\n\
          --reconcile-analysis --target-model-name <NAME> [--expected-model-id <GUID>] [--clear-unresolved]\n\
-                                                      Run read-only reconciliation check (0 Core quota)\n\n\
+                                                      Run read-only reconciliation check (0 Core quota)\n\
+         --preview-results --target-model-name <NAME> [--expected-model-id <GUID>]\n\
+                                                      Verify target model has_results() read-only and generate results preview plan hash (0 Core quota)\n\
+         --extract-results-live --target-model-name <NAME> --expected-model-id <GUID> --expected-plan-hash <HASH>\n\
+                                                      Verify plan hash, prompt for confirmation, extract FEA results, and verify disk SHA-256 readback\n\n\
          Options:\n\
          --target-model-name <NAME>                   Target RFEM model name\n\
-         --expected-model-id <GUID>                   Expected RFEM ModelId GUID (required for --analyze-live)\n\
+         --expected-model-id <GUID>                   Expected RFEM ModelId GUID (required for --analyze-live / --extract-results-live)\n\
          --expected-plan-hash <HASH>                  Expected plan SHA-256 hash from preview\n\
-         --project-id <ID>                            CEMP project identifier (default: CEMP-M6-4)\n\
+         --loading-filter <LOADING>                   Optional loading filter (repeatable or comma-separated, e.g. CO1,LC1)\n\
+         --results-output <REL_PATH>                  Workspace-relative JSON output path for extracted results bundle\n\
+         --project-id <ID>                            CEMP project identifier (default: CEMP-M6-4, or CEMP-M6-5 for results modes)\n\
          --revision <REV>                             CEMP revision identifier (default: 1)\n\
          --clear-unresolved                           Clear unresolved operation ledger entry on verified reconciliation\n\
          --host <HOST>                                gRPC host (default: 127.0.0.1)\n\
@@ -188,11 +211,15 @@ async fn main() {
     let mut preview_analysis = false;
     let mut analyze_live = false;
     let mut reconcile_analysis = false;
+    let mut preview_results = false;
+    let mut extract_results_live = false;
     let mut clear_unresolved = false;
     let mut deprecated_approve = false;
     let mut target_model_name: Option<String> = None;
     let mut expected_model_id: Option<String> = None;
     let mut expected_plan_hash: Option<String> = None;
+    let mut loading_filter: Vec<String> = Vec::new();
+    let mut results_output: Option<String> = None;
     let mut project_id: Option<String> = None;
     let mut revision: Option<String> = None;
     let mut host = "127.0.0.1".to_string();
@@ -208,6 +235,8 @@ async fn main() {
             "--preview-analysis" => preview_analysis = true,
             "--analyze-live" => analyze_live = true,
             "--reconcile-analysis" => reconcile_analysis = true,
+            "--preview-results" => preview_results = true,
+            "--extract-results-live" => extract_results_live = true,
             "--clear-unresolved" => clear_unresolved = true,
             "--approve-live-creation" => deprecated_approve = true,
             "--target-model-name" => {
@@ -225,6 +254,23 @@ async fn main() {
             "--expected-plan-hash" => {
                 if i + 1 < args.len() {
                     expected_plan_hash = Some(args[i + 1].clone());
+                    i += 1;
+                }
+            }
+            "--loading-filter" => {
+                if i + 1 < args.len() {
+                    for part in args[i + 1].split(',') {
+                        let trimmed = part.trim();
+                        if !trimmed.is_empty() {
+                            loading_filter.push(trimmed.to_string());
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            "--results-output" => {
+                if i + 1 < args.len() {
+                    results_output = Some(args[i + 1].clone());
                     i += 1;
                 }
             }
@@ -293,10 +339,12 @@ async fn main() {
         + (apply_live as u8)
         + (preview_analysis as u8)
         + (analyze_live as u8)
-        + (reconcile_analysis as u8);
+        + (reconcile_analysis as u8)
+        + (preview_results as u8)
+        + (extract_results_live as u8);
     if modes_selected == 0 {
         eprintln!(
-            "[harness] ERROR: Must specify exactly one mode: `--preflight-only`, `--preview-only`, `--apply-live`, `--preview-analysis`, `--analyze-live`, or `--reconcile-analysis`."
+            "[harness] ERROR: Must specify exactly one mode: `--preflight-only`, `--preview-only`, `--apply-live`, `--preview-analysis`, `--analyze-live`, `--reconcile-analysis`, `--preview-results`, or `--extract-results-live`."
         );
         print_help();
         exit(3);
@@ -868,6 +916,355 @@ async fn main() {
                 });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
                 exit(1);
+            }
+        }
+    }
+
+    // Mode G: Read-only Results Preview (0 Core Quota)
+    if preview_results {
+        let target_name = match target_model_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => {
+                eprintln!(
+                    "[harness] ERROR: `--preview-results` requires `--target-model-name <NAME>`."
+                );
+                exit(3);
+            }
+        };
+
+        let (passed, blockers, py_exe, script, signing_ok, health) =
+            run_preflight_checks(&workspace, &host, port).await;
+        if !passed {
+            let out = json!({
+                "status": "BLOCKED",
+                "message": "Preflight checks failed; results preview cannot be safely performed.",
+                "preflight_passed": false,
+                "blockers": blockers,
+                "python_exe": py_exe.map(|p| p.to_string_lossy().to_string()),
+                "worker_script": script.map(|p| p.to_string_lossy().to_string()),
+                "signing_key_configured": signing_ok,
+                "health": health,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(2);
+        }
+
+        let loading_filter_opt = if loading_filter.is_empty() {
+            None
+        } else {
+            Some(loading_filter.as_slice())
+        };
+        let obs = match observe_rfem_results_preview_workflow(
+            &workspace,
+            Some(&host),
+            Some(port),
+            &target_name,
+            expected_model_id.as_deref(),
+            loading_filter_opt,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[harness] ERROR: Read-only results observation failed: {e}");
+                exit(2);
+            }
+        };
+
+        let reachable = obs["reachable"].as_bool().unwrap_or(false);
+        let model_found = obs["model_found"].as_bool().unwrap_or(false);
+        let has_results = obs["has_results"].as_bool().unwrap_or(false);
+        let observed_guid = obs["rfem_model_id"].as_str().map(ToString::to_string);
+
+        if !reachable || !model_found {
+            let out = json!({
+                "status": "BLOCKED — TARGET MODEL NOT VERIFIED",
+                "message": "Target model was not found or mismatched in live RFEM 6 during read-only results preview.",
+                "target_model_name": target_name,
+                "expected_model_id": expected_model_id,
+                "observation": obs,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(2);
+        }
+
+        if !has_results {
+            let out = json!({
+                "status": "BLOCKED — NO SOLVER RESULTS AVAILABLE",
+                "message": "Target RFEM model reports has_results=false; results extraction requires solved RFEM results.",
+                "target_model_name": target_name,
+                "expected_model_id": observed_guid.as_ref().or(expected_model_id.as_ref()),
+                "observation": obs,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(7);
+        }
+
+        let resolved_guid = expected_model_id.clone().or(observed_guid);
+        let proj = project_id.unwrap_or_else(|| "CEMP-M6-5".to_string());
+        let rev = revision.unwrap_or_else(|| "1".to_string());
+        let loading_filter_vec = if loading_filter.is_empty() {
+            None
+        } else {
+            Some(loading_filter)
+        };
+
+        let preview = match preview_rfem_results_workflow(
+            &workspace,
+            &RfemResultsPreviewParams {
+                host: Some(host.clone()),
+                port: Some(port),
+                target_model_name: target_name.clone(),
+                expected_model_id: resolved_guid,
+                loading_filter: loading_filter_vec,
+                output_path: results_output,
+                display_length_unit: None,
+                display_angle_unit: None,
+                display_force_unit: None,
+                display_moment_unit: None,
+                project_id: Some(proj),
+                revision: Some(rev),
+            },
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[harness] ERROR: Results preview generation failed: {e}");
+                exit(1);
+            }
+        };
+
+        let details = build_harness_results_preview_details(&preview, Some(&obs));
+        println!("{}", serde_json::to_string_pretty(&details).unwrap());
+        exit(0);
+    }
+
+    // Mode H: Extract Results Live (Plan-Bound Token + Interactive Confirmation + Live Core Read + Disk SHA-256 Readback)
+    if extract_results_live {
+        let target_name = match target_model_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => {
+                eprintln!(
+                    "[harness] ERROR: `--extract-results-live` requires `--target-model-name <NAME>`."
+                );
+                exit(3);
+            }
+        };
+
+        let expected_guid = match expected_model_id.as_deref().map(str::trim) {
+            Some(g) if !g.is_empty() => g.to_ascii_lowercase(),
+            _ => {
+                eprintln!(
+                    "[harness] ERROR: `--extract-results-live` requires `--expected-model-id <GUID>`."
+                );
+                exit(3);
+            }
+        };
+
+        let expected_hash = match expected_plan_hash.as_deref().map(str::trim) {
+            Some(h) if !h.is_empty() => h.to_string(),
+            _ => {
+                eprintln!(
+                    "[harness] ERROR: `--extract-results-live` requires `--expected-plan-hash <HASH>`."
+                );
+                exit(3);
+            }
+        };
+
+        let (passed, blockers, py_exe, script, signing_ok, health) =
+            run_preflight_checks(&workspace, &host, port).await;
+        if !passed {
+            let out = json!({
+                "status": "BLOCKED",
+                "message": "Preflight checks failed; live results extraction aborted.",
+                "preflight_passed": false,
+                "blockers": blockers,
+                "python_exe": py_exe.map(|p| p.to_string_lossy().to_string()),
+                "worker_script": script.map(|p| p.to_string_lossy().to_string()),
+                "signing_key_configured": signing_ok,
+                "health": health,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(2);
+        }
+
+        let proj = project_id.unwrap_or_else(|| "CEMP-M6-5".to_string());
+        let rev = revision.unwrap_or_else(|| "1".to_string());
+        let loading_filter_opt = if loading_filter.is_empty() {
+            None
+        } else {
+            Some(loading_filter.as_slice())
+        };
+
+        let obs = match observe_rfem_results_preview_workflow(
+            &workspace,
+            Some(&host),
+            Some(port),
+            &target_name,
+            Some(&expected_guid),
+            loading_filter_opt,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[harness] ERROR: Read-only results observation failed: {e}");
+                exit(2);
+            }
+        };
+
+        let reachable = obs["reachable"].as_bool().unwrap_or(false);
+        let model_found = obs["model_found"].as_bool().unwrap_or(false);
+        let has_results = obs["has_results"].as_bool().unwrap_or(false);
+
+        if !reachable || !model_found {
+            let out = json!({
+                "status": "BLOCKED — TARGET MODEL NOT VERIFIED",
+                "message": "Target model was not found or mismatched in live RFEM 6 before results extraction.",
+                "target_model_name": target_name,
+                "expected_model_id": expected_guid,
+                "observation": obs,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(2);
+        }
+
+        if !has_results {
+            let out = json!({
+                "status": "BLOCKED — NO SOLVER RESULTS AVAILABLE",
+                "message": "Target RFEM model reports has_results=false; refusing Core results extraction.",
+                "target_model_name": target_name,
+                "expected_model_id": expected_guid,
+                "observation": obs,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(7);
+        }
+
+        let loading_filter_vec = if loading_filter.is_empty() {
+            None
+        } else {
+            Some(loading_filter)
+        };
+
+        let preview = match preview_rfem_results_workflow(
+            &workspace,
+            &RfemResultsPreviewParams {
+                host: Some(host.clone()),
+                port: Some(port),
+                target_model_name: target_name.clone(),
+                expected_model_id: Some(expected_guid.clone()),
+                loading_filter: loading_filter_vec.clone(),
+                output_path: results_output.clone(),
+                display_length_unit: None,
+                display_angle_unit: None,
+                display_force_unit: None,
+                display_moment_unit: None,
+                project_id: Some(proj.clone()),
+                revision: Some(rev.clone()),
+            },
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[harness] ERROR: Results preview generation failed: {e}");
+                exit(1);
+            }
+        };
+
+        if let Err(mismatch_msg) =
+            validate_harness_plan_hash(&expected_hash, &preview.results_plan_hash)
+        {
+            let out = json!({
+                "status": "BLOCKED — PLAN HASH MISMATCH",
+                "message": mismatch_msg,
+                "expected_plan_hash": expected_hash,
+                "actual_plan_hash": preview.results_plan_hash,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(4);
+        }
+
+        if !stdin().is_terminal() {
+            let out = json!({
+                "status": "BLOCKED — INTERACTIVE TERMINAL REQUIRED",
+                "message": "Live results extraction requires an interactive terminal (TTY) for human operator confirmation.",
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(5);
+        }
+
+        let expected_phrase = build_results_confirmation_phrase(
+            &target_name,
+            Some(&expected_guid),
+            &preview.results_plan_hash,
+        );
+        eprintln!("\n=== CEMP LIVE RFEM RESULTS EXTRACTION AUTHORIZATION GATE ===");
+        eprintln!("Target model name     : {}", target_name);
+        eprintln!("Expected ModelId GUID : {}", expected_guid);
+        eprintln!("Canonical plan hash   : {}", preview.results_plan_hash);
+        eprintln!("Output bundle path    : {}", preview.output_path);
+        eprintln!(
+            "Estimated quota       : {} Core call(s), ~{} Service calls",
+            preview.estimated_core_requests, preview.estimated_service_requests
+        );
+        eprintln!(
+            "\nType exactly '{}' to authorize live results extraction:",
+            expected_phrase
+        );
+
+        let mut user_input = String::new();
+        if stdin().read_line(&mut user_input).is_err()
+            || !verify_results_confirmation_phrase(
+                &target_name,
+                Some(&expected_guid),
+                &preview.results_plan_hash,
+                &user_input,
+            )
+        {
+            let out = json!({
+                "status": "BLOCKED — CONFIRMATION MISMATCH",
+                "message": "Operator confirmation did not match required results confirmation phrase.",
+                "expected_phrase": expected_phrase,
+                "received_input": user_input.trim(),
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            exit(6);
+        }
+
+        eprintln!("[harness] Confirmation verified. Extracting live RFEM results...");
+        let extract_params = RfemResultsExtractParams {
+            host: Some(host),
+            port: Some(port),
+            target_model_name: target_name,
+            expected_model_id: Some(expected_guid),
+            loading_filter: loading_filter_vec,
+            output_path: Some(preview.output_path),
+            display_length_unit: None,
+            display_angle_unit: None,
+            display_force_unit: None,
+            display_moment_unit: None,
+            project_id: Some(proj),
+            revision: Some(rev),
+            approved: true,
+            approval_token: preview.approval_token,
+        };
+
+        match extract_rfem_results_workflow(&workspace, &extract_params).await {
+            Ok(report) => {
+                let exit_code = if report.readback_verified { 0 } else { 8 };
+                let out = json!({
+                    "status": report.status,
+                    "report": report,
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                exit(exit_code);
+            }
+            Err(err) => {
+                let out = json!({
+                    "status": "RESULTS_EXTRACTION_FAILED",
+                    "error": err.to_string(),
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                exit(8);
             }
         }
     }

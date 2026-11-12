@@ -1874,15 +1874,21 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
 pub use crate::workflows::rfem::{
     apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
     build_harness_analysis_preview_details, build_harness_preview_details,
-    classify_analysis_outcome, classify_apply_outcome, get_rfem_application_info_workflow,
-    get_rfem_health_workflow, inspect_rfem_model_workflow, preview_rfem_analysis_workflow,
-    preview_rfem_model_workflow, reconcile_rfem_analysis_workflow, run_rfem_analysis_workflow,
-    validate_harness_plan_hash, verify_analysis_confirmation_phrase, verify_confirmation_phrase,
+    build_harness_results_preview_details, build_results_confirmation_phrase,
+    classify_analysis_outcome, classify_apply_outcome, extract_rfem_results_workflow,
+    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
+    observe_rfem_results_preview_workflow, preview_rfem_analysis_workflow,
+    preview_rfem_model_workflow, preview_rfem_results_workflow, reconcile_rfem_analysis_workflow,
+    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_analysis_confirmation_phrase,
+    verify_confirmation_phrase, verify_persisted_result_bundle_on_disk,
+    verify_results_confirmation_phrase, PersistedResultBundleVerification,
     RfemAnalysisPreviewParams, RfemAnalysisPreviewReport, RfemAnalysisReconcileParams,
     RfemAnalysisReconciliationReport, RfemAnalysisRunParams, RfemAnalysisRunReport,
     RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
     RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport,
-    RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport, RfemVerificationReport,
+    RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
+    RfemResultsApprovalToken, RfemResultsExtractParams, RfemResultsExtractReport,
+    RfemResultsPreviewParams, RfemResultsPreviewReport, RfemVerificationReport,
 };
 
 pub async fn handle_rfem_health(
@@ -1949,6 +1955,22 @@ pub async fn handle_rfem_analysis_reconcile(
     params: &RfemAnalysisReconcileParams,
 ) -> Result<RfemAnalysisReconciliationReport, String> {
     reconcile_rfem_analysis_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_results_preview(
+    workspace: &Path,
+    params: &RfemResultsPreviewParams,
+) -> Result<RfemResultsPreviewReport, String> {
+    preview_rfem_results_workflow(workspace, params).map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_results_extract(
+    workspace: &Path,
+    params: &RfemResultsExtractParams,
+) -> Result<RfemResultsExtractReport, String> {
+    extract_rfem_results_workflow(workspace, params)
         .await
         .map_err(|e| e.to_string())
 }

@@ -52,6 +52,7 @@ pub enum Dimension {
     SecondMomentOfArea,
     SpecificWeight,
     Density,
+    Angle,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -178,6 +179,17 @@ impl PhysicalDimension for DensityDimension {
     }
     fn dimension_name() -> &'static str {
         "Density"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AngleDimension;
+impl PhysicalDimension for AngleDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Angle
+    }
+    fn dimension_name() -> &'static str {
+        "Angle"
     }
 }
 
@@ -583,6 +595,46 @@ impl Unit for GramPerCubicCentimeter {
     }
     fn to_base_factor() -> f64 {
         1000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Angle Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Radian;
+impl Unit for Radian {
+    type Dimension = AngleDimension;
+    fn symbol() -> &'static str {
+        "rad"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Milliradian;
+impl Unit for Milliradian {
+    type Dimension = AngleDimension;
+    fn symbol() -> &'static str {
+        "mrad"
+    }
+    fn to_base_factor() -> f64 {
+        0.001
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Degree;
+impl Unit for Degree {
+    type Dimension = AngleDimension;
+    fn symbol() -> &'static str {
+        "deg"
+    }
+    fn to_base_factor() -> f64 {
+        std::f64::consts::PI / 180.0
     }
 }
 
@@ -1131,6 +1183,9 @@ pub type SpecificWeightNM3 = Quantity<NewtonPerCubicMeter>;
 pub type SpecificWeightKNM3 = Quantity<KilonewtonPerCubicMeter>;
 pub type DensityKgM3 = Quantity<KilogramPerCubicMeter>;
 pub type DensityGCm3 = Quantity<GramPerCubicCentimeter>;
+pub type AngleRad = Quantity<Radian>;
+pub type AngleMrad = Quantity<Milliradian>;
+pub type AngleDeg = Quantity<Degree>;
 
 /// Standard acceleration due to gravity g0 in m/s² (ISO 80000-3).
 pub const STANDARD_GRAVITY_M_S2: f64 = 9.80665;
@@ -1278,5 +1333,18 @@ impl Density {
     }
     pub const fn gram_per_cubic_centimeter(v: f64) -> DensityGCm3 {
         DensityGCm3::new(v)
+    }
+}
+
+pub struct Angle;
+impl Angle {
+    pub const fn radians(v: f64) -> AngleRad {
+        AngleRad::new(v)
+    }
+    pub const fn milliradians(v: f64) -> AngleMrad {
+        AngleMrad::new(v)
+    }
+    pub const fn degrees(v: f64) -> AngleDeg {
+        AngleDeg::new(v)
     }
 }

@@ -618,6 +618,54 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_rfem_results_preview",
+        description = "Generate a read-only RFEM results extraction preview with canonical plan SHA-256 hash and approval token (0 Core quota)."
+    )]
+    pub async fn cemp_rfem_results_preview(
+        &self,
+        params: Parameters<tools::RfemResultsPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_results_preview(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Results preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM results preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_results_extract",
+        description = "Extract RFEM nodal displacements, support reactions, and member internal forces using a single-use approval token, persisting an SI-normalized EngineeringTable bundle verified on disk via SHA-256."
+    )]
+    pub async fn cemp_rfem_results_extract(
+        &self,
+        params: Parameters<tools::RfemResultsExtractParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_results_extract(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Results extraction serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM results extraction failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

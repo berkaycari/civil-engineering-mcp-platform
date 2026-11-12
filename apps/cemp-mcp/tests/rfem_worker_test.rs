@@ -1,28 +1,34 @@
 //! Integration tests for RFEM 6 Python worker (M6.1).
 
 use cemp_mcp::workers::rfem::{
-    build_rfem_worker_spec, compute_canonical_analysis_plan_hash, hmac_sha256,
-    locate_rfem_python_exe, locate_rfem_worker_script, rfem_capabilities,
-    set_test_approval_signing_key, validate_rfem_endpoint, ApprovalLedger,
-    RfemAnalysisPreviewParams, RfemAnalysisReconcileParams, RfemAnalysisRunParams,
-    RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams,
-    CAP_RFEM_ANALYSIS_RECONCILE, CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
-    CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
+    build_rfem_worker_spec, compute_canonical_analysis_plan_hash,
+    compute_canonical_results_plan_hash, hmac_sha256, locate_rfem_python_exe,
+    locate_rfem_worker_script, rfem_capabilities, set_test_approval_signing_key,
+    validate_rfem_endpoint, ApprovalLedger, RfemAnalysisPreviewParams, RfemAnalysisReconcileParams,
+    RfemAnalysisRunParams, RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams,
+    RfemResultsExtractParams, RfemResultsPreviewParams, CAP_RFEM_ANALYSIS_RECONCILE,
+    CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    CAP_RFEM_MODEL_MUTATE, CAP_RFEM_RESULTS_EXTRACT, CAP_RFEM_RESULTS_PREVIEW,
+    DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
     apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
     build_harness_analysis_preview_details, build_harness_preview_details,
+    build_harness_results_preview_details, build_results_confirmation_phrase,
     classify_analysis_outcome, classify_apply_outcome, create_benchmark_portal_frame,
-    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
-    preview_rfem_analysis_workflow, preview_rfem_model_workflow, reconcile_rfem_analysis_workflow,
-    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_analysis_confirmation_phrase,
-    verify_confirmation_phrase, RfemApplicationInfoParams, RfemHealthParams,
-    RfemInspectModelParams, RfemModelApplyReport, RfemVerificationReport, RfemWorkflowError,
+    extract_rfem_results_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
+    inspect_rfem_model_workflow, observe_rfem_results_preview_workflow,
+    persist_and_verify_result_bundle, preview_rfem_analysis_workflow, preview_rfem_model_workflow,
+    preview_rfem_results_workflow, reconcile_rfem_analysis_workflow, run_rfem_analysis_workflow,
+    validate_harness_plan_hash, verify_analysis_confirmation_phrase, verify_confirmation_phrase,
+    verify_persisted_result_bundle_on_disk, verify_results_confirmation_phrase,
+    RfemApplicationInfoParams, RfemHealthParams, RfemInspectModelParams, RfemModelApplyReport,
+    RfemVerificationReport, RfemWorkflowError,
 };
 use cemp_structural::*;
 use cemp_units::{
-    Area, Density, Force, ForcePerLength, Length, Moment, SecondMomentOfArea, SpecificWeight,
-    Stress,
+    Angle, Area, Density, EngineeringUnit, Force, ForcePerLength, Length, Moment,
+    SecondMomentOfArea, SpecificWeight, Stress,
 };
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -118,7 +124,7 @@ fn test_rfem_worker_spec_validation() {
 
     let spec = build_rfem_worker_spec(&python_exe, &worker_script, td.path());
     assert_eq!(spec.worker_id, RFEM_WORKER_ID);
-    assert_eq!(spec.allowed_capabilities.len(), 6);
+    assert_eq!(spec.allowed_capabilities.len(), 8);
 
     let cap_ids: Vec<&str> = spec
         .allowed_capabilities
@@ -131,6 +137,8 @@ fn test_rfem_worker_spec_validation() {
     assert!(cap_ids.contains(&CAP_RFEM_MODEL_MUTATE));
     assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RUN));
     assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RECONCILE));
+    assert!(cap_ids.contains(&CAP_RFEM_RESULTS_PREVIEW));
+    assert!(cap_ids.contains(&CAP_RFEM_RESULTS_EXTRACT));
 
     assert!(
         spec.validate().is_ok(),
@@ -2178,4 +2186,496 @@ fn test_analysis_confirmation_phrase_and_harness_cli_gates() {
         .output()
         .expect("exec");
     assert_eq!(out_reconcile_missing.status.code(), Some(3));
+}
+
+#[tokio::test]
+async fn test_m65_results_preview_and_approval_token_contracts() {
+    let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
+    let td = tempdir().expect("tempdir");
+
+    let params = RfemResultsPreviewParams {
+        host: None,
+        port: None,
+        target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+        expected_model_id: Some("4F97CA73-98B6-409E-A469-AE86570B3868".to_string()),
+        loading_filter: Some(vec![
+            " CO1 ".to_string(),
+            "LC1".to_string(),
+            "CO1".to_string(),
+        ]),
+        output_path: Some("results/m65_test_bundle.json".to_string()),
+        display_length_unit: Some(EngineeringUnit::Mm),
+        display_angle_unit: Some(EngineeringUnit::Mrad),
+        display_force_unit: Some(EngineeringUnit::KN),
+        display_moment_unit: Some(EngineeringUnit::KNm),
+        project_id: Some("CEMP-M6-5".to_string()),
+        revision: Some("1".to_string()),
+    };
+
+    let preview = preview_rfem_results_workflow(td.path(), &params).expect("preview results");
+    assert_eq!(preview.status, "RESULTS_PREVIEW_READY");
+    assert_eq!(
+        preview.expected_model_id.as_deref(),
+        Some("4f97ca73-98b6-409e-a469-ae86570b3868")
+    );
+    assert_eq!(
+        preview.loading_filter,
+        vec!["CO1".to_string(), "LC1".to_string()]
+    );
+    assert_eq!(preview.estimated_core_requests, 3);
+    assert!(preview.approval_token.nonce.starts_with("results-"));
+
+    // Preview plan hash is deterministic for the exact canonical input
+    let preview2 = preview_rfem_results_workflow(td.path(), &params).expect("preview2");
+    assert_eq!(preview.results_plan_hash, preview2.results_plan_hash);
+    assert_ne!(preview.approval_token.nonce, preview2.approval_token.nonce);
+
+    // Confirmation phrase helper
+    let phrase = build_results_confirmation_phrase(
+        "CEMP_SCRATCH_M63_20261112",
+        preview.expected_model_id.as_deref(),
+        &preview.results_plan_hash,
+    );
+    assert!(phrase.starts_with("EXTRACT CEMP_SCRATCH_M63_20261112 4f97ca73 "));
+    assert!(verify_results_confirmation_phrase(
+        "CEMP_SCRATCH_M63_20261112",
+        preview.expected_model_id.as_deref(),
+        &preview.results_plan_hash,
+        &format!("  {phrase}\n"),
+    ));
+    assert!(!verify_results_confirmation_phrase(
+        "CEMP_SCRATCH_M63_20261112",
+        preview.expected_model_id.as_deref(),
+        &preview.results_plan_hash,
+        "ANALYZE CEMP_SCRATCH_M63_20261112 4f97ca73 wrong",
+    ));
+
+    // Harness preview details helper includes extract_command and confirmation_phrase
+    let details = build_harness_results_preview_details(&preview, None);
+    assert_eq!(details["results_plan_hash"], preview.results_plan_hash);
+    assert!(details["extract_command"]
+        .as_str()
+        .unwrap()
+        .contains("--extract-results-live"));
+
+    // Cross-domain nonce rejection (apply-/analyze- nonces must not verify as RfemResultsApprovalToken)
+    let mut bad_domain_token = preview.approval_token.clone();
+    bad_domain_token.nonce = "apply-1234".to_string();
+    assert!(bad_domain_token
+        .verify(
+            &preview.results_plan_hash,
+            "CEMP_SCRATCH_M63_20261112",
+            preview.expected_model_id.as_deref(),
+            &preview.loading_filter,
+            &preview.output_path,
+            "CEMP-M6-5",
+            "1",
+            "127.0.0.1:9000",
+        )
+        .is_err());
+
+    // Tampered plan hash rejected
+    let mut tampered_token = preview.approval_token.clone();
+    tampered_token.results_plan_hash = "0".repeat(64);
+    assert!(tampered_token
+        .verify(
+            &preview.results_plan_hash,
+            "CEMP_SCRATCH_M63_20261112",
+            preview.expected_model_id.as_deref(),
+            &preview.loading_filter,
+            &preview.output_path,
+            "CEMP-M6-5",
+            "1",
+            "127.0.0.1:9000",
+        )
+        .is_err());
+
+    // Path traversal rejected
+    let mut bad_path = params.clone();
+    bad_path.output_path = Some("../escape.json".to_string());
+    assert!(preview_rfem_results_workflow(td.path(), &bad_path).is_err());
+
+    // Incompatible display unit rejected (Force unit passed for length)
+    let mut bad_unit = params.clone();
+    bad_unit.display_length_unit = Some(EngineeringUnit::KN);
+    assert!(preview_rfem_results_workflow(td.path(), &bad_unit).is_err());
+
+    // Approved=false rejected in extract_rfem_results_workflow
+    let mut unapproved = RfemResultsExtractParams {
+        host: None,
+        port: None,
+        target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+        expected_model_id: preview.expected_model_id.clone(),
+        loading_filter: Some(vec!["CO1".to_string(), "LC1".to_string()]),
+        output_path: Some(preview.output_path.clone()),
+        display_length_unit: Some(EngineeringUnit::Mm),
+        display_angle_unit: Some(EngineeringUnit::Mrad),
+        display_force_unit: Some(EngineeringUnit::KN),
+        display_moment_unit: Some(EngineeringUnit::KNm),
+        project_id: Some("CEMP-M6-5".to_string()),
+        revision: Some("1".to_string()),
+        approved: false,
+        approval_token: preview.approval_token.clone(),
+    };
+    assert!(extract_rfem_results_workflow(td.path(), &unapproved)
+        .await
+        .is_err());
+    unapproved.approved = true;
+
+    // Nonce single-use enforcement via ApprovalLedger
+    ApprovalLedger::consume_nonce(Some(td.path()), &preview.approval_token.nonce).expect("consume");
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), &preview.approval_token.nonce).is_err());
+
+    // Direct compute_canonical_results_plan_hash consistency check
+    let recomputed = compute_canonical_results_plan_hash(
+        "CEMP_SCRATCH_M63_20261112",
+        preview.expected_model_id.as_deref(),
+        &preview.loading_filter,
+        &preview.output_path,
+        EngineeringUnit::Mm,
+        EngineeringUnit::Mrad,
+        EngineeringUnit::KN,
+        EngineeringUnit::KNm,
+        "CEMP-M6-5",
+        "1",
+        "127.0.0.1:9000",
+    )
+    .expect("recomputed");
+    assert_eq!(recomputed, preview.results_plan_hash);
+}
+
+#[test]
+fn test_m65_persist_and_verify_result_bundle_disk_readback() {
+    let td = tempdir().expect("tempdir");
+    let result_set = StructuralResultSet {
+        schema_version: STRUCTURAL_RESULTS_SCHEMA_VERSION.to_string(),
+        source: StructuralResultSource {
+            application: "rfem6".to_string(),
+            application_version: Some("6.16.0006.370".to_string()),
+            model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+            model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+            extraction_timestamp_utc: Some("2026-11-12T22:00:00Z".to_string()),
+        },
+        nodal_displacements: vec![StructuralNodalDisplacement {
+            loading: "CO1".to_string(),
+            node_id: 2,
+            u_x: Length::meters(0.015),
+            u_y: Length::meters(0.0),
+            u_z: Length::meters(-0.002),
+            phi_x: Angle::radians(0.0),
+            phi_y: Angle::radians(0.004),
+            phi_z: Angle::radians(0.0),
+            coordinate_system: "global_xyz".to_string(),
+            tag: None,
+        }],
+        support_reactions: vec![StructuralSupportReaction {
+            loading: "CO1".to_string(),
+            node_id: 1,
+            r_x: Force::newtons(-7500.0),
+            r_y: Force::newtons(0.0),
+            r_z: Force::newtons(61200.0),
+            m_x: Moment::newton_meters(0.0),
+            m_y: Moment::newton_meters(12000.0),
+            m_z: Moment::newton_meters(0.0),
+            coordinate_system: "global_xyz".to_string(),
+            tag: None,
+        }],
+        member_internal_forces: vec![
+            StructuralMemberInternalForce {
+                loading: "CO1".to_string(),
+                member_id: 1,
+                station_index: 0,
+                location_x: Length::meters(0.0),
+                n: Force::newtons(-61200.0),
+                v_y: Force::newtons(0.0),
+                v_z: Force::newtons(7500.0),
+                m_t: None,
+                m_y: Moment::newton_meters(-12000.0),
+                m_z: Moment::newton_meters(0.0),
+                axes_system: "member_local_xyz".to_string(),
+                tag: None,
+            },
+            StructuralMemberInternalForce {
+                loading: "CO1".to_string(),
+                member_id: 1,
+                station_index: 1,
+                location_x: Length::meters(3.0),
+                n: Force::newtons(-59000.0),
+                v_y: Force::newtons(0.0),
+                v_z: Force::newtons(7500.0),
+                m_t: Some(Moment::newton_meters(0.0)),
+                m_y: Moment::newton_meters(10500.0),
+                m_z: Moment::newton_meters(0.0),
+                axes_system: "member_local_xyz".to_string(),
+                tag: None,
+            },
+        ],
+        unit_metadata: Default::default(),
+        warnings: Vec::new(),
+    };
+
+    result_set.validate().expect("validate");
+    let tables = result_set
+        .to_si_engineering_tables(Some("CEMP-M6-5"), Some(1))
+        .expect("tables");
+    let summary = result_set.summary();
+    let bundle = StructuralResultBundle {
+        schema_version: STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION.to_string(),
+        project_id: Some("CEMP-M6-5".to_string()),
+        project_revision: Some(1),
+        result_set,
+        summary,
+        tables,
+    };
+
+    let persisted = persist_and_verify_result_bundle(
+        td.path(),
+        "results/CEMP_SCRATCH_M63_20261112/bundle.json",
+        &bundle,
+    )
+    .expect("persist bundle");
+    assert!(persisted.readback_verified);
+    assert!(!persisted.manifest_registered);
+    assert_eq!(persisted.file_sha256, persisted.readback_sha256);
+
+    // When manifest.json exists in workspace, persist_and_verify_result_bundle registers MetadataJson
+    let empty_manifest = cemp_project::ArtifactManifest::new("CEMP-M6-5", 1);
+    std::fs::write(
+        td.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&empty_manifest).expect("manifest json"),
+    )
+    .expect("write manifest.json");
+    let persisted_with_manifest = persist_and_verify_result_bundle(
+        td.path(),
+        "results/CEMP_SCRATCH_M63_20261112/bundle.json",
+        &bundle,
+    )
+    .expect("persist bundle with manifest");
+    assert!(persisted_with_manifest.readback_verified);
+    assert!(persisted_with_manifest.manifest_registered);
+    let updated_manifest: cemp_project::ArtifactManifest = serde_json::from_str(
+        &std::fs::read_to_string(td.path().join("manifest.json")).expect("read manifest.json"),
+    )
+    .expect("parse manifest.json");
+    assert!(updated_manifest
+        .artifacts
+        .iter()
+        .any(|a| a.path == persisted_with_manifest.relative_path));
+
+    // Direct disk readback verification passes
+    let verified = verify_persisted_result_bundle_on_disk(
+        td.path(),
+        &persisted.relative_path,
+        &persisted.file_sha256,
+        &persisted.canonical_bundle_sha256,
+    )
+    .expect("verify on disk");
+    assert!(verified.readback_verified);
+
+    // Tampered SHA-256 or file contents are detected
+    assert!(verify_persisted_result_bundle_on_disk(
+        td.path(),
+        &persisted.relative_path,
+        &"a".repeat(64),
+        &persisted.canonical_bundle_sha256,
+    )
+    .is_err());
+
+    let disk_path = td.path().join(&persisted.relative_path);
+    std::fs::write(&disk_path, b"{\"corrupted\": true}").expect("corrupt");
+    assert!(verify_persisted_result_bundle_on_disk(
+        td.path(),
+        &persisted.relative_path,
+        &persisted.file_sha256,
+        &persisted.canonical_bundle_sha256,
+    )
+    .is_err());
+}
+
+#[tokio::test]
+async fn test_m65_mock_results_extract_workflow_end_to_end() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
+    let td = tempdir().expect("tempdir");
+
+    std::fs::write(
+        td.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&cemp_project::ArtifactManifest::new("CEMP-M6-5", 1))
+            .expect("manifest json"),
+    )
+    .expect("write manifest.json");
+
+    std::env::set_var("CEMP_TEST_MOCK_SOLVER", "1");
+
+    // 1. Read-only worker results preview observation (0 Core quota)
+    let obs = observe_rfem_results_preview_workflow(
+        td.path(),
+        None,
+        None,
+        "CEMP_SCRATCH_M63_20261112",
+        Some("4f97ca73-98b6-409e-a469-ae86570b3868"),
+        None,
+    )
+    .await;
+
+    let preview_res = preview_rfem_results_workflow(
+        td.path(),
+        &RfemResultsPreviewParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+            expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+            loading_filter: None,
+            output_path: Some("artifacts/m65_mock_results.json".to_string()),
+            display_length_unit: Some(EngineeringUnit::Mm),
+            display_angle_unit: Some(EngineeringUnit::Mrad),
+            display_force_unit: Some(EngineeringUnit::KN),
+            display_moment_unit: Some(EngineeringUnit::KNm),
+            project_id: Some("CEMP-M6-5".to_string()),
+            revision: Some("1".to_string()),
+        },
+    );
+
+    let report_res = match &preview_res {
+        Ok(preview) => {
+            extract_rfem_results_workflow(
+                td.path(),
+                &RfemResultsExtractParams {
+                    host: None,
+                    port: None,
+                    target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+                    expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+                    loading_filter: None,
+                    output_path: Some(preview.output_path.clone()),
+                    display_length_unit: Some(EngineeringUnit::Mm),
+                    display_angle_unit: Some(EngineeringUnit::Mrad),
+                    display_force_unit: Some(EngineeringUnit::KN),
+                    display_moment_unit: Some(EngineeringUnit::KNm),
+                    project_id: Some("CEMP-M6-5".to_string()),
+                    revision: Some("1".to_string()),
+                    approved: true,
+                    approval_token: preview.approval_token.clone(),
+                },
+            )
+            .await
+        }
+        Err(_) => Err(RfemWorkflowError::ModelValidation("preview failed".into())),
+    };
+
+    // Attempt replay with the exact same preview token -> MUST be rejected (single-use nonce)
+    let replay_res = match &preview_res {
+        Ok(preview) => Some(
+            extract_rfem_results_workflow(
+                td.path(),
+                &RfemResultsExtractParams {
+                    host: None,
+                    port: None,
+                    target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
+                    expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+                    loading_filter: None,
+                    output_path: Some(preview.output_path.clone()),
+                    display_length_unit: Some(EngineeringUnit::Mm),
+                    display_angle_unit: Some(EngineeringUnit::Mrad),
+                    display_force_unit: Some(EngineeringUnit::KN),
+                    display_moment_unit: Some(EngineeringUnit::KNm),
+                    project_id: Some("CEMP-M6-5".to_string()),
+                    revision: Some("1".to_string()),
+                    approved: true,
+                    approval_token: preview.approval_token.clone(),
+                },
+            )
+            .await,
+        ),
+        Err(_) => None,
+    };
+
+    std::env::remove_var("CEMP_TEST_MOCK_SOLVER");
+
+    let obs_val = obs.expect("mock observe preview");
+    assert_eq!(obs_val["core_requests_consumed"].as_u64(), Some(0));
+    assert_eq!(obs_val["has_results"].as_bool(), Some(true));
+    assert_eq!(obs_val["is_fake_solver"].as_bool(), Some(true));
+
+    let report = report_res.expect("mock extract report");
+    assert_eq!(report.status, "RESULTS_EXTRACTED_VERIFIED");
+    assert_eq!(report.verification_level, "WorkflowVerified");
+    assert_eq!(report.execution_mode, "mock");
+    assert!(report.is_fake_solver);
+    assert!(report.readback_verified);
+    assert!(report.manifest_registered);
+    assert_eq!(report.core_requests_consumed, 3);
+    assert!(!report.bundle.result_set.nodal_displacements.is_empty());
+    assert!(!report.bundle.result_set.support_reactions.is_empty());
+    assert!(!report.bundle.result_set.member_internal_forces.is_empty());
+    assert_eq!(
+        report.bundle.tables.nodal_displacements.definition.columns[3].data_type,
+        cemp_units::TableDataType::Quantity(EngineeringUnit::Mm)
+    );
+    assert_eq!(
+        report.bundle.tables.support_reactions.definition.columns[3].data_type,
+        cemp_units::TableDataType::Quantity(EngineeringUnit::KN)
+    );
+    let my_col = report
+        .bundle
+        .tables
+        .member_internal_forces
+        .definition
+        .columns
+        .iter()
+        .find(|c| c.id == "m_y")
+        .expect("m_y column");
+    assert_eq!(
+        my_col.data_type,
+        cemp_units::TableDataType::Quantity(EngineeringUnit::KNm)
+    );
+
+    assert!(replay_res.expect("replay result").is_err());
+}
+
+#[test]
+fn test_m65_harness_results_cli_validation() {
+    let bin = env!("CARGO_BIN_EXE_cemp-rfem-harness");
+
+    let out_prev_missing = std::process::Command::new(bin)
+        .arg("--preview-results")
+        .output()
+        .expect("exec");
+    assert_eq!(out_prev_missing.status.code(), Some(3));
+
+    let out_extract_missing_guid = std::process::Command::new(bin)
+        .args([
+            "--extract-results-live",
+            "--target-model-name",
+            "CEMP_SCRATCH_M63_20261112",
+        ])
+        .output()
+        .expect("exec");
+    assert_eq!(out_extract_missing_guid.status.code(), Some(3));
+
+    let out_extract_missing_hash = std::process::Command::new(bin)
+        .args([
+            "--extract-results-live",
+            "--target-model-name",
+            "CEMP_SCRATCH_M63_20261112",
+            "--expected-model-id",
+            "4f97ca73-98b6-409e-a469-ae86570b3868",
+        ])
+        .output()
+        .expect("exec");
+    assert_eq!(out_extract_missing_hash.status.code(), Some(3));
+
+    let out_conflict = std::process::Command::new(bin)
+        .args([
+            "--preview-results",
+            "--analyze-live",
+            "--target-model-name",
+            "CEMP_SCRATCH_M63_20261112",
+        ])
+        .output()
+        .expect("exec");
+    assert_eq!(out_conflict.status.code(), Some(3));
 }

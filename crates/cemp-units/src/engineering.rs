@@ -19,9 +19,14 @@ pub enum EngineeringUnit {
     KN,
     NPerM,
     KNPerM,
+    Nm,
+    KNm,
     NM3,
     KNM3,
     KgM3,
+    Rad,
+    Mrad,
+    Deg,
 }
 
 impl EngineeringUnit {
@@ -41,9 +46,14 @@ impl EngineeringUnit {
             Self::KN => "kN",
             Self::NPerM => "N/m",
             Self::KNPerM => "kN/m",
+            Self::Nm => "N·m",
+            Self::KNm => "kN·m",
             Self::NM3 => "N/m³",
             Self::KNM3 => "kN/m³",
             Self::KgM3 => "kg/m³",
+            Self::Rad => "rad",
+            Self::Mrad => "mrad",
+            Self::Deg => "deg",
         }
     }
 
@@ -63,9 +73,14 @@ impl EngineeringUnit {
             Self::KN,
             Self::NPerM,
             Self::KNPerM,
+            Self::Nm,
+            Self::KNm,
             Self::NM3,
             Self::KNM3,
             Self::KgM3,
+            Self::Rad,
+            Self::Mrad,
+            Self::Deg,
         ]
         .into_iter()
         .find(|unit| unit.symbol() == symbol)
@@ -79,8 +94,10 @@ impl EngineeringUnit {
             Self::G | Self::Kg | Self::Tonne => Dimension::Mass,
             Self::N | Self::KN => Dimension::Force,
             Self::NPerM | Self::KNPerM => Dimension::ForcePerLength,
+            Self::Nm | Self::KNm => Dimension::Moment,
             Self::NM3 | Self::KNM3 => Dimension::SpecificWeight,
             Self::KgM3 => Dimension::Density,
+            Self::Rad | Self::Mrad | Self::Deg => Dimension::Angle,
         }
     }
 
@@ -92,15 +109,19 @@ impl EngineeringUnit {
             | Self::Kg
             | Self::N
             | Self::NPerM
+            | Self::Nm
             | Self::NM3
-            | Self::KgM3 => 1.0,
+            | Self::KgM3
+            | Self::Rad => 1.0,
             Self::Mm => 0.001,
             Self::Cm => 0.01,
             Self::Mm2 => 1e-6,
             Self::Mm3 => 1e-9,
             Self::G => 0.001,
             Self::Tonne => 1000.0,
-            Self::KN | Self::KNPerM | Self::KNM3 => 1000.0,
+            Self::KN | Self::KNPerM | Self::KNm | Self::KNM3 => 1000.0,
+            Self::Mrad => 0.001,
+            Self::Deg => std::f64::consts::PI / 180.0,
         }
     }
 

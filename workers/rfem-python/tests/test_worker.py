@@ -89,6 +89,9 @@ class TestRfemWorker(unittest.TestCase):
         self.assertIn("rfem.model.inspect", cap_ids)
         self.assertIn("rfem.model.mutate", cap_ids)
         self.assertIn("rfem.analysis.run", cap_ids)
+        self.assertIn("rfem.analysis.reconcile", cap_ids)
+        self.assertIn("rfem.results.preview", cap_ids)
+        self.assertIn("rfem.results.extract", cap_ids)
 
         for cap in caps:
             if cap["id"] == "rfem.model.mutate":
@@ -103,6 +106,12 @@ class TestRfemWorker(unittest.TestCase):
                 self.assertFalse(cap["supports_preview"])
                 self.assertEqual(cap["idempotency"], "non_idempotent_mutation")
                 self.assertEqual(cap["retry_policy"], "never_retry_automatically")
+            elif cap["id"] == "rfem.results.extract":
+                self.assertEqual(cap["required_permission"], "DeliverableExport")
+                self.assertTrue(cap["requires_approval"])
+                self.assertFalse(cap["supports_preview"])
+                self.assertEqual(cap["idempotency"], "non_idempotent_analysis")
+                self.assertEqual(cap["retry_policy"], "reconciliation_required_before_retry")
             else:
                 self.assertEqual(cap["required_permission"], "ReadOnly")
                 self.assertFalse(cap["requires_approval"])
@@ -1996,6 +2005,303 @@ class TestRfemWorker(unittest.TestCase):
         self.assertEqual(ds_objs[0].no, 1)
         self.assertEqual(len(lcb_objs), 1)
         self.assertEqual(lcb_objs[0].design_situation, 1)
+
+
+class M65ResultsExtractionTests(unittest.TestCase):
+    """Offline tests for M6.5 result normalization, preview/extract Core quota, and gRPC lifecycle."""
+
+    @staticmethod
+    def _make_table(rows, col_units):
+        import pandas as pd
+
+        df = pd.DataFrame(rows)
+        cols = [
+            types.SimpleNamespace(id=name, name=name, group_name="results", unit=unit)
+            for name, unit in col_units.items()
+        ]
+        return types.SimpleNamespace(data=df, columns=cols)
+
+    def test_normalize_unit_conversions_and_zeros_and_station_order(self):
+        """Converts mm/mrad/deg/kN/kN·m to SI, preserves explicit 0.0 and member stations."""
+        import math
+        import pandas as pd
+        from client import normalize_rfem_result_tables
+
+        disp = self._make_table(
+            [
+                {
+                    "loading": "CO1",
+                    "node_no": 1,
+                    "u_x": 0.0,
+                    "u_y": -0.0,
+                    "u_z": 0.0,
+                    "phi_x": 0.0,
+                    "phi_y": 0.0,
+                    "phi_z": 0.0,
+                },
+                {
+                    "loading": "CO1",
+                    "node_no": 2,
+                    "u_x": 20.0,
+                    "u_y": 0.0,
+                    "u_z": -2.5,
+                    "phi_x": 0.0,
+                    "phi_y": 5.0,
+                    "phi_z": 0.0,
+                },
+            ],
+            {
+                "u_x": "mm",
+                "u_y": "mm",
+                "u_z": "mm",
+                "phi_x": "mrad",
+                "phi_y": "mrad",
+                "phi_z": "mrad",
+            },
+        )
+        react = self._make_table(
+            [
+                {
+                    "loading": "CO1",
+                    "node_no": 1,
+                    "p_x": -15.0,
+                    "p_y": 0.0,
+                    "p_z": 122.43,
+                    "m_x": 0.0,
+                    "m_y": 22.81,
+                    "m_z": 0.0,
+                }
+            ],
+            {
+                "p_x": "kN",
+                "p_y": "kN",
+                "p_z": "kN",
+                "m_x": "kNm",
+                "m_y": "kN·m",
+                "m_z": "kNm",
+            },
+        )
+        forces = self._make_table(
+            [
+                {
+                    "loading": "CO1",
+                    "member_no": 1,
+                    "location_x": 0.0,
+                    "n": -61.2,
+                    "v_y": 0.0,
+                    "v_z": 15.0,
+                    "m_t": pd.NA,
+                    "m_y": -22.81,
+                    "m_z": 0.0,
+                },
+                {
+                    "loading": "CO1",
+                    "member_no": 1,
+                    "location_x": 1500.0,
+                    "n": -60.0,
+                    "v_y": 0.0,
+                    "v_z": 15.0,
+                    "m_t": 0.25,
+                    "m_y": 0.0,
+                    "m_z": 0.0,
+                },
+                {
+                    "loading": "CO1",
+                    "member_no": 1,
+                    "location_x": 3000.0,
+                    "n": -58.8,
+                    "v_y": 0.0,
+                    "v_z": 15.0,
+                    "m_t": None,
+                    "m_y": 22.19,
+                    "m_z": 0.0,
+                },
+            ],
+            {
+                "location_x": "mm",
+                "n": "kN",
+                "v_y": "kN",
+                "v_z": "kN",
+                "m_t": "kNm",
+                "m_y": "kNm",
+                "m_z": "kNm",
+            },
+        )
+
+        norm = normalize_rfem_result_tables(
+            displacements_table=disp,
+            reactions_table=react,
+            internal_forces_table=forces,
+            model_name="CEMP_SCRATCH_M63_20261112",
+            model_id="4f97ca73-98b6-409e-a469-ae86570b3868",
+            application_version="6.16.0006.370",
+        )
+
+        d1, d2 = norm["nodal_displacements"]
+        self.assertEqual(d1["u_y"]["value"], 0.0)
+        self.assertEqual(math.copysign(1.0, d1["u_y"]["value"]), 1.0)
+        self.assertAlmostEqual(d2["u_x"]["value"], 0.02, places=9)
+        self.assertEqual(d2["u_x"]["unit"], "m")
+        self.assertAlmostEqual(d2["phi_y"]["value"], 0.005, places=9)
+        self.assertEqual(d2["phi_y"]["unit"], "rad")
+
+        # Only actual support rows preserved (never padded for node 2)
+        self.assertEqual(len(norm["support_reactions"]), 1)
+        r1 = norm["support_reactions"][0]
+        self.assertAlmostEqual(r1["r_x"]["value"], -15000.0, places=6)
+        self.assertAlmostEqual(r1["r_z"]["value"], 122430.0, places=6)
+        self.assertAlmostEqual(r1["m_y"]["value"], 22810.0, places=6)
+        self.assertEqual(r1["m_y"]["unit"], "N·m")
+
+        # Exact member stations preserved in order
+        mf = norm["member_internal_forces"]
+        self.assertEqual([row["station_index"] for row in mf], [0, 1, 2])
+        self.assertEqual([row["location_x"]["value"] for row in mf], [0.0, 1.5, 3.0])
+        self.assertIsNone(mf[0]["m_t"])
+        self.assertAlmostEqual(mf[1]["m_t"]["value"], 250.0, places=6)
+        self.assertIsNone(mf[2]["m_t"])
+
+    def test_normalize_rejects_nan_negative_station_and_unsupported_units(self):
+        """Strict engineering validation rejects NaN, negative location_x, and wrong unit families."""
+        from client import RfemClientError, normalize_rfem_result_tables
+
+        empty = self._make_table([], {})
+
+        nan_disp = self._make_table(
+            [{"loading": "CO1", "node_no": 1, "u_x": float("nan"), "u_y": 0.0, "u_z": 0.0, "phi_x": 0.0, "phi_y": 0.0, "phi_z": 0.0}],
+            {"u_x": "m", "u_y": "m", "u_z": "m", "phi_x": "rad", "phi_y": "rad", "phi_z": "rad"},
+        )
+        with self.assertRaises(RfemClientError) as ctx_nan:
+            normalize_rfem_result_tables(nan_disp, empty, empty, "M", None)
+        self.assertEqual(ctx_nan.exception.code, "ERR_INVALID_RESULT_VALUE")
+
+        neg_station = self._make_table(
+            [{"loading": "CO1", "member_no": 1, "location_x": -0.1, "n": 0.0, "v_y": 0.0, "v_z": 0.0, "m_y": 0.0, "m_z": 0.0}],
+            {"location_x": "m", "n": "N", "v_y": "N", "v_z": "N", "m_y": "N·m", "m_z": "N·m"},
+        )
+        with self.assertRaises(RfemClientError):
+            normalize_rfem_result_tables(empty, empty, neg_station, "M", None)
+
+        bad_unit = self._make_table(
+            [{"loading": "CO1", "node_no": 1, "r_x": 10.0, "r_y": 0.0, "r_z": 0.0, "m_x": 0.0, "m_y": 0.0, "m_z": 0.0}],
+            {"r_x": "mm", "r_y": "N", "r_z": "N", "m_x": "N·m", "m_y": "N·m", "m_z": "N·m"},
+        )
+        with self.assertRaises(RfemClientError) as ctx_unit:
+            normalize_rfem_result_tables(empty, bad_unit, empty, "M", None)
+        self.assertEqual(ctx_unit.exception.code, "ERR_UNSUPPORTED_RESULT_UNIT")
+
+    def test_preview_and_extract_results_with_fake_application_and_quota(self):
+        """Verifies 0 Core calls in preview_results, 3 batched get_results calls + global CS in extract, and clean disconnect on errors."""
+        import dlubal.api.rfem as real_rfem
+        from dlubal.api.rfem import results as real_results
+        from dlubal.api.rfem.results import settings as real_results_settings
+        from client import RfemClient, RfemClientError
+
+        target_name = "CEMP_SCRATCH_M63_20261112"
+        target_guid = "4f97ca73-98b6-409e-a469-ae86570b3868"
+        call_log = {"get_results": [], "closed": 0, "sub_count": 200}
+
+        disp_tbl = self._make_table(
+            [{"loading": "CO1", "node_no": 2, "u_x": 0.01, "u_y": 0.0, "u_z": -0.002, "phi_x": 0.0, "phi_y": 0.003, "phi_z": 0.0}],
+            {"u_x": "m", "u_y": "m", "u_z": "m", "phi_x": "rad", "phi_y": "rad", "phi_z": "rad"},
+        )
+        react_tbl = self._make_table(
+            [{"loading": "CO1", "node_no": 1, "p_x": -1000.0, "p_y": 0.0, "p_z": 5000.0, "m_x": 0.0, "m_y": 3000.0, "m_z": 0.0}],
+            {"p_x": "N", "p_y": "N", "p_z": "N", "m_x": "N·m", "m_y": "N·m", "m_z": "N·m"},
+        )
+        force_tbl = self._make_table(
+            [{"loading": "CO1", "member_no": 1, "location_x": 0.0, "n": -5000.0, "v_y": 0.0, "v_z": 1000.0, "m_y": -3000.0, "m_z": 0.0}],
+            {"location_x": "m", "n": "N", "v_y": "N", "v_z": "N", "m_y": "N·m", "m_z": "N·m"},
+        )
+
+        class FakeApp:
+            def __init__(self, **kwargs):
+                pass
+
+            def get_subscription_info(self):
+                return types.SimpleNamespace(api_requests_count=call_log["sub_count"])
+
+            def get_application_info(self):
+                return types.SimpleNamespace(version="6.16.0006.370")
+
+            def get_model_list(self):
+                return types.SimpleNamespace(
+                    model_info=[
+                        types.SimpleNamespace(
+                            name=target_name,
+                            model_id=real_rfem.ModelId(guid=target_guid),
+                        )
+                    ]
+                )
+
+            def get_model_main_parameters(self, model_id=None):
+                return types.SimpleNamespace(model_name=target_name)
+
+            def has_results(self, model_id=None):
+                return True
+
+            def get_object_id_list(self, object_type=None, model_id=None):
+                return types.SimpleNamespace(object_id=[])
+
+            def get_results(self, results_type=None, filters=None, member_axes_system=None, support_coordinate_system=None, model_id=None):
+                call_log["sub_count"] += 1
+                call_log["get_results"].append({
+                    "results_type": results_type,
+                    "member_axes_system": member_axes_system,
+                    "support_coordinate_system": support_coordinate_system,
+                })
+                if results_type == real_results.STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS:
+                    return disp_tbl
+                if results_type == real_results.STATIC_ANALYSIS_NODES_SUPPORT_FORCES:
+                    return react_tbl
+                if results_type == real_results.STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES:
+                    return force_tbl
+                raise AssertionError(f"Unexpected results_type: {results_type}")
+
+            def close_connection(self):
+                call_log["closed"] += 1
+
+        os.environ.pop("CEMP_TEST_MOCK_SOLVER", None)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch("dlubal.api.rfem.Application", FakeApp):
+            c = RfemClient(host="127.0.0.1", port=9000)
+            c.api_key_value = "test-key"
+
+            prev = c.preview_results(target_model_name=target_name, expected_model_id=target_guid)
+            self.assertEqual(prev["core_requests_consumed"], 0)
+            self.assertTrue(prev["has_results"])
+            self.assertEqual(len(call_log["get_results"]), 0)
+            self.assertEqual(call_log["closed"], 1)
+
+            ext = c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
+            self.assertEqual(ext["core_requests_consumed"], 3)
+            self.assertEqual(ext["core_requests_attempted"], 3)
+            self.assertEqual(ext["dlubal_subscription_counter_delta"], 3)
+            self.assertEqual(len(call_log["get_results"]), 3)
+            self.assertEqual(call_log["closed"], 2)
+
+            # Verify explicit Global CS requested on support forces & XYZ axes on members
+            self.assertEqual(
+                call_log["get_results"][1]["support_coordinate_system"],
+                real_results_settings.COORDINATE_SYSTEM_GLOBAL,
+            )
+            self.assertEqual(
+                call_log["get_results"][2]["member_axes_system"],
+                real_results_settings.MEMBER_AXES_SYSTEM_MEMBER_AXES_X_Y_Z,
+            )
+
+        # Error path must still call close_connection()
+        class FailingApp(FakeApp):
+            def get_results(self, **kwargs):
+                raise RuntimeError("boom")
+
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch("dlubal.api.rfem.Application", FailingApp):
+            c = RfemClient(host="127.0.0.1", port=9000)
+            c.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError):
+                c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
+            self.assertEqual(call_log["closed"], 3)
 
 
 if __name__ == "__main__":

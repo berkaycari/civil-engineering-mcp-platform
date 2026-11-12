@@ -37,6 +37,15 @@ pub const CAP_RFEM_ANALYSIS_RUN: &str = "rfem.analysis.run";
 /// M6.4 capability: read-only solver state reconciliation checking target model reachability and `has_results` without retrying solver.
 pub const CAP_RFEM_ANALYSIS_RECONCILE: &str = "rfem.analysis.reconcile";
 
+/// M6.5 capability: read-only results extraction preview verifying target model identity, `has_results()`, and loading inventory (0 Core quota).
+pub const CAP_RFEM_RESULTS_PREVIEW: &str = "rfem.results.preview";
+
+/// M6.5 capability: extract and normalize solved RFEM 6 static analysis results into CEMP SI DTOs and EngineeringTables.
+pub const CAP_RFEM_RESULTS_EXTRACT: &str = "rfem.results.extract";
+
+/// Token format identifier for M6.5 results extraction approval tokens.
+pub const RESULTS_APPROVAL_TOKEN_VERSION: &str = "v1_results_hmac_sha256";
+
 /// Standard installation paths for RFEM 6 on Windows.
 pub const DEFAULT_RFEM_6_16_PYTHON_EXE: &str = r"D:\Dlubal\RFEM 6.16\bin\python.exe";
 pub const DEFAULT_PROGRAMFILES_RFEM_PYTHON_EXE: &str =
@@ -1698,6 +1707,509 @@ pub struct RfemAnalysisRunReport {
 }
 
 // -----------------------------------------------------------------------------
+// Typed DTOs for M6.5 Operations (Results Preview, Approval, Extract & Persistence)
+// -----------------------------------------------------------------------------
+
+/// Default relative workspace path template for persisted M6.5 structural result bundles.
+pub fn default_results_output_path(target_model_name: &str) -> String {
+    let sanitized: String = target_model_name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if sanitized.is_empty() {
+        "rfem_model".to_string()
+    } else {
+        sanitized
+    };
+    format!("cemp_rfem_results_{stem}.json")
+}
+
+/// Normalizes loading filter values for deterministic canonical hashing and binding.
+pub fn canonicalize_loading_filter(filter: Option<&[String]>) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    if let Some(items) = filter {
+        for item in items {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                set.insert(trimmed.to_string());
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Computes canonical SHA-256 hash binding all parameters of an authorized RFEM result extraction plan.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_canonical_results_plan_hash(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    loading_filter: &[String],
+    output_path: &str,
+    display_length_unit: cemp_units::EngineeringUnit,
+    display_angle_unit: cemp_units::EngineeringUnit,
+    display_force_unit: cemp_units::EngineeringUnit,
+    display_moment_unit: cemp_units::EngineeringUnit,
+    project_id: &str,
+    revision: &str,
+    endpoint: &str,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct CanonicalResultsPlan<'a> {
+        target_model_name: &'a str,
+        expected_model_id: Option<String>,
+        loading_filter: Vec<String>,
+        output_path: &'a str,
+        display_length_unit: &'a str,
+        display_angle_unit: &'a str,
+        display_force_unit: &'a str,
+        display_moment_unit: &'a str,
+        project_id: &'a str,
+        revision: &'a str,
+        endpoint: &'a str,
+        schema: &'static str,
+    }
+
+    let norm_guid = expected_model_id
+        .map(|g| g.trim().to_ascii_lowercase())
+        .filter(|g| !g.is_empty());
+
+    let canonical = CanonicalResultsPlan {
+        target_model_name: target_model_name.trim(),
+        expected_model_id: norm_guid,
+        loading_filter: canonicalize_loading_filter(Some(loading_filter)),
+        output_path: output_path.trim(),
+        display_length_unit: display_length_unit.symbol(),
+        display_angle_unit: display_angle_unit.symbol(),
+        display_force_unit: display_force_unit.symbol(),
+        display_moment_unit: display_moment_unit.symbol(),
+        project_id: project_id.trim(),
+        revision: revision.trim(),
+        endpoint: endpoint.trim(),
+        schema: "cemp.rfem.results.plan.v1",
+    };
+
+    let bytes = serde_json::to_vec(&canonical).map_err(|e| e.to_string())?;
+    Ok(hex::encode(sha2::Sha256::digest(&bytes)))
+}
+
+/// Cryptographic HMAC-SHA256 approval token bound to a specific RFEM results extraction plan (`results-` nonce domain).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemResultsApprovalToken {
+    pub token_version: String,
+    pub results_plan_hash: String,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_filter: Vec<String>,
+    pub output_path: String,
+    pub project_id: String,
+    pub revision: String,
+    pub endpoint: String,
+    pub nonce: String,
+    pub issued_at_epoch_s: u64,
+    pub expires_at_epoch_s: u64,
+    pub estimated_core_requests: u32,
+    pub token_signature: String,
+}
+
+impl RfemResultsApprovalToken {
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate(
+        results_plan_hash: &str,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        loading_filter: &[String],
+        output_path: &str,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        estimated_core_requests: u32,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        let key = get_approval_signing_key()?;
+        Self::generate_with_key(
+            &key,
+            results_plan_hash,
+            target_model_name,
+            expected_model_id,
+            loading_filter,
+            output_path,
+            project_id,
+            revision,
+            endpoint,
+            estimated_core_requests,
+            ttl_seconds,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_key(
+        key: &[u8],
+        results_plan_hash: &str,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        loading_filter: &[String],
+        output_path: &str,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        estimated_core_requests: u32,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        if key.len() < 32 {
+            return Err("Signing key must be at least 32 bytes.".into());
+        }
+        if ttl_seconds == 0 || ttl_seconds > MAX_TOKEN_TTL_SECONDS {
+            return Err(format!(
+                "TTL must be between 1 and {} seconds (requested: {}).",
+                MAX_TOKEN_TTL_SECONDS, ttl_seconds
+            ));
+        }
+
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+        let expires = now + ttl_seconds;
+        let nonce = format!("results-{}", uuid::Uuid::new_v4());
+        let sorted_filters = canonicalize_loading_filter(Some(loading_filter));
+
+        let mut token = Self {
+            token_version: RESULTS_APPROVAL_TOKEN_VERSION.to_string(),
+            results_plan_hash: results_plan_hash.to_string(),
+            target_model_name: target_model_name.trim().to_string(),
+            expected_model_id: expected_model_id
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+            loading_filter: sorted_filters,
+            output_path: output_path.trim().to_string(),
+            project_id: project_id.trim().to_string(),
+            revision: revision.trim().to_string(),
+            endpoint: endpoint.trim().to_string(),
+            nonce,
+            issued_at_epoch_s: now,
+            expires_at_epoch_s: expires,
+            estimated_core_requests,
+            token_signature: String::new(),
+        };
+
+        let payload = token.canonical_payload_to_sign();
+        let sig = hmac_sha256(key, payload.as_bytes());
+        token.token_signature = hex::encode(sig);
+        Ok(token)
+    }
+
+    pub fn canonical_payload_to_sign(&self) -> String {
+        let filters_str = self.loading_filter.join(",");
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.token_version,
+            self.results_plan_hash,
+            self.target_model_name,
+            self.expected_model_id.as_deref().unwrap_or(""),
+            filters_str,
+            self.output_path,
+            self.project_id,
+            self.revision,
+            self.endpoint,
+            self.estimated_core_requests,
+            self.issued_at_epoch_s,
+            self.expires_at_epoch_s,
+            self.nonce,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_model_id: Option<&str>,
+        expected_loading_filter: &[String],
+        expected_output_path: &str,
+        expected_project_id: &str,
+        expected_revision: &str,
+        expected_endpoint: &str,
+    ) -> Result<(), String> {
+        let key = get_approval_signing_key()?;
+        self.verify_with_key(
+            &key,
+            expected_plan_hash,
+            expected_target_model_name,
+            expected_model_id,
+            expected_loading_filter,
+            expected_output_path,
+            expected_project_id,
+            expected_revision,
+            expected_endpoint,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_with_key(
+        &self,
+        key: &[u8],
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_model_id: Option<&str>,
+        expected_loading_filter: &[String],
+        expected_output_path: &str,
+        expected_project_id: &str,
+        expected_revision: &str,
+        expected_endpoint: &str,
+    ) -> Result<(), String> {
+        if self.token_version != RESULTS_APPROVAL_TOKEN_VERSION {
+            return Err(format!(
+                "Unsupported results approval token version: '{}'. Expected: '{}'.",
+                self.token_version, RESULTS_APPROVAL_TOKEN_VERSION
+            ));
+        }
+
+        if !self.nonce.starts_with("results-") {
+            return Err(
+                "Results approval token nonce must belong to the 'results-' domain.".to_string(),
+            );
+        }
+
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+
+        if self.issued_at_epoch_s > now + 5 {
+            return Err("Results approval token has invalid future issue timestamp.".into());
+        }
+
+        if self.expires_at_epoch_s <= self.issued_at_epoch_s
+            || self
+                .expires_at_epoch_s
+                .saturating_sub(self.issued_at_epoch_s)
+                > MAX_TOKEN_TTL_SECONDS
+        {
+            return Err("Results approval token TTL violates permitted boundaries.".into());
+        }
+
+        if now > self.expires_at_epoch_s {
+            return Err(
+                "Results approval token has expired. Re-run preview to obtain a fresh token."
+                    .into(),
+            );
+        }
+
+        if self.results_plan_hash != expected_plan_hash {
+            return Err(format!(
+                "Results approval token plan_hash mismatch: token has '{}', but request computes '{}'.",
+                self.results_plan_hash, expected_plan_hash
+            ));
+        }
+
+        if self.target_model_name != expected_target_model_name.trim() {
+            return Err(format!(
+                "Results approval token target_model_name mismatch: token has '{}', but execution requested '{}'.",
+                self.target_model_name, expected_target_model_name
+            ));
+        }
+
+        let norm_expected_id = expected_model_id
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        if self.expected_model_id != norm_expected_id {
+            return Err(format!(
+                "Results approval token expected_model_id mismatch: token has '{:?}', but execution requested '{:?}'.",
+                self.expected_model_id, norm_expected_id
+            ));
+        }
+
+        let sorted_req_filters = canonicalize_loading_filter(Some(expected_loading_filter));
+        if self.loading_filter != sorted_req_filters
+            || self.output_path != expected_output_path.trim()
+        {
+            return Err(
+                "Results approval token extraction scope (loading_filter/output_path) does not match request."
+                    .into(),
+            );
+        }
+
+        if self.project_id != expected_project_id.trim()
+            || self.revision != expected_revision.trim()
+            || self.endpoint != expected_endpoint.trim()
+        {
+            return Err(
+                "Results approval token project/revision/endpoint binding mismatch.".into(),
+            );
+        }
+
+        let payload = self.canonical_payload_to_sign();
+        let expected_sig = hmac_sha256(key, payload.as_bytes());
+        let provided_sig = hex::decode(&self.token_signature)
+            .map_err(|_| "Results approval token signature is not valid hex.".to_string())?;
+
+        if !constant_time_eq(&expected_sig, &provided_sig) {
+            return Err(
+                "Results approval token HMAC signature verification failed (tampered token or invalid key)."
+                    .into(),
+            );
+        }
+
+        Ok(())
+    }
+}
+
+/// Parameters for `cemp_rfem_results_preview`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemResultsPreviewParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    pub port: Option<u16>,
+    /// Exact RFEM model name containing solved results.
+    pub target_model_name: String,
+    /// Optional RFEM ModelId GUID pinning the exact target model instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    /// Optional loading name filter(s) (e.g., ["CO1", "LC1"]). Empty extracts all solved loadings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_filter: Option<Vec<String>>,
+    /// Relative workspace path for persisted result bundle JSON artifact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    /// Display unit for displacement/station columns in generated EngineeringTables (default: m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_length_unit: Option<cemp_units::EngineeringUnit>,
+    /// Display unit for rotation columns in generated EngineeringTables (default: rad).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_angle_unit: Option<cemp_units::EngineeringUnit>,
+    /// Display unit for force/reaction columns in generated EngineeringTables (default: N).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_force_unit: Option<cemp_units::EngineeringUnit>,
+    /// Display unit for moment columns in generated EngineeringTables (default: N·m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_moment_unit: Option<cemp_units::EngineeringUnit>,
+    /// Project identifier for provenance.
+    pub project_id: Option<String>,
+    /// Project revision string for provenance.
+    pub revision: Option<String>,
+}
+
+/// Read-only preview report and plan-bound approval token for `cemp_rfem_results_preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemResultsPreviewReport {
+    pub status: String,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading_filter: Vec<String>,
+    pub output_path: String,
+    pub display_length_unit: cemp_units::EngineeringUnit,
+    pub display_angle_unit: cemp_units::EngineeringUnit,
+    pub display_force_unit: cemp_units::EngineeringUnit,
+    pub display_moment_unit: cemp_units::EngineeringUnit,
+    pub project_id: String,
+    pub revision: String,
+    pub estimated_core_requests: u32,
+    pub estimated_service_requests: u32,
+    pub planned_result_types: Vec<String>,
+    pub validation_passed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+    pub results_plan_hash: String,
+    pub approval_token: RfemResultsApprovalToken,
+}
+
+/// Parameters for `cemp_rfem_results_extract`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemResultsExtractParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    pub port: Option<u16>,
+    /// Exact RFEM model name containing solved results.
+    pub target_model_name: String,
+    /// Optional RFEM ModelId GUID pinning the exact target model instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    /// Optional loading name filter(s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_filter: Option<Vec<String>>,
+    /// Relative workspace path where validated StructuralResultBundle JSON will be persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    /// Display unit for displacement/station columns in EngineeringTables (default: m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_length_unit: Option<cemp_units::EngineeringUnit>,
+    /// Display unit for rotation columns in EngineeringTables (default: rad).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_angle_unit: Option<cemp_units::EngineeringUnit>,
+    /// Display unit for force/reaction columns in EngineeringTables (default: N).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_force_unit: Option<cemp_units::EngineeringUnit>,
+    /// Display unit for moment columns in EngineeringTables (default: N·m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_moment_unit: Option<cemp_units::EngineeringUnit>,
+    /// Project identifier for provenance.
+    pub project_id: Option<String>,
+    /// Project revision string for provenance.
+    pub revision: Option<String>,
+    /// Explicit approval flag (MUST be true).
+    pub approved: bool,
+    /// Cryptographic HMAC-SHA256 approval token returned by `cemp_rfem_results_preview`.
+    pub approval_token: RfemResultsApprovalToken,
+}
+
+/// Complete audit report returned by `cemp_rfem_results_extract`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemResultsExtractReport {
+    pub status: String,
+    pub verification_level: String,
+    pub execution_mode: String,
+    pub operation_id: String,
+    pub correlation_id: String,
+    pub results_plan_hash: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfem_model_id: Option<String>,
+    pub has_results: bool,
+    pub output_path: String,
+    pub persisted_bytes: u64,
+    pub file_sha256: String,
+    pub readback_sha256: String,
+    pub readback_verified: bool,
+    pub manifest_registered: bool,
+    pub bundle: cemp_structural::StructuralResultBundle,
+    pub core_requests_consumed: u32,
+    pub service_requests_consumed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_requests_attempted: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_requests_failed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_requests_attempted: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_requests_failed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_counter_delta: Option<i64>,
+    pub elapsed_ms: u64,
+    pub is_fake_solver: bool,
+}
+
+// -----------------------------------------------------------------------------
 // Prerequisite Checker & Environment Policy
 // -----------------------------------------------------------------------------
 
@@ -1901,6 +2413,36 @@ pub fn rfem_capabilities() -> Vec<CapabilityContract> {
             output_schema_id: "cemp.rfem.analysis.reconcile.out.v1".into(),
             idempotency: IdempotencyClassification::IdempotentReadOnly,
             retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_RESULTS_PREVIEW.to_string(),
+            description: "Read-only results extraction preview verifying target model identity, has_results(), loading inventory, and Core quota plan (0 Core quota cost).".into(),
+            required_permission: PermissionScope::ReadOnly,
+            requires_approval: false,
+            supports_preview: false,
+            input_schema_id: "cemp.rfem.results.preview.in.v1".into(),
+            output_schema_id: "cemp.rfem.results.preview.out.v1".into(),
+            idempotency: IdempotencyClassification::IdempotentReadOnly,
+            retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_RESULTS_EXTRACT.to_string(),
+            description: "Extract and normalize RFEM 6 static analysis results (nodal displacements/rotations, global support reactions, member-local internal forces) into SI CEMP DTOs.".into(),
+            required_permission: PermissionScope::DeliverableExport,
+            requires_approval: true,
+            supports_preview: false,
+            input_schema_id: "cemp.rfem.results.extract.in.v1".into(),
+            output_schema_id: "cemp.rfem.results.extract.out.v1".into(),
+            idempotency: IdempotencyClassification::NonIdempotentAnalysis,
+            retry_policy: RetryClassification::ReconciliationRequiredBeforeRetry,
             platform_constraints: vec![PlatformConstraint::new(
                 SupportedOs::Windows,
                 SupportedArch::X86_64,

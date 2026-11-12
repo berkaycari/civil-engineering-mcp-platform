@@ -3,16 +3,19 @@
 use crate::workers::audit::WorkerAuditLog;
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
-    compute_canonical_analysis_plan_hash, locate_rfem_python_exe, locate_rfem_worker_script,
-    register_rfem_worker, validate_rfem_endpoint, AnalysisOperationLedger, ApprovalLedger,
-    RfemAnalysisApprovalToken, RfemAnalysisPreviewParams, RfemAnalysisPreviewReport,
-    RfemAnalysisReconcileParams, RfemAnalysisReconciliationReport, RfemAnalysisRunParams,
-    RfemAnalysisRunReport, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
-    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams,
-    RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
-    RfemVerificationReport, CAP_RFEM_ANALYSIS_RECONCILE, CAP_RFEM_ANALYSIS_RUN,
-    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
-    RFEM_WORKER_ID,
+    canonicalize_loading_filter, compute_canonical_analysis_plan_hash,
+    compute_canonical_results_plan_hash, default_results_output_path, locate_rfem_python_exe,
+    locate_rfem_worker_script, register_rfem_worker, validate_rfem_endpoint,
+    AnalysisOperationLedger, ApprovalLedger, RfemAnalysisApprovalToken, RfemAnalysisPreviewParams,
+    RfemAnalysisPreviewReport, RfemAnalysisReconcileParams, RfemAnalysisReconciliationReport,
+    RfemAnalysisRunParams, RfemAnalysisRunReport, RfemApplicationInfoParams,
+    RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport, RfemInspectModelParams,
+    RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken,
+    RfemModelPreviewParams, RfemModelPreviewReport, RfemResultsApprovalToken,
+    RfemResultsExtractParams, RfemResultsExtractReport, RfemResultsPreviewParams,
+    RfemResultsPreviewReport, RfemVerificationReport, CAP_RFEM_ANALYSIS_RECONCILE,
+    CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
+    CAP_RFEM_MODEL_MUTATE, CAP_RFEM_RESULTS_EXTRACT, CAP_RFEM_RESULTS_PREVIEW, RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
@@ -2316,4 +2319,788 @@ pub async fn run_rfem_analysis_workflow(
             is_fake_solver,
         })
     }
+}
+
+// -----------------------------------------------------------------------------
+// M6.5 Results Extraction, EngineeringTables, Persistence & Readback Verification
+// -----------------------------------------------------------------------------
+
+/// Persisted result bundle verification summary from disk readback.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersistedResultBundleVerification {
+    pub relative_path: String,
+    pub persisted_bytes: u64,
+    pub file_sha256: String,
+    pub readback_sha256: String,
+    pub canonical_bundle_sha256: String,
+    pub readback_verified: bool,
+    pub manifest_registered: bool,
+}
+
+fn validate_results_display_units(
+    length_unit: cemp_units::EngineeringUnit,
+    angle_unit: cemp_units::EngineeringUnit,
+    force_unit: cemp_units::EngineeringUnit,
+    moment_unit: cemp_units::EngineeringUnit,
+) -> Result<(), RfemWorkflowError> {
+    let checks = [
+        (
+            "display_length_unit",
+            cemp_units::Dimension::Length,
+            length_unit,
+        ),
+        (
+            "display_angle_unit",
+            cemp_units::Dimension::Angle,
+            angle_unit,
+        ),
+        (
+            "display_force_unit",
+            cemp_units::Dimension::Force,
+            force_unit,
+        ),
+        (
+            "display_moment_unit",
+            cemp_units::Dimension::Moment,
+            moment_unit,
+        ),
+    ];
+    for (name, expected_dim, actual) in checks {
+        if actual.dimension() != expected_dim {
+            return Err(RfemWorkflowError::ModelValidation(format!(
+                "Invalid {name} '{}': expected dimension {:?}, got {:?}",
+                actual.symbol(),
+                expected_dim,
+                actual.dimension()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Persists a validated `StructuralResultBundle` atomically inside `workspace` and performs
+/// independent byte-for-byte SHA-256 and deserialization readback verification (`WorkflowVerified`).
+pub fn persist_and_verify_result_bundle(
+    workspace: &Path,
+    rel_output_path: &str,
+    bundle: &cemp_structural::StructuralResultBundle,
+) -> Result<PersistedResultBundleVerification, RfemWorkflowError> {
+    use std::io::Write;
+
+    bundle
+        .validate()
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+    let expected_canonical_sha = bundle
+        .canonical_sha256()
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+
+    let norm_rel = cemp_project::manifest::normalize_rel_path_str(rel_output_path)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+    let safe_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, &norm_rel)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+
+    if safe_path.is_dir() {
+        return Err(RfemWorkflowError::ModelValidation(format!(
+            "Target output path '{}' points to a directory.",
+            norm_rel
+        )));
+    }
+
+    if let Some(parent) = safe_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            RfemWorkflowError::WorkerRuntime(format!(
+                "Failed to create parent directory for '{}': {e}",
+                norm_rel
+            ))
+        })?;
+    }
+
+    // Re-check canonical containment after creating any missing parent directories.
+    let verified_target = cemp_project::manifest::resolve_safe_workspace_path(workspace, &norm_rel)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+    let parent_dir = verified_target.parent().ok_or_else(|| {
+        RfemWorkflowError::ModelValidation("Resolved output path has no parent directory.".into())
+    })?;
+
+    let json_bytes = serde_json::to_vec_pretty(bundle)
+        .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
+    let file_sha256 = hex::encode(sha2::Sha256::digest(&json_bytes));
+
+    let tmp_path = parent_dir.join(format!(".cemp_results_{}.tmp", uuid::Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(&json_bytes)?;
+        f.flush()?;
+        f.sync_all()?;
+        drop(f);
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(RfemWorkflowError::WorkerRuntime(format!(
+            "Failed to write temporary result bundle '{}': {e}",
+            tmp_path.display()
+        )));
+    }
+
+    // Windows std::fs::rename replaces an existing file atomically in modern NTFS/Win32 when destination exists;
+    // remove target first only if rename fails with AlreadyExists, preserving recovery guarantees via temp file.
+    if let Err(e) = std::fs::rename(&tmp_path, &verified_target) {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            let backup_path =
+                parent_dir.join(format!(".cemp_results_bak_{}.tmp", uuid::Uuid::new_v4()));
+            if let Err(bak_err) = std::fs::rename(&verified_target, &backup_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(RfemWorkflowError::WorkerRuntime(format!(
+                    "Failed to prepare target replacement for '{}': {bak_err}",
+                    verified_target.display()
+                )));
+            }
+            if let Err(ren_err) = std::fs::rename(&tmp_path, &verified_target) {
+                let _ = std::fs::rename(&backup_path, &verified_target);
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(RfemWorkflowError::WorkerRuntime(format!(
+                    "Failed to replace result bundle '{}': {ren_err}",
+                    verified_target.display()
+                )));
+            }
+            let _ = std::fs::remove_file(&backup_path);
+        } else {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(RfemWorkflowError::WorkerRuntime(format!(
+                "Failed to persist result bundle to '{}': {e}",
+                verified_target.display()
+            )));
+        }
+    }
+
+    verify_persisted_result_bundle_on_disk(
+        workspace,
+        &norm_rel,
+        &file_sha256,
+        &expected_canonical_sha,
+    )
+}
+
+/// Reads a persisted `StructuralResultBundle` back from disk and verifies SHA-256 and domain integrity.
+pub fn verify_persisted_result_bundle_on_disk(
+    workspace: &Path,
+    rel_output_path: &str,
+    expected_file_sha256: &str,
+    expected_canonical_bundle_sha256: &str,
+) -> Result<PersistedResultBundleVerification, RfemWorkflowError> {
+    let norm_rel = cemp_project::manifest::normalize_rel_path_str(rel_output_path)
+        .map_err(|e| RfemWorkflowError::VerificationFailed(e.to_string()))?;
+    let safe_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, &norm_rel)
+        .map_err(|e| RfemWorkflowError::VerificationFailed(e.to_string()))?;
+
+    let readback_bytes = std::fs::read(&safe_path).map_err(|e| {
+        RfemWorkflowError::VerificationFailed(format!(
+            "Failed to read persisted result bundle back from '{}': {e}",
+            safe_path.display()
+        ))
+    })?;
+
+    let readback_sha256 = hex::encode(sha2::Sha256::digest(&readback_bytes));
+    if readback_sha256 != expected_file_sha256 {
+        return Err(RfemWorkflowError::VerificationFailed(format!(
+            "Disk readback SHA-256 mismatch for '{}': expected {}, observed {}",
+            norm_rel, expected_file_sha256, readback_sha256
+        )));
+    }
+
+    let parsed_bundle: cemp_structural::StructuralResultBundle =
+        serde_json::from_slice(&readback_bytes).map_err(|e| {
+            RfemWorkflowError::VerificationFailed(format!(
+                "Persisted result bundle '{}' failed JSON readback deserialization: {e}",
+                norm_rel
+            ))
+        })?;
+
+    parsed_bundle.validate().map_err(|e| {
+        RfemWorkflowError::VerificationFailed(format!(
+            "Persisted result bundle '{}' failed domain/EngineeringTable readback validation: {e}",
+            norm_rel
+        ))
+    })?;
+
+    let actual_canonical = parsed_bundle.canonical_sha256().map_err(|e| {
+        RfemWorkflowError::VerificationFailed(format!(
+            "Persisted result bundle '{}' failed canonical hash check: {e}",
+            norm_rel
+        ))
+    })?;
+    if actual_canonical != expected_canonical_bundle_sha256 {
+        return Err(RfemWorkflowError::VerificationFailed(format!(
+            "Persisted result bundle '{}' canonical hash mismatch after readback: expected {}, got {}",
+            norm_rel, expected_canonical_bundle_sha256, actual_canonical
+        )));
+    }
+
+    let manifest_path = workspace.join("manifest.json");
+    let mut manifest_registered = false;
+    if manifest_path.is_file() {
+        let raw_man = std::fs::read_to_string(&manifest_path).map_err(|e| {
+            RfemWorkflowError::VerificationFailed(format!(
+                "Failed to read workspace manifest.json for artifact registration: {e}"
+            ))
+        })?;
+        let mut manifest: cemp_project::ArtifactManifest =
+            serde_json::from_str(&raw_man).map_err(|e| {
+                RfemWorkflowError::VerificationFailed(format!(
+                    "Workspace manifest.json is invalid: {e}"
+                ))
+            })?;
+        manifest
+            .add_artifact_from_file(
+                workspace,
+                &norm_rel,
+                cemp_project::ArtifactType::MetadataJson,
+            )
+            .map_err(|e| RfemWorkflowError::VerificationFailed(e.to_string()))?;
+        let man_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
+        let tmp_man = workspace.join(format!(".cemp_manifest_{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp_man, &man_bytes).map_err(|e| {
+            RfemWorkflowError::VerificationFailed(format!(
+                "Failed to write updated manifest temp file: {e}"
+            ))
+        })?;
+        if let Err(e) = std::fs::rename(&tmp_man, &manifest_path) {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                let bak_man =
+                    workspace.join(format!(".cemp_manifest_bak_{}.tmp", uuid::Uuid::new_v4()));
+                let _ = std::fs::rename(&manifest_path, &bak_man);
+                if let Err(ren_err) = std::fs::rename(&tmp_man, &manifest_path) {
+                    let _ = std::fs::rename(&bak_man, &manifest_path);
+                    let _ = std::fs::remove_file(&tmp_man);
+                    return Err(RfemWorkflowError::VerificationFailed(format!(
+                        "Failed to update manifest.json: {ren_err}"
+                    )));
+                }
+                let _ = std::fs::remove_file(&bak_man);
+            } else {
+                let _ = std::fs::remove_file(&tmp_man);
+                return Err(RfemWorkflowError::VerificationFailed(format!(
+                    "Failed to update manifest.json: {e}"
+                )));
+            }
+        }
+        manifest_registered = true;
+    }
+
+    Ok(PersistedResultBundleVerification {
+        relative_path: norm_rel,
+        persisted_bytes: readback_bytes.len() as u64,
+        file_sha256: expected_file_sha256.to_string(),
+        readback_sha256,
+        canonical_bundle_sha256: actual_canonical,
+        readback_verified: true,
+        manifest_registered,
+    })
+}
+
+/// Orchestrates `cemp_rfem_results_preview` (non-mutating, deterministic plan & `results-` HMAC token, 0 Core quota).
+pub fn preview_rfem_results_workflow(
+    workspace: &Path,
+    params: &RfemResultsPreviewParams,
+) -> Result<RfemResultsPreviewReport, RfemWorkflowError> {
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let target_name = params.target_model_name.trim();
+    if target_name.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "target_model_name cannot be empty or whitespace for results preview".to_string(),
+        ));
+    }
+
+    let length_unit = params
+        .display_length_unit
+        .unwrap_or(cemp_units::EngineeringUnit::M);
+    let angle_unit = params
+        .display_angle_unit
+        .unwrap_or(cemp_units::EngineeringUnit::Rad);
+    let force_unit = params
+        .display_force_unit
+        .unwrap_or(cemp_units::EngineeringUnit::N);
+    let moment_unit = params
+        .display_moment_unit
+        .unwrap_or(cemp_units::EngineeringUnit::Nm);
+    validate_results_display_units(length_unit, angle_unit, force_unit, moment_unit)?;
+
+    let raw_output = params
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| default_results_output_path(target_name));
+    let output_path = cemp_project::manifest::normalize_rel_path_str(&raw_output)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+    let _ = cemp_project::manifest::resolve_safe_workspace_path(workspace, &output_path)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+
+    let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
+    let revision = params.revision.as_deref().unwrap_or("1").trim();
+    let host = params.host.as_deref().unwrap_or("127.0.0.1");
+    let port = params.port.unwrap_or(9000);
+    let endpoint = format!("{host}:{port}");
+    let expected_model_id = params
+        .expected_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let loading_filter = canonicalize_loading_filter(params.loading_filter.as_deref());
+
+    let results_plan_hash = compute_canonical_results_plan_hash(
+        target_name,
+        expected_model_id.as_deref(),
+        &loading_filter,
+        &output_path,
+        length_unit,
+        angle_unit,
+        force_unit,
+        moment_unit,
+        project_id,
+        revision,
+        &endpoint,
+    )
+    .map_err(RfemWorkflowError::Serialization)?;
+
+    let estimated_core_requests = 3u32;
+    let estimated_service_requests = 4u32;
+
+    let approval_token = RfemResultsApprovalToken::generate(
+        &results_plan_hash,
+        target_name,
+        expected_model_id.as_deref(),
+        &loading_filter,
+        &output_path,
+        project_id,
+        revision,
+        &endpoint,
+        estimated_core_requests,
+        900,
+    )
+    .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    Ok(RfemResultsPreviewReport {
+        status: "RESULTS_PREVIEW_READY".to_string(),
+        target_model_name: target_name.to_string(),
+        expected_model_id,
+        loading_filter,
+        output_path,
+        display_length_unit: length_unit,
+        display_angle_unit: angle_unit,
+        display_force_unit: force_unit,
+        display_moment_unit: moment_unit,
+        project_id: project_id.to_string(),
+        revision: revision.to_string(),
+        estimated_core_requests,
+        estimated_service_requests,
+        planned_result_types: vec![
+            "STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS".to_string(),
+            "STATIC_ANALYSIS_NODES_SUPPORT_FORCES".to_string(),
+            "STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES".to_string(),
+        ],
+        validation_passed: true,
+        diagnostics: Vec::new(),
+        results_plan_hash,
+        approval_token,
+    })
+}
+
+/// Builds the canonical operator confirmation phrase for live results extraction.
+/// Phrase format: `EXTRACT <TARGET_MODEL_NAME> <GUID_PREFIX> <HASH_PREFIX>` (8-char prefixes).
+pub fn build_results_confirmation_phrase(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    results_plan_hash: &str,
+) -> String {
+    let guid_prefix = expected_model_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|g| &g[..g.len().min(8)])
+        .unwrap_or("ANYGUID");
+    let hash_prefix = &results_plan_hash[..results_plan_hash.len().min(8)];
+    format!(
+        "EXTRACT {} {} {}",
+        target_model_name.trim(),
+        guid_prefix,
+        hash_prefix
+    )
+}
+
+/// Verifies whether operator input matches the canonical live results extraction phrase.
+pub fn verify_results_confirmation_phrase(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    results_plan_hash: &str,
+    input: &str,
+) -> bool {
+    let expected =
+        build_results_confirmation_phrase(target_model_name, expected_model_id, results_plan_hash);
+    input.trim() == expected
+}
+
+/// Builds operator-facing JSON details from a results preview report and optional worker observation.
+pub fn build_harness_results_preview_details(
+    preview: &RfemResultsPreviewReport,
+    worker_observation: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let guid_arg = preview
+        .expected_model_id
+        .as_deref()
+        .map(|g| format!(" --expected-model-id {g}"))
+        .unwrap_or_default();
+    let out_arg = format!(" --results-output {}", preview.output_path);
+    serde_json::json!({
+        "status": preview.status,
+        "target_model_name": preview.target_model_name,
+        "expected_model_id": preview.expected_model_id,
+        "loading_filter": preview.loading_filter,
+        "output_path": preview.output_path,
+        "display_units": {
+            "length": preview.display_length_unit.symbol(),
+            "angle": preview.display_angle_unit.symbol(),
+            "force": preview.display_force_unit.symbol(),
+            "moment": preview.display_moment_unit.symbol(),
+        },
+        "project_id": preview.project_id,
+        "revision": preview.revision,
+        "results_plan_hash": preview.results_plan_hash,
+        "planned_result_types": preview.planned_result_types,
+        "estimated_core_requests": preview.estimated_core_requests,
+        "estimated_service_requests": preview.estimated_service_requests,
+        "observation": worker_observation,
+        "confirmation_phrase": build_results_confirmation_phrase(
+            &preview.target_model_name,
+            preview.expected_model_id.as_deref(),
+            &preview.results_plan_hash,
+        ),
+        "extract_command": format!(
+            "cargo run -p cemp-mcp --bin cemp-rfem-harness -- --extract-results-live --target-model-name {}{}{} --expected-plan-hash {}",
+            preview.target_model_name, guid_arg, out_arg, preview.results_plan_hash
+        ),
+    })
+}
+
+/// Executes read-only worker `rfem.results.preview` (0 Core quota cost) to inspect `has_results()` and loadings.
+pub async fn observe_rfem_results_preview_workflow(
+    workspace: &Path,
+    host: Option<&str>,
+    port: Option<u16>,
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    loading_filter: Option<&[String]>,
+) -> Result<serde_json::Value, RfemWorkflowError> {
+    validate_rfem_endpoint(host, port).map_err(RfemWorkflowError::EndpointSecurity)?;
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
+    let worker_script =
+        locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
+
+    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
+    runtime
+        .start_worker(RFEM_WORKER_ID)
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let payload = serde_json::json!({
+        "host": host.unwrap_or("127.0.0.1"),
+        "port": port.unwrap_or(9000),
+        "target_model_name": target_model_name.trim(),
+        "expected_model_id": expected_model_id,
+        "loading_filter": loading_filter,
+    });
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: RFEM_WORKER_ID.to_string(),
+            operation_id: format!("op-rfem-results-prev-{}", uuid::Uuid::new_v4()),
+            capability_id: CAP_RFEM_RESULTS_PREVIEW.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 30_000,
+            payload,
+        })
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(RFEM_WORKER_ID, "results preview completed")
+        .await;
+
+    if outcome.state == OperationState::Succeeded {
+        Ok(outcome.data.unwrap_or_default())
+    } else {
+        let err = outcome.error.unwrap_or_else(|| {
+            cemp_adapter_api::StructuredWorkerError::new(
+                "ERR_OPERATION_FAILED",
+                "rfem.results.preview failed without details",
+            )
+        });
+        Err(RfemWorkflowError::OperationFailed {
+            code: err.code,
+            message: err.message,
+        })
+    }
+}
+
+/// Orchestrates `cemp_rfem_results_extract`:
+/// verifies approval + `results-` HMAC token + nonce consumption -> calls Python `rfem.results.extract` ->
+/// normalizes into `StructuralResultBundle` with `EngineeringTable`s -> atomic persist + SHA-256 disk readback verification (`WorkflowVerified`).
+pub async fn extract_rfem_results_workflow(
+    workspace: &Path,
+    params: &RfemResultsExtractParams,
+) -> Result<RfemResultsExtractReport, RfemWorkflowError> {
+    if !params.approved {
+        return Err(RfemWorkflowError::ApprovalRequired);
+    }
+
+    validate_rfem_endpoint(params.host.as_deref(), params.port)
+        .map_err(RfemWorkflowError::EndpointSecurity)?;
+
+    if !cfg!(windows) {
+        return Err(RfemWorkflowError::UnsupportedPlatform(
+            "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+        ));
+    }
+
+    let target_name = params.target_model_name.trim();
+    if target_name.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "target_model_name cannot be empty or whitespace".to_string(),
+        ));
+    }
+
+    let length_unit = params
+        .display_length_unit
+        .unwrap_or(cemp_units::EngineeringUnit::M);
+    let angle_unit = params
+        .display_angle_unit
+        .unwrap_or(cemp_units::EngineeringUnit::Rad);
+    let force_unit = params
+        .display_force_unit
+        .unwrap_or(cemp_units::EngineeringUnit::N);
+    let moment_unit = params
+        .display_moment_unit
+        .unwrap_or(cemp_units::EngineeringUnit::Nm);
+    validate_results_display_units(length_unit, angle_unit, force_unit, moment_unit)?;
+
+    let raw_output = params
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| default_results_output_path(target_name));
+    let output_path = cemp_project::manifest::normalize_rel_path_str(&raw_output)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+    let _ = cemp_project::manifest::resolve_safe_workspace_path(workspace, &output_path)
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+
+    let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
+    let revision = params.revision.as_deref().unwrap_or("1").trim();
+    let host = params.host.as_deref().unwrap_or("127.0.0.1");
+    let port = params.port.unwrap_or(9000);
+    let endpoint = format!("{host}:{port}");
+    let expected_guid_opt = params
+        .expected_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let loading_filter = canonicalize_loading_filter(params.loading_filter.as_deref());
+
+    let results_plan_hash = compute_canonical_results_plan_hash(
+        target_name,
+        expected_guid_opt.as_deref(),
+        &loading_filter,
+        &output_path,
+        length_unit,
+        angle_unit,
+        force_unit,
+        moment_unit,
+        project_id,
+        revision,
+        &endpoint,
+    )
+    .map_err(RfemWorkflowError::Serialization)?;
+
+    params
+        .approval_token
+        .verify(
+            &results_plan_hash,
+            target_name,
+            expected_guid_opt.as_deref(),
+            &loading_filter,
+            &output_path,
+            project_id,
+            revision,
+            &endpoint,
+        )
+        .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    ApprovalLedger::consume_nonce(Some(workspace), &params.approval_token.nonce)
+        .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
+    let worker_script =
+        locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
+
+    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
+    runtime
+        .start_worker(RFEM_WORKER_ID)
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+
+    let operation_id = format!("op-rfem-results-{}", uuid::Uuid::new_v4());
+    let correlation_id = format!("corr-rfem-results-{}", uuid::Uuid::new_v4());
+    let start_ms = current_epoch_ms()?;
+
+    let payload = serde_json::json!({
+        "host": host,
+        "port": port,
+        "target_model_name": target_name,
+        "expected_model_id": expected_guid_opt,
+        "loading_filter": if loading_filter.is_empty() { serde_json::Value::Null } else { serde_json::json!(loading_filter) },
+    });
+
+    let outcome = runtime
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: RFEM_WORKER_ID.to_string(),
+            operation_id: operation_id.clone(),
+            capability_id: CAP_RFEM_RESULTS_EXTRACT.to_string(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::DeliverableExport,
+                approved: true,
+                approval_reference: Some(params.approval_token.nonce.clone()),
+            },
+            timeout_ms: 120_000,
+            payload,
+        })
+        .await
+        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+
+    let _ = runtime
+        .stop_worker(RFEM_WORKER_ID, "results extraction completed")
+        .await;
+
+    let elapsed_ms = current_epoch_ms()?.saturating_sub(start_ms);
+
+    if outcome.state != OperationState::Succeeded {
+        let err = outcome.error.unwrap_or_else(|| {
+            cemp_adapter_api::StructuredWorkerError::new(
+                "ERR_RESULTS_EXTRACTION_FAILED",
+                "rfem.results.extract failed without error details",
+            )
+        });
+        return Err(RfemWorkflowError::OperationFailed {
+            code: err.code,
+            message: err.message,
+        });
+    }
+
+    let raw = outcome.data.unwrap_or_default();
+    let env_mock_mode = std::env::var("CEMP_TEST_MOCK_SOLVER").ok().as_deref() == Some("1");
+    let execution_mode = raw["execution_mode"]
+        .as_str()
+        .unwrap_or(if env_mock_mode { "mock" } else { "live" })
+        .to_string();
+    let is_fake_solver = raw["is_fake_solver"]
+        .as_bool()
+        .unwrap_or(env_mock_mode || execution_mode == "mock");
+
+    let result_set: cemp_structural::StructuralResultSet =
+        serde_json::from_value(raw["result_set"].clone()).map_err(|e| {
+            RfemWorkflowError::Serialization(format!(
+                "Worker result_set failed strict typed deserialization: {e}"
+            ))
+        })?;
+
+    result_set
+        .validate()
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+
+    let rev_u64 = revision.parse::<u64>().ok();
+    let tables = result_set
+        .to_engineering_tables(
+            Some(project_id),
+            rev_u64,
+            length_unit,
+            angle_unit,
+            force_unit,
+            moment_unit,
+        )
+        .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
+    let summary = result_set.summary();
+    let bundle = cemp_structural::StructuralResultBundle {
+        schema_version: cemp_structural::STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION.to_string(),
+        project_id: Some(project_id.to_string()),
+        project_revision: rev_u64,
+        result_set,
+        summary,
+        tables,
+    };
+
+    let persisted = persist_and_verify_result_bundle(workspace, &output_path, &bundle)?;
+
+    Ok(RfemResultsExtractReport {
+        status: "RESULTS_EXTRACTED_VERIFIED".to_string(),
+        verification_level: "WorkflowVerified".to_string(),
+        execution_mode,
+        operation_id,
+        correlation_id,
+        results_plan_hash,
+        model_name: raw["model_name"]
+            .as_str()
+            .unwrap_or(target_name)
+            .to_string(),
+        rfem_model_id: raw["rfem_model_id"]
+            .as_str()
+            .map(ToString::to_string)
+            .or(expected_guid_opt),
+        has_results: raw["has_results"].as_bool().unwrap_or(true),
+        output_path: persisted.relative_path,
+        persisted_bytes: persisted.persisted_bytes,
+        file_sha256: persisted.file_sha256,
+        readback_sha256: persisted.readback_sha256,
+        readback_verified: persisted.readback_verified,
+        manifest_registered: persisted.manifest_registered,
+        bundle,
+        core_requests_consumed: raw["core_requests_consumed"].as_u64().unwrap_or(0) as u32,
+        service_requests_consumed: raw["service_requests_consumed"].as_u64().unwrap_or(0) as u32,
+        core_requests_attempted: raw["core_requests_attempted"].as_u64().map(|v| v as u32),
+        core_requests_failed: raw["core_requests_failed"].as_u64().map(|v| v as u32),
+        service_requests_attempted: raw["service_requests_attempted"].as_u64().map(|v| v as u32),
+        service_requests_failed: raw["service_requests_failed"].as_u64().map(|v| v as u32),
+        dlubal_subscription_requests_before: raw["dlubal_subscription_requests_before"].as_i64(),
+        dlubal_subscription_requests_after: raw["dlubal_subscription_requests_after"].as_i64(),
+        dlubal_subscription_counter_delta: raw["dlubal_subscription_counter_delta"].as_i64(),
+        elapsed_ms,
+        is_fake_solver,
+    })
 }
