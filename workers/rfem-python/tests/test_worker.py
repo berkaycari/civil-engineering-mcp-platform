@@ -719,11 +719,12 @@ class TestRfemWorker(unittest.TestCase):
                 project_id="PROJ_TEST",
                 revision="42",
             )
-            self.assertEqual(report["status"], "MUTATION_APPLIED")
+            self.assertEqual(report["status"], "MOCK_VERIFIED")
+            self.assertEqual(report["execution_mode"], "mock")
             self.assertEqual(report["target_model_name"], "CEMP_TEST_PORTAL_001")
             self.assertEqual(report["project_id"], "PROJ_TEST")
             self.assertEqual(report["revision"], "42")
-            self.assertEqual(report["core_requests_consumed"], 7)
+            self.assertEqual(report["core_requests_consumed"], 0)
             self.assertEqual(report["verification"]["status"], "VERIFIED_MATCH")
             self.assertEqual(len(report["verification"]["discrepancies"]), 0)
 
@@ -754,10 +755,60 @@ class TestRfemWorker(unittest.TestCase):
             )
             self.assertEqual(state, "succeeded")
             self.assertIsNone(err)
-            self.assertEqual(data["status"], "MUTATION_APPLIED")
+            self.assertEqual(data["status"], "MOCK_VERIFIED")
+            self.assertEqual(data["execution_mode"], "mock")
             self.assertEqual(vlevel, "ContractVerified")
         finally:
             os.environ.pop("CEMP_TEST_MOCK_MODEL_CREATE", None)
+
+    def test_rfem_model_mutate_rejects_invalid_load_direction(self):
+        """M6.3.1: Mutation rejects unknown load directions without silently defaulting to global Z."""
+        client = RfemClient()
+        plan = {
+            "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}}],
+            "member_loads": [
+                {
+                    "id": 1,
+                    "load_case_id": 1,
+                    "member_id": 1,
+                    "direction": "invalid_random_direction",
+                    "magnitude": {"value": -100.0, "unit": "N/m"},
+                }
+            ],
+        }
+        with self.assertRaises(RfemClientError) as cm:
+            client.create_and_populate_model(plan=plan, target_model_name="TEST_INVALID_DIR")
+        self.assertEqual(cm.exception.code, "ERR_UNSUPPORTED_LOAD_DIRECTION")
+
+    def test_rfem_model_mutate_rejects_unsupported_dof(self):
+        """M6.3.1: Mutation rejects invalid DOF representations without silent fixed fallback."""
+        client = RfemClient()
+        plan = {
+            "nodal_supports": [
+                {
+                    "id": 1,
+                    "node_ids": [1],
+                    "translation_x": {"type": "unknown_spring_type"},
+                }
+            ],
+        }
+        with self.assertRaises(RfemClientError) as cm:
+            client.create_and_populate_model(plan=plan, target_model_name="TEST_INVALID_DOF")
+        self.assertEqual(cm.exception.code, "ERR_UNSUPPORTED_DOF")
+
+    def test_core_request_meter_accounting(self):
+        """M6.3.1: CoreRequestMeter accurately separates Core and Service methods."""
+        from client import CoreRequestMeter
+        meter = CoreRequestMeter()
+        meter.record_call("create_object_list", is_core=True, success=True)
+        meter.record_call("get_model_list", is_core=False, success=True)
+        meter.record_call("create_object_list", is_core=True, success=False, error="RPC error")
+
+        self.assertEqual(meter.core_attempts, 2)
+        self.assertEqual(meter.core_successes, 1)
+        self.assertEqual(meter.service_attempts, 1)
+        self.assertEqual(meter.service_successes, 1)
+        self.assertEqual(len(meter.records), 3)
 
     def test_rfem_model_mutate_discrepancy_detection(self):
         """M6.3: Closed-loop verification detects when readback differs beyond tolerance."""

@@ -4,11 +4,11 @@ use crate::workers::audit::WorkerAuditLog;
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
     locate_rfem_python_exe, locate_rfem_worker_script, register_rfem_worker,
-    validate_rfem_endpoint, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
-    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams,
-    RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
-    RfemVerificationReport, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
-    CAP_RFEM_MODEL_MUTATE, RFEM_WORKER_ID,
+    validate_rfem_endpoint, ApprovalLedger, RfemApplicationInfoParams, RfemApplicationInfoReport,
+    RfemHealthParams, RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport,
+    RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams,
+    RfemModelPreviewReport, RfemVerificationReport, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
+    CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, RFEM_WORKER_ID,
 };
 use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
@@ -341,15 +341,77 @@ pub fn preview_rfem_model_workflow(
     let summary = params.model.summary();
     let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
     let revision = params.revision.as_deref().unwrap_or("1").trim();
+    let endpoint = format!(
+        "{}:{}",
+        params.host.as_deref().unwrap_or("127.0.0.1"),
+        params.port.unwrap_or(9000)
+    );
 
-    // 2. Canonical plan hash computation
+    // 2. Canonical plan hash computation over the entire structural model
     let plan_canonical = serde_json::to_string(&params.model)
         .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
     let plan_hash = format!("{:x}", sha2::Sha256::digest(plan_canonical.as_bytes()));
 
-    // 3. Issue approval token with 1 hour TTL
-    let approval_token =
-        RfemModelApprovalToken::generate(&plan_hash, target_name, project_id, revision, 3600);
+    // 3. Dynamic Core request estimation based on entity categories to read back
+    let mut categories_to_read = 0;
+    if !params.model.nodes.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.lines.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.members.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.materials.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.cross_sections.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.nodal_supports.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.member_hinges.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.static_analysis_settings.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.load_cases.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.load_combinations.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.nodal_forces.is_empty() || !params.model.nodal_moments.is_empty() {
+        categories_to_read += 1;
+    }
+    if !params.model.member_loads.is_empty() {
+        categories_to_read += 1;
+    }
+
+    let estimated_core_requests = 3 + categories_to_read;
+
+    // Quota guard: reject plans that exceed safe request budget
+    const MAX_CORE_REQUEST_BUDGET: u32 = 25;
+    if estimated_core_requests > MAX_CORE_REQUEST_BUDGET {
+        return Err(RfemWorkflowError::ModelValidation(format!(
+            "Estimated Core requests ({estimated_core_requests}) exceed configured budget limit ({MAX_CORE_REQUEST_BUDGET})"
+        )));
+    }
+
+    // 4. Issue authenticated HMAC-SHA256 approval token with 1 hour TTL
+    let approval_token = RfemModelApprovalToken::generate(
+        &plan_hash,
+        target_name,
+        project_id,
+        revision,
+        &endpoint,
+        estimated_core_requests,
+        3600,
+    )
+    .map_err(RfemWorkflowError::ModelValidation)?;
 
     Ok(RfemModelPreviewReport {
         target_model_name: target_name.to_string(),
@@ -358,7 +420,7 @@ pub fn preview_rfem_model_workflow(
         summary,
         validation_passed,
         diagnostics,
-        estimated_core_requests: 7,
+        estimated_core_requests,
         plan_hash,
         approval_token,
     })
@@ -398,18 +460,34 @@ pub async fn apply_rfem_model_workflow(
 
     let project_id = params.project_id.as_deref().unwrap_or("DEFAULT").trim();
     let revision = params.revision.as_deref().unwrap_or("1").trim();
+    let endpoint = format!(
+        "{}:{}",
+        params.host.as_deref().unwrap_or("127.0.0.1"),
+        params.port.unwrap_or(9000)
+    );
 
-    // 3. Verify plan hash and cryptographic approval token
+    // 3. Verify plan hash against current model (detect model tampering after preview)
     let plan_canonical = serde_json::to_string(&params.model)
         .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
     let current_plan_hash = format!("{:x}", sha2::Sha256::digest(plan_canonical.as_bytes()));
 
     params
         .approval_token
-        .verify(&current_plan_hash, target_name, project_id, revision)
+        .verify(
+            &current_plan_hash,
+            target_name,
+            project_id,
+            revision,
+            &endpoint,
+            params.approval_token.estimated_core_requests,
+        )
         .map_err(RfemWorkflowError::InvalidApprovalToken)?;
 
-    // 4. Start worker and dispatch mutation operation
+    // 4. Host-controlled replay protection: consume nonce BEFORE dispatching mutation
+    ApprovalLedger::consume_nonce(Some(workspace), &params.approval_token.nonce)
+        .map_err(RfemWorkflowError::InvalidApprovalToken)?;
+
+    // 5. Start worker and dispatch mutation operation
     let python_exe = locate_rfem_python_exe().ok_or(RfemWorkflowError::PythonExecutableNotFound)?;
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
@@ -459,12 +537,28 @@ pub async fn apply_rfem_model_workflow(
             .as_str()
             .unwrap_or("MUTATION_APPLIED")
             .to_string();
+        let execution_mode = raw_report["execution_mode"]
+            .as_str()
+            .unwrap_or(if status == "MOCK_VERIFIED" {
+                "mock"
+            } else {
+                "live"
+            })
+            .to_string();
         let target_model_name = raw_report["target_model_name"]
             .as_str()
             .unwrap_or(target_name)
             .to_string();
+        let rfem_model_id = raw_report["model_id"].as_str().map(|s| s.to_string());
         let core_requests_consumed =
-            raw_report["core_requests_consumed"].as_u64().unwrap_or(7) as u32;
+            raw_report["core_requests_consumed"].as_u64().unwrap_or(0) as u32;
+        let service_requests_consumed = raw_report["service_requests_consumed"]
+            .as_u64()
+            .unwrap_or(0) as u32;
+        let dlubal_subscription_requests_before =
+            raw_report["dlubal_subscription_requests_before"].as_i64();
+        let dlubal_subscription_requests_after =
+            raw_report["dlubal_subscription_requests_after"].as_i64();
 
         let created_counts: BTreeMap<String, usize> =
             serde_json::from_value(raw_report["created_counts"].clone()).unwrap_or_default();
@@ -488,12 +582,17 @@ pub async fn apply_rfem_model_workflow(
 
         Ok(RfemModelApplyReport {
             status,
+            execution_mode,
             target_model_name,
+            rfem_model_id,
             project_id: project_id.to_string(),
             revision: revision.to_string(),
             created_counts,
             warnings,
             core_requests_consumed,
+            service_requests_consumed,
+            dlubal_subscription_requests_before,
+            dlubal_subscription_requests_after,
             verification,
             summary,
         })

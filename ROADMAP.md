@@ -1015,10 +1015,32 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - Implemented 2-phase mutation lifecycle (`cemp_model_preview` -> cryptographic token with 1-hr TTL & plan hash -> explicit user approval -> `cemp_model_apply`).
 - Supported isolated model creation (`app.create_model(name)`) and entity batch generation: nodes, lines, members, materials, cross-sections, nodal supports, and member hinges.
 - Applied static loads: self-weight flags/factors, nodal forces ($F_x, F_y, F_z$), nodal moments ($M_x, M_y, M_z$), and member uniform loads (`cemp-units` `ForcePerLengthDimension`).
-- Enforced strict mutation batching (`create_object_list`) consuming exactly 1 Core API request for batch entity creation (entire workflow consumed exactly 7 Core requests, safely within the 6–8 budget).
+- Enforced strict mutation batching (`create_object_list`) consuming exactly 1 Core API request for batch entity creation.
 - Implemented closed-loop readback verification against approved diff with $10^{-4}$ tolerance.
 - Registered CEMP MCP tools: `cemp_model_preview`, `cemp_model_apply`, `cemp_rfem_model_preview`, `cemp_rfem_model_apply`.
 - Enforced zero live mutations during automated test suites (`CEMP_TEST_MOCK_MODEL_CREATE=1`).
+
+#### M6.3.1 — Security, engineering fidelity & mutation reliability hardening
+
+**Status:** Completed ([Acceptance Record](docs/milestones/M6.3.1-acceptance-record.md))
+
+- Implemented RFC 2104 HMAC-SHA256 signature verification with constant-time equality check (`constant_time_eq`), cryptographically secure random nonces, bounded TTL, and clock skew tolerance.
+- Enforced strict fail-closed production key management requiring `CEMP_RFEM_APPROVAL_KEY` ($\ge 32$ bytes) in production release environments, with test keys strictly isolated.
+- Added host-controlled `ApprovalLedger` replay prevention with pre-dispatch nonce consumption (.cemp/rfem_approval_ledger.json).
+- Implemented real Core request accounting via `CoreRequestMeter` and live subscription counter verification (`get_subscription_info().api_requests_count`), eliminating hardcoded estimates.
+- Implemented dynamic quota budgeting ($3 + \text{categories}$) with strict 25-request pre-flight limit guard.
+- Hardened engineering fidelity: custom materials with `StandardParametersTreeTableRow` parameter rows ($E, \nu, \gamma, \rho, G, f_y, f_u$), custom parametric massive I-sections ($A, I_y, I_z, I_t$), strict 6-DOF support/hinge validation (rejecting silent `fixed` fallbacks), explicit load direction validation (rejecting silent `global_z` fallbacks), real `LoadCombination` object rows, and collision-free load mapping.
+- Implemented exact `ModelId` targeting for mutations and closed-loop readbacks, and captured partial failures with `ERR_MODEL_MUTATE_PARTIAL_FAILURE`.
+- Enforced evidence classification distinguishing mock runs (`MOCK_VERIFIED`) from live application verification (`MUTATION_APPLIED`).
+
+#### M6.3.2 — Live RFEM scratch model acceptance
+
+**Status:** In Progress / Preflight Pending
+
+- Deterministic scratch model creation verification in live RFEM application.
+- Exact ModelId targeting and closed-loop readback comparison against live Dlubal API state.
+- Real Core API request accounting measurement against Dlubal server-side counter.
+- Gated: requires running RFEM 6.16 process, configured API key, and explicit user authorization.
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
 
@@ -1140,8 +1162,8 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), and M6.3 (controlled model creation and batch mutation).
-**Pending:** M6.4 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), and M6.3.1 (security, engineering fidelity & mutation reliability hardening).
+**Pending:** M6.3.2 (live RFEM scratch model acceptance), M6.4 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
 **Blocked:** None currently recorded.
 
 ## Technical decisions and detailed documentation

@@ -134,56 +134,276 @@ pub struct RfemInspectModelReport {
 // Typed DTOs for M6.3 Operations (Preview & Apply)
 // -----------------------------------------------------------------------------
 
+/// Environment variable name for the RFEM mutation approval signing key.
+pub const ENV_RFEM_APPROVAL_KEY: &str = "CEMP_RFEM_APPROVAL_KEY";
+
+/// Token format and version identifier for HMAC-SHA256 tokens.
+pub const APPROVAL_TOKEN_VERSION: &str = "v2_hmac_sha256";
+
+/// Maximum permitted approval token TTL (24 hours).
+pub const MAX_TOKEN_TTL_SECONDS: u64 = 86_400;
+
+/// Standard RFC 2104 HMAC-SHA256 implementation using SHA-256.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let block_size = 64;
+    let mut k_prime = [0u8; 64];
+    if key.len() > block_size {
+        let hash = sha2::Sha256::digest(key);
+        k_prime[..32].copy_from_slice(&hash);
+    } else {
+        k_prime[..key.len()].copy_from_slice(key);
+    }
+
+    let mut o_key_pad = [0x5cu8; 64];
+    let mut i_key_pad = [0x36u8; 64];
+    for i in 0..64 {
+        o_key_pad[i] ^= k_prime[i];
+        i_key_pad[i] ^= k_prime[i];
+    }
+
+    let mut inner_hasher = sha2::Sha256::new();
+    inner_hasher.update(i_key_pad);
+    inner_hasher.update(message);
+    let inner_hash = inner_hasher.finalize();
+
+    let mut outer_hasher = sha2::Sha256::new();
+    outer_hasher.update(o_key_pad);
+    outer_hasher.update(inner_hash);
+    let result = outer_hasher.finalize();
+
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&result);
+    out
+}
+
+/// Constant-time byte-slice equality check to mitigate timing attacks.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+static TEST_SIGNING_KEY_OVERRIDE: std::sync::RwLock<Option<Vec<u8>>> = std::sync::RwLock::new(None);
+
+/// Overrides the signing key strictly for test fixtures and test suites.
+pub fn set_test_approval_signing_key(key: Option<Vec<u8>>) {
+    if let Ok(mut lock) = TEST_SIGNING_KEY_OVERRIDE.write() {
+        *lock = key;
+    }
+}
+
+/// Obtains the approval signing key from secure environment or fails closed.
+/// Never falls back to predictable secrets in production.
+pub fn get_approval_signing_key() -> Result<Vec<u8>, String> {
+    if let Ok(val) = std::env::var(ENV_RFEM_APPROVAL_KEY) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() < 32 {
+                return Err(
+                    "Configured CEMP_RFEM_APPROVAL_KEY is too short; minimum length is 32 bytes."
+                        .into(),
+                );
+            }
+            return Ok(trimmed.as_bytes().to_vec());
+        }
+    }
+
+    if let Ok(test_val) = std::env::var("CEMP_TEST_APPROVAL_KEY") {
+        let trimmed = test_val.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.as_bytes().to_vec());
+        }
+    }
+
+    if let Ok(lock) = TEST_SIGNING_KEY_OVERRIDE.read() {
+        if let Some(ref k) = *lock {
+            return Ok(k.clone());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        Ok(b"CEMP_TEST_APPROVAL_SECRET_KEY_FOR_TESTS_ONLY_64_BYTES_LONG_MINIMUM".to_vec())
+    }
+
+    #[cfg(not(debug_assertions))]
+    {
+        Err(
+            "Production approval signing key is unavailable. Configure CEMP_RFEM_APPROVAL_KEY in the environment or secret store. Mutation cannot proceed without an authenticated key."
+                .into(),
+        )
+    }
+}
+
+// Global thread-safe ledger for consumed nonces (replay protection)
+static CONSUMED_NONCES: std::sync::LazyLock<std::sync::RwLock<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashSet::new()));
+
+/// Replay-protection ledger that records and validates one-time token consumption.
+pub struct ApprovalLedger;
+
+impl ApprovalLedger {
+    /// Atomically records a consumed nonce, preventing token reuse.
+    pub fn consume_nonce(workspace: Option<&Path>, nonce: &str) -> Result<(), String> {
+        let trimmed = nonce.trim();
+        if trimmed.is_empty() {
+            return Err("Approval token nonce cannot be empty.".into());
+        }
+
+        let mut memory_ledger = CONSUMED_NONCES
+            .write()
+            .map_err(|e| format!("Approval ledger lock poisoned: {e}"))?;
+
+        if memory_ledger.contains(trimmed) {
+            return Err(format!(
+                "Approval token nonce '{trimmed}' has already been consumed (replay attack rejected)."
+            ));
+        }
+
+        if let Some(ws) = workspace {
+            let ledger_dir = ws.join(".cemp");
+            let ledger_file = ledger_dir.join("rfem_approval_ledger.json");
+            if ledger_file.is_file() {
+                if let Ok(contents) = std::fs::read_to_string(&ledger_file) {
+                    if let Ok(persisted_set) =
+                        serde_json::from_str::<std::collections::HashSet<String>>(&contents)
+                    {
+                        if persisted_set.contains(trimmed) {
+                            return Err(format!(
+                                "Approval token nonce '{trimmed}' was already consumed in previous session (replay attack rejected)."
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let _ = std::fs::create_dir_all(&ledger_dir);
+            let mut file_set = memory_ledger.clone();
+            file_set.insert(trimmed.to_string());
+            if let Ok(json_str) = serde_json::to_string(&file_set) {
+                let _ = std::fs::write(&ledger_file, json_str);
+            }
+        }
+
+        memory_ledger.insert(trimmed.to_string());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_tests() {
+        if let Ok(mut set) = CONSUMED_NONCES.write() {
+            set.clear();
+        }
+    }
+}
+
 /// Cryptographically bound approval token for RFEM model creation and mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemModelApprovalToken {
+    pub token_version: String,
     pub plan_hash: String,
     pub target_model_name: String,
     pub project_id: String,
     pub revision: String,
+    pub endpoint: String,
+    pub nonce: String,
     pub issued_at_epoch_s: u64,
     pub expires_at_epoch_s: u64,
+    pub estimated_core_requests: u32,
     pub token_signature: String,
 }
 
 impl RfemModelApprovalToken {
-    const SECRET_SALT: &'static str = "CEMP_RFEM_APPROVAL_SECRET_SALT_V1";
-
     pub fn generate(
         plan_hash: &str,
         target_model_name: &str,
         project_id: &str,
         revision: &str,
+        endpoint: &str,
+        estimated_core_requests: u32,
         ttl_seconds: u64,
-    ) -> Self {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let expires = now + ttl_seconds;
-
-        let payload_to_sign = format!(
-            "{}:{}:{}:{}:{}:{}:{}",
-            Self::SECRET_SALT,
+    ) -> Result<Self, String> {
+        let key = get_approval_signing_key()?;
+        Self::generate_with_key(
+            &key,
             plan_hash,
             target_model_name,
             project_id,
             revision,
-            now,
-            expires
-        );
-        let token_signature = format!("{:x}", sha2::Sha256::digest(payload_to_sign.as_bytes()));
+            endpoint,
+            estimated_core_requests,
+            ttl_seconds,
+        )
+    }
 
-        Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_key(
+        key: &[u8],
+        plan_hash: &str,
+        target_model_name: &str,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        estimated_core_requests: u32,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        if key.len() < 32 {
+            return Err("Signing key must be at least 32 bytes.".into());
+        }
+        if ttl_seconds == 0 || ttl_seconds > MAX_TOKEN_TTL_SECONDS {
+            return Err(format!(
+                "TTL must be between 1 and {} seconds (requested: {}).",
+                MAX_TOKEN_TTL_SECONDS, ttl_seconds
+            ));
+        }
+
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+        let expires = now + ttl_seconds;
+        let nonce = uuid::Uuid::new_v4().to_string();
+
+        let mut token = Self {
+            token_version: APPROVAL_TOKEN_VERSION.to_string(),
             plan_hash: plan_hash.to_string(),
             target_model_name: target_model_name.to_string(),
             project_id: project_id.to_string(),
             revision: revision.to_string(),
+            endpoint: endpoint.to_string(),
+            nonce,
             issued_at_epoch_s: now,
             expires_at_epoch_s: expires,
-            token_signature,
-        }
+            estimated_core_requests,
+            token_signature: String::new(),
+        };
+
+        let payload = token.canonical_payload_to_sign();
+        let sig = hmac_sha256(key, payload.as_bytes());
+        token.token_signature = hex::encode(sig);
+        Ok(token)
+    }
+
+    pub fn canonical_payload_to_sign(&self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.token_version,
+            self.plan_hash,
+            self.target_model_name,
+            self.project_id,
+            self.revision,
+            self.endpoint,
+            self.estimated_core_requests,
+            self.issued_at_epoch_s,
+            self.expires_at_epoch_s,
+            self.nonce,
+        )
     }
 
     pub fn verify(
@@ -192,12 +412,58 @@ impl RfemModelApprovalToken {
         expected_target_model_name: &str,
         expected_project_id: &str,
         expected_revision: &str,
+        expected_endpoint: &str,
+        expected_estimated_core_requests: u32,
     ) -> Result<(), String> {
+        let key = get_approval_signing_key()?;
+        self.verify_with_key(
+            &key,
+            expected_plan_hash,
+            expected_target_model_name,
+            expected_project_id,
+            expected_revision,
+            expected_endpoint,
+            expected_estimated_core_requests,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_with_key(
+        &self,
+        key: &[u8],
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_project_id: &str,
+        expected_revision: &str,
+        expected_endpoint: &str,
+        expected_estimated_core_requests: u32,
+    ) -> Result<(), String> {
+        if self.token_version != APPROVAL_TOKEN_VERSION {
+            return Err(format!(
+                "Unsupported approval token version: '{}'. Expected: '{}'.",
+                self.token_version, APPROVAL_TOKEN_VERSION
+            ));
+        }
+
         use std::time::{SystemTime, UNIX_EPOCH};
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
+            .map_err(|e| format!("System time error: {e}"))?
             .as_secs();
+
+        // 5 seconds clock-skew tolerance for future issue timestamps
+        if self.issued_at_epoch_s > now + 5 {
+            return Err("Approval token has invalid future issue timestamp.".into());
+        }
+
+        if self.expires_at_epoch_s <= self.issued_at_epoch_s
+            || self
+                .expires_at_epoch_s
+                .saturating_sub(self.issued_at_epoch_s)
+                > MAX_TOKEN_TTL_SECONDS
+        {
+            return Err("Approval token TTL violates permitted boundaries.".into());
+        }
 
         if now > self.expires_at_epoch_s {
             return Err(
@@ -233,19 +499,27 @@ impl RfemModelApprovalToken {
             ));
         }
 
-        let payload_to_sign = format!(
-            "{}:{}:{}:{}:{}:{}:{}",
-            Self::SECRET_SALT,
-            self.plan_hash,
-            self.target_model_name,
-            self.project_id,
-            self.revision,
-            self.issued_at_epoch_s,
-            self.expires_at_epoch_s
-        );
-        let expected_sig = format!("{:x}", sha2::Sha256::digest(payload_to_sign.as_bytes()));
-        if self.token_signature != expected_sig {
-            return Err("Approval token signature verification failed (tampered token).".into());
+        if self.endpoint != expected_endpoint {
+            return Err(format!(
+                "Approval token endpoint mismatch: token has '{}', but apply requested '{}'.",
+                self.endpoint, expected_endpoint
+            ));
+        }
+
+        if self.estimated_core_requests != expected_estimated_core_requests {
+            return Err(format!(
+                "Approval token estimated_core_requests mismatch: token has {}, but expected {}.",
+                self.estimated_core_requests, expected_estimated_core_requests
+            ));
+        }
+
+        let payload = self.canonical_payload_to_sign();
+        let expected_sig = hmac_sha256(key, payload.as_bytes());
+        let provided_sig = hex::decode(&self.token_signature)
+            .map_err(|_| "Approval token signature is not valid hex.".to_string())?;
+
+        if !constant_time_eq(&expected_sig, &provided_sig) {
+            return Err("Approval token HMAC signature verification failed (tampered token or invalid key).".into());
         }
 
         Ok(())
@@ -320,13 +594,21 @@ pub struct RfemVerificationReport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemModelApplyReport {
     pub status: String,
+    pub execution_mode: String,
     pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfem_model_id: Option<String>,
     pub project_id: String,
     pub revision: String,
     pub created_counts: BTreeMap<String, usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     pub core_requests_consumed: u32,
+    pub service_requests_consumed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_after: Option<i64>,
     pub verification: RfemVerificationReport,
     pub summary: cemp_structural::StructuralModelSummary,
 }

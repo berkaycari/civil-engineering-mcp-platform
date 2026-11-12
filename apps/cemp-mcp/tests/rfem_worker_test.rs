@@ -1,10 +1,10 @@
 //! Integration tests for RFEM 6 Python worker (M6.1).
 
 use cemp_mcp::workers::rfem::{
-    build_rfem_worker_spec, locate_rfem_python_exe, locate_rfem_worker_script,
-    validate_rfem_endpoint, RfemModelApplyParams, RfemModelPreviewParams,
-    CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
-    DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
+    build_rfem_worker_spec, hmac_sha256, locate_rfem_python_exe, locate_rfem_worker_script,
+    set_test_approval_signing_key, validate_rfem_endpoint, ApprovalLedger, RfemModelApplyParams,
+    RfemModelApprovalToken, RfemModelPreviewParams, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH,
+    CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE, DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
     apply_rfem_model_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
@@ -648,7 +648,7 @@ fn test_rfem_model_preview_workflow_generates_token() {
     assert_eq!(report.revision, "REV-1");
     assert!(report.validation_passed);
     assert!(report.diagnostics.is_empty());
-    assert_eq!(report.estimated_core_requests, 7);
+    assert_eq!(report.estimated_core_requests, 15);
     assert_eq!(report.summary.node_count, 4);
     assert_eq!(report.summary.member_count, 3);
     assert_eq!(report.summary.nodal_force_count, 1);
@@ -667,7 +667,9 @@ fn test_rfem_model_preview_workflow_generates_token() {
             &report.plan_hash,
             &report.target_model_name,
             &report.project_id,
-            &report.revision
+            &report.revision,
+            &report.approval_token.endpoint,
+            report.estimated_core_requests,
         )
         .is_ok());
 }
@@ -836,11 +838,12 @@ async fn test_rfem_model_apply_mock_workflow_execution() {
     );
     let report = result.unwrap();
 
-    assert_eq!(report.status, "MUTATION_APPLIED");
+    assert_eq!(report.status, "MOCK_VERIFIED");
+    assert_eq!(report.execution_mode, "mock");
     assert_eq!(report.target_model_name, "CEMP_M6_3_Mock_Portal");
     assert_eq!(report.project_id, "PRJ-M63");
     assert_eq!(report.revision, "REV-1");
-    assert_eq!(report.core_requests_consumed, 7);
+    assert_eq!(report.core_requests_consumed, 0);
     assert_eq!(report.verification.status, "VERIFIED_MATCH");
     assert!(report.verification.discrepancies.is_empty());
 
@@ -861,4 +864,156 @@ async fn test_rfem_model_apply_mock_workflow_execution() {
     assert_eq!(report.created_counts.get("nodal_forces"), Some(&1));
     assert_eq!(report.created_counts.get("nodal_moments"), Some(&1));
     assert_eq!(report.created_counts.get("member_loads"), Some(&1));
+}
+
+#[test]
+fn test_rfc4231_hmac_sha256_vector_1() {
+    // RFC 4231 Test Case 1:
+    // Key  = 0x0b repeated 20 times (20 bytes)
+    // Data = "Hi There"
+    // Digest = b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+    let key = vec![0x0bu8; 20];
+    let data = b"Hi There";
+    let computed = hmac_sha256(&key, data);
+    assert_eq!(
+        hex::encode(computed),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+}
+
+#[tokio::test]
+async fn test_approval_token_replay_attack_prevention() {
+    let td = tempdir().expect("tempdir");
+    let model = create_valid_test_portal_frame();
+    let preview_params = RfemModelPreviewParams {
+        model: model.clone(),
+        target_model_name: "CEMP_Replay_Test".to_string(),
+        project_id: Some("PRJ-SEC".to_string()),
+        revision: Some("REV-A".to_string()),
+        host: None,
+        port: None,
+    };
+    let preview = preview_rfem_model_workflow(td.path(), &preview_params).expect("preview");
+
+    // First consumption of nonce succeeds
+    assert!(ApprovalLedger::consume_nonce(Some(td.path()), &preview.approval_token.nonce).is_ok());
+
+    // Immediate second consumption with same nonce must be rejected (replay attack)
+    let second_attempt =
+        ApprovalLedger::consume_nonce(Some(td.path()), &preview.approval_token.nonce);
+    assert!(
+        second_attempt.is_err(),
+        "Second consumption of same nonce must fail as replay"
+    );
+    let err_msg = second_attempt.err().unwrap();
+    assert!(
+        err_msg.to_lowercase().contains("replay attack"),
+        "Error message must specify replay attack: {err_msg}"
+    );
+}
+
+#[test]
+fn test_approval_token_tampering_and_clock_skew() {
+    let plan_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let target_name = "ModelTest";
+    let project_id = "PRJ-01";
+    let revision = "REV-1";
+    let endpoint = "127.0.0.1:9000";
+    let est_requests = 15;
+
+    let token = RfemModelApprovalToken::generate(
+        plan_hash,
+        target_name,
+        project_id,
+        revision,
+        endpoint,
+        est_requests,
+        3600,
+    )
+    .expect("generate token");
+
+    // 1. Valid token passes
+    assert!(token
+        .verify(
+            plan_hash,
+            target_name,
+            project_id,
+            revision,
+            endpoint,
+            est_requests
+        )
+        .is_ok());
+
+    // 2. Tampered endpoint fails
+    assert!(token
+        .verify(
+            plan_hash,
+            target_name,
+            project_id,
+            revision,
+            "127.0.0.1:9001",
+            est_requests
+        )
+        .is_err());
+
+    // 3. Tampered estimated core requests fails
+    assert!(token
+        .verify(
+            plan_hash,
+            target_name,
+            project_id,
+            revision,
+            endpoint,
+            est_requests + 1
+        )
+        .is_err());
+
+    // 4. Tampered plan hash fails
+    assert!(token
+        .verify(
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            target_name,
+            project_id,
+            revision,
+            endpoint,
+            est_requests
+        )
+        .is_err());
+
+    // 5. Tampered target name fails
+    assert!(token
+        .verify(
+            plan_hash,
+            "OtherName",
+            project_id,
+            revision,
+            endpoint,
+            est_requests
+        )
+        .is_err());
+
+    // 6. Token issued in future (> 5s clock skew) fails
+    let mut future_token = token.clone();
+    future_token.issued_at_epoch_s += 120; // 2 minutes in future
+    assert!(future_token
+        .verify(
+            plan_hash,
+            target_name,
+            project_id,
+            revision,
+            endpoint,
+            est_requests
+        )
+        .is_err());
+}
+
+#[tokio::test]
+async fn test_signing_key_fails_closed_when_invalid() {
+    let _guard = ENV_LOCK.lock().await;
+    set_test_approval_signing_key(None);
+    std::env::set_var("CEMP_RFEM_APPROVAL_KEY", "short_key_under_32_bytes");
+    let res = cemp_mcp::workers::rfem::get_approval_signing_key();
+    assert!(res.is_err());
+    assert!(res.unwrap_err().contains("too short"));
+    std::env::remove_var("CEMP_RFEM_APPROVAL_KEY");
 }

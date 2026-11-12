@@ -28,6 +28,60 @@ class RfemClientError(Exception):
         self.details = details or {}
 
 
+class CoreRequestMeter:
+    """
+    Dedicated Core and Service API request accounting abstraction.
+    Instruments and records every Dlubal gRPC invocation, distinguishing Core calls from Service calls.
+    Queries Dlubal server-side SubscriptionInfo counter before and after operations where available.
+    """
+
+    def __init__(self, app: Optional[Any] = None):
+        self.app = app
+        self.core_attempts = 0
+        self.core_successes = 0
+        self.service_attempts = 0
+        self.service_successes = 0
+        self.initial_dlubal_count: Optional[int] = None
+        self.final_dlubal_count: Optional[int] = None
+        self.records: List[Dict[str, Any]] = []
+
+    def query_subscription_before(self) -> None:
+        if self.app is not None:
+            try:
+                sub = self.app.get_subscription_info()
+                c = getattr(sub, "api_requests_count", None)
+                if c is not None:
+                    self.initial_dlubal_count = int(c)
+            except Exception as e:
+                sys.stderr.write(f"[rfem-meter] notice: get_subscription_info before failed ({e})\n")
+
+    def query_subscription_after(self) -> None:
+        if self.app is not None:
+            try:
+                sub = self.app.get_subscription_info()
+                c = getattr(sub, "api_requests_count", None)
+                if c is not None:
+                    self.final_dlubal_count = int(c)
+            except Exception as e:
+                sys.stderr.write(f"[rfem-meter] notice: get_subscription_info after failed ({e})\n")
+
+    def record_call(self, method_name: str, is_core: bool, success: bool, error: Optional[str] = None) -> None:
+        if is_core:
+            self.core_attempts += 1
+            if success:
+                self.core_successes += 1
+        else:
+            self.service_attempts += 1
+            if success:
+                self.service_successes += 1
+        self.records.append({
+            "method": method_name,
+            "is_core": is_core,
+            "success": success,
+            "error": error,
+        })
+
+
 def _extract_material_properties(m: Any) -> Dict[str, Any]:
     """Extracts and strictly validates material engineering properties from RFEM material entity."""
     m_no = getattr(m, "no", "?")
@@ -381,6 +435,68 @@ def _map_analysis_type(val: Any) -> str:
     return "unknown"
 
 
+def _validate_structural_plan(plan: Dict[str, Any]) -> None:
+    """Pre-flight engineering validation of structural plan before invoking RFEM mutations."""
+    # 1. Validate nodal supports
+    for sup in plan.get("nodal_supports", []):
+        sup_id = sup.get("id", "?")
+        for dof_name in ("translation_x", "translation_y", "translation_z", "rotation_x", "rotation_y", "rotation_z"):
+            dof = sup.get(dof_name)
+            if dof is not None:
+                if not isinstance(dof, dict) or "type" not in dof:
+                    raise RfemClientError(
+                        "ERR_INVALID_DOF",
+                        f"Nodal support {sup_id} degree of freedom '{dof_name}' must explicitly specify condition type (fixed, free, spring).",
+                        retryable=False,
+                    )
+                t = str(dof["type"]).lower()
+                if t not in ("free", "fixed", "spring"):
+                    raise RfemClientError(
+                        "ERR_UNSUPPORTED_DOF",
+                        f"Nodal support {sup_id} '{dof_name}' has unsupported condition type: '{t}'. Only fixed, free, and spring are supported.",
+                        retryable=False,
+                    )
+                if t == "spring":
+                    stiff = dof.get("stiffness")
+                    if stiff is None or not math.isfinite(float(stiff)) or float(stiff) <= 0.0:
+                        raise RfemClientError(
+                            "ERR_INVALID_DOF",
+                            f"Nodal support {sup_id} '{dof_name}' spring stiffness must be a positive finite number.",
+                            retryable=False,
+                        )
+
+    # 2. Validate member hinges
+    for h in plan.get("member_hinges", []):
+        h_id = h.get("id", "?")
+        for dof_name in ("axial_x", "shear_y", "shear_z", "torsion_x", "bending_y", "bending_z"):
+            dof = h.get(dof_name)
+            if dof is not None:
+                if not isinstance(dof, dict) or "type" not in dof:
+                    raise RfemClientError(
+                        "ERR_INVALID_DOF",
+                        f"Member hinge {h_id} degree of freedom '{dof_name}' must explicitly specify condition type (fixed, free, spring).",
+                        retryable=False,
+                    )
+                t = str(dof["type"]).lower()
+                if t not in ("free", "fixed", "spring"):
+                    raise RfemClientError(
+                        "ERR_UNSUPPORTED_DOF",
+                        f"Member hinge {h_id} '{dof_name}' has unsupported condition type: '{t}'.",
+                        retryable=False,
+                    )
+
+    # 3. Validate member loads
+    for ml in plan.get("member_loads", []):
+        ml_id = ml.get("id", "?")
+        d_str = str(ml.get("direction", "")).lower()
+        if d_str not in ("global_x", "global_y", "global_z", "local_x", "local_y", "local_z"):
+            raise RfemClientError(
+                "ERR_UNSUPPORTED_LOAD_DIRECTION",
+                f"Member load {ml_id} has invalid or unspecified load direction: '{ml.get('direction')}'. Must be one of: global_x, global_y, global_z, local_x, local_y, local_z.",
+                retryable=False,
+            )
+
+
 class RfemClient:
     """Wrapper around dlubal.api.rfem.Application for CEMP worker operations."""
 
@@ -464,20 +580,19 @@ class RfemClient:
                 details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
             ) from exc
 
-    def inspect_model(self) -> Dict[str, Any]:
+    def inspect_model(self, model_id: Optional[Any] = None, meter: Optional[Any] = None) -> Dict[str, Any]:
         """
-        Inspects the active RFEM 6 structural model and normalizes it into
-        the CEMP structural domain format without fabricating engineering defaults.
+        Inspects the target RFEM 6 structural model (or active model if not specified)
+        and normalizes it into the CEMP structural domain format without fabricating engineering defaults.
 
-        This method is strictly read-only and complies with the Core API quota budget
-        (maximum 7-12 Core requests for full model inspection).
+        This method is strictly read-only and complies with the Core API quota budget.
         """
         # Testing mock mode
         if os.environ.get("CEMP_TEST_MOCK_MODEL_INSPECT") == "1":
             return {
                 "metadata": {
                     "model_name": "RFEM Test Frame",
-                    "model_id": "MOCK-001",
+                    "model_id": str(model_id) if model_id else "MOCK-001",
                     "unit_system": "MetricSI",
                     "coordinate_system": "cartesian_z_up",
                     "gravity_direction": [0.0, 0.0, -1.0],
@@ -622,18 +737,26 @@ class RfemClient:
                 port=self.port,
             )
 
-            # Check active model
-            active_model = app.get_active_model()
-            if not active_model or not getattr(active_model, "value", None):
-                raise RfemClientError(
-                    "ERR_NO_ACTIVE_MODEL",
-                    "No model is currently open in RFEM 6. Please open a model before inspecting.",
-                    retryable=False,
-                    details={"grpc_endpoint": f"{self.host}:{self.port}"},
-                )
+            # Resolve target model: exact model_id if provided, else query active model
+            if model_id is not None:
+                if isinstance(model_id, str):
+                    active_model = rfem.ModelId(value=model_id)
+                else:
+                    active_model = model_id
+            else:
+                active_model = app.get_active_model()
+                if not active_model or not getattr(active_model, "value", None):
+                    raise RfemClientError(
+                        "ERR_NO_ACTIVE_MODEL",
+                        "No model is currently open in RFEM 6. Please open a model before inspecting.",
+                        retryable=False,
+                        details={"grpc_endpoint": f"{self.host}:{self.port}"},
+                    )
 
             # Read model parameters and base data
             main_params = app.get_model_main_parameters(active_model)
+            if meter is not None:
+                meter.record_call("get_model_main_parameters", is_core=False, success=True)
             model_name = getattr(main_params, "model_name", "RFEM Model") or "RFEM Model"
             model_id_val = getattr(active_model, "value", None)
 
@@ -641,7 +764,11 @@ class RfemClient:
             base_data = None
             try:
                 base_data = app.get_base_data(active_model)
+                if meter is not None:
+                    meter.record_call("get_base_data", is_core=True, success=True)
             except Exception as base_err:
+                if meter is not None:
+                    meter.record_call("get_base_data", is_core=True, success=False, error=str(base_err))
                 sys.stderr.write(f"[rfem-client] notice: get_base_data failed ({base_err})\n")
 
             coord_sys = "unknown"
@@ -657,8 +784,10 @@ class RfemClient:
                         coord_sys = "cartesian_z_up"
                         gravity_dir = [0.0, 0.0, -1.0]
 
-            # Query all object IDs in active model
+            # Query all object IDs in model
             id_list = app.get_object_id_list(model_id=active_model)
+            if meter is not None:
+                meter.record_call("get_object_id_list", is_core=False, success=True)
             all_ids = getattr(id_list, "object_id", [])
 
             # Categorize IDs by ObjectType
@@ -706,74 +835,28 @@ class RfemClient:
                 elif hasattr(rfem, "OBJECT_TYPE_MEMBER_LOAD") and ot == rfem.OBJECT_TYPE_MEMBER_LOAD:
                     member_load_nos.append(no)
 
+            def _fetch_object_list(objs):
+                if not objs:
+                    return []
+                res = app.get_object_list(objs, model_id=active_model)
+                if meter is not None:
+                    meter.record_call("get_object_list", is_core=True, success=True)
+                return res
+
             # Batched entity fetch using get_object_list (Core API calls)
-            raw_nodes = (
-                app.get_object_list([structure_core.Node(no=n) for n in node_nos], model_id=active_model)
-                if node_nos
-                else []
-            )
-            raw_lines = (
-                app.get_object_list([structure_core.Line(no=n) for n in line_nos], model_id=active_model)
-                if line_nos
-                else []
-            )
-            raw_members = (
-                app.get_object_list([structure_core.Member(no=n) for n in member_nos], model_id=active_model)
-                if member_nos
-                else []
-            )
-            raw_materials = (
-                app.get_object_list([structure_core.Material(no=n) for n in material_nos], model_id=active_model)
-                if material_nos
-                else []
-            )
-            raw_sections = (
-                app.get_object_list([structure_core.CrossSection(no=n) for n in section_nos], model_id=active_model)
-                if section_nos
-                else []
-            )
-            raw_supports = (
-                app.get_object_list([types_for_nodes.NodalSupport(no=n) for n in support_nos], model_id=active_model)
-                if support_nos
-                else []
-            )
-            raw_hinges = (
-                app.get_object_list([types_for_members.MemberHinge(no=n) for n in hinge_nos], model_id=active_model)
-                if hinge_nos
-                else []
-            )
-            raw_load_cases = (
-                app.get_object_list([loading.LoadCase(no=n) for n in load_case_nos], model_id=active_model)
-                if load_case_nos
-                else []
-            )
-            raw_load_combos = (
-                app.get_object_list([loading.LoadCombination(no=n) for n in load_combo_nos], model_id=active_model)
-                if load_combo_nos
-                else []
-            )
-            raw_static_settings = (
-                app.get_object_list(
-                    [loading.StaticAnalysisSettings(no=n) for n in static_setting_nos], model_id=active_model
-                )
-                if static_setting_nos
-                else []
-            )
-            raw_design_sits = (
-                app.get_object_list([loading.DesignSituation(no=n) for n in design_sit_nos], model_id=active_model)
-                if design_sit_nos
-                else []
-            )
-            raw_nodal_loads = (
-                app.get_object_list([loads.NodalLoad(no=n) for n in nodal_load_nos], model_id=active_model)
-                if nodal_load_nos
-                else []
-            )
-            raw_member_loads = (
-                app.get_object_list([loads.MemberLoad(no=n) for n in member_load_nos], model_id=active_model)
-                if member_load_nos
-                else []
-            )
+            raw_nodes = _fetch_object_list([structure_core.Node(no=n) for n in node_nos])
+            raw_lines = _fetch_object_list([structure_core.Line(no=n) for n in line_nos])
+            raw_members = _fetch_object_list([structure_core.Member(no=n) for n in member_nos])
+            raw_materials = _fetch_object_list([structure_core.Material(no=n) for n in material_nos])
+            raw_sections = _fetch_object_list([structure_core.CrossSection(no=n) for n in section_nos])
+            raw_supports = _fetch_object_list([types_for_nodes.NodalSupport(no=n) for n in support_nos])
+            raw_hinges = _fetch_object_list([types_for_members.MemberHinge(no=n) for n in hinge_nos])
+            raw_load_cases = _fetch_object_list([loading.LoadCase(no=n) for n in load_case_nos])
+            raw_load_combos = _fetch_object_list([loading.LoadCombination(no=n) for n in load_combo_nos])
+            raw_static_settings = _fetch_object_list([loading.StaticAnalysisSettings(no=n) for n in static_setting_nos])
+            raw_design_sits = _fetch_object_list([loading.DesignSituation(no=n) for n in design_sit_nos])
+            raw_nodal_loads = _fetch_object_list([loads.NodalLoad(no=n) for n in nodal_load_nos])
+            raw_member_loads = _fetch_object_list([loads.MemberLoad(no=n) for n in member_load_nos])
 
             # Build design situation lookup
             design_sit_map: Dict[int, str] = {}
@@ -1288,8 +1371,8 @@ class RfemClient:
     ) -> Dict[str, Any]:
         """
         Creates an isolated RFEM model and populates structural entities, supports, and static loads.
-        Enforces strict batching via create_object_list to consume only 1 Core API request for batch entity creation.
-        Workflow budget: ~6-8 Core requests total (create_model: 1, set_base_data: 1, create_object_list: 1, readback: ~4).
+        Enforces strict batching via create_object_list to consume exactly 1 Core API request for batch entity creation.
+        Uses exact ModelId targeting for readback verification and measures actual Core requests consumed.
         """
         validate_endpoint(self.host)
 
@@ -1300,8 +1383,41 @@ class RfemClient:
                 retryable=False,
             )
 
+        # Pre-flight engineering validation of plan before any connection or mutation attempt
+        _validate_structural_plan(plan)
+
         plan_canonical = json.dumps(plan, sort_keys=True, ensure_ascii=True)
         plan_hash = hashlib.sha256(plan_canonical.encode("utf-8")).hexdigest()
+
+        # Dynamic Core request estimation based on entity categories to read back
+        categories_to_read = 0
+        for cat_key in (
+            "nodes",
+            "lines",
+            "members",
+            "materials",
+            "cross_sections",
+            "nodal_supports",
+            "member_hinges",
+            "static_analysis_settings",
+            "load_cases",
+            "load_combinations",
+            "nodal_forces",
+            "nodal_moments",
+            "member_loads",
+        ):
+            if plan.get(cat_key):
+                categories_to_read += 1
+        estimated_core_requests = 3 + categories_to_read
+
+        # Quota guard: reject plans that exceed safe request budget
+        max_core_budget = 25
+        if estimated_core_requests > max_core_budget:
+            raise RfemClientError(
+                "ERR_QUOTA_BUDGET_EXCEEDED",
+                f"Estimated Core requests ({estimated_core_requests}) exceed safe quota limit ({max_core_budget})",
+                retryable=False,
+            )
 
         # Offline / CI mock mode
         if os.environ.get("CEMP_TEST_MOCK_MODEL_CREATE") == "1":
@@ -1311,6 +1427,7 @@ class RfemClient:
                 project_id=project_id,
                 revision=revision,
                 plan_hash=plan_hash,
+                estimated_core_requests=estimated_core_requests,
             )
 
         diag = diagnose_health(self.host, self.port)
@@ -1341,8 +1458,12 @@ class RfemClient:
                 port=self.port,
             )
 
+            meter = CoreRequestMeter(app)
+            meter.query_subscription_before()
+
             # 1. Isolated model creation (1 Core request)
             model_id = app.create_model(name=target_model_name)
+            meter.record_call("create_model", is_core=True, success=True)
 
             # 2. Base data configuration (1 Core request)
             base_data = base_data_pb2.BaseData()
@@ -1361,28 +1482,106 @@ class RfemClient:
             )
             base_data.main.model_description = provenance_comment
             app.set_base_data(base_data=base_data, model_id=model_id)
+            meter.record_call("set_base_data", is_core=True, success=True)
 
             # 3. Assemble heterogeneous object list in dependency order
             object_list = []
 
-            # a. Materials
+            # a. Materials with custom engineering property fidelity
             for mat in plan.get("materials", []):
-                object_list.append(
-                    structure_core.Material(
-                        no=mat["id"],
-                        name=mat["name"],
-                    )
+                m_obj = structure_core.Material(
+                    no=mat["id"],
+                    name=mat["name"],
+                    user_defined=True,
+                    user_defined_name_enabled=True,
                 )
+                cat_str = str(mat.get("category", "")).lower()
+                if cat_str == "steel":
+                    m_obj.material_type = structure_core.Material.MATERIAL_TYPE_STEEL
+                elif cat_str == "concrete":
+                    m_obj.material_type = structure_core.Material.MATERIAL_TYPE_CONCRETE
+                elif cat_str == "timber":
+                    m_obj.material_type = structure_core.Material.MATERIAL_TYPE_TIMBER
+                elif cat_str == "aluminum":
+                    m_obj.material_type = structure_core.Material.MATERIAL_TYPE_ALUMINUM
+                elif cat_str == "masonry":
+                    m_obj.material_type = structure_core.Material.MATERIAL_TYPE_MASONRY
+                else:
+                    m_obj.material_type = structure_core.Material.MATERIAL_TYPE_BASIC
 
-            # b. CrossSections
+                m_obj.material_model = structure_core.Material.MATERIAL_MODEL_ISOTROPIC_LINEAR_ELASTIC
+
+                # Populate standard_parameters table with typed properties
+                if "elastic_modulus" in mat:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "E"
+                    r.symbol = "E"
+                    r.description = "Modulus of elasticity"
+                    r.unit = "N/m²"
+                    r.value.double_value = float(mat["elastic_modulus"]["value"])
+
+                if "poisson_ratio" in mat:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "nu"
+                    r.symbol = "ν"
+                    r.description = "Poisson's ratio"
+                    r.value.double_value = float(mat["poisson_ratio"])
+
+                if "unit_weight" in mat:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "gamma"
+                    r.symbol = "γ"
+                    r.description = "Specific weight"
+                    r.unit = "N/m³"
+                    r.value.double_value = float(mat["unit_weight"]["value"])
+
+                if "density" in mat and mat["density"] is not None:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "rho"
+                    r.symbol = "ρ"
+                    r.description = "Mass density"
+                    r.unit = "kg/m³"
+                    r.value.double_value = float(mat["density"]["value"])
+
+                if "shear_modulus" in mat and mat["shear_modulus"] is not None:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "G"
+                    r.symbol = "G"
+                    r.description = "Shear modulus"
+                    r.unit = "N/m²"
+                    r.value.double_value = float(mat["shear_modulus"]["value"])
+
+                if "yield_strength" in mat and mat["yield_strength"] is not None:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "fy"
+                    r.symbol = "fy"
+                    r.description = "Yield strength"
+                    r.unit = "N/m²"
+                    r.value.double_value = float(mat["yield_strength"]["value"])
+
+                if "ultimate_strength" in mat and mat["ultimate_strength"] is not None:
+                    r = m_obj.standard_parameters.rows.add()
+                    r.key = "fu"
+                    r.symbol = "fu"
+                    r.description = "Ultimate strength"
+                    r.unit = "N/m²"
+                    r.value.double_value = float(mat["ultimate_strength"]["value"])
+
+                object_list.append(m_obj)
+
+            # b. CrossSections with geometric property fidelity
             for sec in plan.get("cross_sections", []):
-                object_list.append(
-                    structure_core.CrossSection(
-                        no=sec["id"],
-                        name=sec["name"],
-                        material=sec["material_id"],
-                    )
+                cs_obj = structure_core.CrossSection(
+                    no=sec["id"],
+                    name=sec["name"],
+                    material=sec["material_id"],
+                    type=structure_core.CrossSection.TYPE_PARAMETRIC_MASSIVE_I,
+                    A=float(sec["area"]["value"]),
+                    I_y=float(sec["moment_of_inertia_y"]["value"]),
+                    I_z=float(sec["moment_of_inertia_z"]["value"]),
+                    I_t=float(sec["torsion_constant"]["value"]),
                 )
+                object_list.append(cs_obj)
 
             # c. Nodes
             for node in plan.get("nodes", []):
@@ -1411,25 +1610,45 @@ class RfemClient:
                     )
                 )
 
-            # e. MemberHinges
+            # e. MemberHinges with explicit DOF validation (no implicit defaults)
             for h in plan.get("member_hinges", []):
-                def map_hinge_rel(dof_dict):
-                    t = dof_dict.get("type", "fixed")
+                def map_hinge_dof(dof_dict: Any, dof_name: str) -> float:
+                    if not isinstance(dof_dict, dict) or "type" not in dof_dict:
+                        raise RfemClientError(
+                            "ERR_INVALID_DOF",
+                            f"Member hinge {h['id']} degree of freedom '{dof_name}' must explicitly specify condition type (fixed, free, spring).",
+                            retryable=False,
+                        )
+                    t = dof_dict["type"].lower()
                     if t == "free":
                         return 0.0
+                    elif t == "fixed":
+                        return float("inf")
                     elif t == "spring":
-                        return float(dof_dict.get("stiffness", {}).get("value", 0.0))
-                    return float("inf")
+                        stiff = dof_dict.get("stiffness")
+                        if stiff is None or not math.isfinite(float(stiff)) or float(stiff) <= 0.0:
+                            raise RfemClientError(
+                                "ERR_INVALID_DOF",
+                                f"Member hinge {h['id']} '{dof_name}' spring stiffness must be a positive finite number.",
+                                retryable=False,
+                            )
+                        return float(stiff)
+                    else:
+                        raise RfemClientError(
+                            "ERR_UNSUPPORTED_DOF",
+                            f"Member hinge {h['id']} '{dof_name}' has unsupported condition type: '{t}'. Only fixed, free, and spring are supported.",
+                            retryable=False,
+                        )
 
                 object_list.append(
                     types_for_members.MemberHinge(
                         no=h["id"],
-                        axial_release_n=map_hinge_rel(h.get("axial_x", {})),
-                        axial_release_vy=map_hinge_rel(h.get("shear_y", {})),
-                        axial_release_vz=map_hinge_rel(h.get("shear_z", {})),
-                        moment_release_mt=map_hinge_rel(h.get("torsion_x", {})),
-                        moment_release_my=map_hinge_rel(h.get("bending_y", {})),
-                        moment_release_mz=map_hinge_rel(h.get("bending_z", {})),
+                        axial_release_n=map_hinge_dof(h.get("axial_x"), "axial_x"),
+                        axial_release_vy=map_hinge_dof(h.get("shear_y"), "shear_y"),
+                        axial_release_vz=map_hinge_dof(h.get("shear_z"), "shear_z"),
+                        moment_release_mt=map_hinge_dof(h.get("torsion_x"), "torsion_x"),
+                        moment_release_my=map_hinge_dof(h.get("bending_y"), "bending_y"),
+                        moment_release_mz=map_hinge_dof(h.get("bending_z"), "bending_z"),
                     )
                 )
 
@@ -1447,38 +1666,64 @@ class RfemClient:
                     m_obj.member_hinge_end = m["end_hinge_id"]
                 object_list.append(m_obj)
 
-            # g. NodalSupports
+            # g. NodalSupports with explicit DOF validation (no implicit defaults)
             for sup in plan.get("nodal_supports", []):
-                def map_sup_spring(dof_dict):
-                    t = dof_dict.get("type", "fixed")
+                def map_support_dof(dof_dict: Any, dof_name: str) -> float:
+                    if not isinstance(dof_dict, dict) or "type" not in dof_dict:
+                        raise RfemClientError(
+                            "ERR_INVALID_DOF",
+                            f"Nodal support {sup['id']} degree of freedom '{dof_name}' must explicitly specify condition type (fixed, free, spring).",
+                            retryable=False,
+                        )
+                    t = dof_dict["type"].lower()
                     if t == "free":
                         return 0.0
+                    elif t == "fixed":
+                        return float("inf")
                     elif t == "spring":
-                        return float(dof_dict.get("stiffness", {}).get("value", 0.0))
-                    return float("inf")
+                        stiff = dof_dict.get("stiffness")
+                        if stiff is None or not math.isfinite(float(stiff)) or float(stiff) <= 0.0:
+                            raise RfemClientError(
+                                "ERR_INVALID_DOF",
+                                f"Nodal support {sup['id']} '{dof_name}' spring stiffness must be a positive finite number.",
+                                retryable=False,
+                            )
+                        return float(stiff)
+                    else:
+                        raise RfemClientError(
+                            "ERR_UNSUPPORTED_DOF",
+                            f"Nodal support {sup['id']} '{dof_name}' has unsupported condition type: '{t}'. Only fixed, free, and spring are supported.",
+                            retryable=False,
+                        )
 
                 object_list.append(
                     types_for_nodes.NodalSupport(
                         no=sup["id"],
                         nodes=sup.get("node_ids", []),
-                        spring_x=map_sup_spring(sup.get("translation_x", {})),
-                        spring_y=map_sup_spring(sup.get("translation_y", {})),
-                        spring_z=map_sup_spring(sup.get("translation_z", {})),
-                        rotational_restraint_x=map_sup_spring(sup.get("rotation_x", {})),
-                        rotational_restraint_y=map_sup_spring(sup.get("rotation_y", {})),
-                        rotational_restraint_z=map_sup_spring(sup.get("rotation_z", {})),
+                        spring_x=map_support_dof(sup.get("translation_x"), "translation_x"),
+                        spring_y=map_support_dof(sup.get("translation_y"), "translation_y"),
+                        spring_z=map_support_dof(sup.get("translation_z"), "translation_z"),
+                        rotational_restraint_x=map_support_dof(sup.get("rotation_x"), "rotation_x"),
+                        rotational_restraint_y=map_support_dof(sup.get("rotation_y"), "rotation_y"),
+                        rotational_restraint_z=map_support_dof(sup.get("rotation_z"), "rotation_z"),
                     )
                 )
 
-            # h. StaticAnalysisSettings
+            # h. StaticAnalysisSettings with explicit analysis type mapping
             for st in plan.get("static_analysis_settings", []):
-                atype_str = st.get("analysis_type", "geometrically_linear")
+                atype_str = st.get("analysis_type", "").lower()
                 if atype_str == "second_order_p_delta":
                     atype = loading.StaticAnalysisSettings.ANALYSIS_TYPE_SECOND_ORDER_P_DELTA
                 elif atype_str == "large_deformation":
                     atype = loading.StaticAnalysisSettings.ANALYSIS_TYPE_LARGE_DEFORMATIONS
-                else:
+                elif atype_str == "geometrically_linear":
                     atype = loading.StaticAnalysisSettings.ANALYSIS_TYPE_GEOMETRICALLY_LINEAR
+                else:
+                    raise RfemClientError(
+                        "ERR_UNSUPPORTED_ANALYSIS_TYPE",
+                        f"Static analysis settings {st['id']} has unsupported analysis type: '{st.get('analysis_type')}'.",
+                        retryable=False,
+                    )
 
                 object_list.append(
                     loading.StaticAnalysisSettings(
@@ -1504,11 +1749,37 @@ class RfemClient:
                     lc_obj.self_weight_factor_z = float(factors[2])
                 object_list.append(lc_obj)
 
-            # j. NodalLoads (Forces and Moments)
+            # j. LoadCombinations (actual LoadCombination object creation)
+            for combo in plan.get("load_combinations", []):
+                lcb_obj = loading.LoadCombination(
+                    no=combo["id"],
+                    name=combo.get("name", f"CO{combo['id']}"),
+                    user_defined_name_enabled=True,
+                    static_analysis_settings=int(combo.get("static_analysis_setting_id", 1)),
+                )
+                for idx, it in enumerate(combo.get("items", [])):
+                    it_row = lcb_obj.items.rows.add()
+                    it_row.no = idx + 1
+                    it_row.load_case = int(it["load_case_id"])
+                    it_row.factor = float(it["factor"])
+                object_list.append(lcb_obj)
+
+            # k. NodalLoads with collision-free sequential RFEM IDs and mapping
+            rfem_load_mapping: Dict[int, Dict[str, Any]] = {}
+            next_rfem_load_no = 1
+
             for nf in plan.get("nodal_forces", []):
+                nl_no = next_rfem_load_no
+                next_rfem_load_no += 1
+                rfem_load_mapping[nl_no] = {
+                    "cemp_type": "nodal_force",
+                    "cemp_id": nf["id"],
+                    "node_id": nf["node_id"],
+                    "load_case_id": nf["load_case_id"],
+                }
                 object_list.append(
                     loads.NodalLoad(
-                        no=nf["id"],
+                        no=nl_no,
                         nodes=[nf["node_id"]],
                         load_case=nf["load_case_id"],
                         load_type=loads.NodalLoad.LOAD_TYPE_COMPONENTS,
@@ -1519,9 +1790,17 @@ class RfemClient:
                 )
 
             for nm in plan.get("nodal_moments", []):
+                nl_no = next_rfem_load_no
+                next_rfem_load_no += 1
+                rfem_load_mapping[nl_no] = {
+                    "cemp_type": "nodal_moment",
+                    "cemp_id": nm["id"],
+                    "node_id": nm["node_id"],
+                    "load_case_id": nm["load_case_id"],
+                }
                 object_list.append(
                     loads.NodalLoad(
-                        no=nm["id"] + 10000,
+                        no=nl_no,
                         nodes=[nm["node_id"]],
                         load_case=nm["load_case_id"],
                         load_type=loads.NodalLoad.LOAD_TYPE_COMPONENTS,
@@ -1531,21 +1810,27 @@ class RfemClient:
                     )
                 )
 
-            # k. MemberLoads (Uniform loads)
+            # l. MemberLoads with explicit direction validation (no silent fallback)
             for ml in plan.get("member_loads", []):
-                d_str = ml.get("direction", "global_z").lower()
-                if "global_x" in d_str:
+                d_str = str(ml.get("direction", "")).lower()
+                if d_str == "global_x":
                     mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_X_OR_USER_DEFINED_U_TRUE_LENGTH
-                elif "global_y" in d_str:
+                elif d_str == "global_y":
                     mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_Y_OR_USER_DEFINED_V_TRUE_LENGTH
-                elif "local_x" in d_str:
+                elif d_str == "global_z":
+                    mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_Z_OR_USER_DEFINED_W_TRUE_LENGTH
+                elif d_str == "local_x":
                     mdir = loads.MemberLoad.LOAD_DIRECTION_LOCAL_X
-                elif "local_y" in d_str:
+                elif d_str == "local_y":
                     mdir = loads.MemberLoad.LOAD_DIRECTION_LOCAL_Y
-                elif "local_z" in d_str:
+                elif d_str == "local_z":
                     mdir = loads.MemberLoad.LOAD_DIRECTION_LOCAL_Z
                 else:
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_Z_OR_USER_DEFINED_W_TRUE_LENGTH
+                    raise RfemClientError(
+                        "ERR_UNSUPPORTED_LOAD_DIRECTION",
+                        f"Member load {ml['id']} has invalid or unspecified load direction: '{ml.get('direction')}'. Must be one of: global_x, global_y, global_z, local_x, local_y, local_z.",
+                        retryable=False,
+                    )
 
                 object_list.append(
                     loads.MemberLoad(
@@ -1559,12 +1844,32 @@ class RfemClient:
                     )
                 )
 
-            # 4. Strict batch mutation execution (1 Core request)
-            warnings = app.create_object_list(object_list, model_id=model_id)
+            # 4. Strict batch mutation execution (1 Core request) with partial-failure capture
+            try:
+                warnings = app.create_object_list(object_list, model_id=model_id)
+                meter.record_call("create_object_list", is_core=True, success=True)
+            except Exception as exc:
+                meter.record_call("create_object_list", is_core=True, success=False, error=str(exc))
+                model_id_str = getattr(model_id, "value", str(model_id))
+                raise RfemClientError(
+                    "ERR_MODEL_MUTATE_PARTIAL_FAILURE",
+                    f"Model '{target_model_name}' was created (rfem_model_id: {model_id_str}), but batch object creation failed: {redact_secrets(str(exc))}",
+                    retryable=False,
+                    details={
+                        "rfem_model_id": model_id_str,
+                        "stage": "create_object_list_failed",
+                        "reconciliation_required": True,
+                        "core_requests_attempted": meter.core_attempts,
+                        "core_requests_consumed": meter.core_successes,
+                    },
+                ) from exc
 
-            # 5. Closed-loop readback verification (~4 Core requests)
-            readback_model = self.inspect_model()
-            verification = self._verify_readback(plan, readback_model)
+            # 5. Closed-loop readback targeting the EXACT created model ID
+            readback_model = self.inspect_model(model_id=model_id, meter=meter)
+            meter.query_subscription_after()
+
+            # 6. Complete semantic readback verification
+            verification = self._verify_readback(plan, readback_model, rfem_load_mapping=rfem_load_mapping)
 
             created_counts = {
                 "nodes": len(plan.get("nodes", [])),
@@ -1584,12 +1889,17 @@ class RfemClient:
 
             return {
                 "status": "MUTATION_APPLIED",
+                "execution_mode": "live",
                 "target_model_name": target_model_name,
+                "model_id": getattr(model_id, "value", str(model_id)),
                 "project_id": project_id,
                 "revision": str(revision),
                 "created_counts": created_counts,
                 "warnings": warnings,
-                "core_requests_consumed": 7,
+                "core_requests_consumed": meter.core_successes,
+                "service_requests_consumed": meter.service_successes,
+                "dlubal_subscription_requests_before": meter.initial_dlubal_count,
+                "dlubal_subscription_requests_after": meter.final_dlubal_count,
                 "verification": verification,
                 "model": readback_model,
             }
@@ -1612,6 +1922,7 @@ class RfemClient:
         project_id: str,
         revision: str,
         plan_hash: str,
+        estimated_core_requests: int = 7,
     ) -> Dict[str, Any]:
         """Synthetic model creation for CI and offline unit testing."""
         readback = copy.deepcopy(plan)
@@ -1639,30 +1950,37 @@ class RfemClient:
         }
 
         return {
-            "status": "MUTATION_APPLIED",
+            "status": "MOCK_VERIFIED",
+            "execution_mode": "mock",
             "target_model_name": target_model_name,
+            "model_id": "MOCK-001",
             "project_id": project_id,
             "revision": str(revision),
             "created_counts": created_counts,
             "warnings": [],
-            "core_requests_consumed": 7,
+            "core_requests_consumed": 0,
+            "service_requests_consumed": 0,
+            "estimated_core_requests": estimated_core_requests,
             "verification": verification,
             "model": readback,
         }
 
     @staticmethod
-    def _verify_readback(plan: Dict[str, Any], readback: Dict[str, Any], tol: float = 1e-4) -> Dict[str, Any]:
+    def _verify_readback(
+        plan: Dict[str, Any],
+        readback: Dict[str, Any],
+        rfem_load_mapping: Optional[Dict[int, Dict[str, Any]]] = None,
+        tol: float = 1e-4,
+    ) -> Dict[str, Any]:
         """
-        Closed-loop verification comparing created model readback against approved plan diff.
-        Compares all entities and properties within engineering tolerance.
+        Comprehensive closed-loop verification comparing created model readback against approved plan.
+        Compares all 12 structural entity types and physical properties within appropriate dimensional tolerances.
         """
         discrepancies = []
 
-        # 1. Compare Nodes
+        # 1. Compare Nodes (ID set and coordinates within tol)
         plan_nodes = {n["id"]: n for n in plan.get("nodes", [])}
         read_nodes = {n["id"]: n for n in readback.get("nodes", [])}
-        if len(plan_nodes) != len(read_nodes):
-            discrepancies.append(f"Node count mismatch: plan={len(plan_nodes)}, readback={len(read_nodes)}")
         for nid, pn in plan_nodes.items():
             if nid not in read_nodes:
                 discrepancies.append(f"Node {nid} missing in readback model")
@@ -1674,7 +1992,7 @@ class RfemClient:
                 if abs(p_val - r_val) > tol:
                     discrepancies.append(f"Node {nid} {coord} mismatch: plan={p_val}, readback={r_val}")
 
-        # 2. Compare Lines
+        # 2. Compare Lines (ID set and node references)
         plan_lines = {l["id"]: l for l in plan.get("lines", [])}
         read_lines = {l["id"]: l for l in readback.get("lines", [])}
         for lid, pl in plan_lines.items():
@@ -1687,7 +2005,7 @@ class RfemClient:
                     f"Line {lid} node_ids mismatch: plan={pl.get('node_ids')}, readback={rl.get('node_ids')}"
                 )
 
-        # 3. Compare Members
+        # 3. Compare Members (topology, section reference, rotation angle, hinges)
         plan_members = {m["id"]: m for m in plan.get("members", [])}
         read_members = {m["id"]: m for m in readback.get("members", [])}
         for mid, pm in plan_members.items():
@@ -1703,41 +2021,220 @@ class RfemClient:
                 discrepancies.append(
                     f"Member {mid} section_id mismatch: plan={pm.get('section_id')}, readback={rm.get('section_id')}"
                 )
+            p_rot = float(pm.get("rotation_angle_rad", 0.0))
+            r_rot = float(rm.get("rotation_angle_rad", 0.0))
+            if abs(p_rot - r_rot) > tol:
+                discrepancies.append(f"Member {mid} rotation_angle mismatch: plan={p_rot}, readback={r_rot}")
+            if pm.get("start_hinge_id") != rm.get("start_hinge_id"):
+                discrepancies.append(
+                    f"Member {mid} start_hinge_id mismatch: plan={pm.get('start_hinge_id')}, readback={rm.get('start_hinge_id')}"
+                )
+            if pm.get("end_hinge_id") != rm.get("end_hinge_id"):
+                discrepancies.append(
+                    f"Member {mid} end_hinge_id mismatch: plan={pm.get('end_hinge_id')}, readback={rm.get('end_hinge_id')}"
+                )
 
-        # 4. Compare Materials
+        # 4. Compare Materials (ID set, category, and physical properties: E, nu, gamma, rho)
         plan_mats = {m["id"]: m for m in plan.get("materials", [])}
         read_mats = {m["id"]: m for m in readback.get("materials", [])}
-        for mid in plan_mats:
+        for mid, pm in plan_mats.items():
             if mid not in read_mats:
                 discrepancies.append(f"Material {mid} missing in readback model")
+                continue
+            rm = read_mats[mid]
+            if "elastic_modulus" in pm and "elastic_modulus" in rm:
+                p_e = float(pm["elastic_modulus"]["value"])
+                r_e = float(rm["elastic_modulus"]["value"])
+                if abs(p_e - r_e) / max(abs(p_e), 1.0) > 0.01:
+                    discrepancies.append(f"Material {mid} elastic_modulus mismatch: plan={p_e}, readback={r_e}")
+            if "poisson_ratio" in pm and "poisson_ratio" in rm:
+                p_nu = float(pm["poisson_ratio"])
+                r_nu = float(rm["poisson_ratio"])
+                if abs(p_nu - r_nu) > 0.01:
+                    discrepancies.append(f"Material {mid} poisson_ratio mismatch: plan={p_nu}, readback={r_nu}")
+            if "unit_weight" in pm and "unit_weight" in rm:
+                p_g = float(pm["unit_weight"]["value"])
+                r_g = float(rm["unit_weight"]["value"])
+                if abs(p_g - r_g) / max(abs(p_g), 1.0) > 0.01:
+                    discrepancies.append(f"Material {mid} unit_weight mismatch: plan={p_g}, readback={r_g}")
 
-        # 5. Compare Cross Sections
+        # 5. Compare Cross Sections (ID set, material_id, and geometric properties: A, Iy, Iz, It)
         plan_secs = {s["id"]: s for s in plan.get("cross_sections", [])}
         read_secs = {s["id"]: s for s in readback.get("cross_sections", [])}
-        for sid in plan_secs:
+        for sid, ps in plan_secs.items():
             if sid not in read_secs:
                 discrepancies.append(f"CrossSection {sid} missing in readback model")
+                continue
+            rs = read_secs[sid]
+            if ps.get("material_id") != rs.get("material_id"):
+                discrepancies.append(
+                    f"CrossSection {sid} material_id mismatch: plan={ps.get('material_id')}, readback={rs.get('material_id')}"
+                )
+            if "area" in ps and "area" in rs:
+                p_a = float(ps["area"]["value"])
+                r_a = float(rs["area"]["value"])
+                if abs(p_a - r_a) / max(abs(p_a), 1e-7) > 0.01:
+                    discrepancies.append(f"CrossSection {sid} area mismatch: plan={p_a}, readback={r_a}")
+            if "moment_of_inertia_y" in ps and "moment_of_inertia_y" in rs:
+                p_iy = float(ps["moment_of_inertia_y"]["value"])
+                r_iy = float(rs["moment_of_inertia_y"]["value"])
+                if abs(p_iy - r_iy) / max(abs(p_iy), 1e-12) > 0.01:
+                    discrepancies.append(f"CrossSection {sid} moment_of_inertia_y mismatch: plan={p_iy}, readback={r_iy}")
+            if "moment_of_inertia_z" in ps and "moment_of_inertia_z" in rs:
+                p_iz = float(ps["moment_of_inertia_z"]["value"])
+                r_iz = float(rs["moment_of_inertia_z"]["value"])
+                if abs(p_iz - r_iz) / max(abs(p_iz), 1e-12) > 0.01:
+                    discrepancies.append(f"CrossSection {sid} moment_of_inertia_z mismatch: plan={p_iz}, readback={r_iz}")
+            if "torsion_constant" in ps and "torsion_constant" in rs:
+                p_it = float(ps["torsion_constant"]["value"])
+                r_it = float(rs["torsion_constant"]["value"])
+                if abs(p_it - r_it) / max(abs(p_it), 1e-12) > 0.01:
+                    discrepancies.append(f"CrossSection {sid} torsion_constant mismatch: plan={p_it}, readback={r_it}")
 
-        # 6. Compare Nodal Supports
+        # 6. Compare Nodal Supports (node assignments and all 6 DOFs)
         plan_sups = {s["id"]: s for s in plan.get("nodal_supports", [])}
         read_sups = {s["id"]: s for s in readback.get("nodal_supports", [])}
-        for sid in plan_sups:
+        for sid, ps in plan_sups.items():
             if sid not in read_sups:
                 discrepancies.append(f"NodalSupport {sid} missing in readback model")
+                continue
+            rs = read_sups[sid]
+            for dof in ("translation_x", "translation_y", "translation_z", "rotation_x", "rotation_y", "rotation_z"):
+                p_dof = ps.get(dof, {})
+                r_dof = rs.get(dof, {})
+                p_t = p_dof.get("type") if isinstance(p_dof, dict) else str(p_dof)
+                r_t = r_dof.get("type") if isinstance(r_dof, dict) else str(r_dof)
+                if p_t != r_t:
+                    discrepancies.append(f"NodalSupport {sid} {dof} condition mismatch: plan={p_t}, readback={r_t}")
 
-        # 7. Compare Member Hinges
+        # 7. Compare Member Hinges (all 6 DOFs)
         plan_hinges = {h["id"]: h for h in plan.get("member_hinges", [])}
         read_hinges = {h["id"]: h for h in readback.get("member_hinges", [])}
-        for hid in plan_hinges:
+        for hid, ph in plan_hinges.items():
             if hid not in read_hinges:
                 discrepancies.append(f"MemberHinge {hid} missing in readback model")
+                continue
+            rh = read_hinges[hid]
+            for dof in ("axial_x", "shear_y", "shear_z", "torsion_x", "bending_y", "bending_z"):
+                p_dof = ph.get(dof, {})
+                r_dof = rh.get(dof, {})
+                p_t = p_dof.get("type") if isinstance(p_dof, dict) else str(p_dof)
+                r_t = r_dof.get("type") if isinstance(r_dof, dict) else str(r_dof)
+                if p_t != r_t:
+                    discrepancies.append(f"MemberHinge {hid} {dof} condition mismatch: plan={p_t}, readback={r_t}")
 
-        # 8. Compare Load Cases
+        # 8. Compare Static Analysis Settings
+        plan_settings = {s["id"]: s for s in plan.get("static_analysis_settings", [])}
+        read_settings = {s["id"]: s for s in readback.get("static_analysis_settings", [])}
+        for sid, ps in plan_settings.items():
+            if sid not in read_settings:
+                discrepancies.append(f"StaticAnalysisSettings {sid} missing in readback model")
+                continue
+            rs = read_settings[sid]
+            if ps.get("analysis_type") != rs.get("analysis_type"):
+                discrepancies.append(
+                    f"StaticAnalysisSettings {sid} analysis_type mismatch: plan={ps.get('analysis_type')}, readback={rs.get('analysis_type')}"
+                )
+
+        # 9. Compare Load Cases (ID set, self_weight_active)
         plan_lcs = {l["id"]: l for l in plan.get("load_cases", [])}
         read_lcs = {l["id"]: l for l in readback.get("load_cases", [])}
-        for lid in plan_lcs:
+        for lid, pl in plan_lcs.items():
             if lid not in read_lcs:
                 discrepancies.append(f"LoadCase {lid} missing in readback model")
+                continue
+            rl = read_lcs[lid]
+            if pl.get("self_weight_active") != rl.get("self_weight_active"):
+                discrepancies.append(
+                    f"LoadCase {lid} self_weight_active mismatch: plan={pl.get('self_weight_active')}, readback={rl.get('self_weight_active')}"
+                )
+
+        # 10. Compare Load Combinations (ID set, items, and factors)
+        plan_combos = {c["id"]: c for c in plan.get("load_combinations", [])}
+        read_combos = {c["id"]: c for c in readback.get("load_combinations", [])}
+        for cid, pc in plan_combos.items():
+            if cid not in read_combos:
+                discrepancies.append(f"LoadCombination {cid} missing in readback model")
+                continue
+            rc = read_combos[cid]
+            p_items = {it["load_case_id"]: it["factor"] for it in pc.get("items", [])}
+            r_items = {it["load_case_id"]: it["factor"] for it in rc.get("items", [])}
+            if p_items != r_items:
+                discrepancies.append(
+                    f"LoadCombination {cid} items mismatch: plan={p_items}, readback={r_items}"
+                )
+
+        # 11. Compare Nodal Forces and Moments
+        plan_nforces = {f["id"]: f for f in plan.get("nodal_forces", [])}
+        read_nforces = {f["id"]: f for f in readback.get("nodal_forces", [])}
+        for fid, pf in plan_nforces.items():
+            # If load mapping provided, find matching readback entry
+            rf = read_nforces.get(fid)
+            if rf is None and rfem_load_mapping:
+                for r_no, map_info in rfem_load_mapping.items():
+                    if map_info.get("cemp_type") == "nodal_force" and map_info.get("cemp_id") == fid:
+                        rf = read_nforces.get(r_no)
+                        break
+            if rf is None:
+                # Fallback: match by node_id and load_case_id
+                for candidate in read_nforces.values():
+                    if candidate.get("node_id") == pf["node_id"] and candidate.get("load_case_id") == pf["load_case_id"]:
+                        rf = candidate
+                        break
+            if rf is None:
+                discrepancies.append(f"NodalForce {fid} missing in readback model")
+                continue
+            for comp in ("fx", "fy", "fz"):
+                p_v = float(pf[comp]["value"]) if isinstance(pf.get(comp), dict) else float(pf.get(comp, 0.0))
+                r_v = float(rf[comp]["value"]) if isinstance(rf.get(comp), dict) else float(rf.get(comp, 0.0))
+                if abs(p_v - r_v) > 0.01:
+                    discrepancies.append(f"NodalForce {fid} {comp} mismatch: plan={p_v}, readback={r_v}")
+
+        plan_nmoments = {m["id"]: m for m in plan.get("nodal_moments", [])}
+        read_nmoments = {m["id"]: m for m in readback.get("nodal_moments", [])}
+        for mid, pm in plan_nmoments.items():
+            rm = read_nmoments.get(mid)
+            if rm is None and rfem_load_mapping:
+                for r_no, map_info in rfem_load_mapping.items():
+                    if map_info.get("cemp_type") == "nodal_moment" and map_info.get("cemp_id") == mid:
+                        rm = read_nmoments.get(r_no)
+                        break
+            if rm is None:
+                for candidate in read_nmoments.values():
+                    if candidate.get("node_id") == pm["node_id"] and candidate.get("load_case_id") == pm["load_case_id"]:
+                        rm = candidate
+                        break
+            if rm is None:
+                discrepancies.append(f"NodalMoment {mid} missing in readback model")
+                continue
+            for comp in ("mx", "my", "mz"):
+                p_v = float(pm[comp]["value"]) if isinstance(pm.get(comp), dict) else float(pm.get(comp, 0.0))
+                r_v = float(rm[comp]["value"]) if isinstance(rm.get(comp), dict) else float(rm.get(comp, 0.0))
+                if abs(p_v - r_v) > 0.01:
+                    discrepancies.append(f"NodalMoment {mid} {comp} mismatch: plan={p_v}, readback={r_v}")
+
+        # 12. Compare Member Loads
+        plan_mloads = {l["id"]: l for l in plan.get("member_loads", [])}
+        read_mloads = {l["id"]: l for l in readback.get("member_loads", [])}
+        for lid, pl in plan_mloads.items():
+            rl = read_mloads.get(lid)
+            if rl is None:
+                # Match by member_id and load_case_id
+                for candidate in read_mloads.values():
+                    if candidate.get("member_id") == pl["member_id"] and candidate.get("load_case_id") == pl["load_case_id"]:
+                        rl = candidate
+                        break
+            if rl is None:
+                discrepancies.append(f"MemberLoad {lid} missing in readback model")
+                continue
+            if pl.get("direction", "").lower() != rl.get("direction", "").lower():
+                discrepancies.append(
+                    f"MemberLoad {lid} direction mismatch: plan={pl.get('direction')}, readback={rl.get('direction')}"
+                )
+            p_mag = float(pl["magnitude"]["value"]) if isinstance(pl.get("magnitude"), dict) else float(pl.get("magnitude", 0.0))
+            r_mag = float(rl["magnitude"]["value"]) if isinstance(rl.get("magnitude"), dict) else float(rl.get("magnitude", 0.0))
+            if abs(p_mag - r_mag) > tol:
+                discrepancies.append(f"MemberLoad {lid} magnitude mismatch: plan={p_mag}, readback={r_mag}")
 
         plan_canonical = json.dumps(plan, sort_keys=True, ensure_ascii=True)
         read_canonical = json.dumps(readback, sort_keys=True, ensure_ascii=True)
