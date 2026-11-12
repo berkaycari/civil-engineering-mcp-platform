@@ -251,6 +251,57 @@ def _classify_solver_exception(exc: Exception) -> Tuple[str, str]:
     return "ERR_CALCULATION_FAILED", "failed"
 
 
+def _fetch_errors_and_warnings_table(
+    app: Any,
+    rfem_mod: Any,
+    target_model: Any,
+    meter: CoreRequestMeter,
+) -> List[str]:
+    """Best-effort read of RFEM ERRORS_AND_WARNINGS_TABLE when calculation fails or emits warnings."""
+    if not hasattr(app, "get_result_table"):
+        return []
+    try:
+        from dlubal.api.rfem import results as rfem_results
+
+        table_enum = getattr(getattr(rfem_results, "ResultTable", None), "ERRORS_AND_WARNINGS_TABLE", None)
+        if table_enum is None:
+            return []
+
+        obj_id_cls = getattr(rfem_mod, "ObjectId", None)
+        loading_id = obj_id_cls() if callable(obj_id_cls) else None
+        table_res = app.get_result_table(
+            table=table_enum,
+            loading=loading_id,
+            model_id=target_model,
+        )
+        meter.record_call("get_result_table", is_core=False, success=True)
+    except Exception as exc:
+        meter.record_call("get_result_table", is_core=False, success=False, error=redact_secrets(str(exc)))
+        return []
+
+    entries: List[str] = []
+    data = getattr(table_res, "data", table_res)
+    if data is None:
+        return entries
+    if hasattr(data, "to_dict"):
+        try:
+            records = data.to_dict(orient="records")
+            for row in records[:20]:
+                parts = [f"{k}={v}" for k, v in row.items() if v not in (None, "", "nan") and str(v) != "nan"]
+                if parts:
+                    entries.append(redact_secrets(" | ".join(parts)))
+        except Exception:
+            pass
+    elif isinstance(data, list):
+        for row in data[:20]:
+            entries.append(redact_secrets(str(row)))
+    else:
+        raw_text = str(data).strip()
+        if raw_text:
+            entries.append(redact_secrets(raw_text))
+    return entries
+
+
 def _classify_solver_diagnostics(
     message: str,
     warnings: List[str],
@@ -1704,6 +1755,7 @@ class RfemClient:
                 base_data_pb2,
                 loading,
                 loads,
+                object_type_pb2,
                 structure_core,
                 types_for_members,
                 types_for_nodes,
@@ -2014,14 +2066,45 @@ class RfemClient:
                     lc_obj.self_weight_factor_z = float(factors[2])
                 object_list.append(lc_obj)
 
-            # j. LoadCombinations (actual LoadCombination object creation)
-            for combo in plan.get("load_combinations", []):
-                lcb_obj = loading.LoadCombination(
-                    no=combo["id"],
-                    name=combo.get("name", f"CO{combo['id']}"),
-                    user_defined_name_enabled=True,
-                    static_analysis_settings=int(combo.get("static_analysis_setting_id", 1)),
-                )
+            # j. DesignSituations & LoadCombinations (RFEM 6 plausibility check requires valid DesignSituation)
+            combos = plan.get("load_combinations", [])
+            if combos and hasattr(loading, "DesignSituation"):
+                ds_type = 0
+                try:
+                    ds_enum = loading.DesignSituation.DESCRIPTOR.fields_by_name[
+                        "design_situation_type"
+                    ].enum_type
+                    uls_val = ds_enum.values_by_name.get("DESIGN_SITUATION_TYPE_ULS_FUNDAMENTAL")
+                    if uls_val is not None:
+                        ds_type = uls_val.number
+                except Exception:
+                    ds_type = 0
+
+                needed_ds_ids = sorted({int(c.get("design_situation_id", 1)) for c in combos})
+                ds_ot = getattr(object_type_pb2.ObjectType, "OBJECT_TYPE_DESIGN_SITUATION", None)
+                for ds_id in needed_ds_ids:
+                    if ds_ot is not None and (ds_ot, ds_id) in existing_set:
+                        continue
+                    object_list.append(
+                        loading.DesignSituation(
+                            no=ds_id,
+                            name=f"DS{ds_id} - ULS",
+                            user_defined_name_enabled=True,
+                            design_situation_type=ds_type,
+                            active=True,
+                        )
+                    )
+
+            for combo in combos:
+                lcb_kwargs: Dict[str, Any] = {
+                    "no": combo["id"],
+                    "name": combo.get("name", f"CO{combo['id']}"),
+                    "user_defined_name_enabled": True,
+                    "static_analysis_settings": int(combo.get("static_analysis_setting_id", 1)),
+                }
+                if hasattr(loading, "DesignSituation"):
+                    lcb_kwargs["design_situation"] = int(combo.get("design_situation_id", 1))
+                lcb_obj = loading.LoadCombination(**lcb_kwargs)
                 rule_parts = []
                 for idx, it in enumerate(combo.get("items", [])):
                     it_row = lcb_obj.items.rows.add()
@@ -2114,8 +2197,6 @@ class RfemClient:
                 )
 
             # 4. Strict batch mutation execution with pre-existing template object reconciliation
-            from dlubal.api.rfem import object_type_pb2
-
             def _obj_type(obj: Any) -> Optional[int]:
                 t = type(obj)
                 mapping = {
@@ -2132,6 +2213,10 @@ class RfemClient:
                     loads.NodalLoad: object_type_pb2.ObjectType.OBJECT_TYPE_NODAL_LOAD,
                     loads.MemberLoad: object_type_pb2.ObjectType.OBJECT_TYPE_MEMBER_LOAD,
                 }
+                if hasattr(loading, "DesignSituation"):
+                    ds_ot = getattr(object_type_pb2.ObjectType, "OBJECT_TYPE_DESIGN_SITUATION", None)
+                    if ds_ot is not None:
+                        mapping[loading.DesignSituation] = ds_ot
                 return mapping.get(t)
 
             to_create = []
@@ -3077,6 +3162,12 @@ class RfemClient:
                     collected_warnings = [redact_secrets(str(w)) for w in raw_warnings]
             except Exception as exc:
                 sys.stderr.write(f"[rfem-client] notice: get_warnings error ({exc})\n")
+
+        if not succeeded:
+            table_errors = _fetch_errors_and_warnings_table(app, rfem, target_model, meter)
+            if table_errors:
+                collected_warnings.extend(table_errors)
+                res_msg = f"{res_msg} | ERRORS_AND_WARNINGS_TABLE: {'; '.join(table_errors)}".strip(" |")
 
         # Post-solve result verification (never silently swallow query failures)
         try:

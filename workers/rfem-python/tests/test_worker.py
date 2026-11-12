@@ -1863,6 +1863,140 @@ class TestRfemWorker(unittest.TestCase):
         self.assertEqual(ctx.exception.details["phase"], "preflight")
         self.assertFalse(ctx.exception.details["is_fake_solver"])
 
+    def test_live_errors_and_warnings_table_enriched_on_failure(self):
+        """M6.4: Failed calculate_all reads ResultTable.ERRORS_AND_WARNINGS_TABLE best-effort into warnings & message."""
+        target_guid = "4f97ca73-98b6-409e-a469-ae86570b3868"
+
+        class FakeDataFrame:
+            def to_dict(self, orient="records"):
+                return [
+                    {
+                        "Object": "Load Combination No. 1",
+                        "Input field": "Design Situation",
+                        "Message": "Please enter an object.",
+                    }
+                ]
+
+        class FakeTableResult:
+            def __init__(self):
+                self.data = FakeDataFrame()
+
+        def factory(rfem_mod):
+            results_mod = types.ModuleType("dlubal.api.rfem.results")
+            results_mod.ResultTable = types.SimpleNamespace(ERRORS_AND_WARNINGS_TABLE=1)
+            rfem_mod.results = results_mod
+            rfem_mod.ObjectId = lambda **kw: types.SimpleNamespace(**kw)
+
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(130)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    return rfem_mod.BoolValue(False)
+
+                def calculate_all(self, skip_warnings=True, model_id=None):
+                    return rfem_mod.OperationResult(
+                        succeeded=False,
+                        message="Some errors and warnings occurred during the calculation.",
+                    )
+
+                def get_warnings(self):
+                    return []
+
+                def get_result_table(self, table=None, loading=None, model_id=None):
+                    return FakeTableResult()
+
+                def close_connection(self):
+                    pass
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            rep = client_inst.run_analysis(target_model_name="CEMP_SCRATCH_M63_20261112", expected_model_id=target_guid)
+
+        self.assertEqual(rep["status"], "FAILED")
+        self.assertIn("Load Combination No. 1", rep["message"])
+        self.assertTrue(any("Design Situation" in w for w in rep["warnings"]))
+
+    def test_create_model_populates_design_situation_binding(self):
+        """M6.4: create_and_populate_model emits DesignSituation and sets LoadCombination.design_situation=1."""
+        import copy
+        import dlubal.api.rfem as real_rfem
+        from dlubal.api.rfem import loading as real_loading
+
+        captured = {"created": [], "updated": []}
+
+        class FakeApp:
+            def __init__(self, **kwargs):
+                pass
+
+            def get_subscription_info(self):
+                return types.SimpleNamespace(api_requests_count=144)
+
+            def create_model(self, name=None):
+                return real_rfem.ModelId(guid="4f97ca73-98b6-409e-a469-ae86570b3868")
+
+            def get_object_id_list(self, model_id=None):
+                return types.SimpleNamespace(object_id=[])
+
+            def set_base_data(self, base_data=None, model_id=None):
+                return None
+
+            def create_object_list(self, objs, model_id=None):
+                captured["created"].extend(objs)
+                return []
+
+            def update_object_list(self, objs, model_id=None):
+                captured["updated"].extend(objs)
+                return []
+
+            def close_connection(self):
+                pass
+
+        plan = {
+            "metadata": {"coordinate_system": "cartesian_z_up"},
+            "materials": [{"id": 1, "name": "S235", "elastic_modulus": {"value": 2.1e11, "unit": "Pa"}, "poisson_ratio": 0.3, "unit_weight": {"value": 78500.0, "unit": "N/m^3"}}],
+            "cross_sections": [{"id": 1, "name": "IPE 200", "material_id": 1, "area": {"value": 0.00285, "unit": "m^2"}, "moment_of_inertia_y": {"value": 1.943e-5, "unit": "m^4"}, "moment_of_inertia_z": {"value": 1.42e-6, "unit": "m^4"}, "torsion_constant": {"value": 6.98e-8, "unit": "m^4"}}],
+            "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}}, {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.0, "unit": "m"}}],
+            "lines": [{"id": 1, "node_ids": [1, 2]}],
+            "members": [{"id": 1, "line_id": 1, "section_id": 1}],
+            "nodal_supports": [],
+            "static_analysis_settings": [{"id": 1, "name": "SA1", "analysis_type": "geometrically_linear"}],
+            "load_cases": [{"id": 1, "name": "LC1", "self_weight_active": True, "static_analysis_setting_id": 1}],
+            "load_combinations": [{"id": 1, "name": "ULS 1", "static_analysis_setting_id": 1, "items": [{"load_case_id": 1, "factor": 1.35}]}],
+            "nodal_forces": [],
+            "nodal_moments": [],
+            "member_loads": [],
+        }
+
+        os.environ.pop("CEMP_TEST_MOCK_MODEL_CREATE", None)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch("dlubal.api.rfem.Application", FakeApp), \
+             patch.object(RfemClient, "inspect_model", return_value=copy.deepcopy(plan)):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            client_inst.create_and_populate_model(plan=plan, target_model_name="CEMP_TEST_DS")
+
+        ds_objs = [o for o in captured["created"] if isinstance(o, real_loading.DesignSituation)]
+        lcb_objs = [o for o in captured["created"] if isinstance(o, real_loading.LoadCombination)]
+        self.assertEqual(len(ds_objs), 1)
+        self.assertEqual(ds_objs[0].no, 1)
+        self.assertEqual(len(lcb_objs), 1)
+        self.assertEqual(lcb_objs[0].design_situation, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

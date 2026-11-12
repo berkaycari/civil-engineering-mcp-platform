@@ -1085,13 +1085,17 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
 
-**Status:** Hardened & Ready for Authorized Live Execution ([Offline Preparation](docs/milestones/M6.4-offline-solver-lifecycle-preparation.md), [Live Execution Plan](docs/milestones/M6.4-live-solver-execution-plan.md))
+**Status:** **ACCEPTED** ([Offline Preparation](docs/milestones/M6.4-offline-solver-lifecycle-preparation.md), [Live Execution Plan](docs/milestones/M6.4-live-solver-execution-plan.md), [Live Solver Acceptance Record](docs/milestones/M6.4-live-solver-acceptance.md))
 
-- Offline preparation and pre-live hardening completed:
+- Completed offline solver foundation, hardening, and genuine live RFEM 6.16 solver acceptance:
   - Implemented `cemp-structural::solver` with 11-state `SolverLifecycleState`, transition validator, structured diagnostics, and event audit history.
-  - Hardened exact target model resolution (`ModelList.model_info[].name`/`.guid` -> `rfem.ModelId(guid=...)`) with fail-closed mismatch/missing errors (`ERR_MODEL_NOT_FOUND`, `ERR_MODEL_ID_MISMATCH`, `ERR_MODEL_LIST_FAILED`) and zero silent fallback to `app.get_active_model()`.
-  - Integrated `CoreRequestMeter` telemetry, pre/post `has_results()` tracking, truthful `is_fake_solver` propagation across all failure paths, read-only `rfem.analysis.reconcile` workflow, `AnalysisOperationLedger` duplicate-retry guard, and plan-bound HMAC `RfemAnalysisApprovalToken` + interactive `--preview-analysis` / `--analyze-live` CLI gates on `cemp-rfem-harness`.
-  - M6.3.2 gate is ACCEPTED (`CEMP_SCRATCH_M63_20261112`, `ModelId` `85b552ab-1309-424e-add8-3b5a71fe3be9`); M6.4 live solver execution awaits interactive operator authorization (NOT yet accepted).
+  - Hardened exact target model resolution (`ModelList.model_info[].name`/`.guid` -> `rfem.ModelId(guid=...)`) with fail-closed mismatch/missing errors (`ERR_MODEL_NOT_FOUND`, `ERR_MODEL_ID_MISMATCH`, `ERR_MODEL_LIST_FAILED`), deterministic gRPC session teardown (`_close_rfem_application` + `ERR_RFEM_CLIENT_BUSY`), `DesignSituation` auto-binding in `create_and_populate_model`, and best-effort `ResultTable.ERRORS_AND_WARNINGS_TABLE` extraction on failure.
+  - Integrated `CoreRequestMeter` telemetry, pre/post `has_results()` tracking, truthful `is_fake_solver` propagation across all failure paths, read-only `rfem.analysis.reconcile` workflow, `AnalysisOperationLedger` duplicate-retry guard, and plan-bound HMAC `RfemAnalysisApprovalToken` + interactive `--preview-analysis` / `--analyze-live` / `--reconcile-analysis` CLI gates on `cemp-rfem-harness`.
+  - **Live RFEM 6.16 Acceptance (`CEMP_SCRATCH_M63_20261112`, `4f97ca73-98b6-409e-a469-ae86570b3868`):**
+    - Read-only `--preview-analysis`: PASS (`ANALYSIS_PREVIEW_READY`, `0` Core / `3` Service calls, `has_results: false`).
+    - Truthful live failure (`FAILED`, exit `9`): caught missing `DesignSituation` plausibility error (`1` Core / `4` Service calls, `has_results: false`, `is_fake_solver: false`).
+    - Live solver completion (`COMPLETED`, exit `0`): after linking `DS1` and clearing results (`has_results_before: false`), solved in `7075 ms` (`not_started -> preflight -> submitted -> running -> completed`, `has_results: true`, `1` Core / `4` Service calls, `is_fake_solver: false`), matching RFEM GUI equilibrium (`Deviation: 0.00%`, `max |u| = 26.7 mm`).
+- **Gate Unblocked:** **M6.5 — Results extraction and verification** (`CEMP_SCRATCH_M63_20261112.rf6` saved with live results).
 
 #### M6.5 — Results extraction and verification
 
