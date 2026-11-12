@@ -1035,12 +1035,12 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.3.2 — Live RFEM scratch model acceptance
 
-**Status:** In Progress / Preflight Pending
+**Status:** Blocked ([Acceptance Record](docs/milestones/M6.3.2-acceptance-record.md))
 
 - Deterministic scratch model creation verification in live RFEM application.
-- Exact ModelId targeting and closed-loop readback comparison against live Dlubal API state.
-- Real Core API request accounting measurement against Dlubal server-side counter.
-- Gated: requires running RFEM 6.16 process, configured API key, and explicit user authorization.
+- Added live verification harness (`workers/rfem-python/scripts/verify_live_scratch_model.py`) with 7-point preflight audit and explicit user authorization gating.
+- Preflight audit confirmed RFEM 6.16 is installed on disk, but blocked due to: RFEM6.exe process not running, gRPC port 9000 unreachable, and Dlubal API key unconfigured.
+- Critical Gate: M6.4 execution halted until live RFEM environment is launched and authorized.
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
 
@@ -1163,8 +1163,8 @@ a complete SAP2000 API copy.
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
 M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), and M6.3.1 (security, engineering fidelity & mutation reliability hardening).
-**Pending:** M6.3.2 (live RFEM scratch model acceptance), M6.4 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
-**Blocked:** None currently recorded.
+**Pending:** M6.4 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+**Blocked:** M6.3.2 (live RFEM scratch model acceptance — requires active RFEM6.exe process, gRPC port 9000 reachable, and DLUBAL_API_KEY configured).
 
 ## Technical decisions and detailed documentation
 
