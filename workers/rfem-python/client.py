@@ -1308,7 +1308,7 @@ class RfemClient:
             for nl in raw_nodal_loads:
                 nl_no = getattr(nl, "no", 1)
                 nl_nodes = getattr(nl, "nodes", [])
-                nl_node_id = nl_nodes[0] if nl_nodes else 1
+                nl_node_id = nl_nodes[0] if nl_nodes else None
                 nl_lc = getattr(nl, "load_case", 1)
                 fx = getattr(nl, "components_force_x", 0.0) or 0.0
                 fy = getattr(nl, "components_force_y", 0.0) or 0.0
@@ -1342,7 +1342,7 @@ class RfemClient:
             for ml in raw_member_loads:
                 ml_no = getattr(ml, "no", 1)
                 ml_members = getattr(ml, "members", [])
-                ml_member_id = ml_members[0] if ml_members else 1
+                ml_member_id = ml_members[0] if ml_members else None
                 ml_lc = getattr(ml, "load_case", 1)
                 ml_mag = getattr(ml, "magnitude", 0.0) or 0.0
                 ml_dir_raw = getattr(ml, "load_direction", None)
@@ -2037,7 +2037,7 @@ class RfemClient:
     ) -> Dict[str, Any]:
         """
         Comprehensive closed-loop verification comparing created model readback against approved plan.
-        Compares all 12 structural entity types and physical properties within appropriate dimensional tolerances.
+        Compares all 13 structural entity types and physical properties within appropriate dimensional tolerances.
         """
         discrepancies = []
 
@@ -2227,7 +2227,7 @@ class RfemClient:
                     f"LoadCombination {cid} items mismatch: plan={p_items}, readback={r_items}"
                 )
 
-        # 11. Compare Nodal Forces and Moments
+        # 11. Compare Nodal Forces
         plan_nforces = {f["id"]: f for f in plan.get("nodal_forces", [])}
         read_nforces = {f["id"]: f for f in readback.get("nodal_forces", [])}
         for fid, pf in plan_nforces.items():
@@ -2241,18 +2241,26 @@ class RfemClient:
             if rf is None:
                 # Fallback: match by node_id and load_case_id
                 for candidate in read_nforces.values():
-                    if candidate.get("node_id") == pf["node_id"] and candidate.get("load_case_id") == pf["load_case_id"]:
+                    if candidate.get("node_id") == pf.get("node_id") and candidate.get("load_case_id") == pf.get("load_case_id"):
                         rf = candidate
                         break
             if rf is None:
                 discrepancies.append(f"NodalForce {fid} missing in readback model")
                 continue
+            if rf.get("node_id") != pf.get("node_id"):
+                discrepancies.append(f"NodalForce {fid} node_id mismatch: plan={pf.get('node_id')}, readback={rf.get('node_id')}")
+            if rf.get("load_case_id") != pf.get("load_case_id"):
+                discrepancies.append(f"NodalForce {fid} load_case_id mismatch: plan={pf.get('load_case_id')}, readback={rf.get('load_case_id')}")
             for comp in ("fx", "fy", "fz"):
+                if comp not in rf or rf[comp] is None:
+                    discrepancies.append(f"NodalForce {fid} {comp} missing in readback model")
+                    continue
                 p_v = float(pf[comp]["value"]) if isinstance(pf.get(comp), dict) else float(pf.get(comp, 0.0))
                 r_v = float(rf[comp]["value"]) if isinstance(rf.get(comp), dict) else float(rf.get(comp, 0.0))
-                if abs(p_v - r_v) > 0.01:
+                if abs(p_v - r_v) > max(tol, 0.01):
                     discrepancies.append(f"NodalForce {fid} {comp} mismatch: plan={p_v}, readback={r_v}")
 
+        # 12. Compare Nodal Moments
         plan_nmoments = {m["id"]: m for m in plan.get("nodal_moments", [])}
         read_nmoments = {m["id"]: m for m in readback.get("nodal_moments", [])}
         for mid, pm in plan_nmoments.items():
@@ -2264,19 +2272,31 @@ class RfemClient:
                         break
             if rm is None:
                 for candidate in read_nmoments.values():
-                    if candidate.get("node_id") == pm["node_id"] and candidate.get("load_case_id") == pm["load_case_id"]:
+                    if candidate.get("node_id") == pm.get("node_id") and candidate.get("load_case_id") == pm.get("load_case_id"):
                         rm = candidate
                         break
             if rm is None:
                 discrepancies.append(f"NodalMoment {mid} missing in readback model")
                 continue
+            if rm.get("node_id") != pm.get("node_id"):
+                discrepancies.append(f"NodalMoment {mid} node_id mismatch: plan={pm.get('node_id')}, readback={rm.get('node_id')}")
+            if rm.get("load_case_id") != pm.get("load_case_id"):
+                discrepancies.append(f"NodalMoment {mid} load_case_id mismatch: plan={pm.get('load_case_id')}, readback={rm.get('load_case_id')}")
             for comp in ("mx", "my", "mz"):
+                if comp not in rm or rm[comp] is None:
+                    discrepancies.append(f"NodalMoment {mid} {comp} missing in readback model")
+                    continue
                 p_v = float(pm[comp]["value"]) if isinstance(pm.get(comp), dict) else float(pm.get(comp, 0.0))
                 r_v = float(rm[comp]["value"]) if isinstance(rm.get(comp), dict) else float(rm.get(comp, 0.0))
-                if abs(p_v - r_v) > 0.01:
+                if isinstance(pm.get(comp), dict) and isinstance(rm.get(comp), dict):
+                    p_u = str(pm[comp].get("unit", "")).replace("·", "").replace(" ", "").lower()
+                    r_u = str(rm[comp].get("unit", "")).replace("·", "").replace(" ", "").lower()
+                    if p_u and r_u and p_u != r_u and p_u != "nm" and r_u != "nm":
+                        discrepancies.append(f"NodalMoment {mid} {comp} unit mismatch: plan={pm[comp].get('unit')}, readback={rm[comp].get('unit')}")
+                if abs(p_v - r_v) > max(tol, 0.01):
                     discrepancies.append(f"NodalMoment {mid} {comp} mismatch: plan={p_v}, readback={r_v}")
 
-        # 12. Compare Member Loads
+        # 13. Compare Member Loads
         plan_mloads = {l["id"]: l for l in plan.get("member_loads", [])}
         read_mloads = {l["id"]: l for l in readback.get("member_loads", [])}
         for lid, pl in plan_mloads.items():
@@ -2284,12 +2304,16 @@ class RfemClient:
             if rl is None:
                 # Match by member_id and load_case_id
                 for candidate in read_mloads.values():
-                    if candidate.get("member_id") == pl["member_id"] and candidate.get("load_case_id") == pl["load_case_id"]:
+                    if candidate.get("member_id") == pl.get("member_id") and candidate.get("load_case_id") == pl.get("load_case_id"):
                         rl = candidate
                         break
             if rl is None:
                 discrepancies.append(f"MemberLoad {lid} missing in readback model")
                 continue
+            if rl.get("member_id") != pl.get("member_id"):
+                discrepancies.append(f"MemberLoad {lid} member_id mismatch: plan={pl.get('member_id')}, readback={rl.get('member_id')}")
+            if rl.get("load_case_id") != pl.get("load_case_id"):
+                discrepancies.append(f"MemberLoad {lid} load_case_id mismatch: plan={pl.get('load_case_id')}, readback={rl.get('load_case_id')}")
             if pl.get("direction", "").lower() != rl.get("direction", "").lower():
                 discrepancies.append(
                     f"MemberLoad {lid} direction mismatch: plan={pl.get('direction')}, readback={rl.get('direction')}"

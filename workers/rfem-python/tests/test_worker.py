@@ -872,6 +872,250 @@ class TestRfemWorker(unittest.TestCase):
             client.create_and_populate_model(plan={}, target_model_name="   ")
         self.assertEqual(cm.exception.code, "ERR_INVALID_PARAMETERS")
 
+    def test_nodal_moment_readback_exact_match(self):
+        """M6.3.2: Nodal moment readback exact match produces VERIFIED_MATCH across all components."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        res = RfemClient._verify_readback(plan, readback)
+        self.assertEqual(res["status"], "VERIFIED_MATCH")
+        self.assertEqual(len(res["discrepancies"]), 0)
+
+    def test_nodal_moment_readback_wrong_component(self):
+        """M6.3.2: Detects when moment is applied or returned in wrong axis component (e.g. mx instead of my)."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 5000.0, "unit": "N·m"},
+                    "my": {"value": 0.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        res = RfemClient._verify_readback(plan, readback)
+        self.assertEqual(res["status"], "DISCREPANCY_DETECTED")
+        self.assertTrue(any("my mismatch" in d for d in res["discrepancies"]))
+        self.assertTrue(any("mx mismatch" in d for d in res["discrepancies"]))
+
+    def test_nodal_moment_readback_wrong_sign(self):
+        """M6.3.2: Detects sign inversion in nodal moment component (e.g. -5000 Nm vs +5000 Nm)."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": -5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        res = RfemClient._verify_readback(plan, readback)
+        self.assertEqual(res["status"], "DISCREPANCY_DETECTED")
+        self.assertTrue(any("my mismatch: plan=5000.0, readback=-5000.0" in d for d in res["discrepancies"]))
+
+    def test_nodal_moment_readback_wrong_node(self):
+        """M6.3.2: Detects when nodal moment is returned associated with the wrong target node."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 2,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        res = RfemClient._verify_readback(plan, readback)
+        self.assertEqual(res["status"], "DISCREPANCY_DETECTED")
+        self.assertTrue(any("node_id mismatch: plan=3, readback=2" in d for d in res["discrepancies"]))
+
+    def test_nodal_moment_readback_missing_moment(self):
+        """M6.3.2: Detects when a planned nodal moment is missing entirely from readback."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        readback = {"nodal_moments": []}
+        res = RfemClient._verify_readback(plan, readback)
+        self.assertEqual(res["status"], "DISCREPANCY_DETECTED")
+        self.assertTrue(any("NodalMoment 1 missing in readback model" in d for d in res["discrepancies"]))
+
+    def test_nodal_moment_readback_tolerance_boundary(self):
+        """M6.3.2: Numerical tolerance boundary check on moment magnitude."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        # Within tolerance (delta = 0.005 <= 0.01)
+        pass_readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.005, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        res_pass = RfemClient._verify_readback(plan, pass_readback, tol=0.01)
+        self.assertEqual(res_pass["status"], "VERIFIED_MATCH")
+
+        # Outside tolerance (delta = 0.02 > 0.01)
+        fail_readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.02, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        res_fail = RfemClient._verify_readback(plan, fail_readback, tol=0.01)
+        self.assertEqual(res_fail["status"], "DISCREPANCY_DETECTED")
+
+    def test_nodal_moment_readback_partial_response(self):
+        """M6.3.2: Detects when moment readback response is partial or missing component fields."""
+        plan = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    "mx": {"value": 0.0, "unit": "N·m"},
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": {"value": 0.0, "unit": "N·m"},
+                }
+            ]
+        }
+        partial_readback = {
+            "nodal_moments": [
+                {
+                    "id": 1,
+                    "load_case_id": 2,
+                    "node_id": 3,
+                    # mx missing
+                    "my": {"value": 5000.0, "unit": "N·m"},
+                    "mz": None,
+                }
+            ]
+        }
+        res = RfemClient._verify_readback(plan, partial_readback)
+        self.assertEqual(res["status"], "DISCREPANCY_DETECTED")
+        self.assertTrue(any("mx missing in readback model" in d for d in res["discrepancies"]))
+        self.assertTrue(any("mz missing in readback model" in d for d in res["discrepancies"]))
+
+    def test_core_request_meter_failure_and_retry_accounting(self):
+        """M6.3.2: CoreRequestMeter accurately counts retries and failures exactly once per attempt."""
+        from client import CoreRequestMeter
+        meter = CoreRequestMeter()
+
+        # Simulate 1 attempt that fails, followed by successful retry
+        meter.record_call("create_model", is_core=True, success=False, error="gRPC UNAVAILABLE")
+        meter.record_call("create_model", is_core=True, success=True)
+
+        # Simulate a service call that fails
+        meter.record_call("get_model_main_parameters", is_core=False, success=False, error="timeout")
+
+        self.assertEqual(meter.core_attempts, 2)
+        self.assertEqual(meter.core_successes, 1)
+        self.assertEqual(meter.core_failures, 1)
+        self.assertEqual(meter.service_attempts, 1)
+        self.assertEqual(meter.service_successes, 0)
+        self.assertEqual(meter.service_failures, 1)
+
+        summary = meter.summary()
+        self.assertEqual(summary["core_requests_attempted"], 2)
+        self.assertEqual(summary["core_requests_succeeded"], 1)
+        self.assertEqual(summary["core_requests_failed"], 1)
+        self.assertEqual(summary["service_requests_attempted"], 1)
+        self.assertEqual(summary["service_requests_succeeded"], 0)
+        self.assertEqual(summary["service_requests_failed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
