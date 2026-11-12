@@ -140,6 +140,71 @@ def _build_model_id(rfem_mod: Any, guid_str: str) -> Any:
         return rfem_mod.ModelId(value=guid_str)
 
 
+def _close_rfem_application(app: Any) -> None:
+    """Explicitly closes an RFEM Application session so RFEM 6 releases its single-client lock immediately."""
+    if app is None:
+        return
+    try:
+        close_conn = getattr(app, "close_connection", None)
+        if callable(close_conn):
+            close_conn()
+    except Exception:
+        pass
+    try:
+        channel = getattr(app, "channel", None)
+        close_ch = getattr(channel, "close", None)
+        if callable(close_ch):
+            close_ch()
+    except Exception:
+        pass
+
+
+def _connect_rfem_application(
+    app_cls: Any,
+    api_key_value: Optional[str],
+    host: str,
+    port: int,
+    retry_delays: Tuple[float, ...] = (0.5, 1.0),
+) -> Any:
+    """Connects a Dlubal RFEM Application with bounded retry if the prior single-client slot is still releasing."""
+    last_exc: Optional[Exception] = None
+    attempts = 1 + len(retry_delays)
+    for idx in range(attempts):
+        try:
+            return app_cls(
+                api_key_value=api_key_value,
+                url=host,
+                port=port,
+            )
+        except Exception as exc:
+            last_exc = exc
+            msg_lower = str(exc).lower()
+            is_busy = "another client is already connected" in msg_lower or "resource_exhausted" in msg_lower
+            if is_busy and idx < len(retry_delays):
+                time.sleep(retry_delays[idx])
+                continue
+            err_msg = redact_secrets(str(exc))
+            code = "ERR_RFEM_CLIENT_BUSY" if is_busy else "ERR_CONNECTION_FAILED"
+            raise RfemClientError(
+                code,
+                f"Failed to connect to RFEM gRPC server at {host}:{port}: {err_msg}",
+                retryable=is_busy,
+                details={
+                    "phase": "preflight",
+                    "execution_mode": "live",
+                    "is_fake_solver": False,
+                    "grpc_endpoint": f"{host}:{port}",
+                    "exception_type": type(exc).__name__,
+                },
+            ) from exc
+    raise RfemClientError(
+        "ERR_CONNECTION_FAILED",
+        f"Failed to connect to RFEM gRPC server at {host}:{port}: {redact_secrets(str(last_exc))}",
+        retryable=False,
+        details={"phase": "preflight", "execution_mode": "live", "is_fake_solver": False},
+    )
+
+
 def _meter_telemetry_fields(meter: CoreRequestMeter) -> Dict[str, Any]:
     """Maps CoreRequestMeter totals onto worker report/detail field names."""
     return {
@@ -723,14 +788,11 @@ class RfemClient:
             raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag)
 
         # Attempt to connect to Dlubal API
+        app = None
         try:
             from dlubal.api.rfem import Application
 
-            app = Application(
-                api_key_value=self.api_key_value,
-                url=self.host,
-                port=self.port,
-            )
+            app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
             app_info = app.get_application_info()
 
             # Map protobuf ApplicationInfo to CEMP dictionary
@@ -757,8 +819,15 @@ class RfemClient:
                 retryable=False,
                 details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
             ) from exc
+        finally:
+            _close_rfem_application(app)
 
-    def inspect_model(self, model_id: Optional[Any] = None, meter: Optional[Any] = None) -> Dict[str, Any]:
+    def inspect_model(
+        self,
+        model_id: Optional[Any] = None,
+        meter: Optional[Any] = None,
+        app: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """
         Inspects the target RFEM 6 structural model (or active model if not specified)
         and normalizes it into the CEMP structural domain format without fabricating engineering defaults.
@@ -905,15 +974,13 @@ class RfemClient:
         if diag["status"] == "API_KEY_MISSING":
             raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag)
 
+        owns_app = app is None
         try:
             import dlubal.api.rfem as rfem
             from dlubal.api.rfem import Application, loading, loads, structure_core, types_for_members, types_for_nodes
 
-            app = Application(
-                api_key_value=self.api_key_value,
-                url=self.host,
-                port=self.port,
-            )
+            if owns_app:
+                app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
 
             # Resolve target model: exact model_id if provided, else query active model
             if model_id is not None:
@@ -1547,6 +1614,9 @@ class RfemClient:
                 retryable=False,
                 details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
             ) from exc
+        finally:
+            if owns_app:
+                _close_rfem_application(app)
 
     def create_and_populate_model(
         self,
@@ -1626,6 +1696,7 @@ class RfemClient:
         if diag["status"] == "API_KEY_MISSING":
             raise RfemClientError("ERR_API_KEY_MISSING", diag["details"], retryable=False, details=diag)
 
+        app = None
         try:
             import dlubal.api.rfem as rfem
             from dlubal.api.rfem import (
@@ -1638,11 +1709,7 @@ class RfemClient:
                 types_for_nodes,
             )
 
-            app = Application(
-                api_key_value=self.api_key_value,
-                url=self.host,
-                port=self.port,
-            )
+            app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
 
             meter = CoreRequestMeter(app)
             meter.query_subscription_before()
@@ -2122,8 +2189,8 @@ class RfemClient:
                         },
                     ) from exc
 
-            # 5. Closed-loop readback targeting the EXACT created model ID
-            readback_model = self.inspect_model(model_id=model_id, meter=meter)
+            # 5. Closed-loop readback targeting the EXACT created model ID (reusing open session)
+            readback_model = self.inspect_model(model_id=model_id, meter=meter, app=app)
             meter.query_subscription_after()
 
             # 6. Complete semantic readback verification
@@ -2177,6 +2244,8 @@ class RfemClient:
                 retryable=False,
                 details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
             ) from exc
+        finally:
+            _close_rfem_application(app)
 
     def _mock_create_and_populate_model(
         self,
@@ -2690,7 +2759,7 @@ class RfemClient:
                         )
                 raise RfemClientError(
                     "ERR_MODEL_NOT_FOUND",
-                    f"Target model with ModelId '{expected_guid}' (name={target_name!r}) is not open in RFEM 6.",
+                    f"Target model with ModelId '{expected_guid}' (name={target_name!r}) is not open in RFEM 6 (available: {[e['name'] for e in entries]}).",
                     retryable=False,
                     details={
                         "phase": "preflight",
@@ -2880,11 +2949,32 @@ class RfemClient:
 
         import dlubal.api.rfem as rfem
 
-        app = rfem.Application(
-            api_key_value=self.api_key_value,
-            url=self.host,
-            port=self.port,
-        )
+        app = _connect_rfem_application(rfem.Application, self.api_key_value, self.host, self.port)
+        try:
+            return self._run_analysis_connected(
+                app=app,
+                rfem=rfem,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                calculate_all=calculate_all,
+                loading_ids=loading_ids,
+                skip_warnings=skip_warnings,
+                allow_active_model_fallback=allow_active_model_fallback,
+            )
+        finally:
+            _close_rfem_application(app)
+
+    def _run_analysis_connected(
+        self,
+        app: Any,
+        rfem: Any,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        calculate_all: bool = True,
+        loading_ids: Optional[List[int]] = None,
+        skip_warnings: bool = True,
+        allow_active_model_fallback: bool = False,
+    ) -> Dict[str, Any]:
         meter = CoreRequestMeter(app)
         meter.query_subscription_before()
 
@@ -3110,11 +3200,49 @@ class RfemClient:
 
         import dlubal.api.rfem as rfem
 
-        app = rfem.Application(
-            api_key_value=self.api_key_value,
-            url=self.host,
-            port=self.port,
-        )
+        try:
+            app = _connect_rfem_application(rfem.Application, self.api_key_value, self.host, self.port)
+        except RfemClientError as exc:
+            return {
+                "status": "RECONCILIATION_REQUIRED",
+                "reachable": exc.code == "ERR_RFEM_CLIENT_BUSY",
+                "model_found": False,
+                "model_name": target_model_name,
+                "rfem_model_id": _extract_model_guid(expected_model_id),
+                "has_results_before": has_results_before,
+                "has_results": None,
+                "reconciled_outcome": f"MODEL_UNRESOLVED_{exc.code}",
+                "reconciliation_notes": [exc.message],
+                "warnings": [],
+                "execution_mode": "live",
+                "is_fake_solver": False,
+                "core_requests_consumed": 0,
+                "core_requests_attempted": 0,
+                "core_requests_failed": 0,
+                "service_requests_consumed": 0,
+                "service_requests_attempted": 0,
+                "service_requests_failed": 0,
+            }
+
+        try:
+            return self._reconcile_analysis_connected(
+                app=app,
+                rfem=rfem,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                has_results_before=has_results_before,
+            )
+        finally:
+            _close_rfem_application(app)
+
+    def _reconcile_analysis_connected(
+        self,
+        app: Any,
+        rfem: Any,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        has_results_before: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         meter = CoreRequestMeter(app)
         meter.query_subscription_before()
         notes: List[str] = []

@@ -1782,6 +1782,87 @@ class TestRfemWorker(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "ERR_TARGET_MODEL_REQUIRED")
         self.assertFalse(ctx.exception.details["is_fake_solver"])
 
+    def test_live_sessions_always_call_close_connection(self):
+        """M6.4: run_analysis and reconcile_analysis must call close_connection() on both success and failure."""
+        target_guid = "4f97ca73-98b6-409e-a469-ae86570b3868"
+        close_calls = {"count": 0}
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
+
+                def get_subscription_info(self):
+                    return rfem_mod.SubscriptionInfo(130)
+
+                def get_model_list(self):
+                    return rfem_mod.ModelList([rfem_mod.ModelInfo("CEMP_SCRATCH_M63_20261112", target_guid)])
+
+                def get_model_main_parameters(self, mid):
+                    return rfem_mod.ModelMainParameters(mid, "CEMP_SCRATCH_M63_20261112")
+
+                def has_results(self, loading=None, model_id=None):
+                    return rfem_mod.BoolValue(False)
+
+                def calculate_all(self, **kwargs):
+                    raise RuntimeError("UNAVAILABLE: dropped during solve")
+
+                def close_connection(self):
+                    close_calls["count"] += 1
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+
+            rec = client_inst.reconcile_analysis(
+                target_model_name="CEMP_SCRATCH_M63_20261112",
+                expected_model_id=target_guid,
+            )
+            self.assertTrue(rec["model_found"])
+            self.assertEqual(close_calls["count"], 1)
+
+            with self.assertRaises(RfemClientError):
+                client_inst.run_analysis(
+                    target_model_name="CEMP_SCRATCH_M63_20261112",
+                    expected_model_id=target_guid,
+                )
+            self.assertEqual(close_calls["count"], 2)
+
+    def test_live_client_busy_retries_then_raises_structured_error(self):
+        """M6.4: Persistent RESOURCE_EXHAUSTED single-client lock raises ERR_RFEM_CLIENT_BUSY in preflight phase."""
+        attempts = {"count": 0}
+
+        def factory(rfem_mod):
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    attempts["count"] += 1
+                    raise RuntimeError(
+                        "gRPC connection check failed (RESOURCE_EXHAUSTED) for 127.0.0.1:9000: Another client is already connected to the server."
+                    )
+
+            return FakeApp
+
+        fake_rfem = self._build_fake_rfem_module(factory)
+        with patch("client.time.sleep"), \
+             patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             patch.dict(sys.modules, {"dlubal": types.ModuleType("dlubal"), "dlubal.api": types.ModuleType("dlubal.api"), "dlubal.api.rfem": fake_rfem}):
+            client_inst = RfemClient(host="127.0.0.1", port=9000)
+            client_inst.api_key_value = "test-key"
+            with self.assertRaises(RfemClientError) as ctx:
+                client_inst.run_analysis(
+                    target_model_name="CEMP_SCRATCH_M63_20261112",
+                    expected_model_id="4f97ca73-98b6-409e-a469-ae86570b3868",
+                )
+
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(ctx.exception.code, "ERR_RFEM_CLIENT_BUSY")
+        self.assertEqual(ctx.exception.details["phase"], "preflight")
+        self.assertFalse(ctx.exception.details["is_fake_solver"])
+
 
 if __name__ == "__main__":
     unittest.main()
