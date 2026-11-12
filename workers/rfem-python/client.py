@@ -1119,12 +1119,8 @@ class RfemClient:
             for sup in raw_supports:
                 sup_nodes = [int(nid) for nid in getattr(sup, "nodes", [])]
                 if not sup_nodes:
-                    raise RfemClientError(
-                        "ERR_INVALID_MODEL_DATA",
-                        f"Nodal support {sup.no} is not assigned to any nodes.",
-                        retryable=False,
-                        details={"support_id": sup.no},
-                    )
+                    # Skip unassigned template library support definitions
+                    continue
 
                 tx = _map_support_spring(
                     getattr(sup, "spring_x", None),
