@@ -1519,6 +1519,15 @@ class RfemClient:
                 meter.record_call("create_model", is_core=True, success=False, error=str(exc))
                 raise
 
+            # Query existing template objects in the freshly created model (Service API request, 0 Core)
+            try:
+                existing_id_list = app.get_object_id_list(model_id=model_id)
+                existing_set = {(oid.object_type, oid.no) for oid in getattr(existing_id_list, "object_id", [])}
+                meter.record_call("get_object_id_list", is_core=False, success=True)
+            except Exception as e:
+                meter.record_call("get_object_id_list", is_core=False, success=False, error=str(e))
+                existing_set = set()
+
             # 2. Base data configuration (1 Core request)
             base_data = base_data_pb2.BaseData()
             metadata = plan.get("metadata", {})
@@ -1897,25 +1906,81 @@ class RfemClient:
                     )
                 )
 
-            # 4. Strict batch mutation execution (1 Core request) with partial-failure capture
-            try:
-                warnings = app.create_object_list(object_list, model_id=model_id)
-                meter.record_call("create_object_list", is_core=True, success=True)
-            except Exception as exc:
-                meter.record_call("create_object_list", is_core=True, success=False, error=str(exc))
-                model_id_str = getattr(model_id, "value", str(model_id))
-                raise RfemClientError(
-                    "ERR_MODEL_MUTATE_PARTIAL_FAILURE",
-                    f"Model '{target_model_name}' was created (rfem_model_id: {model_id_str}), but batch object creation failed: {redact_secrets(str(exc))}",
-                    retryable=False,
-                    details={
-                        "rfem_model_id": model_id_str,
-                        "stage": "create_object_list_failed",
-                        "reconciliation_required": True,
-                        "core_requests_attempted": meter.core_attempts,
-                        "core_requests_consumed": meter.core_successes,
-                    },
-                ) from exc
+            # 4. Strict batch mutation execution with pre-existing template object reconciliation
+            from dlubal.api.rfem import object_type_pb2
+
+            def _obj_type(obj: Any) -> Optional[int]:
+                t = type(obj)
+                mapping = {
+                    structure_core.Material: object_type_pb2.ObjectType.OBJECT_TYPE_MATERIAL,
+                    structure_core.CrossSection: object_type_pb2.ObjectType.OBJECT_TYPE_CROSS_SECTION,
+                    structure_core.Node: object_type_pb2.ObjectType.OBJECT_TYPE_NODE,
+                    structure_core.Line: object_type_pb2.ObjectType.OBJECT_TYPE_LINE,
+                    structure_core.Member: object_type_pb2.ObjectType.OBJECT_TYPE_MEMBER,
+                    types_for_members.MemberHinge: object_type_pb2.ObjectType.OBJECT_TYPE_MEMBER_HINGE,
+                    types_for_nodes.NodalSupport: object_type_pb2.ObjectType.OBJECT_TYPE_NODAL_SUPPORT,
+                    loading.StaticAnalysisSettings: object_type_pb2.ObjectType.OBJECT_TYPE_STATIC_ANALYSIS_SETTINGS,
+                    loading.LoadCase: object_type_pb2.ObjectType.OBJECT_TYPE_LOAD_CASE,
+                    loading.LoadCombination: object_type_pb2.ObjectType.OBJECT_TYPE_LOAD_COMBINATION,
+                    loads.NodalLoad: object_type_pb2.ObjectType.OBJECT_TYPE_NODAL_LOAD,
+                    loads.MemberLoad: object_type_pb2.ObjectType.OBJECT_TYPE_MEMBER_LOAD,
+                }
+                return mapping.get(t)
+
+            to_create = []
+            to_update = []
+            for obj in object_list:
+                ot = _obj_type(obj)
+                no = getattr(obj, "no", None)
+                if ot is not None and no is not None and (ot, no) in existing_set:
+                    to_update.append(obj)
+                else:
+                    to_create.append(obj)
+
+            warnings = []
+            if to_create:
+                try:
+                    w = app.create_object_list(to_create, model_id=model_id)
+                    meter.record_call("create_object_list", is_core=True, success=True)
+                    if w:
+                        warnings.extend(w)
+                except Exception as exc:
+                    meter.record_call("create_object_list", is_core=True, success=False, error=str(exc))
+                    model_id_str = getattr(model_id, "value", str(model_id))
+                    raise RfemClientError(
+                        "ERR_MODEL_MUTATE_PARTIAL_FAILURE",
+                        f"Model '{target_model_name}' was created (rfem_model_id: {model_id_str}), but batch object creation failed: {redact_secrets(str(exc))}",
+                        retryable=False,
+                        details={
+                            "rfem_model_id": model_id_str,
+                            "stage": "create_object_list_failed",
+                            "reconciliation_required": True,
+                            "core_requests_attempted": meter.core_attempts,
+                            "core_requests_consumed": meter.core_successes,
+                        },
+                    ) from exc
+
+            if to_update:
+                try:
+                    w = app.update_object_list(to_update, model_id=model_id)
+                    meter.record_call("update_object_list", is_core=True, success=True)
+                    if w:
+                        warnings.extend(w)
+                except Exception as exc:
+                    meter.record_call("update_object_list", is_core=True, success=False, error=str(exc))
+                    model_id_str = getattr(model_id, "value", str(model_id))
+                    raise RfemClientError(
+                        "ERR_MODEL_MUTATE_PARTIAL_FAILURE",
+                        f"Model '{target_model_name}' was created (rfem_model_id: {model_id_str}), but batch object update failed: {redact_secrets(str(exc))}",
+                        retryable=False,
+                        details={
+                            "rfem_model_id": model_id_str,
+                            "stage": "update_object_list_failed",
+                            "reconciliation_required": True,
+                            "core_requests_attempted": meter.core_attempts,
+                            "core_requests_consumed": meter.core_successes,
+                        },
+                    ) from exc
 
             # 5. Closed-loop readback targeting the EXACT created model ID
             readback_model = self.inspect_model(model_id=model_id, meter=meter)
