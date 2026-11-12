@@ -847,12 +847,13 @@ class RfemClient:
             load_combo_nos = []
             static_setting_nos = []
             design_sit_nos = []
-            nodal_load_nos = []
-            member_load_nos = []
+            nodal_load_keys = []
+            member_load_keys = []
 
             for obj_id in all_ids:
                 ot = obj_id.object_type
                 no = obj_id.no
+                parent_no = getattr(obj_id, "parent_no", 0)
                 if ot == rfem.OBJECT_TYPE_NODE:
                     node_nos.append(no)
                 elif ot == rfem.OBJECT_TYPE_LINE:
@@ -876,9 +877,9 @@ class RfemClient:
                 elif hasattr(rfem, "OBJECT_TYPE_DESIGN_SITUATION") and ot == rfem.OBJECT_TYPE_DESIGN_SITUATION:
                     design_sit_nos.append(no)
                 elif hasattr(rfem, "OBJECT_TYPE_NODAL_LOAD") and ot == rfem.OBJECT_TYPE_NODAL_LOAD:
-                    nodal_load_nos.append(no)
+                    nodal_load_keys.append((no, parent_no))
                 elif hasattr(rfem, "OBJECT_TYPE_MEMBER_LOAD") and ot == rfem.OBJECT_TYPE_MEMBER_LOAD:
-                    member_load_nos.append(no)
+                    member_load_keys.append((no, parent_no))
 
             def _fetch_object_list(objs):
                 if not objs:
@@ -905,8 +906,8 @@ class RfemClient:
             raw_load_combos = _fetch_object_list([loading.LoadCombination(no=n) for n in load_combo_nos])
             raw_static_settings = _fetch_object_list([loading.StaticAnalysisSettings(no=n) for n in static_setting_nos])
             raw_design_sits = _fetch_object_list([loading.DesignSituation(no=n) for n in design_sit_nos])
-            raw_nodal_loads = _fetch_object_list([loads.NodalLoad(no=n) for n in nodal_load_nos])
-            raw_member_loads = _fetch_object_list([loads.MemberLoad(no=n) for n in member_load_nos])
+            raw_nodal_loads = _fetch_object_list([loads.NodalLoad(no=n, load_case=lc) for n, lc in nodal_load_keys])
+            raw_member_loads = _fetch_object_list([loads.MemberLoad(no=n, load_case=lc) for n, lc in member_load_keys])
 
             # Build design situation lookup
             design_sit_map: Dict[int, str] = {}
