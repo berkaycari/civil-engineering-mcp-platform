@@ -204,4 +204,3 @@ fn kind_label(kind: DaskEntityKind) -> &'static str {
         DaskEntityKind::DesignRelation => "designRelation",
     }
 }
-
