@@ -53,6 +53,7 @@ pub enum Dimension {
     SpecificWeight,
     Density,
     Angle,
+    Acceleration,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -190,6 +191,17 @@ impl PhysicalDimension for AngleDimension {
     }
     fn dimension_name() -> &'static str {
         "Angle"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AccelerationDimension;
+impl PhysicalDimension for AccelerationDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Acceleration
+    }
+    fn dimension_name() -> &'static str {
+        "Acceleration"
     }
 }
 
@@ -635,6 +647,46 @@ impl Unit for Degree {
     }
     fn to_base_factor() -> f64 {
         std::f64::consts::PI / 180.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Acceleration Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MeterPerSecondSquared;
+impl Unit for MeterPerSecondSquared {
+    type Dimension = AccelerationDimension;
+    fn symbol() -> &'static str {
+        "m/s²"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StandardGravityG;
+impl Unit for StandardGravityG {
+    type Dimension = AccelerationDimension;
+    fn symbol() -> &'static str {
+        "g₀"
+    }
+    fn to_base_factor() -> f64 {
+        STANDARD_GRAVITY_M_S2
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Gal;
+impl Unit for Gal {
+    type Dimension = AccelerationDimension;
+    fn symbol() -> &'static str {
+        "cm/s²"
+    }
+    fn to_base_factor() -> f64 {
+        0.01
     }
 }
 
@@ -1186,6 +1238,9 @@ pub type DensityGCm3 = Quantity<GramPerCubicCentimeter>;
 pub type AngleRad = Quantity<Radian>;
 pub type AngleMrad = Quantity<Milliradian>;
 pub type AngleDeg = Quantity<Degree>;
+pub type AccelerationMps2 = Quantity<MeterPerSecondSquared>;
+pub type AccelerationG = Quantity<StandardGravityG>;
+pub type AccelerationGal = Quantity<Gal>;
 
 /// Standard acceleration due to gravity g0 in m/s² (ISO 80000-3).
 pub const STANDARD_GRAVITY_M_S2: f64 = 9.80665;
@@ -1346,5 +1401,18 @@ impl Angle {
     }
     pub const fn degrees(v: f64) -> AngleDeg {
         AngleDeg::new(v)
+    }
+}
+
+pub struct Acceleration;
+impl Acceleration {
+    pub const fn meters_per_second_squared(v: f64) -> AccelerationMps2 {
+        AccelerationMps2::new(v)
+    }
+    pub const fn standard_gravity_g(v: f64) -> AccelerationG {
+        AccelerationG::new(v)
+    }
+    pub const fn gal(v: f64) -> AccelerationGal {
+        AccelerationGal::new(v)
     }
 }

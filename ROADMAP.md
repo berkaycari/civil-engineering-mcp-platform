@@ -1119,12 +1119,24 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.7 — DASK Maket end-to-end dynamic workflow
 
-**Status:** Planned
+**Status:** **IN PROGRESS** (`M6.7.1` implemented; `M6.7.2`–`M6.7.6` planned)
 
-- Generate complete 3D multi-story building model for DASK competition from CEMP project parameters (including 1D members, 2D panels, orthotropic balsa materials, and connection properties).
-- Apply dead loads, superimposed mass, and static/dynamic seismic load profiles.
-- Run linear static analysis for preliminary sizing and time-history dynamic analysis for KYH1/KYH2 accelerogram predictions (using Modal Analysis and Time History Analysis add-ons).
-- Verify dynamic predictions and model outputs through the M6.6 `EngineeringChecked` verification pipeline.
+- ##### M6.7.1 — Isolated DASK `engineering-v1` Converter & Unit/CI Foundation (**COMPLETED**)
+  - Created isolated `crates/cemp-dask` (`cemp-dask`) supporting DASK `engineering-v1` schema versions `1.0.0`–`1.4.0` without introducing any DASK dependency into `cemp-structural`, `cemp-adapter-api`, or `cemp-project` ([M6.7.1 Acceptance Record](docs/milestones/M6.7.1-dask-converter-acceptance.md)).
+  - Implemented deterministic, strictly reversible, collision-free `DaskEntityIdMap`, schema/referential integrity & finite-value validation, lossless `DaskIntermediateModel` preservation (`extra_fields` + diagnostics), non-coercive 1D `partial_structural_model` projection (`ConversionCompleteness::{Complete, Partial, Unsupported}`), `PropertyProvenanceRecord`, and explicit `UnsupportedEntityNotice` reporting.
+  - Extended `cemp-units` with `Dimension::Acceleration` (`m/s²`, `g₀`, `Gal`) and scoped `EngineeringUnit::parse_for_dimension` so gram mass (`g`) and gravitational acceleration (`g₀`) cannot be conflated.
+  - Separated offline Python worker unit tests (`workers/rfem-python/tests/test_worker.py`) from live-host checks (`workers/rfem-python/tests/test_rfem_integration.py`) and integrated offline Python tests into the 3-OS `.github/workflows/rust-ci.yml` matrix.
+  - Completed read-only MCP binary drift audit distinguishing the pre-M6.6 `target/release/cemp-mcp.exe` (PID 9700, 28 tools) from the active DASK M6.6 `target/m6.6-release/release/cemp-mcp.exe` (PID 29584, 29 tools).
+- ##### M6.7.2 — Generic `cemp-structural` 2D Surfaces, Orthotropic Balsa & Boundary Extensions (**Planned**)
+  - Extend generic `cemp-structural` with `StructuralSurface` (4-node panel geometry, thickness, local axes, diaphragm/wall classification), `StructuralOrthotropicMaterial` (balsa longitudinal/transverse/shear moduli and Poisson ratios), and explicit spring/semi-rigid hinge stiffness records, keeping full backward compatibility with M6.5/M6.6 schemas.
+- ##### M6.7.3 — Generic Dynamic Domain Schema (`cemp-structural`) (**Planned**)
+  - Add typed modal analysis settings, time-history integration settings, nodal mass / mass-matrix sources, Rayleight/modal damping definitions, and typed `AccelerationTimeHistory` accelerogram curves (including KYH1/KYH2 records using `cemp-units` acceleration units) plus dynamic result bundles (modal periods/frequencies/participating masses and time-history envelope/step responses).
+- ##### M6.7.4 — RFEM 6.16 Worker Surface, Orthotropic & Dynamic Capabilities (**Planned**)
+  - Implement and test surface creation/readback (`Surface`, `Thickness`), orthotropic material serialization, Modal Analysis, and Time-History dynamic solver configuration and result extraction inside `workers/rfem-python`, explicitly verifying live RFEM 6.16 API & add-on availability/licensing boundaries.
+- ##### M6.7.5 — Full DASK-to-`StructuralModel` Mapping (**Planned**)
+  - Map 2D balsa panels, gusset plates, wall assemblies, floor plates, semi-rigid/hardware joints, gravity/superimposed masses, and KYH1/KYH2 accelerograms from `DaskIntermediateModel` into the extended generic `StructuralModel` and dynamic load profiles with provenance preservation.
+- ##### M6.7.6 — End-to-End DASK Verification, Dynamic `EngineeringChecked` & Cross-Artifact Provenance (**Planned**)
+  - Extend M6.6 verification (`cemp_structural_verify`) for 2D/orthotropic/modal/time-history checks without relaxing static safety gates, link DASK model, Excel quantities, AutoCAD DXF/DWG outputs, and RFEM results under a unified revision & SHA-256 provenance manifest, and run end-to-end live verification.
 
 #### M6.8 — Packaging, compatibility and reliability acceptance
 
@@ -1217,9 +1229,9 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), M6.3.1 (security, engineering fidelity & mutation reliability hardening), M6.3.1.1 (approval ledger & live acceptance harness hardening), M6.3.1.2 (staged approval & truthful live acceptance harness), M6.3.2 (live RFEM scratch model acceptance: Stage 1 preview + Stage 2 live creation & 13-category readback verification), M6.4 (live RFEM 6.16 solver execution & lifecycle orchestration acceptance), M6.5 (live RFEM 6.16 results extraction, EngineeringTables & disk SHA-256 verification — accepted with documented contract limitations), and M6.6 (Generic Engineering Verification & `EngineeringChecked` Level 7 acceptance).
-**Pending:** M6.7 (DASK Maket end-to-end dynamic workflow), M6.8 (packaging, compatibility and reliability acceptance), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
-**Blocked / In Progress:** None — M6.5 and M6.6 are accepted; next planned milestone is M6.7.
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), M6.3.1 (security, engineering fidelity & mutation reliability hardening), M6.3.1.1 (approval ledger & live acceptance harness hardening), M6.3.1.2 (staged approval & truthful live acceptance harness), M6.3.2 (live RFEM scratch model acceptance: Stage 1 preview + Stage 2 live creation & 13-category readback verification), M6.4 (live RFEM 6.16 solver execution & lifecycle orchestration acceptance), M6.5 (live RFEM 6.16 results extraction, EngineeringTables & disk SHA-256 verification — accepted with documented contract limitations), M6.6 (Generic Engineering Verification & `EngineeringChecked` Level 7 acceptance), and M6.7.1 (Isolated DASK `engineering-v1` converter, acceleration/mass unit disambiguation & 3-OS Python CI).
+**Pending:** M6.7.2 through M6.7.6 (remaining DASK Maket dynamic workflow sub-phases), M6.8 (packaging, compatibility and reliability acceptance), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+**Blocked / In Progress:** M6.7 (`M6.7.1` completed; `M6.7.2` ready to start upon review approval).
 
 ## Technical decisions and detailed documentation
 

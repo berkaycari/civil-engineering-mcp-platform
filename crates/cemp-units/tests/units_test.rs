@@ -391,3 +391,48 @@ fn test_angle_and_moment_result_units() {
     assert!((eu_knm.convert(-42.0, eu_nm).unwrap() - (-42_000.0)).abs() < 1e-12);
     assert!(eu_nm.convert(1.0, EngineeringUnit::KN).is_err());
 }
+
+#[test]
+fn test_acceleration_units_and_mass_gram_disambiguation() {
+    use cemp_units::{
+        Acceleration, AccelerationG, AccelerationGal, AccelerationMps2, Mass, MassKg,
+        STANDARD_GRAVITY_M_S2,
+    };
+
+    // Compile-time dimension safety: Mass("g") vs Acceleration("g0") convert independently
+    let m_grams = Mass::grams(250.0);
+    let m_kg: MassKg = m_grams.to();
+    assert!((m_kg.value() - 0.25).abs() < 1e-12);
+
+    let a_g: AccelerationG = Acceleration::standard_gravity_g(0.4);
+    assert_eq!(a_g.dimension(), Dimension::Acceleration);
+    let a_mps2: AccelerationMps2 = a_g.to();
+    assert!((a_mps2.value() - 0.4 * STANDARD_GRAVITY_M_S2).abs() < 1e-12);
+    let a_gal: AccelerationGal = a_mps2.to();
+    assert!((a_gal.value() - 40.0 * STANDARD_GRAVITY_M_S2).abs() < 1e-10);
+
+    // Unscoped parse("g") retains Mass("g"); dimension-scoped parse_for_dimension disambiguates
+    assert_eq!(EngineeringUnit::parse("g"), Some(EngineeringUnit::G));
+    assert_eq!(
+        EngineeringUnit::parse_for_dimension("g", Dimension::Mass).unwrap(),
+        EngineeringUnit::G
+    );
+    assert_eq!(
+        EngineeringUnit::parse_for_dimension("g", Dimension::Acceleration).unwrap(),
+        EngineeringUnit::StandardGravityG
+    );
+    assert_eq!(
+        EngineeringUnit::parse_for_dimension("m/s^2", Dimension::Acceleration).unwrap(),
+        EngineeringUnit::Mps2
+    );
+
+    // Cross-dimension parse & conversion must fail cleanly
+    assert!(EngineeringUnit::parse_for_dimension("mm", Dimension::Mass).is_err());
+    assert!(EngineeringUnit::parse_for_dimension("kg", Dimension::Acceleration).is_err());
+    assert!(EngineeringUnit::G
+        .convert(10.0, EngineeringUnit::Mps2)
+        .is_err());
+    assert!(EngineeringUnit::StandardGravityG
+        .convert(1.0, EngineeringUnit::Kg)
+        .is_err());
+}

@@ -644,23 +644,6 @@ class TestRfemWorker(unittest.TestCase):
         self.assertAlmostEqual(mat_dict["unit_weight"]["value"], 78500.0, places=1)
         self.assertAlmostEqual(mat_dict["density"]["value"], 78500.0 / 9.80665, places=1)
 
-    def test_live_rfem_diagnostic_environment(self):
-        """Verifies that diagnostic health checks detect installed RFEM 6 on the host machine."""
-        diag = diagnose_health()
-        self.assertTrue(diag["installed"], "RFEM 6 must be detected on this host machine")
-        self.assertIn("Dlubal", str(diag["rfem_executable"]))
-        self.assertIsInstance(diag["process_running"], bool)
-        self.assertIsInstance(diag["grpc_port_reachable"], bool)
-        self.assertIn(
-            diag["status"],
-            ("PROCESS_NOT_RUNNING", "GRPC_PORT_UNREACHABLE", "API_KEY_MISSING", "READY"),
-            f"Health status '{diag['status']}' must be one of the known diagnostic statuses",
-        )
-        if not diag["process_running"]:
-            self.assertEqual(diag["status"], "PROCESS_NOT_RUNNING")
-        elif diag["grpc_port_reachable"]:
-            self.assertIn(diag["status"], ("API_KEY_MISSING", "READY"))
-
     def test_rfem_model_mutate_mock_execution(self):
         """M6.3: Model creation and batch mutation workflow in mock mode."""
         os.environ["CEMP_TEST_MOCK_MODEL_CREATE"] = "1"
@@ -1943,68 +1926,253 @@ class TestRfemWorker(unittest.TestCase):
     def test_create_model_populates_design_situation_binding(self):
         """M6.4: create_and_populate_model emits DesignSituation and sets LoadCombination.design_situation=1."""
         import copy
-        import dlubal.api.rfem as real_rfem
-        from dlubal.api.rfem import loading as real_loading
+        from contextlib import nullcontext
 
-        captured = {"created": [], "updated": []}
+        with _ensure_dlubal_stubs() if not _has_real_dlubal() else nullcontext():
+            import dlubal.api.rfem as real_rfem
+            from dlubal.api.rfem import loading as real_loading
 
-        class FakeApp:
-            def __init__(self, **kwargs):
-                pass
+            captured = {"created": [], "updated": []}
 
-            def get_subscription_info(self):
-                return types.SimpleNamespace(api_requests_count=144)
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
 
-            def create_model(self, name=None):
-                return real_rfem.ModelId(guid="4f97ca73-98b6-409e-a469-ae86570b3868")
+                def get_subscription_info(self):
+                    return types.SimpleNamespace(api_requests_count=144)
 
-            def get_object_id_list(self, model_id=None):
-                return types.SimpleNamespace(object_id=[])
+                def create_model(self, name=None):
+                    return real_rfem.ModelId(guid="4f97ca73-98b6-409e-a469-ae86570b3868")
 
-            def set_base_data(self, base_data=None, model_id=None):
-                return None
+                def get_object_id_list(self, model_id=None):
+                    return types.SimpleNamespace(object_id=[])
 
-            def create_object_list(self, objs, model_id=None):
-                captured["created"].extend(objs)
-                return []
+                def set_base_data(self, base_data=None, model_id=None):
+                    return None
 
-            def update_object_list(self, objs, model_id=None):
-                captured["updated"].extend(objs)
-                return []
+                def create_object_list(self, objs, model_id=None):
+                    captured["created"].extend(objs)
+                    return []
 
-            def close_connection(self):
-                pass
+                def update_object_list(self, objs, model_id=None):
+                    captured["updated"].extend(objs)
+                    return []
 
-        plan = {
-            "metadata": {"coordinate_system": "cartesian_z_up"},
-            "materials": [{"id": 1, "name": "S235", "elastic_modulus": {"value": 2.1e11, "unit": "Pa"}, "poisson_ratio": 0.3, "unit_weight": {"value": 78500.0, "unit": "N/m^3"}}],
-            "cross_sections": [{"id": 1, "name": "IPE 200", "material_id": 1, "area": {"value": 0.00285, "unit": "m^2"}, "moment_of_inertia_y": {"value": 1.943e-5, "unit": "m^4"}, "moment_of_inertia_z": {"value": 1.42e-6, "unit": "m^4"}, "torsion_constant": {"value": 6.98e-8, "unit": "m^4"}}],
-            "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}}, {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.0, "unit": "m"}}],
-            "lines": [{"id": 1, "node_ids": [1, 2]}],
-            "members": [{"id": 1, "line_id": 1, "section_id": 1}],
-            "nodal_supports": [],
-            "static_analysis_settings": [{"id": 1, "name": "SA1", "analysis_type": "geometrically_linear"}],
-            "load_cases": [{"id": 1, "name": "LC1", "self_weight_active": True, "static_analysis_setting_id": 1}],
-            "load_combinations": [{"id": 1, "name": "ULS 1", "static_analysis_setting_id": 1, "items": [{"load_case_id": 1, "factor": 1.35}]}],
-            "nodal_forces": [],
-            "nodal_moments": [],
-            "member_loads": [],
-        }
+                def close_connection(self):
+                    pass
 
-        os.environ.pop("CEMP_TEST_MOCK_MODEL_CREATE", None)
-        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
-             patch("dlubal.api.rfem.Application", FakeApp), \
-             patch.object(RfemClient, "inspect_model", return_value=copy.deepcopy(plan)):
-            client_inst = RfemClient(host="127.0.0.1", port=9000)
-            client_inst.api_key_value = "test-key"
-            client_inst.create_and_populate_model(plan=plan, target_model_name="CEMP_TEST_DS")
+            plan = {
+                "metadata": {"coordinate_system": "cartesian_z_up"},
+                "materials": [{"id": 1, "name": "S235", "elastic_modulus": {"value": 2.1e11, "unit": "Pa"}, "poisson_ratio": 0.3, "unit_weight": {"value": 78500.0, "unit": "N/m^3"}}],
+                "cross_sections": [{"id": 1, "name": "IPE 200", "material_id": 1, "area": {"value": 0.00285, "unit": "m^2"}, "moment_of_inertia_y": {"value": 1.943e-5, "unit": "m^4"}, "moment_of_inertia_z": {"value": 1.42e-6, "unit": "m^4"}, "torsion_constant": {"value": 6.98e-8, "unit": "m^4"}}],
+                "nodes": [{"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}}, {"id": 2, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 3.0, "unit": "m"}}],
+                "lines": [{"id": 1, "node_ids": [1, 2]}],
+                "members": [{"id": 1, "line_id": 1, "section_id": 1}],
+                "nodal_supports": [],
+                "static_analysis_settings": [{"id": 1, "name": "SA1", "analysis_type": "geometrically_linear"}],
+                "load_cases": [{"id": 1, "name": "LC1", "self_weight_active": True, "static_analysis_setting_id": 1}],
+                "load_combinations": [{"id": 1, "name": "ULS 1", "static_analysis_setting_id": 1, "items": [{"load_case_id": 1, "factor": 1.35}]}],
+                "nodal_forces": [],
+                "nodal_moments": [],
+                "member_loads": [],
+            }
 
-        ds_objs = [o for o in captured["created"] if isinstance(o, real_loading.DesignSituation)]
-        lcb_objs = [o for o in captured["created"] if isinstance(o, real_loading.LoadCombination)]
-        self.assertEqual(len(ds_objs), 1)
-        self.assertEqual(ds_objs[0].no, 1)
-        self.assertEqual(len(lcb_objs), 1)
-        self.assertEqual(lcb_objs[0].design_situation, 1)
+            os.environ.pop("CEMP_TEST_MOCK_MODEL_CREATE", None)
+            with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+                 patch("dlubal.api.rfem.Application", FakeApp), \
+                 patch.object(RfemClient, "inspect_model", return_value=copy.deepcopy(plan)):
+                client_inst = RfemClient(host="127.0.0.1", port=9000)
+                client_inst.api_key_value = "test-key"
+                client_inst.create_and_populate_model(plan=plan, target_model_name="CEMP_TEST_DS")
+
+            ds_objs = [o for o in captured["created"] if isinstance(o, real_loading.DesignSituation)]
+            lcb_objs = [o for o in captured["created"] if isinstance(o, real_loading.LoadCombination)]
+            self.assertEqual(len(ds_objs), 1)
+            self.assertEqual(ds_objs[0].no, 1)
+            self.assertEqual(len(lcb_objs), 1)
+            self.assertEqual(lcb_objs[0].design_situation, 1)
+
+
+def _has_real_dlubal() -> bool:
+    try:
+        import dlubal.api.rfem  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _ensure_dlubal_stubs():
+    """Installs minimal pure-Python protobuf stubs in sys.modules ONLY for CI without dlubal.api."""
+    class _RepeatedRows(list):
+        def add(self):
+            row = types.SimpleNamespace(
+                key="",
+                value=types.SimpleNamespace(double_value=0.0),
+                no=0,
+                load_case=0,
+                factor=1.0,
+            )
+            self.append(row)
+            return row
+
+    class _TableField:
+        def __init__(self):
+            self.rows = _RepeatedRows()
+
+    class _BaseObj:
+        def __init__(self, **kwargs):
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    class _Material(_BaseObj):
+        MATERIAL_TYPE_STEEL = 1
+        MATERIAL_TYPE_CONCRETE = 2
+        MATERIAL_TYPE_TIMBER = 3
+        MATERIAL_TYPE_ALUMINUM = 4
+        MATERIAL_TYPE_MASONRY = 5
+        MATERIAL_TYPE_BASIC = 0
+        MATERIAL_MODEL_ISOTROPIC_LINEAR_ELASTIC = 0
+        def __init__(self, **kwargs):
+            self.standard_parameters = _TableField()
+            super().__init__(**kwargs)
+
+    class _CrossSection(_BaseObj):
+        TYPE_PARAMETRIC_MASSIVE_I = 1
+        def __init__(self, **kwargs):
+            self.parametric_massive_i_massive_rectangle = types.SimpleNamespace(b=0.0, h=0.0)
+            super().__init__(**kwargs)
+
+    class _Node(_BaseObj):
+        pass
+
+    class _Line(_BaseObj):
+        TYPE_POLYLINE = 1
+
+    class _Member(_BaseObj):
+        TYPE_BEAM = 1
+        TYPE_TRUSS = 2
+        TYPE_TENSION = 3
+        TYPE_COMPRESSION = 4
+        TYPE_RIB = 5
+        TYPE_BUCKLING = 6
+
+    class _NodalSupport(_BaseObj):
+        pass
+
+    class _MemberHinge(_BaseObj):
+        pass
+
+    class _StaticAnalysisSettings(_BaseObj):
+        ANALYSIS_TYPE_GEOMETRICALLY_LINEAR = 0
+        ANALYSIS_TYPE_SECOND_ORDER_P_DELTA = 1
+        ANALYSIS_TYPE_LARGE_DEFORMATION = 2
+
+    class _LoadCase(_BaseObj):
+        ACTION_CATEGORY_PERMANENT_G = 1
+        ACTION_CATEGORY_IMPOSED_LOADS_CATEGORY_A_DOMESTIC_RESIDENTIAL_AREAS_QI_A = 2
+        ACTION_CATEGORY_WIND_QW = 3
+        ACTION_CATEGORY_EARTHQUAKE_ACTION_AE = 4
+        ACTION_CATEGORY_SNOW_ICE_LOADS_H_LESS_OR_EQUAL_TO_1000_M_QS = 5
+        ACTION_CATEGORY_THERMAL_ACTIONS_QT = 6
+        ACTION_CATEGORY_ACCIDENTAL_ACTIONS_A = 7
+        ACTION_CATEGORY_NONE_NONE = 0
+
+    class _DesignSituation(_BaseObj):
+        DESIGN_SITUATION_TYPE_EQU_PERMANENT_AND_TRANSIENT = 1
+
+    class _LoadCombination(_BaseObj):
+        DESIGN_SITUATION_ULS = 1
+        def __init__(self, **kwargs):
+            self.items = _TableField()
+            super().__init__(**kwargs)
+
+    class _BaseData:
+        class GeneralSettings:
+            GLOBAL_AXES_ORIENTATION_ZDOWN = 1
+            GLOBAL_AXES_ORIENTATION_ZUP = 0
+        def __init__(self):
+            self.general_settings = types.SimpleNamespace(global_axes_orientation=0)
+            self.main = types.SimpleNamespace(model_description="")
+
+    dlubal_mod = types.ModuleType("dlubal")
+    api_mod = types.ModuleType("dlubal.api")
+    rfem_mod = types.ModuleType("dlubal.api.rfem")
+    rfem_mod.ModelId = _BaseObj
+    rfem_mod.ObjectId = _BaseObj
+    rfem_mod.Application = object
+
+    base_data_pb2 = types.ModuleType("dlubal.api.rfem.base_data_pb2")
+    base_data_pb2.BaseData = _BaseData
+
+    class _DynamicObjectType:
+        def __getattr__(self, name):
+            if name.startswith("OBJECT_TYPE_"):
+                return name
+            raise AttributeError(name)
+
+    object_type_pb2 = types.ModuleType("dlubal.api.rfem.object_type_pb2")
+    object_type_pb2.ObjectType = _DynamicObjectType()
+    structure_core = types.ModuleType("dlubal.api.rfem.structure_core")
+    structure_core.Material = _Material
+    structure_core.CrossSection = _CrossSection
+    structure_core.Node = _Node
+    structure_core.Line = _Line
+    structure_core.Member = _Member
+
+    types_for_nodes = types.ModuleType("dlubal.api.rfem.types_for_nodes")
+    types_for_nodes.NodalSupport = _NodalSupport
+
+    types_for_members = types.ModuleType("dlubal.api.rfem.types_for_members")
+    types_for_members.MemberHinge = _MemberHinge
+
+    loading = types.ModuleType("dlubal.api.rfem.loading")
+    loading.StaticAnalysisSettings = _StaticAnalysisSettings
+    loading.LoadCase = _LoadCase
+    loading.DesignSituation = _DesignSituation
+    loading.LoadCombination = _LoadCombination
+
+    loads = types.ModuleType("dlubal.api.rfem.loads")
+    loads.NodalLoad = _BaseObj
+    loads.MemberLoad = _BaseObj
+
+    results = types.ModuleType("dlubal.api.rfem.results")
+    results.STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS = 1
+    results.STATIC_ANALYSIS_NODES_SUPPORT_FORCES = 2
+    results.STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES = 3
+
+    results_settings = types.ModuleType("dlubal.api.rfem.results.settings")
+    results_settings.COORDINATE_SYSTEM_GLOBAL = 1
+    results_settings.MEMBER_AXES_SYSTEM_MEMBER_AXES_X_Y_Z = 2
+
+    rfem_mod.base_data_pb2 = base_data_pb2
+    rfem_mod.object_type_pb2 = object_type_pb2
+    rfem_mod.structure_core = structure_core
+    rfem_mod.types_for_nodes = types_for_nodes
+    rfem_mod.types_for_members = types_for_members
+    rfem_mod.loading = loading
+    rfem_mod.loads = loads
+    rfem_mod.results = results
+    results.settings = results_settings
+    api_mod.rfem = rfem_mod
+    dlubal_mod.api = api_mod
+
+    return patch.dict(
+        sys.modules,
+        {
+            "dlubal": dlubal_mod,
+            "dlubal.api": api_mod,
+            "dlubal.api.rfem": rfem_mod,
+            "dlubal.api.rfem.base_data_pb2": base_data_pb2,
+            "dlubal.api.rfem.object_type_pb2": object_type_pb2,
+            "dlubal.api.rfem.structure_core": structure_core,
+            "dlubal.api.rfem.types_for_nodes": types_for_nodes,
+            "dlubal.api.rfem.types_for_members": types_for_members,
+            "dlubal.api.rfem.loading": loading,
+            "dlubal.api.rfem.loads": loads,
+            "dlubal.api.rfem.results": results,
+            "dlubal.api.rfem.results.settings": results_settings,
+        },
+    )
 
 
 class M65ResultsExtractionTests(unittest.TestCase):
@@ -2012,9 +2180,9 @@ class M65ResultsExtractionTests(unittest.TestCase):
 
     @staticmethod
     def _make_table(rows, col_units):
-        import pandas as pd
+        from client import _make_tabular_frame
 
-        df = pd.DataFrame(rows)
+        df = _make_tabular_frame(rows)
         cols = [
             types.SimpleNamespace(id=name, name=name, group_name="results", unit=unit)
             for name, unit in col_units.items()
@@ -2024,8 +2192,13 @@ class M65ResultsExtractionTests(unittest.TestCase):
     def test_normalize_unit_conversions_and_zeros_and_station_order(self):
         """Converts mm/mrad/deg/kN/kN·m to SI, preserves explicit 0.0 and member stations."""
         import math
-        import pandas as pd
         from client import normalize_rfem_result_tables
+
+        try:
+            import pandas as pd
+            na_sentinel = pd.NA
+        except ImportError:
+            na_sentinel = None
 
         disp = self._make_table(
             [
@@ -2090,7 +2263,7 @@ class M65ResultsExtractionTests(unittest.TestCase):
                     "n": -61.2,
                     "v_y": 0.0,
                     "v_z": 15.0,
-                    "m_t": pd.NA,
+                    "m_t": na_sentinel,
                     "m_y": -22.81,
                     "m_z": 0.0,
                 },
@@ -2192,116 +2365,119 @@ class M65ResultsExtractionTests(unittest.TestCase):
 
     def test_preview_and_extract_results_with_fake_application_and_quota(self):
         """Verifies 0 Core calls in preview_results, 3 batched get_results calls + global CS in extract, and clean disconnect on errors."""
-        import dlubal.api.rfem as real_rfem
-        from dlubal.api.rfem import results as real_results
-        from dlubal.api.rfem.results import settings as real_results_settings
+        from contextlib import nullcontext
         from client import RfemClient, RfemClientError
 
-        target_name = "CEMP_SCRATCH_M63_20261112"
-        target_guid = "4f97ca73-98b6-409e-a469-ae86570b3868"
-        call_log = {"get_results": [], "closed": 0, "sub_count": 200}
+        with _ensure_dlubal_stubs() if not _has_real_dlubal() else nullcontext():
+            import dlubal.api.rfem as real_rfem
+            from dlubal.api.rfem import results as real_results
+            from dlubal.api.rfem.results import settings as real_results_settings
 
-        disp_tbl = self._make_table(
-            [{"loading": "CO1", "node_no": 2, "u_x": 0.01, "u_y": 0.0, "u_z": -0.002, "phi_x": 0.0, "phi_y": 0.003, "phi_z": 0.0}],
-            {"u_x": "m", "u_y": "m", "u_z": "m", "phi_x": "rad", "phi_y": "rad", "phi_z": "rad"},
-        )
-        react_tbl = self._make_table(
-            [{"loading": "CO1", "node_no": 1, "p_x": -1000.0, "p_y": 0.0, "p_z": 5000.0, "m_x": 0.0, "m_y": 3000.0, "m_z": 0.0}],
-            {"p_x": "N", "p_y": "N", "p_z": "N", "m_x": "N·m", "m_y": "N·m", "m_z": "N·m"},
-        )
-        force_tbl = self._make_table(
-            [{"loading": "CO1", "member_no": 1, "location_x": 0.0, "n": -5000.0, "v_y": 0.0, "v_z": 1000.0, "m_y": -3000.0, "m_z": 0.0}],
-            {"location_x": "m", "n": "N", "v_y": "N", "v_z": "N", "m_y": "N·m", "m_z": "N·m"},
-        )
+            target_name = "CEMP_SCRATCH_M63_20261112"
+            target_guid = "4f97ca73-98b6-409e-a469-ae86570b3868"
+            call_log = {"get_results": [], "closed": 0, "sub_count": 200}
 
-        class FakeApp:
-            def __init__(self, **kwargs):
-                pass
+            disp_tbl = self._make_table(
+                [{"loading": "CO1", "node_no": 2, "u_x": 0.01, "u_y": 0.0, "u_z": -0.002, "phi_x": 0.0, "phi_y": 0.003, "phi_z": 0.0}],
+                {"u_x": "m", "u_y": "m", "u_z": "m", "phi_x": "rad", "phi_y": "rad", "phi_z": "rad"},
+            )
+            react_tbl = self._make_table(
+                [{"loading": "CO1", "node_no": 1, "p_x": -1000.0, "p_y": 0.0, "p_z": 5000.0, "m_x": 0.0, "m_y": 3000.0, "m_z": 0.0}],
+                {"p_x": "N", "p_y": "N", "p_z": "N", "m_x": "N·m", "m_y": "N·m", "m_z": "N·m"},
+            )
+            force_tbl = self._make_table(
+                [{"loading": "CO1", "member_no": 1, "location_x": 0.0, "n": -5000.0, "v_y": 0.0, "v_z": 1000.0, "m_y": -3000.0, "m_z": 0.0}],
+                {"location_x": "m", "n": "N", "v_y": "N", "v_z": "N", "m_y": "N·m", "m_z": "N·m"},
+            )
 
-            def get_subscription_info(self):
-                return types.SimpleNamespace(api_requests_count=call_log["sub_count"])
+            class FakeApp:
+                def __init__(self, **kwargs):
+                    pass
 
-            def get_application_info(self):
-                return types.SimpleNamespace(version="6.16.0006.370")
+                def get_subscription_info(self):
+                    return types.SimpleNamespace(api_requests_count=call_log["sub_count"])
 
-            def get_model_list(self):
-                return types.SimpleNamespace(
-                    model_info=[
-                        types.SimpleNamespace(
-                            name=target_name,
-                            model_id=real_rfem.ModelId(guid=target_guid),
-                        )
-                    ]
+                def get_application_info(self):
+                    return types.SimpleNamespace(version="6.16.0006.370")
+
+                def get_model_list(self):
+                    return types.SimpleNamespace(
+                        model_info=[
+                            types.SimpleNamespace(
+                                name=target_name,
+                                model_id=real_rfem.ModelId(guid=target_guid),
+                            )
+                        ]
+                    )
+
+                def get_model_main_parameters(self, model_id=None):
+                    return types.SimpleNamespace(model_name=target_name)
+
+                def has_results(self, model_id=None):
+                    return True
+
+                def get_object_id_list(self, object_type=None, model_id=None):
+                    return types.SimpleNamespace(object_id=[])
+
+                def get_results(self, results_type=None, filters=None, member_axes_system=None, support_coordinate_system=None, model_id=None):
+                    call_log["sub_count"] += 1
+                    call_log["get_results"].append({
+                        "results_type": results_type,
+                        "member_axes_system": member_axes_system,
+                        "support_coordinate_system": support_coordinate_system,
+                    })
+                    if results_type == real_results.STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS:
+                        return disp_tbl
+                    if results_type == real_results.STATIC_ANALYSIS_NODES_SUPPORT_FORCES:
+                        return react_tbl
+                    if results_type == real_results.STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES:
+                        return force_tbl
+                    raise AssertionError(f"Unexpected results_type: {results_type}")
+
+                def close_connection(self):
+                    call_log["closed"] += 1
+
+            os.environ.pop("CEMP_TEST_MOCK_SOLVER", None)
+            with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+                 patch("dlubal.api.rfem.Application", FakeApp):
+                c = RfemClient(host="127.0.0.1", port=9000)
+                c.api_key_value = "test-key"
+
+                prev = c.preview_results(target_model_name=target_name, expected_model_id=target_guid)
+                self.assertEqual(prev["core_requests_consumed"], 0)
+                self.assertTrue(prev["has_results"])
+                self.assertEqual(len(call_log["get_results"]), 0)
+                self.assertEqual(call_log["closed"], 1)
+
+                ext = c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
+                self.assertEqual(ext["core_requests_consumed"], 3)
+                self.assertEqual(ext["core_requests_attempted"], 3)
+                self.assertEqual(ext["dlubal_subscription_counter_delta"], 3)
+                self.assertEqual(len(call_log["get_results"]), 3)
+                self.assertEqual(call_log["closed"], 2)
+
+                # Verify explicit Global CS requested on support forces & XYZ axes on members
+                self.assertEqual(
+                    call_log["get_results"][1]["support_coordinate_system"],
+                    real_results_settings.COORDINATE_SYSTEM_GLOBAL,
+                )
+                self.assertEqual(
+                    call_log["get_results"][2]["member_axes_system"],
+                    real_results_settings.MEMBER_AXES_SYSTEM_MEMBER_AXES_X_Y_Z,
                 )
 
-            def get_model_main_parameters(self, model_id=None):
-                return types.SimpleNamespace(model_name=target_name)
+            # Error path must still call close_connection()
+            class FailingApp(FakeApp):
+                def get_results(self, **kwargs):
+                    raise RuntimeError("boom")
 
-            def has_results(self, model_id=None):
-                return True
-
-            def get_object_id_list(self, object_type=None, model_id=None):
-                return types.SimpleNamespace(object_id=[])
-
-            def get_results(self, results_type=None, filters=None, member_axes_system=None, support_coordinate_system=None, model_id=None):
-                call_log["sub_count"] += 1
-                call_log["get_results"].append({
-                    "results_type": results_type,
-                    "member_axes_system": member_axes_system,
-                    "support_coordinate_system": support_coordinate_system,
-                })
-                if results_type == real_results.STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS:
-                    return disp_tbl
-                if results_type == real_results.STATIC_ANALYSIS_NODES_SUPPORT_FORCES:
-                    return react_tbl
-                if results_type == real_results.STATIC_ANALYSIS_MEMBERS_INTERNAL_FORCES:
-                    return force_tbl
-                raise AssertionError(f"Unexpected results_type: {results_type}")
-
-            def close_connection(self):
-                call_log["closed"] += 1
-
-        os.environ.pop("CEMP_TEST_MOCK_SOLVER", None)
-        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
-             patch("dlubal.api.rfem.Application", FakeApp):
-            c = RfemClient(host="127.0.0.1", port=9000)
-            c.api_key_value = "test-key"
-
-            prev = c.preview_results(target_model_name=target_name, expected_model_id=target_guid)
-            self.assertEqual(prev["core_requests_consumed"], 0)
-            self.assertTrue(prev["has_results"])
-            self.assertEqual(len(call_log["get_results"]), 0)
-            self.assertEqual(call_log["closed"], 1)
-
-            ext = c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
-            self.assertEqual(ext["core_requests_consumed"], 3)
-            self.assertEqual(ext["core_requests_attempted"], 3)
-            self.assertEqual(ext["dlubal_subscription_counter_delta"], 3)
-            self.assertEqual(len(call_log["get_results"]), 3)
-            self.assertEqual(call_log["closed"], 2)
-
-            # Verify explicit Global CS requested on support forces & XYZ axes on members
-            self.assertEqual(
-                call_log["get_results"][1]["support_coordinate_system"],
-                real_results_settings.COORDINATE_SYSTEM_GLOBAL,
-            )
-            self.assertEqual(
-                call_log["get_results"][2]["member_axes_system"],
-                real_results_settings.MEMBER_AXES_SYSTEM_MEMBER_AXES_X_Y_Z,
-            )
-
-        # Error path must still call close_connection()
-        class FailingApp(FakeApp):
-            def get_results(self, **kwargs):
-                raise RuntimeError("boom")
-
-        with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
-             patch("dlubal.api.rfem.Application", FailingApp):
-            c = RfemClient(host="127.0.0.1", port=9000)
-            c.api_key_value = "test-key"
-            with self.assertRaises(RfemClientError):
-                c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
-            self.assertEqual(call_log["closed"], 3)
+            with patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+                 patch("dlubal.api.rfem.Application", FailingApp):
+                c = RfemClient(host="127.0.0.1", port=9000)
+                c.api_key_value = "test-key"
+                with self.assertRaises(RfemClientError):
+                    c.extract_results(target_model_name=target_name, expected_model_id=target_guid)
+                self.assertEqual(call_log["closed"], 3)
 
     def test_mock_extract_results_without_pandas_and_loading_catalog_metadata(self):
         from client import RfemClient, _SimpleTabularFrame, _infer_loading_catalog

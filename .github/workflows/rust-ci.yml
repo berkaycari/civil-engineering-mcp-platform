@@ -21,6 +21,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run offline Python RFEM worker tests (mock, protocol, quota, serialization)
+        run: python -m unittest discover -s workers/rfem-python/tests -p "test_worker.py" -v
       - name: Setup .NET 10 SDK (Windows)
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4

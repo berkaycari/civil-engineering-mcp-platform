@@ -116,6 +116,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cemp-dask"
+version = "0.1.0"
+dependencies = [
+ "cemp-structural",
+ "cemp-units",
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "cemp-dxf"
 version = "0.1.0"
 dependencies = [

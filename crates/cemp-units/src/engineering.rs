@@ -1,4 +1,4 @@
-use crate::{Dimension, UnitError};
+use crate::{Dimension, UnitError, STANDARD_GRAVITY_M_S2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -27,6 +27,9 @@ pub enum EngineeringUnit {
     Rad,
     Mrad,
     Deg,
+    Mps2,
+    StandardGravityG,
+    Gal,
 }
 
 impl EngineeringUnit {
@@ -54,6 +57,9 @@ impl EngineeringUnit {
             Self::Rad => "rad",
             Self::Mrad => "mrad",
             Self::Deg => "deg",
+            Self::Mps2 => "m/s²",
+            Self::StandardGravityG => "g₀",
+            Self::Gal => "cm/s²",
         }
     }
 
@@ -81,9 +87,40 @@ impl EngineeringUnit {
             Self::Rad,
             Self::Mrad,
             Self::Deg,
+            Self::Mps2,
+            Self::StandardGravityG,
+            Self::Gal,
         ]
         .into_iter()
         .find(|unit| unit.symbol() == symbol)
+    }
+
+    /// Parses a unit symbol within an explicit physical dimension context.
+    ///
+    /// Disambiguates `"g"` between `Dimension::Mass` (grams, 0.001 kg) and
+    /// `Dimension::Acceleration` (standard gravity g0, 9.80665 m/s²) and rejects
+    /// cross-dimension units deterministically.
+    pub fn parse_for_dimension(symbol: &str, expected: Dimension) -> Result<Self, UnitError> {
+        let normalized = symbol.trim();
+        let parsed = match (expected, normalized) {
+            (Dimension::Acceleration, "m/s²" | "m/s^2" | "mps2") => Some(Self::Mps2),
+            (Dimension::Acceleration, "g" | "g0" | "g₀" | "g_accel") => {
+                Some(Self::StandardGravityG)
+            }
+            (Dimension::Acceleration, "cm/s²" | "cm/s^2" | "Gal" | "gal") => Some(Self::Gal),
+            _ => Self::parse(normalized),
+        };
+        match parsed {
+            Some(unit) if unit.dimension() == expected => Ok(unit),
+            Some(unit) => Err(UnitError::IncompatibleConversion {
+                from: format!("{} ({:?})", unit.symbol(), unit.dimension()),
+                to: format!("{expected:?}"),
+            }),
+            None => Err(UnitError::IncompatibleConversion {
+                from: normalized.to_string(),
+                to: format!("{expected:?}"),
+            }),
+        }
     }
 
     pub fn dimension(self) -> Dimension {
@@ -98,6 +135,7 @@ impl EngineeringUnit {
             Self::NM3 | Self::KNM3 => Dimension::SpecificWeight,
             Self::KgM3 => Dimension::Density,
             Self::Rad | Self::Mrad | Self::Deg => Dimension::Angle,
+            Self::Mps2 | Self::StandardGravityG | Self::Gal => Dimension::Acceleration,
         }
     }
 
@@ -112,7 +150,8 @@ impl EngineeringUnit {
             | Self::Nm
             | Self::NM3
             | Self::KgM3
-            | Self::Rad => 1.0,
+            | Self::Rad
+            | Self::Mps2 => 1.0,
             Self::Mm => 0.001,
             Self::Cm => 0.01,
             Self::Mm2 => 1e-6,
@@ -122,6 +161,8 @@ impl EngineeringUnit {
             Self::KN | Self::KNPerM | Self::KNm | Self::KNM3 => 1000.0,
             Self::Mrad => 0.001,
             Self::Deg => std::f64::consts::PI / 180.0,
+            Self::StandardGravityG => STANDARD_GRAVITY_M_S2,
+            Self::Gal => 0.01,
         }
     }
 
