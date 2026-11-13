@@ -117,12 +117,12 @@ Baseline Specification: **DASK 2026 Depreme Dayanıklı Bina Tasarımı Yarışm
 | **Self-weight & Floor Mass Setup** | **Essential** | **Yes** | None | `LoadCase`, `NodalLoad` | Planned M6.3 |
 | **Preliminary Static Lateral Sizing** | **Essential** | **Yes** | None | `MemberLoad` / `NodalLoad` | Planned M6.3 |
 | **Linear Static Analysis & Verification**| **Essential** | **Yes** | None | `calculate_all()` | Planned M6.4 |
-| **Static Equilibrium Hand Calculations** | **Essential** | **Yes** | None | CEMP verification engine | Planned M6.6 |
-| **Natural Frequencies & Mode Shapes** | **Essential** | No | **Modal Analysis** | `rfem.loading.ModalAnalysisSettings` | Planned M6.6 |
-| **Accelerogram Definition (KYH1 & KYH2)** | **Essential** | No | **Time History** | `rfem.dynamic_loads.Accelerogram` | Planned M6.6 |
-| **Time-Domain Dynamic Solver Run** | **Essential** | No | **Time History** | `rfem.loading.TimeHistoryAnalysisSettings`| Planned M6.6 |
-| **Predicted Max Relative Roof Displacement**| **Essential** | No | **Time History** | `get_results(TIME_HISTORY_ANALYSIS_...)` | Planned M6.6 |
-| **Predicted Max Absolute Acceleration** | **Essential** | No | **Time History** | `get_results(TIME_HISTORY_ANALYSIS_...)` | Planned M6.6 |
+| **Static Equilibrium Hand Calculations** | **Essential** | **Yes** | None | CEMP verification engine | Completed M6.6 |
+| **Natural Frequencies & Mode Shapes** | **Essential** | No | **Modal Analysis** | `rfem.loading.ModalAnalysisSettings` | Planned M6.7 |
+| **Accelerogram Definition (KYH1 & KYH2)** | **Essential** | No | **Time History** | `rfem.dynamic_loads.Accelerogram` | Planned M6.7 |
+| **Time-Domain Dynamic Solver Run** | **Essential** | No | **Time History** | `rfem.loading.TimeHistoryAnalysisSettings`| Planned M6.7 |
+| **Predicted Max Relative Roof Displacement**| **Essential** | No | **Time History** | `get_results(TIME_HISTORY_ANALYSIS_...)` | Planned M6.7 |
+| **Predicted Max Absolute Acceleration** | **Essential** | No | **Time History** | `get_results(TIME_HISTORY_ANALYSIS_...)` | Planned M6.7 |
 
 ### Engineering Assessment Conclusion
 1. **Preliminary Sizing & Static Validation:** 100% executable within the **RFEM 6 Base Program** (frame topology, timber/balsa material, custom thin sections, self-weight, equivalent lateral static forces, static drift, and base shear equilibrium).

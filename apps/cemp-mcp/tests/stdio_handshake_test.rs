@@ -75,7 +75,8 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_dxf_inspect"));
     assert!(tool_names.contains(&"cemp_dxf_quantity_preview"));
     assert!(tool_names.contains(&"cemp_rfem_results_extract"));
-    assert_eq!(tools.len(), 28);
+    assert!(tool_names.contains(&"cemp_structural_verify"));
+    assert_eq!(tools.len(), 29);
 
     // Call cemp_system_info over real stdio
     stdin

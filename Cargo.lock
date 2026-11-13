@@ -109,6 +109,7 @@ dependencies = [
 name = "cemp-adapter-api"
 version = "0.1.0"
 dependencies = [
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -199,6 +200,7 @@ dependencies = [
 name = "cemp-structural"
 version = "0.1.0"
 dependencies = [
+ "cemp-adapter-api",
  "cemp-units",
  "hex",
  "schemars",

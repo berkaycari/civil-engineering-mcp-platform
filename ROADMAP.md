@@ -3,7 +3,7 @@
 **Project:** Civil Engineering MCP Platform (CEMP)
 **Repository:** `berkaycari/civil-engineering-mcp-platform`
 **Primary branch:** `main`
-**Last roadmap review:** 2026-11-09
+**Last roadmap review:** 2026-11-13
 
 This is the single source of truth for project progress. Detailed implementation
 evidence remains in the linked architecture, ADR, and milestone documents.
@@ -65,7 +65,7 @@ M6.2.1 (RFEM Data Integrity & Security Hardening), M6.2.2 (Live RFEM Read-Only V
 M6.3 (Controlled Model Creation and Batch Mutation), M6.3.1 (Security, Engineering Fidelity & Mutation Reliability Hardening),
 M6.3.1.1 (Approval Ledger & Live Acceptance Harness Hardening), M6.3.1.2 (Staged Approval & Truthful Live Acceptance Harness), M6.3.2 (Live RFEM Scratch Model Acceptance), M6.4 (Live RFEM Solver Execution & Lifecycle Orchestration), and M6.5 (Live Results Extraction, EngineeringTables & Contract Audit — Accepted with Documented Contract Limitations) are completed ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md), [M6.2.2 acceptance record](docs/milestones/M6.2.2-acceptance-record.md), [M6.3 acceptance record](docs/milestones/M6.3-acceptance-record.md), [M6.3.1 acceptance record](docs/milestones/M6.3.1-acceptance-record.md), [M6.3.1.1 acceptance record](docs/milestones/M6.3.1.1-acceptance-record.md), [M6.3.1.2 acceptance record](docs/milestones/M6.3.1.2-acceptance-record.md), [M6.3.2 acceptance record](docs/milestones/M6.3.2-acceptance-record.md), [M6.4 live solver acceptance](docs/milestones/M6.4-live-solver-acceptance.md), [M6.5 live results acceptance](docs/milestones/M6.5-live-results-acceptance.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
-and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.6 through M6.7 are next.
+and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.6 through M6.8 are next.
 
 Latest completed implementation commits:
 
@@ -941,8 +941,8 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 
 ### M6 — RFEM 6 structural analysis integration (Pilot Structural Adapter)
 
-**Status:** In Progress (M6.0 through M6.4 Completed & Accepted; M6.5 Accepted with Documented Contract Limitations; M6.6–M6.7 Planned)
-**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md), [`docs/milestones/M6.2.2-acceptance-record.md`](docs/milestones/M6.2.2-acceptance-record.md), [`docs/milestones/M6.3-acceptance-record.md`](docs/milestones/M6.3-acceptance-record.md), [`docs/milestones/M6.3.1-acceptance-record.md`](docs/milestones/M6.3.1-acceptance-record.md), [`docs/milestones/M6.3.1.1-acceptance-record.md`](docs/milestones/M6.3.1.1-acceptance-record.md), [`docs/milestones/M6.3.1.2-acceptance-record.md`](docs/milestones/M6.3.1.2-acceptance-record.md), [`docs/milestones/M6.3.2-stage-1-preview-acceptance.md`](docs/milestones/M6.3.2-stage-1-preview-acceptance.md), [`docs/milestones/M6.3.2-stage-2-live-acceptance.md`](docs/milestones/M6.3.2-stage-2-live-acceptance.md), [`docs/milestones/M6.3.2-acceptance-record.md`](docs/milestones/M6.3.2-acceptance-record.md), [`docs/milestones/M6.4-live-solver-acceptance.md`](docs/milestones/M6.4-live-solver-acceptance.md), [`docs/milestones/M6.5-live-results-acceptance.md`](docs/milestones/M6.5-live-results-acceptance.md)
+**Status:** In Progress (M6.0 through M6.4 Completed & Accepted; M6.5 Accepted with Documented Contract Limitations; M6.6 Completed & Accepted; M6.7–M6.8 Planned)
+**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md), [`docs/milestones/M6.2.2-acceptance-record.md`](docs/milestones/M6.2.2-acceptance-record.md), [`docs/milestones/M6.3-acceptance-record.md`](docs/milestones/M6.3-acceptance-record.md), [`docs/milestones/M6.3.1-acceptance-record.md`](docs/milestones/M6.3.1-acceptance-record.md), [`docs/milestones/M6.3.1.1-acceptance-record.md`](docs/milestones/M6.3.1.1-acceptance-record.md), [`docs/milestones/M6.3.1.2-acceptance-record.md`](docs/milestones/M6.3.1.2-acceptance-record.md), [`docs/milestones/M6.3.2-stage-1-preview-acceptance.md`](docs/milestones/M6.3.2-stage-1-preview-acceptance.md), [`docs/milestones/M6.3.2-stage-2-live-acceptance.md`](docs/milestones/M6.3.2-stage-2-live-acceptance.md), [`docs/milestones/M6.3.2-acceptance-record.md`](docs/milestones/M6.3.2-acceptance-record.md), [`docs/milestones/M6.4-live-solver-acceptance.md`](docs/milestones/M6.4-live-solver-acceptance.md), [`docs/milestones/M6.5-live-results-acceptance.md`](docs/milestones/M6.5-live-results-acceptance.md), [`docs/milestones/M6.6-engineering-verification-acceptance.md`](docs/milestones/M6.6-engineering-verification-acceptance.md)
 **Technical Specifications:** [RFEM 6 Integration Architecture](docs/architecture/rfem-6-integration.md), [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](docs/architecture/rfem-6-capability-matrix.md)
 
 **Objective:** Integrate Dlubal RFEM 6 as CEMP's first finite-element structural analysis application adapter.
@@ -1109,17 +1109,24 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
   - **Live RFEM 6.16 Execution (`CEMP_SCRATCH_M63_20261112`, `4f97ca73-98b6-409e-a469-ae86570b3868`, `2026-11-12T21:18:33Z`, `RESULTS_EXTRACTED_VERIFIED`):** extracted `20` nodal displacement rows (`CO1`, `LC1`, `LC2`, `DS1`), `30` support reaction rows, and `725` member internal force rows (`3` Core `get_results` queries, `execution_mode: live`, `is_fake_solver: false`, no solver rerun) and archived outside Git at `results/rfem/cemp_rfem_results_CEMP_SCRATCH_M63_20261112.json` (`3,409,816` bytes, SHA-256 `d046eba51321421750c9054ceb1a8279fa2605769c55df65bdf9d22aea5fd067`). Independent bundle checks verified `CO1` reaction equilibrium (`ΣR_x = 15.0000 kN`, `ΣR_z = -122.4320 kN`), `1.35×LC1 + 1.50×LC2 = CO1` superposition, and discrete nodal max `20.9593 mm` vs continuous beam span deformation `26.7 mm`.
 - **Audit Improvements & Honest Contract Limitations:** Added backward-compatible `StructuralResultSource.api_version` (locally detected `dlubal.api` package version) and deterministic `StructuralResultSet.loading_catalog` (`load_case` / `load_combination` / `design_situation` + `loading_id`) for future runs. Documented explicit limitations for the archived live run: `loading_name` requires live RFEM Service queries (remains `None`), `api_version` was omitted on the pre-audit `2026-11-12T21:18:33Z` JSON, `RawResultUnitMetadata` stores column units only (and RFEM returned empty column metadata) rather than separate un-normalized raw response rows, and Verification Level 7 (`EngineeringChecked`) belongs to **M6.6**.
 
-#### M6.6 — DASK Maket end-to-end workflow
+#### M6.6 — Generic Engineering Verification & `EngineeringChecked` (Level 7)
+
+**Status:** **ACCEPTED** ([M6.6 Acceptance Record](docs/milestones/M6.6-engineering-verification-acceptance.md))
+
+- Implemented vendor-neutral `cemp-structural::verification` (`verify_structural_engineering`, `StructuralVerificationReport::verify_freshness`, `StructuralModel::canonical_sha256`, `STRUCTURAL_VERIFICATION_SCHEMA_VERSION = "cemp.structural.verification.v1"`) evaluating all 12 checks (`CHK-01-MODEL-COMPLETENESS` through `CHK-12-UNSUPPORTED-ELEMENTS`) covering model completeness, connectivity, isotropic/orthotropic materials, cross-sections, 3D boundary conditions & collinear spin checks, hinges/connection stiffness, loading & combinations, analysis configuration, units & gravity consistency, solver/result reconciliation (3D equilibrium under `ActionOnSupport`/`ReactionOnStructure` & linear superposition), input provenance (`Measured`/`Estimated`/`Assumed`/`Unknown`), and explicit unsupported-entity preservation (`Surface2D`, `Panel2D`, `WallAssembly`, `GussetPlate`, `LargeDeformation`, etc.).
+- Enforced strict non-bypassable Level 7 (`VerificationLevel::EngineeringChecked`) gate rejecting worker self-certification (`baseline_level >= EngineeringChecked`), stale model/result/revision/manifest digests, fake solvers, critical `Unknown` values, and unreviewed critical `Estimated`/`Assumed` assumptions (requiring SHA-256 bound `HumanEngineeringReview`).
+- Exposed read-only MCP tool `cemp_structural_verify` (`apps/cemp-mcp`, `29` registered tools) with workspace-contained file resolution, project revision/unit cross-checking, on-disk `manifest.json` verification, freshness comparison against prior reports, and zero file or solver side effects; verified across 12 `verification_test` fixtures, real MCP protocol tests (`structural_verification_test`, `stdio_handshake_test`), 303 debug tests, 304 release tests, and 56 Python worker tests.
+
+#### M6.7 — DASK Maket end-to-end dynamic workflow
 
 **Status:** Planned
 
-- Generate complete 3D multi-story building model for DASK competition from CEMP project parameters.
+- Generate complete 3D multi-story building model for DASK competition from CEMP project parameters (including 1D members, 2D panels, orthotropic balsa materials, and connection properties).
 - Apply dead loads, superimposed mass, and static/dynamic seismic load profiles.
-- Run linear static analysis for preliminary sizing and time-history dynamic analysis for KYH1/KYH2 accelerogram predictions (using Time History Analysis add-on).
-- Independent engineering verification: hand-calculation equilibrium checks ($\sum F = 0, \sum M = 0$).
-- Establish Verification Level 7 (`EngineeringChecked`).
+- Run linear static analysis for preliminary sizing and time-history dynamic analysis for KYH1/KYH2 accelerogram predictions (using Modal Analysis and Time History Analysis add-ons).
+- Verify dynamic predictions and model outputs through the M6.6 `EngineeringChecked` verification pipeline.
 
-#### M6.7 — Packaging, compatibility and reliability acceptance
+#### M6.8 — Packaging, compatibility and reliability acceptance
 
 **Status:** Planned
 
@@ -1210,9 +1217,9 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), M6.3.1 (security, engineering fidelity & mutation reliability hardening), M6.3.1.1 (approval ledger & live acceptance harness hardening), M6.3.1.2 (staged approval & truthful live acceptance harness), M6.3.2 (live RFEM scratch model acceptance: Stage 1 preview + Stage 2 live creation & 13-category readback verification), M6.4 (live RFEM 6.16 solver execution & lifecycle orchestration acceptance), and M6.5 (live RFEM 6.16 results extraction, EngineeringTables & disk SHA-256 verification — accepted with documented contract limitations).
-**Pending:** M6.6 through M6.7 (RFEM structural analysis), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
-**Blocked / In Progress:** None — M6.5 live extraction and audit complete; next up M6.6 (DASK Maket end-to-end workflow).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 (RFEM environment & API connectivity PoC), M6.2 (RFEM model inspection adapter), M6.2.1 (RFEM data integrity & security hardening), M6.2.2 (live RFEM read-only verification), M6.3 (controlled model creation and batch mutation), M6.3.1 (security, engineering fidelity & mutation reliability hardening), M6.3.1.1 (approval ledger & live acceptance harness hardening), M6.3.1.2 (staged approval & truthful live acceptance harness), M6.3.2 (live RFEM scratch model acceptance: Stage 1 preview + Stage 2 live creation & 13-category readback verification), M6.4 (live RFEM 6.16 solver execution & lifecycle orchestration acceptance), M6.5 (live RFEM 6.16 results extraction, EngineeringTables & disk SHA-256 verification — accepted with documented contract limitations), and M6.6 (Generic Engineering Verification & `EngineeringChecked` Level 7 acceptance).
+**Pending:** M6.7 (DASK Maket end-to-end dynamic workflow), M6.8 (packaging, compatibility and reliability acceptance), M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
+**Blocked / In Progress:** None — M6.5 and M6.6 are accepted; next planned milestone is M6.7.
 
 ## Technical decisions and detailed documentation
 

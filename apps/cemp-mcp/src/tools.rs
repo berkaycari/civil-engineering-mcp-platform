@@ -1890,6 +1890,10 @@ pub use crate::workflows::rfem::{
     RfemResultsApprovalToken, RfemResultsExtractParams, RfemResultsExtractReport,
     RfemResultsPreviewParams, RfemResultsPreviewReport, RfemVerificationReport,
 };
+pub use crate::workflows::verification::{
+    run_structural_verification_workflow, ManifestVerificationSummary, StructuralVerifyParams,
+    StructuralVerifyToolReport,
+};
 
 pub async fn handle_rfem_health(
     workspace: &Path,
@@ -1973,6 +1977,13 @@ pub async fn handle_rfem_results_extract(
     extract_rfem_results_workflow(workspace, params)
         .await
         .map_err(|e| e.to_string())
+}
+
+pub fn handle_structural_verify(
+    workspace: &Path,
+    params: &StructuralVerifyParams,
+) -> Result<StructuralVerifyToolReport, String> {
+    run_structural_verification_workflow(workspace, params)
 }
 
 #[cfg(test)]

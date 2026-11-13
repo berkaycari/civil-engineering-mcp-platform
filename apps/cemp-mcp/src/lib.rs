@@ -667,6 +667,30 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "cemp_structural_verify",
+        description = "Read-only deterministic engineering verification workflow evaluating 12 structural, physical, provenance, and freshness checks and enforcing the strict Level 7 EngineeringChecked promotion gate."
+    )]
+    pub async fn cemp_structural_verify(
+        &self,
+        params: Parameters<tools::StructuralVerifyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_structural_verify(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Structural verification serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "Structural verification failed: {error}"
+            ))])),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

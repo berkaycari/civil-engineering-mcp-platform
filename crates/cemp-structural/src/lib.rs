@@ -13,11 +13,13 @@ use cemp_units::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
 pub mod results;
 pub mod solver;
+pub mod verification;
 pub use results::{
     RawResultUnitMetadata, StructuralEngineeringTables, StructuralLoadingMetadata,
     StructuralMemberInternalForce, StructuralNodalDisplacement, StructuralResultBundle,
@@ -28,6 +30,17 @@ pub use results::{
 pub use solver::{
     DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,
     SolverLifecycleState, SolverLifecycleStateMachine, SolverTransitionError,
+};
+pub use verification::{
+    verify_structural_engineering, CheckSeverity, CheckStatus, ConnectionClassification,
+    ConnectionEnd, ConnectionStiffnessSpec, DeclaredResultUnits, EngineeringCheckResult,
+    EvidenceReference, GateStatus, HumanEngineeringReview, InputProvenanceStatus,
+    InputProvenanceSummary, LoadingVerificationSpec, MaterialConstitutiveModel, PromotionOutcome,
+    PropertyProvenanceRecord, SolverExecutionEvidence, StructuralVerificationReport,
+    SupportReactionConvention, UnitVerificationSpec, UnsupportedEntityKind,
+    UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
+    VerificationEvidenceContext, VerificationFreshnessReport, VerificationTolerances,
+    STRUCTURAL_VERIFICATION_SCHEMA_VERSION,
 };
 
 /// Validation error during model consistency and reference integrity checks.
@@ -1092,5 +1105,14 @@ impl StructuralModel {
             member_load_count: self.member_loads.len(),
             bounding_box_meters,
         }
+    }
+
+    /// Computes a deterministic SHA-256 digest of the canonical serialized structural model.
+    pub fn canonical_sha256(&self) -> Result<String, String> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|e| format!("Failed to serialize StructuralModel for canonical hash: {e}"))?;
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        Ok(hex::encode(hasher.finalize()))
     }
 }

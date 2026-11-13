@@ -18,6 +18,7 @@
 pub mod protocol;
 
 pub use protocol::*;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -40,7 +41,9 @@ pub enum AdapterError {
 
 /// Strict 7-level verification model.
 /// Verification is NOT a simple boolean. An API returning 0/success does NOT equal engineering correctness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 pub enum VerificationLevel {
     /// Documented in official API or vendor docs; no runtime test performed yet.
     Documented = 1,

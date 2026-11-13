@@ -7,6 +7,7 @@ license.workspace = true
 description = "Vendor-neutral structural analysis domain representations and validation for CEMP"
 
 [dependencies]
+cemp-adapter-api = { path = "../cemp-adapter-api" }
 cemp-units = { path = "../cemp-units" }
 serde = { workspace = true }
 serde_json = { workspace = true }
