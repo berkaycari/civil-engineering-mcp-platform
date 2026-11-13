@@ -875,8 +875,8 @@ fn test_failed_equilibrium_and_superposition_checks_block_promotion() {
     let mut bad_eq_bundle = portal_result_bundle(1.0);
     let mut set = bad_eq_bundle.result_set.clone();
     set.support_reactions[2].r_x = Force::newtons(5_200.0);
-    bad_eq_bundle = StructuralResultBundle::build_si(set, Some("proj-m66-test".to_string()), Some(1))
-        .unwrap();
+    bad_eq_bundle =
+        StructuralResultBundle::build_si(set, Some("proj-m66-test".to_string()), Some(1)).unwrap();
     let ctx_eq = valid_context(&model, &bad_eq_bundle);
     let rep_eq = verify_structural_engineering(&model, Some(&bad_eq_bundle), &ctx_eq);
     assert_eq!(

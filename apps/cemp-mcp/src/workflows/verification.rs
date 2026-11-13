@@ -1,4 +1,6 @@
-use cemp_project::manifest::{resolve_safe_workspace_path, ArtifactManifest, ManifestVerificationReport};
+use cemp_project::manifest::{
+    resolve_safe_workspace_path, ArtifactManifest, ManifestVerificationReport,
+};
 use cemp_project::{Project, UnitSystemPreset};
 use cemp_structural::{
     verify_structural_engineering, StructuralModel, StructuralResultBundle,
@@ -195,18 +197,10 @@ pub fn run_structural_verification_workflow(
     if let (Some(man), Some(solver)) = (&manifest_report, &mut context.solver_evidence) {
         let integrity_ok = man.modified_count == 0 && man.missing_count == 0;
         let freshness_ok = man.stale_count == 0;
-        solver.manifest_integrity_valid = Some(
-            solver
-                .manifest_integrity_valid
-                .unwrap_or(true)
-                && integrity_ok,
-        );
-        solver.manifest_freshness_current = Some(
-            solver
-                .manifest_freshness_current
-                .unwrap_or(true)
-                && freshness_ok,
-        );
+        solver.manifest_integrity_valid =
+            Some(solver.manifest_integrity_valid.unwrap_or(true) && integrity_ok);
+        solver.manifest_freshness_current =
+            Some(solver.manifest_freshness_current.unwrap_or(true) && freshness_ok);
     }
 
     let report = verify_structural_engineering(&model, result_bundle.as_ref(), &context);
@@ -226,7 +220,9 @@ pub fn run_structural_verification_workflow(
         read_only: true,
         project_id: context.project_id,
         project_revision: context.project_revision,
-        manifest_verification: manifest_report.as_ref().map(ManifestVerificationSummary::from),
+        manifest_verification: manifest_report
+            .as_ref()
+            .map(ManifestVerificationSummary::from),
         report,
         freshness_against_previous,
     })
