@@ -306,12 +306,34 @@ class TestRfemWorker(unittest.TestCase):
 
     def test_inspect_model_unreachable_error_mapping(self):
         """Model inspection against an unreachable gRPC port must return structured error."""
+        import unittest.mock
+
         state, data, error, vlevel = handle_operation("rfem.model.inspect", {"host": "127.0.0.1", "port": 54321})
         self.assertEqual(state, "failed")
         self.assertIsNone(data)
         self.assertIsNotNone(error)
-        self.assertIn(error["code"], ["ERR_PROCESS_NOT_RUNNING", "ERR_GRPC_PORT_UNREACHABLE", "ERR_API_KEY_MISSING"])
+        self.assertIn(
+            error["code"],
+            [
+                "ERR_NOT_INSTALLED",
+                "ERR_PROCESS_NOT_RUNNING",
+                "ERR_GRPC_PORT_UNREACHABLE",
+                "ERR_API_KEY_MISSING",
+            ],
+        )
         self.assertEqual(vlevel, "Called")
+
+        with unittest.mock.patch(
+            "client.diagnose_health",
+            return_value={"status": "GRPC_PORT_UNREACHABLE", "details": "Simulated unreachable port 54321"},
+        ):
+            state2, data2, error2, vlevel2 = handle_operation(
+                "rfem.model.inspect", {"host": "127.0.0.1", "port": 54321}
+            )
+            self.assertEqual(state2, "failed")
+            self.assertIsNone(data2)
+            self.assertEqual(error2["code"], "ERR_GRPC_PORT_UNREACHABLE")
+            self.assertEqual(vlevel2, "Called")
 
     def test_endpoint_security_validation(self):
         """Endpoint validation must strictly enforce local loopback and reject external targets."""
