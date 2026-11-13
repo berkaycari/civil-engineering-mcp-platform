@@ -1,0 +1,214 @@
+use serde_json::Value;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+
+fn cemp_mcp_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_cemp-mcp")
+}
+
+fn create_temp_workspace(suffix: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("cemp_stdio_{suffix}_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).expect("create temp workspace");
+    dir
+}
+
+#[test]
+fn test_real_subprocess_mcp_handshake_and_tools_list() {
+    let workspace = create_temp_workspace("handshake yarışma");
+
+    let mut child = Command::new(cemp_mcp_bin())
+        .arg("--workspace")
+        .arg(&workspace)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cemp-mcp");
+
+    let mut stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut reader = BufReader::new(stdout);
+
+    // Send a leading blank line and UTF-8 BOM + initialize with experimental boolean flag
+    stdin.write_all(b"\n").unwrap();
+    stdin
+        .write_all(
+            "\u{FEFF}{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"roots\":{\"listChanged\":true},\"experimental\":{\"supportsStreaming\":true}},\"clientInfo\":{\"name\":\"cemp-stdio-test\",\"version\":\"1.0.0\"}}}\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut init_line = String::new();
+    reader.read_line(&mut init_line).unwrap();
+    let init_resp: Value = serde_json::from_str(&init_line).expect("valid initialize JSON-RPC");
+    assert_eq!(init_resp["jsonrpc"], "2.0");
+    assert_eq!(init_resp["id"], 1);
+    assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(init_resp["result"]["serverInfo"]["name"], "cemp-mcp");
+    assert!(init_resp["result"]["capabilities"]["tools"].is_object());
+
+    // Send notifications/initialized
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .unwrap();
+    stdin.flush().unwrap();
+
+    // Request tools/list
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut tools_line = String::new();
+    reader.read_line(&mut tools_line).unwrap();
+    let tools_resp: Value = serde_json::from_str(&tools_line).expect("valid tools/list JSON-RPC");
+    assert_eq!(tools_resp["id"], 2);
+    let tools = tools_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(tool_names.contains(&"cemp_system_info"));
+    assert!(tool_names.contains(&"cemp_project_init"));
+    assert!(tool_names.contains(&"cemp_manifest_verify"));
+    assert!(tool_names.contains(&"cemp_dxf_inspect"));
+    assert!(tool_names.contains(&"cemp_dxf_quantity_preview"));
+    assert!(tool_names.contains(&"cemp_rfem_results_extract"));
+    assert_eq!(tools.len(), 28);
+
+    // Call cemp_system_info over real stdio
+    stdin
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"cemp_system_info\",\"arguments\":{}}}\n",
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut call_line = String::new();
+    reader.read_line(&mut call_line).unwrap();
+    let call_resp: Value = serde_json::from_str(&call_line).expect("valid tools/call JSON-RPC");
+    assert_eq!(call_resp["id"], 3);
+    assert_eq!(call_resp["result"]["isError"], false);
+    let content_text = call_resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    let sys_info: Value = serde_json::from_str(content_text).expect("valid system info JSON");
+    assert!(sys_info["cemp_version"].is_string());
+
+    // Close stdin -> clean shutdown
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for child");
+    assert!(
+        output.status.success(),
+        "expected clean exit, got {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("[cemp-mcp] Initializing CEMP MCP server"));
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn test_real_subprocess_malformed_message_recovers_and_eof_before_init_fails_cleanly() {
+    let workspace = create_temp_workspace("malformed");
+
+    // 1. Malformed JSON before initialize -> returns -32700 error, logs to stderr, then succeeds on valid initialize
+    let mut child = Command::new(cemp_mcp_bin())
+        .arg("--workspace")
+        .arg(&workspace)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cemp-mcp");
+
+    let mut stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut reader = BufReader::new(stdout);
+
+    stdin.write_all(b"{not valid json\n").unwrap();
+    stdin.flush().unwrap();
+
+    let mut err_line = String::new();
+    reader.read_line(&mut err_line).unwrap();
+    let err_resp: Value = serde_json::from_str(&err_line).expect("valid JSON-RPC error");
+    assert_eq!(err_resp["error"]["code"], -32700);
+    assert!(err_resp["id"].is_null());
+
+    // Invalid MCP request with non-scalar id -> -32600 with id=null
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"tools/list\"}\n")
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut invalid_req_line = String::new();
+    reader.read_line(&mut invalid_req_line).unwrap();
+    let invalid_req_resp: Value =
+        serde_json::from_str(&invalid_req_line).expect("valid JSON-RPC invalid request error");
+    assert_eq!(invalid_req_resp["error"]["code"], -32600);
+    assert!(invalid_req_resp["id"].is_null());
+
+    stdin
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"recovery-test\",\"version\":\"1.0\"}}}\n",
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut init_line = String::new();
+    reader.read_line(&mut init_line).unwrap();
+    let init_resp: Value = serde_json::from_str(&init_line).expect("valid initialize after error");
+    assert_eq!(init_resp["id"], 10);
+    assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
+
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .unwrap();
+    stdin.flush().unwrap();
+    drop(stdin);
+
+    let output = child.wait_with_output().expect("wait for child");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Malformed JSON-RPC message"));
+
+    // 2. Immediate EOF before initialize -> exits non-zero with empty stdout
+    let eof_child = Command::new(cemp_mcp_bin())
+        .arg("--workspace")
+        .arg(&workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run cemp-mcp with null stdin");
+
+    assert!(!eof_child.status.success());
+    assert!(eof_child.stdout.is_empty());
+    let eof_stderr = String::from_utf8_lossy(&eof_child.stderr);
+    assert!(eof_stderr.contains("ConnectionClosed"));
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn test_system_info_cli_flag_remains_functional() {
+    let workspace = create_temp_workspace("sysinfo");
+    let output = Command::new(cemp_mcp_bin())
+        .arg("--workspace")
+        .arg(&workspace)
+        .arg("--system-info")
+        .output()
+        .expect("run --system-info");
+
+    assert!(output.status.success());
+    let parsed: Value =
+        serde_json::from_slice(&output.stdout).expect("--system-info stdout must be valid JSON");
+    assert!(parsed["cemp_version"].is_string());
+    assert!(parsed["os"].is_string());
+
+    let _ = fs::remove_dir_all(&workspace);
+}

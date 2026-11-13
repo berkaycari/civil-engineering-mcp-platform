@@ -1,10 +1,11 @@
+pub mod stdio_transport;
 pub mod tools;
 pub mod workers;
 pub mod workflows;
 
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Parameters},
-    model::{CallToolResult, Content, ServerCapabilities, ServerInfo},
+    model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo},
     tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
 };
 use schemars::JsonSchema;
@@ -672,6 +673,10 @@ impl CempServer {
 impl ServerHandler for CempServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo {
+            server_info: Implementation {
+                name: "cemp-mcp".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            },
             instructions: Some(
                 "CEMP (Civil Engineering MCP Platform) - Deterministic civil & structural automation server."
                     .into(),
