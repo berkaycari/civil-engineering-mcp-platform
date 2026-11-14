@@ -36,6 +36,22 @@ pub enum DaskEntityKind {
     DrawingSection,
     DrawingDetail,
     DesignRelation,
+    OrthotropicMaterial,
+    SurfaceThickness,
+    StructuralSurface,
+    SurfaceOpening,
+    NodalSupport,
+    LineSupport,
+    SemiRigidJoint,
+    NodalMass,
+    LoadCase,
+    LoadCombination,
+    LoadToMassConversion,
+    DampingDefinition,
+    ModalAnalysisSetting,
+    Accelerogram,
+    TimeHistoryAnalysisSetting,
+    TimeHistoryCase,
 }
 
 /// A bidirectional key pair linking a DASK string identifier and a deterministic `u32` ID.
@@ -167,6 +183,25 @@ impl DaskEntityIdMap {
         &self.entries
     }
 
+    /// Returns a new deterministic ID map extending `self` with additional
+    /// `(kind, dask_ids)` buckets while keeping every existing mapping identical.
+    pub fn with_additional_buckets(
+        &self,
+        extra: Vec<(DaskEntityKind, Vec<String>)>,
+    ) -> Result<Self, DaskError> {
+        let mut by_kind: BTreeMap<DaskEntityKind, Vec<String>> = BTreeMap::new();
+        for entry in &self.entries {
+            by_kind
+                .entry(entry.kind)
+                .or_default()
+                .push(entry.dask_id.clone());
+        }
+        for (kind, ids) in extra {
+            by_kind.entry(kind).or_default().extend(ids);
+        }
+        Self::build(by_kind.into_iter().collect())
+    }
+
     /// Computes canonical SHA-256 digest of the ID map for provenance binding.
     pub fn canonical_sha256(&self) -> Result<String, DaskError> {
         let json = serde_json::to_vec(&self.entries)
@@ -202,5 +237,21 @@ fn kind_label(kind: DaskEntityKind) -> &'static str {
         DaskEntityKind::DrawingSection => "drawing.section",
         DaskEntityKind::DrawingDetail => "drawing.detail",
         DaskEntityKind::DesignRelation => "designRelation",
+        DaskEntityKind::OrthotropicMaterial => "orthotropic_material",
+        DaskEntityKind::SurfaceThickness => "surface_thickness",
+        DaskEntityKind::StructuralSurface => "structural_surface",
+        DaskEntityKind::SurfaceOpening => "surface_opening",
+        DaskEntityKind::NodalSupport => "nodal_support",
+        DaskEntityKind::LineSupport => "line_support",
+        DaskEntityKind::SemiRigidJoint => "semi_rigid_joint",
+        DaskEntityKind::NodalMass => "nodal_mass",
+        DaskEntityKind::LoadCase => "load_case",
+        DaskEntityKind::LoadCombination => "load_combination",
+        DaskEntityKind::LoadToMassConversion => "load_to_mass_conversion",
+        DaskEntityKind::DampingDefinition => "damping_definition",
+        DaskEntityKind::ModalAnalysisSetting => "modal_analysis_setting",
+        DaskEntityKind::Accelerogram => "accelerogram",
+        DaskEntityKind::TimeHistoryAnalysisSetting => "time_history_analysis_setting",
+        DaskEntityKind::TimeHistoryCase => "time_history_case",
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod converter;
 pub mod error;
+pub mod extended_mapping;
 pub mod id_map;
 pub mod schema;
 pub mod units;
@@ -19,6 +20,13 @@ pub use converter::{
     IntermediateRod, IntermediateSection, IntermediateStock, DASK_INTERMEDIATE_SCHEMA_VERSION,
 };
 pub use error::DaskError;
+pub use extended_mapping::{
+    convert_accelerogram_g_samples_to_mps2, convert_dask_intermediate_to_extended,
+    convert_dask_to_extended_model, parse_and_convert_dask_to_extended_file,
+    parse_and_convert_dask_to_extended_str, DaskAccelerogramInput, DaskExtendedConversionOptions,
+    DaskExtendedConversionResult, DaskExtendedMappingSummary, DaskJointStiffnessOverride,
+    DaskOrthotropicMaterialOverride,
+};
 pub use id_map::{DaskEntityIdMap, DaskEntityKind, IdMapEntry};
 pub use schema::{
     DaskAccessOpening, DaskAnalysisSegment, DaskBridgeAssembly, DaskColumnLine, DaskConnectionEdge,
