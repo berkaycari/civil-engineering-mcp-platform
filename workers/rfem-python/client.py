@@ -2640,23 +2640,32 @@ class RfemClient:
                             except (ValueError, TypeError):
                                 pass
 
-                # Fallback: parse combination_rule_str if items was empty
-                if not items:
-                    c_str = str(getattr(lcb, "combination_rule_str", "") or "")
-                    if c_str:
-                        import re
-                        matches = re.findall(r"([0-9.]+)\s*\*\s*(?:LC|CO)?(\d+)", c_str)
-                        for f_str, lc_str in matches:
-                            try:
-                                items.append({"load_case_id": int(lc_str), "factor": float(f_str)})
-                            except ValueError:
-                                pass
+                # Fallback: parse RFEM-generated combination_rule_str if items.rows was empty
+                c_str = str(getattr(lcb, "combination_rule_str", "") or "").strip()
+                if not items and c_str:
+                    import re
 
+                    pattern = re.compile(
+                        r"([+-])?\s*(?:([0-9]+(?:\.[0-9]+)?)\s*\*\s*)?(?:LC|CO)(\d+)"
+                    )
+                    for sign_s, fac_s, lc_s in pattern.findall(c_str):
+                        try:
+                            mag = float(fac_s) if fac_s else 1.0
+                            signed_f = -mag if sign_s == "-" else mag
+                            if math.isfinite(signed_f):
+                                items.append({"load_case_id": int(lc_s), "factor": signed_f})
+                        except ValueError:
+                            pass
+
+                lcb_sas = getattr(lcb, "static_analysis_settings", None)
                 load_combinations.append(
                     {
                         "id": lcb.no,
                         "name": combo_name,
                         "combination_type": ctype,
+                        "static_analysis_setting_id": int(lcb_sas) if lcb_sas else None,
+                        "design_situation_id": int(ds_id) if ds_id else None,
+                        "combination_rule_str": c_str or None,
                         "items": items,
                         "comment": getattr(lcb, "comment", None) or None,
                     }
@@ -3262,15 +3271,14 @@ class RfemClient:
                 if hasattr(loading, "DesignSituation"):
                     lcb_kwargs["design_situation"] = int(combo.get("design_situation_id", 1))
                 lcb_obj = loading.LoadCombination(**lcb_kwargs)
-                rule_parts = []
                 for idx, it in enumerate(combo.get("items", [])):
                     it_row = lcb_obj.items.rows.add()
                     it_row.no = idx + 1
                     it_row.load_case = int(it["load_case_id"])
                     it_row.factor = float(it["factor"])
-                    rule_parts.append(f"{float(it['factor'])}*LC{it['load_case_id']}")
-                if rule_parts:
-                    lcb_obj.combination_rule_str = " + ".join(rule_parts)
+                # Do NOT overwrite lcb_obj.combination_rule_str at creation time:
+                # RFEM 6.16 treats combination_rule_str as server-generated from items.rows,
+                # and passing it manually can clear items.rows on creation.
                 object_list.append(lcb_obj)
 
             # k. NodalLoads with collision-free sequential RFEM IDs and mapping

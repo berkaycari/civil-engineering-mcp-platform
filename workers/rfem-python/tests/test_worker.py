@@ -3812,5 +3812,221 @@ class M684StaticSolverAcceptanceTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "ERR_OWNERSHIP_VIOLATION")
 
 
+class M685MultiLoadCombinationTests(unittest.TestCase):
+    def _make_multiload_client(
+        self,
+        *,
+        drop_combo_items: bool = False,
+        corrupt_co1_uz: bool = False,
+        solver_error: Exception | None = None,
+        quota_remaining: int = 200,
+    ):
+        from lifecycle_acceptance import (
+            build_multiload_cantilever_plan,
+            compute_multiload_analytical_solutions,
+        )
+
+        plan = build_multiload_cantilever_plan()
+        ana = compute_multiload_analytical_solutions(plan)
+
+        class _MockMultiLoadClient:
+            def __init__(self) -> None:
+                self.solver_called = False
+                self.closed_guids: list[str] = []
+
+            def get_capabilities(self, refresh: bool = True) -> dict:
+                return {
+                    "rfem_version": "6.16.0006.370",
+                    "api_version": "2.16.6.370",
+                    "compatibility_status": "COMPATIBLE",
+                    "capabilities": {"static_analysis": {"status": "SUPPORTED"}},
+                    "quota_remaining": quota_remaining,
+                }
+
+            def _connect_app(self):
+                client_ref = self
+
+                class _App:
+                    def get_model_list(self):
+                        return []
+
+                    def close_model(self, save_changes: bool = False, model_id=None):
+                        client_ref.closed_guids.append(str(model_id))
+
+                return _App()
+
+            def create_and_populate_model(self, *, plan, target_model_name, project_id, revision):
+                rb_model = dict(plan)
+                if drop_combo_items:
+                    rb_model["load_combinations"] = [
+                        {**c, "items": []} for c in plan.get("load_combinations", [])
+                    ]
+                return {
+                    "status": "VERIFIED",
+                    "model_id": "22222222-3333-4444-5555-666666666666",
+                    "verification": {"status": "VERIFIED_MATCH", "discrepancies": []},
+                    "model": rb_model,
+                    "core_requests_consumed": 15,
+                    "service_requests_consumed": 2,
+                    "dlubal_subscription_requests_before": 187,
+                }
+
+            def run_analysis(self, **kwargs):
+                self.solver_called = True
+                if solver_error is not None:
+                    raise solver_error
+                return {
+                    "status": "COMPLETED",
+                    "has_results": True,
+                    "elapsed_ms": 55,
+                    "core_requests_consumed": 1,
+                    "service_requests_consumed": 0,
+                }
+
+            def extract_results(self, **kwargs):
+                disps, reacts, forces = [], [], []
+                for tag, exp in ana["loadings"].items():
+                    uz_val = exp["uz_tip_m"] * (1.5 if (corrupt_co1_uz and tag == "CO1") else 1.0)
+                    disps.append({"loading": tag, "node_id": 1, "u_x": 0.0, "u_y": 0.0, "u_z": 0.0, "phi_x": 0.0, "phi_y": 0.0, "phi_z": 0.0})
+                    disps.append({
+                        "loading": tag,
+                        "node_id": 2,
+                        "u_x": exp["ux_tip_m"],
+                        "u_y": 0.0,
+                        "u_z": uz_val,
+                        "phi_x": 0.0,
+                        "phi_y": exp["abs_phi_y_tip_rad"],
+                        "phi_z": 0.0,
+                    })
+                    reacts.append({
+                        "loading": tag,
+                        "node_id": 1,
+                        "r_x": -exp["rx_N"],
+                        "r_y": 0.0,
+                        "r_z": -exp["rz_N"],
+                        "m_x": 0.0,
+                        "m_y": exp["abs_my_react_Nm"],
+                        "m_z": 0.0,
+                    })
+                    forces.append({
+                        "loading": tag,
+                        "member_id": 1,
+                        "location_x": 0.0,
+                        "n": exp["axial_n_N"],
+                        "v_y": 0.0,
+                        "v_z": exp["abs_shear_vz_N"],
+                        "m_t": 0.0,
+                        "m_y": -exp["abs_moment_my_max_Nm"],
+                        "m_z": 0.0,
+                    })
+                return {
+                    "status": "RESULTS_EXTRACTED",
+                    "has_results": True,
+                    "result_set": {
+                        "nodal_displacements": disps,
+                        "support_reactions": reacts,
+                        "member_internal_forces": forces,
+                    },
+                    "core_requests_consumed": 3,
+                    "service_requests_consumed": 3,
+                }
+
+            def get_subscription_info(self):
+                return {"api_requests_count": 207}
+
+        return _MockMultiLoadClient()
+
+    def test_validate_multiload_plan_rejects_invalid_combinations(self) -> None:
+        from lifecycle_acceptance import (
+            build_multiload_cantilever_plan,
+            validate_multiload_plan,
+        )
+
+        # 1. Missing combination items
+        p1 = build_multiload_cantilever_plan()
+        p1["load_combinations"][0]["items"] = []
+        with self.assertRaises(RfemClientError) as ctx1:
+            validate_multiload_plan(p1)
+        self.assertEqual(ctx1.exception.code, "ERR_EMPTY_COMBINATION_ITEMS")
+
+        # 2. Invalid load_case_id ref
+        p2 = build_multiload_cantilever_plan()
+        p2["load_combinations"][0]["items"][0]["load_case_id"] = 999
+        with self.assertRaises(RfemClientError) as ctx2:
+            validate_multiload_plan(p2)
+        self.assertEqual(ctx2.exception.code, "ERR_INVALID_LOAD_CASE_REF")
+
+        # 3. Invalid factor (0.0 or NaN)
+        p3 = build_multiload_cantilever_plan()
+        p3["load_combinations"][0]["items"][0]["factor"] = 0.0
+        with self.assertRaises(RfemClientError) as ctx3:
+            validate_multiload_plan(p3)
+        self.assertEqual(ctx3.exception.code, "ERR_INVALID_COMBINATION_FACTOR")
+
+        # 4. Duplicate combination ID
+        p4 = build_multiload_cantilever_plan()
+        p4["load_combinations"][1]["id"] = 1
+        with self.assertRaises(RfemClientError) as ctx4:
+            validate_multiload_plan(p4)
+        self.assertEqual(ctx4.exception.code, "ERR_DUPLICATE_LOAD_COMBINATION")
+
+    def test_combination_rule_str_readback_handles_unit_and_signed_factors(self) -> None:
+        import re
+
+        c_str = "LC1 + 0.50 * LC2 - 0.75 * LC3"
+        pattern = re.compile(r"([+-])?\s*(?:([0-9]+(?:\.[0-9]+)?)\s*\*\s*)?(?:LC|CO)(\d+)")
+        parsed = [
+            (int(lc), (-float(f) if f else -1.0) if s == "-" else (float(f) if f else 1.0))
+            for s, f, lc in pattern.findall(c_str)
+        ]
+        self.assertEqual(parsed, [(1, 1.0), (2, 0.5), (3, -0.75)])
+
+    def test_readback_mismatch_aborts_before_solver_and_cleans_up(self) -> None:
+        from lifecycle_acceptance import run_m685_multiload_acceptance
+
+        client = self._make_multiload_client(drop_combo_items=True)
+        report = run_m685_multiload_acceptance(mock_mode=False, client=client)
+        self.assertFalse(client.solver_called)
+        self.assertEqual(report["overall_status"], "FAIL")
+        self.assertEqual(report["error"]["code"], "ERR_READBACK_MISMATCH")
+        self.assertEqual(report["cleanup"]["cleanup_status"], "CLEANED")
+
+    def test_end_to_end_multiload_and_superposition_passes(self) -> None:
+        from lifecycle_acceptance import run_m685_multiload_acceptance
+
+        client = self._make_multiload_client()
+        report = run_m685_multiload_acceptance(mock_mode=False, client=client)
+        self.assertEqual(report["overall_status"], "PASS")
+        self.assertEqual(report["analysis_type"], "LINEAR_STATIC_ONLY")
+        self.assertEqual(report["cleanup"]["cleanup_status"], "CLEANED")
+        for chk in report["engineering_checks"]:
+            self.assertEqual(chk["status"], "PASS", f"Expected PASS: {chk}")
+
+    def test_superposition_violation_solver_drop_and_quota_exhaustion_fail_safely(self) -> None:
+        from lifecycle_acceptance import run_m685_multiload_acceptance
+
+        bad_sup = run_m685_multiload_acceptance(
+            mock_mode=False, client=self._make_multiload_client(corrupt_co1_uz=True)
+        )
+        self.assertEqual(bad_sup["overall_status"], "FAIL")
+        sup_chk = {c["check"]: c for c in bad_sup["engineering_checks"]}["linear_superposition_principle"]
+        self.assertEqual(sup_chk["status"], "FAIL")
+
+        drop_rep = run_m685_multiload_acceptance(
+            mock_mode=False,
+            client=self._make_multiload_client(
+                solver_error=RfemClientError("ERR_GRPC_UNAVAILABLE", "Connection lost", retryable=True)
+            ),
+        )
+        self.assertEqual(drop_rep["overall_status"], "FAIL")
+        self.assertEqual(drop_rep["error"]["code"], "ERR_GRPC_UNAVAILABLE")
+        self.assertEqual(drop_rep["cleanup"]["cleanup_status"], "CLEANED")
+
+        quota_rep = run_m685_multiload_acceptance(
+            mock_mode=False, client=self._make_multiload_client(quota_remaining=2)
+        )
+        self.assertEqual(quota_rep["overall_status"], "ABORTED_PREFLIGHT")
+
+
 if __name__ == "__main__":
     unittest.main()

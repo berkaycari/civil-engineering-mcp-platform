@@ -22,7 +22,12 @@ from diagnostics import build_comprehensive_diagnostic_report, redact_secrets
 
 CEMP_SYNTHETIC_MODEL_PREFIX = "CEMP_M683_SYNTH_"
 CEMP_M684_SYNTHETIC_PREFIX = "CEMP_M684_CANTILEVER_"
-CEMP_OWNED_SYNTHETIC_PREFIXES = (CEMP_SYNTHETIC_MODEL_PREFIX, CEMP_M684_SYNTHETIC_PREFIX)
+CEMP_M685_SYNTHETIC_PREFIX = "CEMP_M685_MULTILOAD_"
+CEMP_OWNED_SYNTHETIC_PREFIXES = (
+    CEMP_SYNTHETIC_MODEL_PREFIX,
+    CEMP_M684_SYNTHETIC_PREFIX,
+    CEMP_M685_SYNTHETIC_PREFIX,
+)
 MIN_REQUIRED_REMAINING_QUOTA = 15
 
 
@@ -1203,6 +1208,701 @@ def run_m684_static_solver_acceptance(
         },
         "engineering_checks": eng_checks,
         "comparison_table": comparison_table,
+        "cleanup": cleanup_res,
+        "api_usage": {
+            "core_requests_consumed": core_total,
+            "service_requests_consumed": service_total,
+            "dlubal_subscription_before": create_res.get("dlubal_subscription_requests_before"),
+            "dlubal_subscription_after": api_after.get("api_requests_count") if isinstance(api_after, dict) else None,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# M6.8.5 — Load Combination Readback, Verification & Multi-Load Static Analysis
+# ---------------------------------------------------------------------------
+
+
+def build_multiload_cantilever_plan() -> Dict[str, Any]:
+    """
+    Isolated statically determinate 3D cantilever with 3 independent Load Cases
+    and 2 Load Combinations (explicit factors, Linear Static Only, self-weight off):
+      - LC1 (Vertical Load 1): Node 2 Fz = -4,000 N
+      - LC2 (Horizontal Axial Load): Node 2 Fx = +8,000 N
+      - LC3 (Vertical Load 2): Node 2 Fz = -6,000 N
+      - CO1 (ULS Combo 1): 1.35 * LC1 + 1.50 * LC2
+      - CO2 (ULS Combo 2): 1.20 * LC1 + 0.90 * LC2 + 1.40 * LC3
+    """
+    return {
+        "schema_version": "cemp.rfem.plan.v1",
+        "metadata": {
+            "model_name": "CEMP M6.8.5 Multi-Load Cantilever",
+            "coordinate_system": "cartesian_z_up",
+            "unit_system": "MetricSI",
+            "gravity_direction": [0.0, 0.0, -1.0],
+            "units": {
+                "length": "m",
+                "force": "N",
+                "moment": "N*m",
+                "stress": "Pa",
+                "unit_weight": "N/m³",
+            },
+            "ownership": "CEMP_M685_SYNTHETIC",
+        },
+        "nodes": [
+            {"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+            {"id": 2, "x": {"value": 4.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+        ],
+        "lines": [
+            {"id": 1, "node_ids": [1, 2]},
+        ],
+        "materials": [
+            {
+                "id": 1,
+                "name": "S235",
+                "category": "steel",
+                "elastic_modulus": {"value": 2.1e11, "unit": "Pa"},
+                "poisson_ratio": 0.3,
+                "unit_weight": {"value": 78500.0, "unit": "N/m³"},
+            }
+        ],
+        "cross_sections": [
+            {
+                "id": 1,
+                "name": "IPE 200",
+                "material_id": 1,
+                "shape_type": "I-Section",
+                "area": {"value": 0.00285, "unit": "m²"},
+                "moment_of_inertia_y": {"value": 1.943e-5, "unit": "m⁴"},
+                "moment_of_inertia_z": {"value": 1.424e-6, "unit": "m⁴"},
+                "torsion_constant": {"value": 6.98e-8, "unit": "m⁴"},
+            }
+        ],
+        "members": [
+            {"id": 1, "line_id": 1, "section_id": 1, "member_type": "beam", "rotation_angle_rad": 0.0},
+        ],
+        "nodal_supports": [
+            {
+                "id": 1,
+                "node_ids": [1],
+                "translation_x": {"type": "fixed"},
+                "translation_y": {"type": "fixed"},
+                "translation_z": {"type": "fixed"},
+                "rotation_x": {"type": "fixed"},
+                "rotation_y": {"type": "fixed"},
+                "rotation_z": {"type": "fixed"},
+            }
+        ],
+        "static_analysis_settings": [
+            {
+                "id": 1,
+                "name": "Linear Static",
+                "analysis_type": "geometrically_linear",
+                "max_iterations": 100,
+            }
+        ],
+        "load_cases": [
+            {
+                "id": 1,
+                "name": "Vertical Load 1",
+                "action_category": "variable",
+                "self_weight_active": False,
+                "self_weight_factor": [0.0, 0.0, 0.0],
+                "static_analysis_setting_id": 1,
+            },
+            {
+                "id": 2,
+                "name": "Horizontal Axial Load",
+                "action_category": "variable",
+                "self_weight_active": False,
+                "self_weight_factor": [0.0, 0.0, 0.0],
+                "static_analysis_setting_id": 1,
+            },
+            {
+                "id": 3,
+                "name": "Vertical Load 2",
+                "action_category": "variable",
+                "self_weight_active": False,
+                "self_weight_factor": [0.0, 0.0, 0.0],
+                "static_analysis_setting_id": 1,
+            },
+        ],
+        "load_combinations": [
+            {
+                "id": 1,
+                "name": "CO1",
+                "design_situation_id": 1,
+                "static_analysis_setting_id": 1,
+                "combination_type": "uls",
+                "items": [
+                    {"load_case_id": 1, "factor": 1.35},
+                    {"load_case_id": 2, "factor": 1.50},
+                ],
+            },
+            {
+                "id": 2,
+                "name": "CO2",
+                "design_situation_id": 1,
+                "static_analysis_setting_id": 1,
+                "combination_type": "uls",
+                "items": [
+                    {"load_case_id": 1, "factor": 1.20},
+                    {"load_case_id": 2, "factor": 0.90},
+                    {"load_case_id": 3, "factor": 1.40},
+                ],
+            },
+        ],
+        "nodal_forces": [
+            {
+                "id": 1,
+                "load_case_id": 1,
+                "node_id": 2,
+                "fx": {"value": 0.0, "unit": "N"},
+                "fy": {"value": 0.0, "unit": "N"},
+                "fz": {"value": -4000.0, "unit": "N"},
+            },
+            {
+                "id": 2,
+                "load_case_id": 2,
+                "node_id": 2,
+                "fx": {"value": 8000.0, "unit": "N"},
+                "fy": {"value": 0.0, "unit": "N"},
+                "fz": {"value": 0.0, "unit": "N"},
+            },
+            {
+                "id": 3,
+                "load_case_id": 3,
+                "node_id": 2,
+                "fx": {"value": 0.0, "unit": "N"},
+                "fy": {"value": 0.0, "unit": "N"},
+                "fz": {"value": -6000.0, "unit": "N"},
+            },
+        ],
+    }
+
+
+def validate_multiload_plan(plan: Dict[str, Any]) -> None:
+    """
+    Fail-closed pre-create validation for LoadCases, LoadCombinations, factors, and references.
+    """
+    lc_ids: set[int] = set()
+    for lc in plan.get("load_cases", []):
+        lc_id = int(lc["id"])
+        if lc_id <= 0 or lc_id in lc_ids:
+            raise RfemClientError(
+                "ERR_INVALID_LOAD_CASE",
+                f"Invalid or duplicate load_case id: {lc_id}",
+                retryable=False,
+            )
+        lc_ids.add(lc_id)
+
+    sas_ids = {int(s["id"]) for s in plan.get("static_analysis_settings", [])}
+    combo_ids: set[int] = set()
+    for combo in plan.get("load_combinations", []):
+        cid = int(combo["id"])
+        if cid <= 0 or cid in combo_ids:
+            raise RfemClientError(
+                "ERR_DUPLICATE_LOAD_COMBINATION",
+                f"Invalid or duplicate load_combination id: {cid}",
+                retryable=False,
+            )
+        combo_ids.add(cid)
+
+        sas_id = int(combo.get("static_analysis_setting_id", 1))
+        if sas_ids and sas_id not in sas_ids:
+            raise RfemClientError(
+                "ERR_INVALID_ANALYSIS_SETTING_REF",
+                f"LoadCombination {cid} references unknown static_analysis_setting_id={sas_id}",
+                retryable=False,
+            )
+
+        items = combo.get("items") or []
+        if not items:
+            raise RfemClientError(
+                "ERR_EMPTY_COMBINATION_ITEMS",
+                f"LoadCombination {cid} has no combination items.",
+                retryable=False,
+            )
+        for it in items:
+            ref_lc = int(it["load_case_id"])
+            if ref_lc not in lc_ids:
+                raise RfemClientError(
+                    "ERR_INVALID_LOAD_CASE_REF",
+                    f"LoadCombination {cid} references missing load_case_id={ref_lc}",
+                    retryable=False,
+                )
+            fac = float(it["factor"])
+            if not math.isfinite(fac) or abs(fac) < 1e-12:
+                raise RfemClientError(
+                    "ERR_INVALID_COMBINATION_FACTOR",
+                    f"LoadCombination {cid} has invalid factor {it['factor']} for LC{ref_lc}",
+                    retryable=False,
+                )
+
+
+def compute_multiload_analytical_solutions(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Computes independent closed-form analytical solutions for every LoadCase and LoadCombination.
+    """
+    n1, n2 = plan["nodes"][0], plan["nodes"][1]
+    L = math.sqrt(
+        (_num(n2["x"]) - _num(n1["x"])) ** 2
+        + (_num(n2["y"]) - _num(n1["y"])) ** 2
+        + (_num(n2["z"]) - _num(n1["z"])) ** 2
+    )
+    E = _num(plan["materials"][0]["elastic_modulus"])
+    A = _num(plan["cross_sections"][0]["area"])
+    Iy = _num(plan["cross_sections"][0]["moment_of_inertia_y"])
+
+    lc_loads: Dict[int, Dict[str, float]] = {int(lc["id"]): {"fx": 0.0, "fy": 0.0, "fz": 0.0} for lc in plan["load_cases"]}
+    for nf in plan.get("nodal_forces", []):
+        lc_id = int(nf["load_case_id"])
+        lc_loads[lc_id]["fx"] += _num(nf["fx"])
+        lc_loads[lc_id]["fy"] += _num(nf["fy"])
+        lc_loads[lc_id]["fz"] += _num(nf["fz"])
+
+    def _solve_load(fx: float, fy: float, fz: float) -> Dict[str, Any]:
+        return {
+            "fx_N": fx,
+            "fy_N": fy,
+            "fz_N": fz,
+            "ux_tip_m": fx * L / (E * A),
+            "uz_tip_m": fz * (L ** 3) / (3.0 * E * Iy),
+            "abs_phi_y_tip_rad": abs(fz) * (L ** 2) / (2.0 * E * Iy),
+            "rx_N": -fx,
+            "ry_N": -fy,
+            "rz_N": -fz,
+            "abs_my_react_Nm": abs(fz) * L,
+            "axial_n_N": fx,
+            "abs_shear_vz_N": abs(fz),
+            "abs_moment_my_max_Nm": abs(fz) * L,
+        }
+
+    loadings: Dict[str, Dict[str, Any]] = {}
+    for lc in plan["load_cases"]:
+        lc_id = int(lc["id"])
+        ld = lc_loads[lc_id]
+        loadings[f"LC{lc_id}"] = _solve_load(ld["fx"], ld["fy"], ld["fz"])
+
+    for combo in plan["load_combinations"]:
+        cid = int(combo["id"])
+        fx_sum = sum(float(it["factor"]) * lc_loads[int(it["load_case_id"])]["fx"] for it in combo["items"])
+        fy_sum = sum(float(it["factor"]) * lc_loads[int(it["load_case_id"])]["fy"] for it in combo["items"])
+        fz_sum = sum(float(it["factor"]) * lc_loads[int(it["load_case_id"])]["fz"] for it in combo["items"])
+        loadings[f"CO{cid}"] = _solve_load(fx_sum, fy_sum, fz_sum)
+
+    return {
+        "inputs": {"L_m": L, "E_Pa": E, "A_m2": A, "Iy_m4": Iy},
+        "loadings": loadings,
+    }
+
+
+def verify_m685_loading_readback(
+    plan: Dict[str, Any],
+    create_result: Dict[str, Any],
+    *,
+    factor_tol: float = 1e-6,
+) -> List[Dict[str, Any]]:
+    """
+    Verifies LoadCases, LoadCombinations (IDs, items, LC refs, factors, analysis settings),
+    and NodalForces read back from RFEM against the submitted plan.
+    """
+    checks = verify_readback_checks(plan, create_result)
+    model = create_result.get("model") or {}
+
+    # 1. Load Cases
+    p_lcs = {int(lc["id"]): lc for lc in plan.get("load_cases", [])}
+    r_lcs = {int(lc["id"]): lc for lc in model.get("load_cases", []) if lc.get("id") is not None}
+    lc_ok = len(p_lcs) == len(r_lcs) and all(
+        lid in r_lcs and str(r_lcs[lid].get("name", "")).strip() == str(p_lcs[lid].get("name", "")).strip()
+        for lid in p_lcs
+    )
+    checks.append({
+        "check": "load_cases_readback",
+        "status": "PASS" if lc_ok else "FAIL",
+        "evidence": {"expected_ids": sorted(p_lcs.keys()), "actual_ids": sorted(r_lcs.keys())},
+    })
+
+    # 2. Load Combinations (IDs, items, load_case_id refs, factors, combination_type, analysis settings)
+    p_combos = {int(c["id"]): c for c in plan.get("load_combinations", [])}
+    r_combos = {int(c["id"]): c for c in model.get("load_combinations", []) if c.get("id") is not None}
+    combo_ok = len(p_combos) == len(r_combos) and set(p_combos.keys()) == set(r_combos.keys())
+    combo_evidence: Dict[str, Any] = {}
+    for cid, pc in p_combos.items():
+        rc = r_combos.get(cid)
+        if not rc:
+            combo_ok = False
+            continue
+        p_items = {int(it["load_case_id"]): float(it["factor"]) for it in pc.get("items", [])}
+        r_items = {int(it["load_case_id"]): float(it["factor"]) for it in (rc.get("items") or [])}
+        items_match = bool(r_items) and set(p_items.keys()) == set(r_items.keys()) and all(
+            abs(p_items[k] - r_items[k]) <= factor_tol for k in p_items
+        )
+        sas_match = rc.get("static_analysis_setting_id") in (None, pc.get("static_analysis_setting_id"))
+        if not (items_match and sas_match):
+            combo_ok = False
+        combo_evidence[f"CO{cid}"] = {
+            "expected_items": p_items,
+            "actual_items": r_items,
+            "combination_rule_str": rc.get("combination_rule_str"),
+            "combination_type": rc.get("combination_type"),
+            "static_analysis_setting_id": rc.get("static_analysis_setting_id"),
+            "items_match": items_match,
+        }
+    checks.append({
+        "check": "load_combinations_readback",
+        "status": "PASS" if combo_ok else "FAIL",
+        "evidence": combo_evidence,
+    })
+
+    # 3. Nodal Forces (magnitudes, directions, target nodes, load case refs)
+    p_nfs = plan.get("nodal_forces", [])
+    r_nfs = model.get("nodal_forces", [])
+    r_by_lc_node = {(int(nf.get("load_case_id", 0)), int(nf.get("node_id", 0))): nf for nf in r_nfs}
+    nf_ok = len(r_nfs) == len(p_nfs)
+    for nf in p_nfs:
+        key = (int(nf["load_case_id"]), int(nf["node_id"]))
+        rnf = r_by_lc_node.get(key)
+        if not rnf:
+            nf_ok = False
+            continue
+        for comp in ("fx", "fy", "fz"):
+            if abs(_num(rnf.get(comp, 0.0)) - _num(nf[comp])) > 1e-3:
+                nf_ok = False
+    checks.append({
+        "check": "nodal_forces_readback",
+        "status": "PASS" if nf_ok else "FAIL",
+        "evidence": {"expected_count": len(p_nfs), "actual_count": len(r_nfs)},
+    })
+
+    return checks
+
+
+def _match_loading_rows(rows: List[Dict[str, Any]], tag: str) -> List[Dict[str, Any]]:
+    matched: List[Dict[str, Any]] = []
+    for r in rows:
+        l_str = str(r.get("loading", "")).strip()
+        if l_str == tag or l_str.startswith(f"{tag} ") or l_str.startswith(f"{tag}:"):
+            matched.append(r)
+    return matched
+
+
+def verify_m685_multiload_results(
+    plan: Dict[str, Any],
+    analytical: Dict[str, Any],
+    analysis_res: Dict[str, Any],
+    extract_res: Dict[str, Any],
+    *,
+    disp_rel_tol: float = 0.02,
+    force_rel_tol: float = 1e-3,
+    abs_force_tol_n: float = 1.0,
+    abs_moment_tol_nm: float = 5.0,
+    abs_disp_tol_m: float = 1e-5,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Verifies every LoadCase and LoadCombination independently against analytical formulas,
+    global equilibrium, and linear superposition RFEM(CO_k) == sum(factor_i * RFEM(LC_i)).
+    """
+    checks: List[Dict[str, Any]] = []
+    per_loading_table: List[Dict[str, Any]] = []
+    superposition_checks: List[Dict[str, Any]] = []
+
+    solver_status = str(analysis_res.get("status") or "")
+    has_results = bool(analysis_res.get("has_results")) and bool(extract_res.get("has_results", True))
+    solver_ok = solver_status in ("COMPLETED", "MOCK_COMPLETED") and has_results and not extract_res.get("dynamic_result_set")
+    checks.append({
+        "check": "solver_linear_static_completed",
+        "status": "PASS" if solver_ok else "FAIL",
+        "evidence": {"solver_status": solver_status, "has_results": has_results},
+    })
+
+    result_set = extract_res.get("result_set") or {}
+    disps = list(result_set.get("nodal_displacements") or [])
+    reacts = list(result_set.get("support_reactions") or [])
+    forces = list(result_set.get("member_internal_forces") or [])
+
+    rfem_summary_by_tag: Dict[str, Dict[str, float]] = {}
+    all_loadings_ok = True
+
+    for tag, exp in analytical["loadings"].items():
+        d_rows = _match_loading_rows(disps, tag)
+        r_rows = _match_loading_rows(reacts, tag)
+        f_rows = _match_loading_rows(forces, tag)
+        if not d_rows or not r_rows or not f_rows:
+            all_loadings_ok = False
+            per_loading_table.append({"loading": tag, "status": "FAIL", "reason": "missing_result_rows"})
+            continue
+
+        disp_by_node = {int(r["node_id"]): r for r in d_rows if r.get("node_id") is not None}
+        tip_row = disp_by_node.get(2)
+        if not tip_row:
+            all_loadings_ok = False
+            per_loading_table.append({"loading": tag, "status": "FAIL", "reason": "missing_tip_node_2"})
+            continue
+
+        ux_act = _row_num(tip_row, "u_x", "ux") or 0.0
+        uz_act = _row_num(tip_row, "u_z", "uz") or 0.0
+        phiy_act = _row_num(tip_row, "phi_y", "phiy") or 0.0
+
+        sum_rx = sum((_row_num(r, "r_x", "rx", "p_x", "px") or 0.0) for r in r_rows)
+        sum_ry = sum((_row_num(r, "r_y", "ry", "p_y", "py") or 0.0) for r in r_rows)
+        sum_rz = sum((_row_num(r, "r_z", "rz", "p_z", "pz") or 0.0) for r in r_rows)
+        sum_my = sum((_row_num(r, "m_y", "my") or 0.0) for r in r_rows)
+
+        err_pos = abs(sum_rx - exp["rx_N"]) + abs(sum_ry - exp["ry_N"]) + abs(sum_rz - exp["rz_N"])
+        err_neg = abs(sum_rx + exp["rx_N"]) + abs(sum_ry + exp["ry_N"]) + abs(sum_rz + exp["rz_N"])
+        s_fac = -1.0 if err_neg < err_pos else 1.0
+
+        n_act = sum((_row_num(r, "n") or 0.0) for r in f_rows) / len(f_rows)
+        vz_act = max(abs(_row_num(r, "v_z", "vz") or 0.0) for r in f_rows)
+        my_max_act = max(abs(_row_num(r, "m_y", "my") or 0.0) for r in f_rows)
+
+        sub_ok = all([
+            _within_tol(ux_act, exp["ux_tip_m"], abs_tol=abs_disp_tol_m, rel_tol=disp_rel_tol)[0],
+            _within_tol(uz_act, exp["uz_tip_m"], abs_tol=abs_disp_tol_m, rel_tol=disp_rel_tol)[0],
+            _within_tol(abs(phiy_act), exp["abs_phi_y_tip_rad"], abs_tol=abs_disp_tol_m, rel_tol=disp_rel_tol)[0],
+            _within_tol(sum_rx, s_fac * exp["rx_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)[0],
+            _within_tol(sum_ry, s_fac * exp["ry_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)[0],
+            _within_tol(sum_rz, s_fac * exp["rz_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)[0],
+            _within_tol(abs(sum_my), exp["abs_my_react_Nm"], abs_tol=abs_moment_tol_nm, rel_tol=force_rel_tol)[0],
+            _within_tol(n_act, exp["axial_n_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)[0],
+            _within_tol(vz_act, exp["abs_shear_vz_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)[0],
+            _within_tol(my_max_act, exp["abs_moment_my_max_Nm"], abs_tol=abs_moment_tol_nm, rel_tol=force_rel_tol)[0],
+        ])
+        if not sub_ok:
+            all_loadings_ok = False
+
+        rfem_summary_by_tag[tag] = {
+            "ux_m": ux_act,
+            "uz_m": uz_act,
+            "phiy_rad": phiy_act,
+            "rx_N": sum_rx,
+            "rz_N": sum_rz,
+            "my_react_Nm": sum_my,
+            "axial_n_N": n_act,
+        }
+        per_loading_table.append({
+            "loading": tag,
+            "status": "PASS" if sub_ok else "FAIL",
+            "rfem": rfem_summary_by_tag[tag],
+            "analytical": exp,
+            "reaction_sign_convention": "action_on_support" if s_fac < 0 else "reaction_on_structure",
+        })
+
+    checks.append({
+        "check": "per_loading_analytical_and_equilibrium",
+        "status": "PASS" if (all_loadings_ok and len(rfem_summary_by_tag) == len(analytical["loadings"])) else "FAIL",
+        "evidence": {"loadings_verified": sorted(rfem_summary_by_tag.keys())},
+    })
+
+    # Linear superposition: RFEM(CO_k) == sum(factor_i * RFEM(LC_i))
+    sup_ok_all = True
+    for combo in plan.get("load_combinations", []):
+        co_tag = f"CO{combo['id']}"
+        co_vals = rfem_summary_by_tag.get(co_tag)
+        if not co_vals:
+            sup_ok_all = False
+            superposition_checks.append({"combination": co_tag, "status": "FAIL", "reason": "missing_co_results"})
+            continue
+
+        co_ok = True
+        metric_diffs: Dict[str, Any] = {}
+        for metric, a_tol in (
+            ("ux_m", abs_disp_tol_m),
+            ("uz_m", abs_disp_tol_m),
+            ("phiy_rad", abs_disp_tol_m),
+            ("rx_N", abs_force_tol_n),
+            ("rz_N", abs_force_tol_n),
+            ("my_react_Nm", abs_moment_tol_nm),
+            ("axial_n_N", abs_force_tol_n),
+        ):
+            expected_lin = 0.0
+            for it in combo["items"]:
+                lc_vals = rfem_summary_by_tag.get(f"LC{it['load_case_id']}")
+                if not lc_vals:
+                    co_ok = False
+                    break
+                expected_lin += float(it["factor"]) * lc_vals[metric]
+            ok_m, abs_e, rel_e = _within_tol(co_vals[metric], expected_lin, abs_tol=a_tol, rel_tol=1e-3)
+            if not ok_m:
+                co_ok = False
+            metric_diffs[metric] = {
+                "rfem_co": co_vals[metric],
+                "linear_superposition": expected_lin,
+                "abs_error": abs_e,
+                "status": "PASS" if ok_m else "FAIL",
+            }
+        if not co_ok:
+            sup_ok_all = False
+        superposition_checks.append({
+            "combination": co_tag,
+            "status": "PASS" if co_ok else "FAIL",
+            "metrics": metric_diffs,
+        })
+
+    checks.append({
+        "check": "linear_superposition_principle",
+        "status": "PASS" if sup_ok_all else "FAIL",
+        "evidence": {"combinations": [c["combination"] for c in superposition_checks]},
+    })
+
+    return checks, per_loading_table, superposition_checks
+
+
+def run_m685_multiload_acceptance(
+    host: str = "127.0.0.1",
+    port: int = 9000,
+    *,
+    mock_mode: bool = False,
+    target_model_name: Optional[str] = None,
+    client: Optional[Any] = None,
+    plan_override: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Executes M6.8.5 end-to-end:
+      1. Preflight & plan validation
+      2. Isolated multi-load model creation + LoadCase/LoadCombination readback gate
+      3. Linear Static Only solve across LC1, LC2, LC3, CO1, CO2
+      4. Independent analytical, equilibrium & linear superposition verification
+      5. Ownership-gated cleanup
+    """
+    rfem_client = client or RfemClient(host=host, port=port)
+    model_name = target_model_name or generate_synthetic_model_name(CEMP_M685_SYNTHETIC_PREFIX)
+    if not model_name.startswith(CEMP_M685_SYNTHETIC_PREFIX):
+        raise RfemClientError(
+            "ERR_OWNERSHIP_VIOLATION",
+            f"M6.8.5 synthetic model name must start with '{CEMP_M685_SYNTHETIC_PREFIX}'.",
+            retryable=False,
+        )
+
+    plan = plan_override or build_multiload_cantilever_plan()
+    validate_multiload_plan(plan)
+
+    try:
+        preflight = _check_preflight(host, port, mock_mode=mock_mode, client=client)
+    except RfemClientError as exc:
+        return {
+            "milestone": "M6.8.5",
+            "execution_mode": "mock" if mock_mode else "live",
+            "overall_status": "ABORTED_PREFLIGHT",
+            "error": {"code": exc.code, "message": redact_secrets(exc.message)},
+        }
+
+    pre_existing_models = _list_open_models(rfem_client, mock_mode=mock_mode)
+    if any(m.get("name") == model_name for m in pre_existing_models):
+        return {
+            "milestone": "M6.8.5",
+            "execution_mode": "mock" if mock_mode else "live",
+            "overall_status": "FAIL",
+            "preflight": preflight,
+            "error": {
+                "code": "ERR_MODEL_NAME_COLLISION",
+                "message": f"Generated synthetic model name '{model_name}' already exists.",
+            },
+        }
+
+    analytical = compute_multiload_analytical_solutions(plan)
+    env_keys = ("CEMP_TEST_MOCK_MODEL_CREATE", "CEMP_TEST_MOCK_SOLVER")
+    old_env = {k: os.environ.get(k) for k in env_keys}
+    if mock_mode:
+        os.environ["CEMP_TEST_MOCK_MODEL_CREATE"] = "1"
+        os.environ["CEMP_TEST_MOCK_SOLVER"] = "1"
+
+    model_guid = ""
+    cleanup_res: Dict[str, Any] = {"cleanup_status": "NOT_CREATED", "model_still_open": False}
+    try:
+        create_res = rfem_client.create_and_populate_model(
+            plan=plan,
+            target_model_name=model_name,
+            project_id="CEMP_M685_ACCEPTANCE",
+            revision="1",
+        )
+        model_guid = str(create_res.get("model_id") or "")
+        readback_checks = verify_m685_loading_readback(plan, create_res)
+        if not all(c["status"] == "PASS" for c in readback_checks):
+            cleanup_res = cleanup_cemp_synthetic_model(
+                rfem_client, model_name=model_name, model_guid=model_guid, mock_mode=mock_mode
+            )
+            return {
+                "milestone": "M6.8.5",
+                "execution_mode": "mock" if mock_mode else "live",
+                "overall_status": "FAIL",
+                "preflight": preflight,
+                "readback_checks": readback_checks,
+                "cleanup": cleanup_res,
+                "error": {"code": "ERR_READBACK_MISMATCH", "message": "LoadCase/LoadCombination readback failed before solver."},
+            }
+
+        analysis_res = rfem_client.run_analysis(
+            target_model_name=model_name,
+            expected_model_id=model_guid,
+            calculate_all=True,
+            allow_active_model_fallback=False,
+        )
+        extract_res = rfem_client.extract_results(
+            target_model_name=model_name,
+            expected_model_id=model_guid,
+            include_dynamic=False,
+        )
+        eng_checks, per_loading_table, superposition_checks = verify_m685_multiload_results(
+            plan, analytical, analysis_res, extract_res
+        )
+    except RfemClientError as exc:
+        return {
+            "milestone": "M6.8.5",
+            "execution_mode": "mock" if mock_mode else "live",
+            "overall_status": "FAIL",
+            "preflight": preflight,
+            "error": {"code": exc.code, "message": redact_secrets(exc.message)},
+            "cleanup": cleanup_cemp_synthetic_model(
+                rfem_client, model_name=model_name, model_guid=model_guid, mock_mode=mock_mode
+            ) if model_guid else cleanup_res,
+        }
+    finally:
+        if mock_mode:
+            for k, old_v in old_env.items():
+                if old_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_v
+
+    cleanup_res = cleanup_cemp_synthetic_model(
+        rfem_client, model_name=model_name, model_guid=model_guid, mock_mode=mock_mode
+    )
+    api_after = None if mock_mode else rfem_client.get_subscription_info()
+
+    all_ok = (
+        all(c["status"] == "PASS" for c in eng_checks)
+        and cleanup_res.get("cleanup_status") == "CLEANED"
+    )
+    core_total = (
+        (create_res.get("core_requests_consumed") or 0)
+        + (analysis_res.get("core_requests_consumed") or 0)
+        + (extract_res.get("core_requests_consumed") or 0)
+    )
+    service_total = (
+        (create_res.get("service_requests_consumed") or 0)
+        + (analysis_res.get("service_requests_consumed") or 0)
+        + (extract_res.get("service_requests_consumed") or 0)
+    )
+
+    return {
+        "milestone": "M6.8.5",
+        "execution_mode": "mock" if mock_mode else "live",
+        "analysis_type": "LINEAR_STATIC_ONLY",
+        "overall_status": "PASS" if all_ok else "FAIL",
+        "preflight": preflight,
+        "pre_existing_models": pre_existing_models,
+        "synthetic_model": {"name": model_name, "model_id": model_guid, "ownership": "CEMP_M685_SYNTHETIC"},
+        "readback_checks": readback_checks,
+        "solver_result": {
+            "status": analysis_res.get("status"),
+            "has_results": analysis_res.get("has_results"),
+            "elapsed_ms": analysis_res.get("elapsed_ms"),
+        },
+        "engineering_checks": eng_checks,
+        "per_loading_results": per_loading_table,
+        "superposition_checks": superposition_checks,
         "cleanup": cleanup_res,
         "api_usage": {
             "core_requests_consumed": core_total,
