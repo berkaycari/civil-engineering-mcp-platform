@@ -14,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -33,6 +34,12 @@ pub enum ManifestError {
     IsADirectory(String),
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+    #[error("Duplicate analysis_id '{0}': existing analysis provenance records are immutable")]
+    DuplicateAnalysisId(String),
+    #[error("Revision or project mismatch: {0}")]
+    RevisionMismatch(String),
+    #[error("Cryptographic integrity mismatch: {0}")]
+    IntegrityMismatch(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +66,131 @@ pub struct ArtifactEntry {
     pub source_revision: u64,
 }
 
+pub const ANALYSIS_PROVENANCE_SCHEMA_VERSION: &str = "cemp.analysis.provenance.v1";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadingFactorEntry {
+    pub load_case_id: u32,
+    pub factor: f64,
+}
+
+/// Immutable, cryptographically hashed provenance record for a structural analysis run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalysisProvenanceRecord {
+    pub schema_version: String,
+    pub project_id: String,
+    pub manifest_sha256: String,
+    pub rfem_model_name: String,
+    pub rfem_model_guid: String,
+    pub model_revision: u64,
+    pub model_sha256: String,
+    pub rfem_version: String,
+    pub dlubal_api_version: String,
+    pub analysis_id: String,
+    pub executed_at: String,
+    pub load_case_ids: Vec<u32>,
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub loading_factors: BTreeMap<String, Vec<LoadingFactorEntry>>,
+    pub analysis_type: String,
+    pub solver_status: String,
+    #[serde(default)]
+    pub result_units: BTreeMap<String, String>,
+    pub result_bundle_sha256: String,
+    pub source: String,
+    pub created_at: String,
+    pub record_sha256: String,
+}
+
+impl AnalysisProvenanceRecord {
+    /// Computes canonical SHA-256 over all immutable provenance fields (excluding `record_sha256`).
+    pub fn compute_record_sha256(&self) -> Result<String, ManifestError> {
+        #[derive(Serialize)]
+        struct CanonicalPayload<'a> {
+            schema_version: &'a str,
+            project_id: &'a str,
+            manifest_sha256: &'a str,
+            rfem_model_name: &'a str,
+            rfem_model_guid: &'a str,
+            model_revision: u64,
+            model_sha256: &'a str,
+            rfem_version: &'a str,
+            dlubal_api_version: &'a str,
+            analysis_id: &'a str,
+            executed_at: &'a str,
+            load_case_ids: &'a [u32],
+            load_combination_ids: &'a [u32],
+            loading_factors: &'a BTreeMap<String, Vec<LoadingFactorEntry>>,
+            analysis_type: &'a str,
+            solver_status: &'a str,
+            result_units: &'a BTreeMap<String, String>,
+            result_bundle_sha256: &'a str,
+            source: &'a str,
+            created_at: &'a str,
+        }
+
+        let payload = CanonicalPayload {
+            schema_version: &self.schema_version,
+            project_id: &self.project_id,
+            manifest_sha256: &self.manifest_sha256,
+            rfem_model_name: &self.rfem_model_name,
+            rfem_model_guid: &self.rfem_model_guid,
+            model_revision: self.model_revision,
+            model_sha256: &self.model_sha256,
+            rfem_version: &self.rfem_version,
+            dlubal_api_version: &self.dlubal_api_version,
+            analysis_id: &self.analysis_id,
+            executed_at: &self.executed_at,
+            load_case_ids: &self.load_case_ids,
+            load_combination_ids: &self.load_combination_ids,
+            loading_factors: &self.loading_factors,
+            analysis_type: &self.analysis_type,
+            solver_status: &self.solver_status,
+            result_units: &self.result_units,
+            result_bundle_sha256: &self.result_bundle_sha256,
+            source: &self.source,
+            created_at: &self.created_at,
+        };
+        let bytes = serde_json::to_vec(&payload)?;
+        Ok(hex::encode(Sha256::digest(&bytes)))
+    }
+
+    /// Populates `record_sha256` from the canonical payload.
+    pub fn seal(mut self) -> Result<Self, ManifestError> {
+        self.record_sha256 = self.compute_record_sha256()?;
+        Ok(self)
+    }
+
+    /// Verifies that `record_sha256` matches the canonical payload digest.
+    pub fn verify_record_sha256(&self) -> Result<bool, ManifestError> {
+        let actual = self.compute_record_sha256()?;
+        Ok(!self.record_sha256.is_empty() && actual == self.record_sha256)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleAnalysisNotice {
+    pub analysis_id: String,
+    pub recorded_model_revision: u64,
+    pub current_project_revision: u64,
+    pub is_stale: bool,
+    pub record_sha256_valid: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisRecordVerification {
+    pub analysis_id: String,
+    pub valid: bool,
+    pub record_sha256_valid: bool,
+    pub project_id_matches: bool,
+    pub revision_current: bool,
+    pub model_sha256_matches: bool,
+    pub result_sha256_matches: bool,
+    pub manifest_sha256_matches: bool,
+    pub failures: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactManifest {
     pub manifest_version: String,
@@ -67,6 +199,9 @@ pub struct ArtifactManifest {
     /// Non-canonical metadata (excluded from deterministic content hash)
     pub created_at: String,
     pub artifacts: Vec<ArtifactEntry>,
+    /// Immutable analysis provenance records bound to project revisions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analysis_records: Vec<AnalysisProvenanceRecord>,
 }
 
 /// Cryptographic content integrity status on disk
@@ -126,6 +261,187 @@ impl ArtifactManifest {
             project_revision,
             created_at: chrono::Utc::now().to_rfc3339(),
             artifacts: Vec::new(),
+            analysis_records: Vec::new(),
+        }
+    }
+
+    /// Computes a deterministic SHA-256 over project identity, revision, and artifact entries
+    /// (excluding `created_at` and `analysis_records` so analysis provenance records can bind to it).
+    pub fn canonical_manifest_sha256(&self) -> Result<String, ManifestError> {
+        #[derive(Serialize)]
+        struct CanonicalManifest<'a> {
+            manifest_version: &'a str,
+            project_id: &'a str,
+            project_revision: u64,
+            artifacts: &'a [ArtifactEntry],
+        }
+        let payload = CanonicalManifest {
+            manifest_version: &self.manifest_version,
+            project_id: &self.project_id,
+            project_revision: self.project_revision,
+            artifacts: &self.artifacts,
+        };
+        let bytes = serde_json::to_vec(&payload)?;
+        Ok(hex::encode(Sha256::digest(&bytes)))
+    }
+
+    /// Appends an immutable `AnalysisProvenanceRecord` after verifying its SHA-256, project ID,
+    /// current revision binding, and uniqueness of `analysis_id`.
+    pub fn register_analysis_record(
+        &mut self,
+        record: AnalysisProvenanceRecord,
+    ) -> Result<(), ManifestError> {
+        if self
+            .analysis_records
+            .iter()
+            .any(|r| r.analysis_id == record.analysis_id)
+        {
+            return Err(ManifestError::DuplicateAnalysisId(record.analysis_id));
+        }
+        if record.project_id != self.project_id {
+            return Err(ManifestError::RevisionMismatch(format!(
+                "Analysis record project_id '{}' does not match manifest project_id '{}'",
+                record.project_id, self.project_id
+            )));
+        }
+        if record.model_revision != self.project_revision {
+            return Err(ManifestError::RevisionMismatch(format!(
+                "Cannot attach analysis '{}' from revision {} to manifest revision {}",
+                record.analysis_id, record.model_revision, self.project_revision
+            )));
+        }
+        if !record.verify_record_sha256()? {
+            return Err(ManifestError::IntegrityMismatch(format!(
+                "Analysis record '{}' failed record_sha256 verification",
+                record.analysis_id
+            )));
+        }
+        let expected_manifest_sha = self.canonical_manifest_sha256()?;
+        if record.manifest_sha256 != "UNKNOWN" && record.manifest_sha256 != expected_manifest_sha {
+            return Err(ManifestError::IntegrityMismatch(format!(
+                "Analysis record '{}' manifest_sha256 '{}' does not match manifest '{}'",
+                record.analysis_id, record.manifest_sha256, expected_manifest_sha
+            )));
+        }
+        self.analysis_records.push(record);
+        Ok(())
+    }
+
+    /// Returns all stale or tampered analysis records relative to `self.project_revision`.
+    pub fn detect_stale_analysis_records(&self) -> Vec<StaleAnalysisNotice> {
+        self.analysis_records
+            .iter()
+            .filter_map(|r| {
+                let sha_ok = r.verify_record_sha256().unwrap_or(false);
+                let is_stale = r.model_revision != self.project_revision;
+                if is_stale || !sha_ok {
+                    let mut reasons = Vec::new();
+                    if is_stale {
+                        reasons.push(format!(
+                            "analysis recorded for revision {} but manifest is at revision {}",
+                            r.model_revision, self.project_revision
+                        ));
+                    }
+                    if !sha_ok {
+                        reasons.push("record_sha256 verification failed".to_string());
+                    }
+                    Some(StaleAnalysisNotice {
+                        analysis_id: r.analysis_id.clone(),
+                        recorded_model_revision: r.model_revision,
+                        current_project_revision: self.project_revision,
+                        is_stale,
+                        record_sha256_valid: sha_ok,
+                        reason: reasons.join("; "),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Verifies a registered analysis record against current manifest state and optional model/result hashes.
+    pub fn verify_analysis_record(
+        &self,
+        analysis_id: &str,
+        expected_model_sha256: Option<&str>,
+        expected_result_sha256: Option<&str>,
+    ) -> AnalysisRecordVerification {
+        let Some(rec) = self
+            .analysis_records
+            .iter()
+            .find(|r| r.analysis_id == analysis_id)
+        else {
+            return AnalysisRecordVerification {
+                analysis_id: analysis_id.to_string(),
+                valid: false,
+                record_sha256_valid: false,
+                project_id_matches: false,
+                revision_current: false,
+                model_sha256_matches: false,
+                result_sha256_matches: false,
+                manifest_sha256_matches: false,
+                failures: vec![format!(
+                    "Analysis record '{}' not found in manifest",
+                    analysis_id
+                )],
+            };
+        };
+
+        let mut failures = Vec::new();
+        let record_sha256_valid = rec.verify_record_sha256().unwrap_or(false);
+        if !record_sha256_valid {
+            failures
+                .push("Analysis provenance record_sha256 mismatch (tampered record)".to_string());
+        }
+        let project_id_matches = rec.project_id == self.project_id;
+        if !project_id_matches {
+            failures.push(format!(
+                "Project ID mismatch: record '{}' vs manifest '{}'",
+                rec.project_id, self.project_id
+            ));
+        }
+        let revision_current = rec.model_revision == self.project_revision;
+        if !revision_current {
+            failures.push(format!(
+                "Stale revision: analysis belongs to rev {} while manifest is rev {}",
+                rec.model_revision, self.project_revision
+            ));
+        }
+        let model_sha256_matches = expected_model_sha256
+            .map(|exp| !exp.is_empty() && rec.model_sha256 == exp)
+            .unwrap_or(rec.model_sha256 != "UNKNOWN" && !rec.model_sha256.is_empty());
+        if !model_sha256_matches {
+            failures.push("Model SHA-256 mismatch or missing".to_string());
+        }
+        let result_sha256_matches = expected_result_sha256
+            .map(|exp| !exp.is_empty() && rec.result_bundle_sha256 == exp)
+            .unwrap_or(
+                rec.result_bundle_sha256 != "UNKNOWN" && !rec.result_bundle_sha256.is_empty(),
+            );
+        if !result_sha256_matches {
+            failures.push("Result bundle SHA-256 mismatch or missing".to_string());
+        }
+        let expected_man = self.canonical_manifest_sha256().unwrap_or_default();
+        let manifest_sha256_matches =
+            !expected_man.is_empty() && rec.manifest_sha256 == expected_man;
+        if !manifest_sha256_matches {
+            failures.push(format!(
+                "Manifest SHA-256 mismatch: record '{}' vs manifest '{}'",
+                rec.manifest_sha256, expected_man
+            ));
+        }
+
+        AnalysisRecordVerification {
+            analysis_id: analysis_id.to_string(),
+            valid: failures.is_empty(),
+            record_sha256_valid,
+            project_id_matches,
+            revision_current,
+            model_sha256_matches,
+            result_sha256_matches,
+            manifest_sha256_matches,
+            failures,
         }
     }
 

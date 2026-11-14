@@ -4027,6 +4027,47 @@ class M685MultiLoadCombinationTests(unittest.TestCase):
         )
         self.assertEqual(quota_rep["overall_status"], "ABORTED_PREFLIGHT")
 
+    def test_m686_analysis_provenance_payload_unknown_and_hash(self) -> None:
+        from lifecycle_acceptance import (
+            build_analysis_provenance_payload,
+            compute_analysis_provenance_sha256,
+        )
+
+        # Missing fields must remain UNKNOWN (never fabricated)
+        incomplete = build_analysis_provenance_payload(analysis_id="ana-py-1")
+        self.assertEqual(incomplete["schema_version"], "cemp.analysis.provenance.v1")
+        self.assertEqual(incomplete["project_id"], "UNKNOWN")
+        self.assertEqual(incomplete["rfem_model_guid"], "UNKNOWN")
+        self.assertEqual(incomplete["rfem_version"], "UNKNOWN")
+        self.assertEqual(incomplete["record_sha256"], compute_analysis_provenance_sha256(incomplete))
+
+        # Full record produces deterministic SHA-256 and detects tampering
+        full = build_analysis_provenance_payload(
+            analysis_id="ana-py-2",
+            project_id="proj-1",
+            manifest_sha256="a" * 64,
+            rfem_model_name="CEMP_M685_MULTILOAD",
+            rfem_model_guid="11111111-2222-3333-4444-555555555555",
+            model_revision=1,
+            model_sha256="b" * 64,
+            rfem_version="6.16.6.370",
+            dlubal_api_version="2.16.6.370",
+            executed_at="2026-11-14T16:20:00Z",
+            load_case_ids=[1, 2, 3],
+            load_combination_ids=[1, 2],
+            loading_factors={"CO1": [{"load_case_id": 1, "factor": 1.35}, {"load_case_id": 2, "factor": 1.5}]},
+            analysis_type="LINEAR_STATIC",
+            solver_status="COMPLETED",
+            result_units={"displacement": "m", "force": "N", "moment": "N·m"},
+            result_bundle_sha256="c" * 64,
+            source="rfem-6-live",
+            created_at="2026-11-14T16:20:01Z",
+        )
+        self.assertEqual(full["record_sha256"], compute_analysis_provenance_sha256(full))
+        tampered = dict(full)
+        tampered["solver_status"] = "FAILED"
+        self.assertNotEqual(tampered["record_sha256"], compute_analysis_provenance_sha256(tampered))
+
 
 if __name__ == "__main__":
     unittest.main()

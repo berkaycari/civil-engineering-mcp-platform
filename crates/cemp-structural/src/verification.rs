@@ -329,6 +329,96 @@ pub struct HumanEngineeringReview {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnalysisLoadingFactor {
+    pub load_case_id: u32,
+    pub factor: f64,
+}
+
+/// Cryptographically sealed RFEM/solver analysis provenance evidence for Level 7 gating.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnalysisProvenanceEvidence {
+    pub schema_version: String,
+    pub project_id: String,
+    pub manifest_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_manifest_sha256: Option<String>,
+    pub rfem_model_name: String,
+    pub rfem_model_guid: String,
+    pub model_revision: u64,
+    pub model_sha256: String,
+    pub rfem_version: String,
+    pub dlubal_api_version: String,
+    pub analysis_id: String,
+    pub executed_at: String,
+    #[serde(default)]
+    pub load_case_ids: Vec<u32>,
+    #[serde(default)]
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub loading_factors: BTreeMap<String, Vec<AnalysisLoadingFactor>>,
+    pub analysis_type: String,
+    pub solver_status: String,
+    #[serde(default)]
+    pub result_units: BTreeMap<String, String>,
+    pub result_bundle_sha256: String,
+    pub source: String,
+    pub created_at: String,
+    pub record_sha256: String,
+}
+
+impl AnalysisProvenanceEvidence {
+    pub fn compute_record_sha256(&self) -> Result<String, serde_json::Error> {
+        #[derive(Serialize)]
+        struct CanonicalPayload<'a> {
+            schema_version: &'a str,
+            project_id: &'a str,
+            manifest_sha256: &'a str,
+            rfem_model_name: &'a str,
+            rfem_model_guid: &'a str,
+            model_revision: u64,
+            model_sha256: &'a str,
+            rfem_version: &'a str,
+            dlubal_api_version: &'a str,
+            analysis_id: &'a str,
+            executed_at: &'a str,
+            load_case_ids: &'a [u32],
+            load_combination_ids: &'a [u32],
+            loading_factors: &'a BTreeMap<String, Vec<AnalysisLoadingFactor>>,
+            analysis_type: &'a str,
+            solver_status: &'a str,
+            result_units: &'a BTreeMap<String, String>,
+            result_bundle_sha256: &'a str,
+            source: &'a str,
+            created_at: &'a str,
+        }
+        let payload = CanonicalPayload {
+            schema_version: &self.schema_version,
+            project_id: &self.project_id,
+            manifest_sha256: &self.manifest_sha256,
+            rfem_model_name: &self.rfem_model_name,
+            rfem_model_guid: &self.rfem_model_guid,
+            model_revision: self.model_revision,
+            model_sha256: &self.model_sha256,
+            rfem_version: &self.rfem_version,
+            dlubal_api_version: &self.dlubal_api_version,
+            analysis_id: &self.analysis_id,
+            executed_at: &self.executed_at,
+            load_case_ids: &self.load_case_ids,
+            load_combination_ids: &self.load_combination_ids,
+            loading_factors: &self.loading_factors,
+            analysis_type: &self.analysis_type,
+            solver_status: &self.solver_status,
+            result_units: &self.result_units,
+            result_bundle_sha256: &self.result_bundle_sha256,
+            source: &self.source,
+            created_at: &self.created_at,
+        };
+        let bytes = serde_json::to_vec(&payload)?;
+        Ok(hex::encode(Sha256::digest(&bytes)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct VerificationEvidenceContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
@@ -359,6 +449,8 @@ pub struct VerificationEvidenceContext {
     pub human_review: Option<HumanEngineeringReview>,
     #[serde(default)]
     pub require_human_review_for_level7: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_provenance: Option<AnalysisProvenanceEvidence>,
 }
 
 impl Default for VerificationEvidenceContext {
@@ -379,6 +471,7 @@ impl Default for VerificationEvidenceContext {
             unit_spec: None,
             human_review: None,
             require_human_review_for_level7: false,
+            analysis_provenance: None,
         }
     }
 }
@@ -705,6 +798,17 @@ fn verify_structural_engineering_core(
         }
     } else {
         checks.push(check_12);
+    }
+
+    if let Some(ap) = &context.analysis_provenance {
+        checks.push(check_analysis_provenance_integrity(
+            ap,
+            &model_sha256,
+            bundle_sha256.as_deref(),
+            result_bundle,
+            context,
+            &mut staleness_reasons,
+        ));
     }
 
     let evidence_fresh = staleness_reasons.is_empty();
@@ -4462,5 +4566,213 @@ fn check_dynamic_model_and_results(
             "All dynamic masses, damping, accelerograms, modal results, and time-history results verified cleanly.".into()
         },
         needs_review,
+    )
+}
+
+fn check_analysis_provenance_integrity(
+    ap: &AnalysisProvenanceEvidence,
+    current_model_sha256: &str,
+    current_result_sha256: Option<&str>,
+    result_bundle: Option<&StructuralResultBundle>,
+    context: &VerificationEvidenceContext,
+    staleness_reasons: &mut Vec<String>,
+) -> EngineeringCheckResult {
+    let mut failures = Vec::new();
+    let mut entities = Vec::new();
+    let mut ev_refs = Vec::new();
+
+    match ap.compute_record_sha256() {
+        Ok(expected_record_sha) => {
+            if ap.record_sha256 != expected_record_sha {
+                failures.push(format!(
+                    "Analysis provenance record_sha256 mismatch (recorded {}, computed {})",
+                    ap.record_sha256, expected_record_sha
+                ));
+                entities.push(VerificationEntityRef::new(
+                    "analysis_provenance",
+                    Some(ap.analysis_id.clone()),
+                    Some("tampered record_sha256".into()),
+                ));
+            }
+        }
+        Err(err) => {
+            failures.push(format!(
+                "Failed to compute analysis provenance SHA-256: {err}"
+            ));
+        }
+    }
+
+    if let Some(ref ctx_pid) = context.project_id {
+        if &ap.project_id != ctx_pid {
+            failures.push(format!(
+                "Analysis provenance project_id mismatch (recorded '{}', context '{}')",
+                ap.project_id, ctx_pid
+            ));
+        }
+    }
+
+    if let Some(ref ctx_rev) = context.project_revision {
+        if &ap.model_revision != ctx_rev {
+            let reason = format!(
+                "Analysis provenance model_revision '{}' does not match current project_revision '{}'",
+                ap.model_revision, ctx_rev
+            );
+            staleness_reasons.push(reason.clone());
+            failures.push(reason);
+        }
+    }
+
+    if ap.model_sha256 != current_model_sha256 {
+        let reason = format!(
+            "Analysis provenance model_sha256 '{}' does not match current model SHA-256 '{}'",
+            ap.model_sha256, current_model_sha256
+        );
+        staleness_reasons.push(reason.clone());
+        failures.push(reason);
+    }
+
+    match (current_result_sha256, result_bundle) {
+        (Some(cur_res_sha), Some(_)) => {
+            if ap.result_bundle_sha256 != cur_res_sha {
+                failures.push(format!(
+                    "Analysis provenance result_bundle_sha256 '{}' does not match current result bundle SHA-256 '{}'",
+                    ap.result_bundle_sha256, cur_res_sha
+                ));
+                entities.push(VerificationEntityRef::new(
+                    "result_bundle",
+                    Some(ap.analysis_id.clone()),
+                    Some("result hash mismatch".into()),
+                ));
+            }
+        }
+        _ => {
+            failures.push(
+                "Analysis provenance provided without a matching StructuralResultBundle"
+                    .to_string(),
+            );
+        }
+    }
+
+    if let Some(ref expected_manifest_sha) = ap.expected_manifest_sha256 {
+        if &ap.manifest_sha256 != expected_manifest_sha {
+            failures.push(format!(
+                "Analysis provenance manifest_sha256 '{}' does not match current manifest SHA-256 '{}'",
+                ap.manifest_sha256, expected_manifest_sha
+            ));
+            entities.push(VerificationEntityRef::new(
+                "manifest",
+                Some(ap.analysis_id.clone()),
+                Some("manifest hash mismatch".into()),
+            ));
+        }
+    }
+
+    if ap.solver_status != "COMPLETED" && ap.solver_status != "MOCK_COMPLETED" {
+        failures.push(format!(
+            "Analysis provenance solver_status is '{}' (must be COMPLETED or MOCK_COMPLETED)",
+            ap.solver_status
+        ));
+    }
+
+    if ap.load_case_ids.is_empty() {
+        failures.push(
+            "Analysis provenance load_case_ids is empty; at least one load case must be recorded"
+                .to_string(),
+        );
+    }
+
+    if !ap.load_combination_ids.is_empty() && ap.loading_factors.is_empty() {
+        failures.push(
+            "Analysis provenance records load_combination_ids without loading_factors".to_string(),
+        );
+    }
+
+    if ap.rfem_version.trim().is_empty() || ap.rfem_version.eq_ignore_ascii_case("UNKNOWN") {
+        failures.push(format!(
+            "Analysis provenance rfem_version is '{}' (unverified RFEM version cannot pass Level 7)",
+            ap.rfem_version
+        ));
+    }
+
+    if ap.rfem_model_guid.trim().is_empty() || ap.rfem_model_guid.eq_ignore_ascii_case("UNKNOWN") {
+        failures.push(format!(
+            "Analysis provenance rfem_model_guid is '{}' (unverified RFEM model GUID cannot pass Level 7)",
+            ap.rfem_model_guid
+        ));
+    }
+
+    if ap.result_units.is_empty()
+        || ap
+            .result_units
+            .values()
+            .any(|v| v.trim().is_empty() || v.eq_ignore_ascii_case("UNKNOWN"))
+    {
+        failures.push(format!(
+            "Analysis provenance result_units is {:?} (unverified or UNKNOWN result units cannot pass Level 7)",
+            ap.result_units
+        ));
+    } else {
+        if let Some(u) = ap.result_units.get("displacement") {
+            if u != "m" {
+                failures.push(format!(
+                    "Analysis provenance displacement unit '{}' is not canonical SI 'm'",
+                    u
+                ));
+            }
+        }
+        if let Some(u) = ap.result_units.get("force") {
+            if u != "N" {
+                failures.push(format!(
+                    "Analysis provenance force unit '{}' is not canonical SI 'N'",
+                    u
+                ));
+            }
+        }
+    }
+
+    ev_refs.push(EvidenceReference {
+        kind: "analysis_provenance".into(),
+        reference_id: ap.analysis_id.clone(),
+        sha256: Some(ap.record_sha256.clone()),
+        detail: format!(
+            "rfem_model='{}', rfem_version='{}', solver_status='{}', load_cases={:?}, load_combinations={:?}",
+            ap.rfem_model_name,
+            ap.rfem_version,
+            ap.solver_status,
+            ap.load_case_ids,
+            ap.load_combination_ids
+        ),
+    });
+
+    if !failures.is_empty() {
+        return make_check(
+            "CHK-16-ANALYSIS-PROVENANCE-INTEGRITY",
+            VerificationCategory::InputProvenance,
+            CheckStatus::Fail,
+            CheckSeverity::Critical,
+            true,
+            ev_refs,
+            entities,
+            format!(
+                "Analysis provenance integrity failed: {}",
+                failures.join("; ")
+            ),
+            true,
+        );
+    }
+
+    make_check(
+        "CHK-16-ANALYSIS-PROVENANCE-INTEGRITY",
+        VerificationCategory::InputProvenance,
+        CheckStatus::Pass,
+        CheckSeverity::Info,
+        true,
+        ev_refs,
+        Vec::new(),
+        format!(
+            "Analysis provenance '{}' verified (record_sha256, model_sha256, result_bundle_sha256, manifest_sha256, and solver_status={} match); human engineering review required for Level 7.",
+            ap.analysis_id, ap.solver_status
+        ),
+        true,
     )
 }

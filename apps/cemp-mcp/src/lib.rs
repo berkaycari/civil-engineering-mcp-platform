@@ -670,7 +670,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_structural_verify",
-        description = "Read-only deterministic engineering verification workflow evaluating 1D static, 2D surface/orthotropic, and dynamic modal/time-history checks (CHK-01..CHK-15), provenance, and freshness while enforcing the strict Level 7 EngineeringChecked promotion gate."
+        description = "Read-only deterministic engineering verification workflow evaluating 1D static, 2D surface/orthotropic, dynamic modal/time-history, and analysis provenance integrity checks (CHK-01..CHK-16), provenance, and freshness while enforcing the strict Level 7 EngineeringChecked promotion gate."
     )]
     pub async fn cemp_structural_verify(
         &self,
@@ -688,6 +688,30 @@ impl CempServer {
             }
             Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                 "Structural verification failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_analysis_provenance",
+        description = "Create, verify, attach to project manifest, or detect stale immutable RFEM static analysis provenance records (cemp.analysis.provenance.v1) without fabricating missing fields."
+    )]
+    pub async fn cemp_rfem_analysis_provenance(
+        &self,
+        params: Parameters<tools::RfemAnalysisProvenanceParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_analysis_provenance(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("RFEM analysis provenance serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM analysis provenance failed: {error}"
             ))])),
         }
     }

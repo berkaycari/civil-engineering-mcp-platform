@@ -1023,3 +1023,301 @@ async fn test_mcp_cemp_structural_verify_extended_and_dynamic_checks(
     let _ = fs::remove_dir_all(&test_dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn test_mcp_m686_analysis_provenance_roundtrip_and_auto_manifest_binding(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use cemp_mcp::tools::{
+        handle_rfem_analysis_provenance, LoadingFactorEntryDto, RfemAnalysisProvenanceAction,
+        RfemAnalysisProvenanceParams,
+    };
+    use cemp_structural::{
+        AnalysisLoadingFactor, AnalysisProvenanceEvidence, HumanEngineeringReview,
+    };
+
+    let test_dir = fresh_test_dir("m686_provenance");
+    let project = Project::new("M686 Provenance Test", UnitSystemPreset::SiMKn);
+    let model = synthetic_portal_model();
+    let results = synthetic_portal_results(&project.id, project.revision);
+    let model_sha = model.canonical_sha256()?;
+    let result_sha = results.canonical_sha256()?;
+
+    fs::write(
+        test_dir.join("project.json"),
+        serde_json::to_string_pretty(&project)?,
+    )?;
+    fs::write(
+        test_dir.join("model.json"),
+        serde_json::to_string_pretty(&model)?,
+    )?;
+    fs::write(
+        test_dir.join("results.json"),
+        serde_json::to_string_pretty(&results)?,
+    )?;
+
+    let mut manifest = ArtifactManifest::new(&project.id, project.revision);
+    manifest.add_artifact_from_file(&test_dir, "model.json", ArtifactType::MetadataJson)?;
+    manifest.add_artifact_from_file(&test_dir, "results.json", ArtifactType::MetadataJson)?;
+    fs::write(
+        test_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+    let initial_manifest_sha = manifest.canonical_manifest_sha256()?;
+
+    // 1. Create sealed provenance record via cemp_rfem_analysis_provenance
+    let mut loading_factors_dto = std::collections::BTreeMap::new();
+    loading_factors_dto.insert(
+        "CO1".to_string(),
+        vec![
+            LoadingFactorEntryDto {
+                load_case_id: 1,
+                factor: 1.35,
+            },
+            LoadingFactorEntryDto {
+                load_case_id: 2,
+                factor: 1.50,
+            },
+        ],
+    );
+    let mut result_units = std::collections::BTreeMap::new();
+    result_units.insert("displacement".to_string(), "m".to_string());
+    result_units.insert("force".to_string(), "N".to_string());
+    result_units.insert("moment".to_string(), "N·m".to_string());
+
+    let create_res = handle_rfem_analysis_provenance(
+        &test_dir,
+        &RfemAnalysisProvenanceParams {
+            action: RfemAnalysisProvenanceAction::Create,
+            project_file: Some("project.json".into()),
+            manifest_file: Some("manifest.json".into()),
+            record: None,
+            record_file: None,
+            output_file: Some("analysis_provenance.json".into()),
+            analysis_id: Some("ana-m686-001".into()),
+            project_id: None,
+            manifest_sha256: None,
+            rfem_model_name: Some("PORTAL_BENCHMARK_M66".into()),
+            rfem_model_guid: Some("11111111-2222-3333-4444-555555555555".into()),
+            model_revision: None,
+            model_sha256: Some(model_sha.clone()),
+            rfem_version: Some("6.16.6.370".into()),
+            dlubal_api_version: Some("2.16.6.370".into()),
+            executed_at: Some("2026-11-14T16:10:00Z".into()),
+            load_case_ids: vec![1, 2],
+            load_combination_ids: vec![1],
+            loading_factors: loading_factors_dto,
+            analysis_type: Some("LINEAR_STATIC".into()),
+            solver_status: Some("COMPLETED".into()),
+            result_units: result_units.clone(),
+            result_bundle_sha256: Some(result_sha.clone()),
+            source: Some("rfem-6-live".into()),
+            created_at: Some("2026-11-14T16:10:01Z".into()),
+            expected_model_sha256: None,
+            expected_result_sha256: None,
+        },
+    )?;
+    let sealed_record = create_res.record.expect("sealed record");
+    assert_eq!(sealed_record.manifest_sha256, initial_manifest_sha);
+    assert_eq!(sealed_record.model_revision, project.revision);
+
+    // 2. Verify via cemp_structural_verify with auto-bound manifest_sha256 -> Level 7 Promoted
+    let mut lf_ev = std::collections::BTreeMap::new();
+    lf_ev.insert(
+        "CO1".to_string(),
+        vec![
+            AnalysisLoadingFactor {
+                load_case_id: 1,
+                factor: 1.35,
+            },
+            AnalysisLoadingFactor {
+                load_case_id: 2,
+                factor: 1.50,
+            },
+        ],
+    );
+    let verify_params = StructuralVerifyParams {
+        model_file: Some("model.json".into()),
+        result_bundle_file: Some("results.json".into()),
+        project_file: Some("project.json".into()),
+        manifest_file: Some("manifest.json".into()),
+        context: VerificationEvidenceContext {
+            baseline_level: VerificationLevel::WorkflowVerified,
+            reaction_convention: SupportReactionConvention::ActionOnSupport,
+            solver_evidence: Some(SolverExecutionEvidence {
+                solver_run_id: "run-m686-mcp".into(),
+                application: "RFEM 6".into(),
+                application_version: Some("6.16.6.370".into()),
+                lifecycle_state: SolverLifecycleState::Completed,
+                is_fake_solver: false,
+                has_results: true,
+                solved_model_sha256: model_sha.clone(),
+                result_bundle_sha256: Some(result_sha.clone()),
+                result_archive_path: Some("results.json".into()),
+                manifest_integrity_valid: Some(true),
+                manifest_freshness_current: Some(true),
+                executed_at_utc: Some("2026-11-14T16:10:00Z".into()),
+            }),
+            human_review: Some(HumanEngineeringReview {
+                reviewer_name: "M6.8.6 Reviewer".into(),
+                reviewer_credential: Some("PE-999".into()),
+                reviewed_at_utc: Some("2026-11-14T16:12:00Z".into()),
+                reviewed_model_sha256: model_sha.clone(),
+                reviewed_result_sha256: Some(result_sha.clone()),
+                approved: true,
+                notes: None,
+            }),
+            analysis_provenance: Some(AnalysisProvenanceEvidence {
+                schema_version: sealed_record.schema_version.clone(),
+                project_id: sealed_record.project_id.clone(),
+                manifest_sha256: sealed_record.manifest_sha256.clone(),
+                expected_manifest_sha256: None, // auto-bound by cemp_structural_verify!
+                rfem_model_name: sealed_record.rfem_model_name.clone(),
+                rfem_model_guid: sealed_record.rfem_model_guid.clone(),
+                model_revision: sealed_record.model_revision,
+                model_sha256: sealed_record.model_sha256.clone(),
+                rfem_version: sealed_record.rfem_version.clone(),
+                dlubal_api_version: sealed_record.dlubal_api_version.clone(),
+                analysis_id: sealed_record.analysis_id.clone(),
+                executed_at: sealed_record.executed_at.clone(),
+                load_case_ids: sealed_record.load_case_ids.clone(),
+                load_combination_ids: sealed_record.load_combination_ids.clone(),
+                loading_factors: lf_ev,
+                analysis_type: sealed_record.analysis_type.clone(),
+                solver_status: sealed_record.solver_status.clone(),
+                result_units,
+                result_bundle_sha256: sealed_record.result_bundle_sha256.clone(),
+                source: sealed_record.source.clone(),
+                created_at: sealed_record.created_at.clone(),
+                record_sha256: sealed_record.record_sha256.clone(),
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ok_verify = run_structural_verification_workflow(&test_dir, &verify_params)?;
+    assert!(
+        ok_verify.report.promotion.promoted_to_engineering_checked,
+        "blocking reasons: {:?}",
+        ok_verify.report.promotion.blocking_reasons
+    );
+
+    // 3. Attach to manifest, verify, and confirm duplicate attach is rejected
+    handle_rfem_analysis_provenance(
+        &test_dir,
+        &RfemAnalysisProvenanceParams {
+            action: RfemAnalysisProvenanceAction::AttachToManifest,
+            project_file: None,
+            manifest_file: Some("manifest.json".into()),
+            record: Some(sealed_record.clone()),
+            record_file: None,
+            output_file: None,
+            analysis_id: None,
+            project_id: None,
+            manifest_sha256: None,
+            rfem_model_name: None,
+            rfem_model_guid: None,
+            model_revision: None,
+            model_sha256: None,
+            rfem_version: None,
+            dlubal_api_version: None,
+            executed_at: None,
+            load_case_ids: vec![],
+            load_combination_ids: vec![],
+            loading_factors: Default::default(),
+            analysis_type: None,
+            solver_status: None,
+            result_units: Default::default(),
+            result_bundle_sha256: None,
+            source: None,
+            created_at: None,
+            expected_model_sha256: None,
+            expected_result_sha256: None,
+        },
+    )?;
+
+    let dup_err = handle_rfem_analysis_provenance(
+        &test_dir,
+        &RfemAnalysisProvenanceParams {
+            action: RfemAnalysisProvenanceAction::AttachToManifest,
+            project_file: None,
+            manifest_file: Some("manifest.json".into()),
+            record: Some(sealed_record),
+            record_file: None,
+            output_file: None,
+            analysis_id: None,
+            project_id: None,
+            manifest_sha256: None,
+            rfem_model_name: None,
+            rfem_model_guid: None,
+            model_revision: None,
+            model_sha256: None,
+            rfem_version: None,
+            dlubal_api_version: None,
+            executed_at: None,
+            load_case_ids: vec![],
+            load_combination_ids: vec![],
+            loading_factors: Default::default(),
+            analysis_type: None,
+            solver_status: None,
+            result_units: Default::default(),
+            result_bundle_sha256: None,
+            source: None,
+            created_at: None,
+            expected_model_sha256: None,
+            expected_result_sha256: None,
+        },
+    )
+    .expect_err("duplicate analysis_id must be rejected");
+    assert!(
+        dup_err.contains("duplicate")
+            || dup_err.contains("Duplicate")
+            || dup_err.contains("ana-m686-001")
+    );
+
+    // 4. Bump manifest project_revision and verify detect_stale catches the record
+    let mut updated_manifest: ArtifactManifest =
+        serde_json::from_str(&fs::read_to_string(test_dir.join("manifest.json"))?)?;
+    updated_manifest.project_revision += 1;
+    fs::write(
+        test_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&updated_manifest)?,
+    )?;
+
+    let stale_res = handle_rfem_analysis_provenance(
+        &test_dir,
+        &RfemAnalysisProvenanceParams {
+            action: RfemAnalysisProvenanceAction::DetectStale,
+            project_file: None,
+            manifest_file: Some("manifest.json".into()),
+            record: None,
+            record_file: None,
+            output_file: None,
+            analysis_id: None,
+            project_id: None,
+            manifest_sha256: None,
+            rfem_model_name: None,
+            rfem_model_guid: None,
+            model_revision: None,
+            model_sha256: None,
+            rfem_version: None,
+            dlubal_api_version: None,
+            executed_at: None,
+            load_case_ids: vec![],
+            load_combination_ids: vec![],
+            loading_factors: Default::default(),
+            analysis_type: None,
+            solver_status: None,
+            result_units: Default::default(),
+            result_bundle_sha256: None,
+            source: None,
+            created_at: None,
+            expected_model_sha256: None,
+            expected_result_sha256: None,
+        },
+    )?;
+    assert_eq!(stale_res.stale_records.len(), 1);
+    assert!(stale_res.stale_records[0].is_stale);
+
+    let _ = fs::remove_dir_all(&test_dir);
+    Ok(())
+}

@@ -1891,7 +1891,9 @@ pub use crate::workflows::rfem::{
     RfemResultsPreviewParams, RfemResultsPreviewReport, RfemVerificationReport,
 };
 pub use crate::workflows::verification::{
-    run_structural_verification_workflow, ManifestVerificationSummary, StructuralVerifyParams,
+    run_rfem_analysis_provenance_workflow, run_structural_verification_workflow,
+    LoadingFactorEntryDto, ManifestVerificationSummary, RfemAnalysisProvenanceAction,
+    RfemAnalysisProvenanceParams, RfemAnalysisProvenanceReport, StructuralVerifyParams,
     StructuralVerifyToolReport,
 };
 
@@ -1984,6 +1986,13 @@ pub fn handle_structural_verify(
     params: &StructuralVerifyParams,
 ) -> Result<StructuralVerifyToolReport, String> {
     run_structural_verification_workflow(workspace, params)
+}
+
+pub fn handle_rfem_analysis_provenance(
+    workspace: &Path,
+    params: &RfemAnalysisProvenanceParams,
+) -> Result<RfemAnalysisProvenanceReport, String> {
+    run_rfem_analysis_provenance_workflow(workspace, params)
 }
 
 #[cfg(test)]

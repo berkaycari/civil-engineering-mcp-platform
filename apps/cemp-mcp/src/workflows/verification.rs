@@ -1,5 +1,7 @@
 use cemp_project::manifest::{
-    resolve_safe_workspace_path, ArtifactManifest, ManifestVerificationReport,
+    resolve_safe_workspace_path, AnalysisProvenanceRecord, AnalysisRecordVerification,
+    ArtifactManifest, LoadingFactorEntry, ManifestVerificationReport, StaleAnalysisNotice,
+    ANALYSIS_PROVENANCE_SCHEMA_VERSION,
 };
 use cemp_project::{Project, UnitSystemPreset};
 use cemp_structural::{
@@ -11,6 +13,7 @@ use cemp_structural::{
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -311,16 +314,24 @@ pub fn run_structural_verification_workflow(
         None => None,
     };
 
-    let manifest_report: Option<ManifestVerificationReport> = match params.manifest_file.as_deref()
-    {
-        Some(path) => {
-            let manifest: ArtifactManifest = load_workspace_json(workspace, path, "manifest")?;
-            Some(manifest.verify_on_disk(workspace))
-        }
-        None => None,
-    };
+    let (manifest_report, manifest_sha256): (Option<ManifestVerificationReport>, Option<String>) =
+        match params.manifest_file.as_deref() {
+            Some(path) => {
+                let manifest: ArtifactManifest = load_workspace_json(workspace, path, "manifest")?;
+                let m_sha = manifest
+                    .canonical_manifest_sha256()
+                    .map_err(|e| format!("Failed to hash manifest '{path}': {e}"))?;
+                (Some(manifest.verify_on_disk(workspace)), Some(m_sha))
+            }
+            None => (None, None),
+        };
 
     let mut context = params.context.clone();
+    if let (Some(m_sha), Some(ap)) = (&manifest_sha256, &mut context.analysis_provenance) {
+        if ap.expected_manifest_sha256.is_none() {
+            ap.expected_manifest_sha256 = Some(m_sha.clone());
+        }
+    }
     if let Some(proj) = &project {
         if let Some(ctx_pid) = &context.project_id {
             if ctx_pid != &proj.id {
@@ -399,4 +410,553 @@ pub fn run_structural_verification_workflow(
         report,
         freshness_against_previous,
     })
+}
+
+/// Action supported by the `cemp_rfem_analysis_provenance` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RfemAnalysisProvenanceAction {
+    Create,
+    Verify,
+    AttachToManifest,
+    DetectStale,
+}
+
+/// Loading factor entry for MCP provenance tool input/output.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct LoadingFactorEntryDto {
+    pub load_case_id: u32,
+    pub factor: f64,
+}
+
+impl From<&LoadingFactorEntry> for LoadingFactorEntryDto {
+    fn from(v: &LoadingFactorEntry) -> Self {
+        Self {
+            load_case_id: v.load_case_id,
+            factor: v.factor,
+        }
+    }
+}
+
+impl From<LoadingFactorEntryDto> for LoadingFactorEntry {
+    fn from(v: LoadingFactorEntryDto) -> Self {
+        Self {
+            load_case_id: v.load_case_id,
+            factor: v.factor,
+        }
+    }
+}
+
+/// JSON-schema-enabled DTO for `AnalysisProvenanceRecord`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct AnalysisProvenanceRecordDto {
+    pub schema_version: String,
+    pub project_id: String,
+    pub manifest_sha256: String,
+    pub rfem_model_name: String,
+    pub rfem_model_guid: String,
+    pub model_revision: u64,
+    pub model_sha256: String,
+    pub rfem_version: String,
+    pub dlubal_api_version: String,
+    pub analysis_id: String,
+    pub executed_at: String,
+    pub load_case_ids: Vec<u32>,
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub loading_factors: BTreeMap<String, Vec<LoadingFactorEntryDto>>,
+    pub analysis_type: String,
+    pub solver_status: String,
+    #[serde(default)]
+    pub result_units: BTreeMap<String, String>,
+    pub result_bundle_sha256: String,
+    pub source: String,
+    pub created_at: String,
+    pub record_sha256: String,
+}
+
+impl From<&AnalysisProvenanceRecord> for AnalysisProvenanceRecordDto {
+    fn from(r: &AnalysisProvenanceRecord) -> Self {
+        Self {
+            schema_version: r.schema_version.clone(),
+            project_id: r.project_id.clone(),
+            manifest_sha256: r.manifest_sha256.clone(),
+            rfem_model_name: r.rfem_model_name.clone(),
+            rfem_model_guid: r.rfem_model_guid.clone(),
+            model_revision: r.model_revision,
+            model_sha256: r.model_sha256.clone(),
+            rfem_version: r.rfem_version.clone(),
+            dlubal_api_version: r.dlubal_api_version.clone(),
+            analysis_id: r.analysis_id.clone(),
+            executed_at: r.executed_at.clone(),
+            load_case_ids: r.load_case_ids.clone(),
+            load_combination_ids: r.load_combination_ids.clone(),
+            loading_factors: r
+                .loading_factors
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.iter().map(LoadingFactorEntryDto::from).collect(),
+                    )
+                })
+                .collect(),
+            analysis_type: r.analysis_type.clone(),
+            solver_status: r.solver_status.clone(),
+            result_units: r.result_units.clone(),
+            result_bundle_sha256: r.result_bundle_sha256.clone(),
+            source: r.source.clone(),
+            created_at: r.created_at.clone(),
+            record_sha256: r.record_sha256.clone(),
+        }
+    }
+}
+
+impl From<AnalysisProvenanceRecordDto> for AnalysisProvenanceRecord {
+    fn from(r: AnalysisProvenanceRecordDto) -> Self {
+        Self {
+            schema_version: r.schema_version,
+            project_id: r.project_id,
+            manifest_sha256: r.manifest_sha256,
+            rfem_model_name: r.rfem_model_name,
+            rfem_model_guid: r.rfem_model_guid,
+            model_revision: r.model_revision,
+            model_sha256: r.model_sha256,
+            rfem_version: r.rfem_version,
+            dlubal_api_version: r.dlubal_api_version,
+            analysis_id: r.analysis_id,
+            executed_at: r.executed_at,
+            load_case_ids: r.load_case_ids,
+            load_combination_ids: r.load_combination_ids,
+            loading_factors: r
+                .loading_factors
+                .into_iter()
+                .map(|(k, v)| (k, v.into_iter().map(LoadingFactorEntry::from).collect()))
+                .collect(),
+            analysis_type: r.analysis_type,
+            solver_status: r.solver_status,
+            result_units: r.result_units,
+            result_bundle_sha256: r.result_bundle_sha256,
+            source: r.source,
+            created_at: r.created_at,
+            record_sha256: r.record_sha256,
+        }
+    }
+}
+
+/// JSON-schema-enabled DTO for `StaleAnalysisNotice`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StaleAnalysisNoticeDto {
+    pub analysis_id: String,
+    pub recorded_model_revision: u64,
+    pub current_project_revision: u64,
+    pub is_stale: bool,
+    pub record_sha256_valid: bool,
+    pub reason: String,
+}
+
+impl From<StaleAnalysisNotice> for StaleAnalysisNoticeDto {
+    fn from(n: StaleAnalysisNotice) -> Self {
+        Self {
+            analysis_id: n.analysis_id,
+            recorded_model_revision: n.recorded_model_revision,
+            current_project_revision: n.current_project_revision,
+            is_stale: n.is_stale,
+            record_sha256_valid: n.record_sha256_valid,
+            reason: n.reason,
+        }
+    }
+}
+
+/// JSON-schema-enabled DTO for `AnalysisRecordVerification`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnalysisRecordVerificationDto {
+    pub analysis_id: String,
+    pub valid: bool,
+    pub record_sha256_valid: bool,
+    pub project_id_matches: bool,
+    pub revision_current: bool,
+    pub model_sha256_matches: bool,
+    pub result_sha256_matches: bool,
+    pub manifest_sha256_matches: bool,
+    pub failures: Vec<String>,
+}
+
+impl From<AnalysisRecordVerification> for AnalysisRecordVerificationDto {
+    fn from(v: AnalysisRecordVerification) -> Self {
+        Self {
+            analysis_id: v.analysis_id,
+            valid: v.valid,
+            record_sha256_valid: v.record_sha256_valid,
+            project_id_matches: v.project_id_matches,
+            revision_current: v.revision_current,
+            model_sha256_matches: v.model_sha256_matches,
+            result_sha256_matches: v.result_sha256_matches,
+            manifest_sha256_matches: v.manifest_sha256_matches,
+            failures: v.failures,
+        }
+    }
+}
+
+/// Parameters for creating, verifying, attaching, or auditing RFEM analysis provenance records.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct RfemAnalysisProvenanceParams {
+    pub action: RfemAnalysisProvenanceAction,
+    #[serde(default)]
+    pub project_file: Option<String>,
+    #[serde(default)]
+    pub manifest_file: Option<String>,
+    #[serde(default)]
+    pub record: Option<AnalysisProvenanceRecordDto>,
+    #[serde(default)]
+    pub record_file: Option<String>,
+    #[serde(default)]
+    pub output_file: Option<String>,
+    #[serde(default)]
+    pub analysis_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub rfem_model_name: Option<String>,
+    #[serde(default)]
+    pub rfem_model_guid: Option<String>,
+    #[serde(default)]
+    pub model_revision: Option<u64>,
+    #[serde(default)]
+    pub model_sha256: Option<String>,
+    #[serde(default)]
+    pub rfem_version: Option<String>,
+    #[serde(default)]
+    pub dlubal_api_version: Option<String>,
+    #[serde(default)]
+    pub executed_at: Option<String>,
+    #[serde(default)]
+    pub load_case_ids: Vec<u32>,
+    #[serde(default)]
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub loading_factors: BTreeMap<String, Vec<LoadingFactorEntryDto>>,
+    #[serde(default)]
+    pub analysis_type: Option<String>,
+    #[serde(default)]
+    pub solver_status: Option<String>,
+    #[serde(default)]
+    pub result_units: BTreeMap<String, String>,
+    #[serde(default)]
+    pub result_bundle_sha256: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub expected_model_sha256: Option<String>,
+    #[serde(default)]
+    pub expected_result_sha256: Option<String>,
+}
+
+/// Structured output returned by `cemp_rfem_analysis_provenance`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RfemAnalysisProvenanceReport {
+    pub schema_version: String,
+    pub action: RfemAnalysisProvenanceAction,
+    pub manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<AnalysisProvenanceRecordDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<AnalysisRecordVerificationDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_records: Vec<StaleAnalysisNoticeDto>,
+    pub message: String,
+}
+
+fn unknown_if_missing(opt: Option<String>) -> String {
+    match opt {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => "UNKNOWN".to_string(),
+    }
+}
+
+pub fn run_rfem_analysis_provenance_workflow(
+    workspace: &Path,
+    params: &RfemAnalysisProvenanceParams,
+) -> Result<RfemAnalysisProvenanceReport, String> {
+    let project: Option<Project> = match params.project_file.as_deref() {
+        Some(path) => Some(load_workspace_json(workspace, path, "project")?),
+        None => None,
+    };
+
+    let manifest_opt: Option<ArtifactManifest> = match params.manifest_file.as_deref() {
+        Some(path) => Some(load_workspace_json(workspace, path, "manifest")?),
+        None => None,
+    };
+
+    let manifest_sha256 = match &manifest_opt {
+        Some(m) => Some(
+            m.canonical_manifest_sha256()
+                .map_err(|e| format!("Failed to hash manifest: {e}"))?,
+        ),
+        None => params.manifest_sha256.clone(),
+    };
+
+    match params.action {
+        RfemAnalysisProvenanceAction::Create => {
+            let analysis_id = unknown_if_missing(params.analysis_id.clone());
+            if analysis_id == "UNKNOWN" {
+                return Err(
+                    "analysis_id is required when creating an analysis provenance record".into(),
+                );
+            }
+            let project_id = params
+                .project_id
+                .clone()
+                .or_else(|| project.as_ref().map(|p| p.id.clone()))
+                .or_else(|| manifest_opt.as_ref().map(|m| m.project_id.clone()))
+                .unwrap_or_else(|| "UNKNOWN".to_string());
+            let model_revision = params
+                .model_revision
+                .or_else(|| project.as_ref().map(|p| p.revision))
+                .or_else(|| manifest_opt.as_ref().map(|m| m.project_revision))
+                .unwrap_or(0);
+            let m_sha = unknown_if_missing(manifest_sha256.clone());
+
+            let loading_factors = params
+                .loading_factors
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.iter()
+                            .map(|e| LoadingFactorEntry {
+                                load_case_id: e.load_case_id,
+                                factor: e.factor,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+
+            let record = AnalysisProvenanceRecord {
+                schema_version: ANALYSIS_PROVENANCE_SCHEMA_VERSION.to_string(),
+                project_id,
+                manifest_sha256: m_sha,
+                rfem_model_name: unknown_if_missing(params.rfem_model_name.clone()),
+                rfem_model_guid: unknown_if_missing(params.rfem_model_guid.clone()),
+                model_revision,
+                model_sha256: unknown_if_missing(params.model_sha256.clone()),
+                rfem_version: unknown_if_missing(params.rfem_version.clone()),
+                dlubal_api_version: unknown_if_missing(params.dlubal_api_version.clone()),
+                analysis_id,
+                executed_at: unknown_if_missing(params.executed_at.clone()),
+                load_case_ids: params.load_case_ids.clone(),
+                load_combination_ids: params.load_combination_ids.clone(),
+                loading_factors,
+                analysis_type: unknown_if_missing(params.analysis_type.clone()),
+                solver_status: unknown_if_missing(params.solver_status.clone()),
+                result_units: params.result_units.clone(),
+                result_bundle_sha256: unknown_if_missing(params.result_bundle_sha256.clone()),
+                source: unknown_if_missing(params.source.clone()),
+                created_at: unknown_if_missing(params.created_at.clone()),
+                record_sha256: String::new(),
+            }
+            .seal()
+            .map_err(|e| format!("Failed to seal analysis provenance record: {e}"))?;
+
+            if let Some(out_rel) = params.output_file.as_deref() {
+                let out_path = resolve_safe_workspace_path(workspace, out_rel)
+                    .map_err(|e| format!("Invalid output_file path '{out_rel}': {e}"))?;
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+                }
+                let json = serde_json::to_string_pretty(&record)
+                    .map_err(|e| format!("Failed to serialize analysis provenance record: {e}"))?;
+                fs::write(&out_path, json)
+                    .map_err(|e| format!("Failed to write analysis provenance record: {e}"))?;
+            }
+
+            Ok(RfemAnalysisProvenanceReport {
+                schema_version: "cemp.rfem_analysis_provenance_tool.v1".to_string(),
+                action: params.action,
+                manifest_sha256,
+                record: Some(AnalysisProvenanceRecordDto::from(&record)),
+                verification: None,
+                stale_records: Vec::new(),
+                message: "Sealed immutable analysis provenance record.".to_string(),
+            })
+        }
+        RfemAnalysisProvenanceAction::AttachToManifest => {
+            let manifest_rel = params
+                .manifest_file
+                .as_deref()
+                .ok_or_else(|| "manifest_file is required for attach_to_manifest".to_string())?;
+            let mut manifest =
+                manifest_opt.ok_or_else(|| "manifest_file could not be loaded".to_string())?;
+            let record: AnalysisProvenanceRecord =
+                match (&params.record, params.record_file.as_deref()) {
+                    (Some(r), None) => r.clone().into(),
+                    (None, Some(path)) => {
+                        load_workspace_json(workspace, path, "analysis_provenance")?
+                    }
+                    _ => return Err(
+                        "Provide exactly one of `record` or `record_file` for attach_to_manifest"
+                            .to_string(),
+                    ),
+                };
+            let analysis_id = record.analysis_id.clone();
+            manifest
+                .register_analysis_record(record.clone())
+                .map_err(|e| format!("Failed to attach analysis provenance record: {e}"))?;
+
+            let manifest_path = resolve_safe_workspace_path(workspace, manifest_rel)
+                .map_err(|e| format!("Invalid manifest_file path '{manifest_rel}': {e}"))?;
+            let json = serde_json::to_string_pretty(&manifest)
+                .map_err(|e| format!("Failed to serialize updated manifest: {e}"))?;
+            let tmp_path = manifest_path.with_extension("json.tmp");
+            fs::write(&tmp_path, json)
+                .map_err(|e| format!("Failed to write temporary manifest: {e}"))?;
+            fs::rename(&tmp_path, &manifest_path)
+                .map_err(|e| format!("Failed to commit updated manifest: {e}"))?;
+
+            let updated_sha = manifest
+                .canonical_manifest_sha256()
+                .map_err(|e| format!("Failed to hash updated manifest: {e}"))?;
+
+            Ok(RfemAnalysisProvenanceReport {
+                schema_version: "cemp.rfem_analysis_provenance_tool.v1".to_string(),
+                action: params.action,
+                manifest_sha256: Some(updated_sha),
+                record: Some(AnalysisProvenanceRecordDto::from(&record)),
+                verification: None,
+                stale_records: Vec::new(),
+                message: format!(
+                    "Attached analysis provenance record '{analysis_id}' to manifest."
+                ),
+            })
+        }
+        RfemAnalysisProvenanceAction::Verify => {
+            if let Some(manifest) = &manifest_opt {
+                let aid = params
+                    .analysis_id
+                    .as_deref()
+                    .or_else(|| params.record.as_ref().map(|r| r.analysis_id.as_str()))
+                    .ok_or_else(|| {
+                        "analysis_id (or record.analysis_id) is required when verifying against a manifest"
+                            .to_string()
+                    })?;
+                let verification = manifest.verify_analysis_record(
+                    aid,
+                    params.expected_model_sha256.as_deref(),
+                    params.expected_result_sha256.as_deref(),
+                );
+                let msg = if verification.valid {
+                    format!("Analysis provenance record '{aid}' verified against manifest.")
+                } else {
+                    format!(
+                        "Analysis provenance verification failed for '{aid}': {}",
+                        verification.failures.join("; ")
+                    )
+                };
+                return Ok(RfemAnalysisProvenanceReport {
+                    schema_version: "cemp.rfem_analysis_provenance_tool.v1".to_string(),
+                    action: params.action,
+                    manifest_sha256,
+                    record: None,
+                    verification: Some(AnalysisRecordVerificationDto::from(verification)),
+                    stale_records: Vec::new(),
+                    message: msg,
+                });
+            }
+
+            let record: AnalysisProvenanceRecord = match (
+                &params.record,
+                params.record_file.as_deref(),
+            ) {
+                (Some(r), None) => r.clone().into(),
+                (None, Some(path)) => load_workspace_json(workspace, path, "analysis_provenance")?,
+                _ => return Err(
+                    "Provide `manifest_file` + `analysis_id` or `record`/`record_file` for verify"
+                        .to_string(),
+                ),
+            };
+            let mut failures = Vec::new();
+            let record_sha256_valid = match record.verify_record_sha256() {
+                Ok(ok) => {
+                    if !ok {
+                        failures.push("record_sha256 mismatch".to_string());
+                    }
+                    ok
+                }
+                Err(e) => {
+                    failures.push(format!("record_sha256 computation failed: {e}"));
+                    false
+                }
+            };
+            let model_sha256_matches = match params.expected_model_sha256.as_deref() {
+                Some(exp) => {
+                    let ok = record.model_sha256 == exp;
+                    if !ok {
+                        failures.push("model_sha256 mismatch".to_string());
+                    }
+                    ok
+                }
+                None => true,
+            };
+            let result_sha256_matches = match params.expected_result_sha256.as_deref() {
+                Some(exp) => {
+                    let ok = record.result_bundle_sha256 == exp;
+                    if !ok {
+                        failures.push("result_bundle_sha256 mismatch".to_string());
+                    }
+                    ok
+                }
+                None => true,
+            };
+            let valid = failures.is_empty();
+            let verification = AnalysisRecordVerificationDto {
+                analysis_id: record.analysis_id.clone(),
+                valid,
+                record_sha256_valid,
+                project_id_matches: true,
+                revision_current: true,
+                model_sha256_matches,
+                result_sha256_matches,
+                manifest_sha256_matches: true,
+                failures,
+            };
+            Ok(RfemAnalysisProvenanceReport {
+                schema_version: "cemp.rfem_analysis_provenance_tool.v1".to_string(),
+                action: params.action,
+                manifest_sha256,
+                record: Some(AnalysisProvenanceRecordDto::from(&record)),
+                verification: Some(verification),
+                stale_records: Vec::new(),
+                message: if valid {
+                    "Standalone analysis provenance record verified.".to_string()
+                } else {
+                    "Standalone analysis provenance verification failed.".to_string()
+                },
+            })
+        }
+        RfemAnalysisProvenanceAction::DetectStale => {
+            let manifest = manifest_opt
+                .ok_or_else(|| "manifest_file is required for detect_stale".to_string())?;
+            let stale_records: Vec<StaleAnalysisNoticeDto> = manifest
+                .detect_stale_analysis_records()
+                .into_iter()
+                .map(StaleAnalysisNoticeDto::from)
+                .collect();
+            let count = stale_records.len();
+            Ok(RfemAnalysisProvenanceReport {
+                schema_version: "cemp.rfem_analysis_provenance_tool.v1".to_string(),
+                action: params.action,
+                manifest_sha256,
+                record: None,
+                verification: None,
+                stale_records,
+                message: format!("Detected {count} stale or hash-invalid analysis record(s)."),
+            })
+        }
+    }
 }

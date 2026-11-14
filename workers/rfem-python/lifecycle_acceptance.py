@@ -1218,6 +1218,115 @@ def run_m684_static_solver_acceptance(
     }
 
 
+def _unknown_str(value: Optional[str]) -> str:
+    if value is None:
+        return "UNKNOWN"
+    text = str(value).strip()
+    return text if text else "UNKNOWN"
+
+
+def compute_analysis_provenance_sha256(record: Dict[str, Any]) -> str:
+    """Compute canonical SHA-256 matching Rust `AnalysisProvenanceRecord::compute_record_sha256`."""
+    import hashlib
+    import json
+
+    raw_factors = record.get("loading_factors") or {}
+    sorted_factors = {
+        str(k): [
+            {
+                "load_case_id": int(entry["load_case_id"]),
+                "factor": float(entry["factor"]),
+            }
+            for entry in sorted(v, key=lambda x: int(x["load_case_id"]))
+        ]
+        for k, v in sorted(raw_factors.items())
+    }
+
+    canonical = {
+        "schema_version": record["schema_version"],
+        "project_id": record["project_id"],
+        "manifest_sha256": record["manifest_sha256"],
+        "rfem_model_name": record["rfem_model_name"],
+        "rfem_model_guid": record["rfem_model_guid"],
+        "model_revision": int(record["model_revision"]),
+        "model_sha256": record["model_sha256"],
+        "rfem_version": record["rfem_version"],
+        "dlubal_api_version": record["dlubal_api_version"],
+        "analysis_id": record["analysis_id"],
+        "executed_at": record["executed_at"],
+        "load_case_ids": [int(x) for x in record.get("load_case_ids", [])],
+        "load_combination_ids": [int(x) for x in record.get("load_combination_ids", [])],
+        "loading_factors": sorted_factors,
+        "analysis_type": record["analysis_type"],
+        "solver_status": record["solver_status"],
+        "result_units": dict(sorted((record.get("result_units") or {}).items())),
+        "result_bundle_sha256": record["result_bundle_sha256"],
+        "source": record["source"],
+        "created_at": record["created_at"],
+    }
+    encoded = json.dumps(canonical, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def build_analysis_provenance_payload(
+    *,
+    analysis_id: str,
+    project_id: Optional[str] = None,
+    manifest_sha256: Optional[str] = None,
+    rfem_model_name: Optional[str] = None,
+    rfem_model_guid: Optional[str] = None,
+    model_revision: int = 0,
+    model_sha256: Optional[str] = None,
+    rfem_version: Optional[str] = None,
+    dlubal_api_version: Optional[str] = None,
+    executed_at: Optional[str] = None,
+    load_case_ids: Optional[List[int]] = None,
+    load_combination_ids: Optional[List[int]] = None,
+    loading_factors: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    analysis_type: Optional[str] = None,
+    solver_status: Optional[str] = None,
+    result_units: Optional[Dict[str, str]] = None,
+    result_bundle_sha256: Optional[str] = None,
+    source: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build an immutable `cemp.analysis.provenance.v1` record, keeping missing fields as UNKNOWN."""
+    sorted_factors = {
+        str(k): [
+            {
+                "load_case_id": int(entry["load_case_id"]),
+                "factor": float(entry["factor"]),
+            }
+            for entry in sorted(v, key=lambda x: int(x["load_case_id"]))
+        ]
+        for k, v in sorted((loading_factors or {}).items())
+    }
+    record: Dict[str, Any] = {
+        "schema_version": "cemp.analysis.provenance.v1",
+        "project_id": _unknown_str(project_id),
+        "manifest_sha256": _unknown_str(manifest_sha256),
+        "rfem_model_name": _unknown_str(rfem_model_name),
+        "rfem_model_guid": _unknown_str(rfem_model_guid),
+        "model_revision": int(model_revision),
+        "model_sha256": _unknown_str(model_sha256),
+        "rfem_version": _unknown_str(rfem_version),
+        "dlubal_api_version": _unknown_str(dlubal_api_version),
+        "analysis_id": _unknown_str(analysis_id),
+        "executed_at": _unknown_str(executed_at),
+        "load_case_ids": sorted(int(x) for x in (load_case_ids or [])),
+        "load_combination_ids": sorted(int(x) for x in (load_combination_ids or [])),
+        "loading_factors": sorted_factors,
+        "analysis_type": _unknown_str(analysis_type),
+        "solver_status": _unknown_str(solver_status),
+        "result_units": dict(sorted((result_units or {}).items())),
+        "result_bundle_sha256": _unknown_str(result_bundle_sha256),
+        "source": _unknown_str(source),
+        "created_at": _unknown_str(created_at),
+    }
+    record["record_sha256"] = compute_analysis_provenance_sha256(record)
+    return record
+
+
 # ---------------------------------------------------------------------------
 # M6.8.5 — Load Combination Readback, Verification & Multi-Load Static Analysis
 # ---------------------------------------------------------------------------
@@ -1911,3 +2020,112 @@ def run_m685_multiload_acceptance(
             "dlubal_subscription_after": api_after.get("api_requests_count") if isinstance(api_after, dict) else None,
         },
     }
+
+
+def _unknown_str(value: Optional[str]) -> str:
+    if value is None:
+        return "UNKNOWN"
+    text = str(value).strip()
+    return text if text else "UNKNOWN"
+
+
+def compute_analysis_provenance_sha256(record: Dict[str, Any]) -> str:
+    """Compute canonical SHA-256 matching Rust `AnalysisProvenanceRecord::compute_record_sha256`."""
+    import hashlib
+    import json
+
+    raw_factors = record.get("loading_factors") or {}
+    sorted_factors = {
+        str(k): [
+            {
+                "load_case_id": int(entry["load_case_id"]),
+                "factor": float(entry["factor"]),
+            }
+            for entry in sorted(v, key=lambda x: int(x["load_case_id"]))
+        ]
+        for k, v in sorted(raw_factors.items())
+    }
+
+    canonical = {
+        "schema_version": record["schema_version"],
+        "project_id": record["project_id"],
+        "manifest_sha256": record["manifest_sha256"],
+        "rfem_model_name": record["rfem_model_name"],
+        "rfem_model_guid": record["rfem_model_guid"],
+        "model_revision": int(record["model_revision"]),
+        "model_sha256": record["model_sha256"],
+        "rfem_version": record["rfem_version"],
+        "dlubal_api_version": record["dlubal_api_version"],
+        "analysis_id": record["analysis_id"],
+        "executed_at": record["executed_at"],
+        "load_case_ids": [int(x) for x in record.get("load_case_ids", [])],
+        "load_combination_ids": [int(x) for x in record.get("load_combination_ids", [])],
+        "loading_factors": sorted_factors,
+        "analysis_type": record["analysis_type"],
+        "solver_status": record["solver_status"],
+        "result_units": dict(sorted((record.get("result_units") or {}).items())),
+        "result_bundle_sha256": record["result_bundle_sha256"],
+        "source": record["source"],
+        "created_at": record["created_at"],
+    }
+    encoded = json.dumps(canonical, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def build_analysis_provenance_payload(
+    *,
+    analysis_id: str,
+    project_id: Optional[str] = None,
+    manifest_sha256: Optional[str] = None,
+    rfem_model_name: Optional[str] = None,
+    rfem_model_guid: Optional[str] = None,
+    model_revision: int = 0,
+    model_sha256: Optional[str] = None,
+    rfem_version: Optional[str] = None,
+    dlubal_api_version: Optional[str] = None,
+    executed_at: Optional[str] = None,
+    load_case_ids: Optional[List[int]] = None,
+    load_combination_ids: Optional[List[int]] = None,
+    loading_factors: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    analysis_type: Optional[str] = None,
+    solver_status: Optional[str] = None,
+    result_units: Optional[Dict[str, str]] = None,
+    result_bundle_sha256: Optional[str] = None,
+    source: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build an immutable `cemp.analysis.provenance.v1` record, keeping missing fields as UNKNOWN."""
+    sorted_factors = {
+        str(k): [
+            {
+                "load_case_id": int(entry["load_case_id"]),
+                "factor": float(entry["factor"]),
+            }
+            for entry in sorted(v, key=lambda x: int(x["load_case_id"]))
+        ]
+        for k, v in sorted((loading_factors or {}).items())
+    }
+    record: Dict[str, Any] = {
+        "schema_version": "cemp.analysis.provenance.v1",
+        "project_id": _unknown_str(project_id),
+        "manifest_sha256": _unknown_str(manifest_sha256),
+        "rfem_model_name": _unknown_str(rfem_model_name),
+        "rfem_model_guid": _unknown_str(rfem_model_guid),
+        "model_revision": int(model_revision),
+        "model_sha256": _unknown_str(model_sha256),
+        "rfem_version": _unknown_str(rfem_version),
+        "dlubal_api_version": _unknown_str(dlubal_api_version),
+        "analysis_id": _unknown_str(analysis_id),
+        "executed_at": _unknown_str(executed_at),
+        "load_case_ids": sorted(int(x) for x in (load_case_ids or [])),
+        "load_combination_ids": sorted(int(x) for x in (load_combination_ids or [])),
+        "loading_factors": sorted_factors,
+        "analysis_type": _unknown_str(analysis_type),
+        "solver_status": _unknown_str(solver_status),
+        "result_units": dict(sorted((result_units or {}).items())),
+        "result_bundle_sha256": _unknown_str(result_bundle_sha256),
+        "source": _unknown_str(source),
+        "created_at": _unknown_str(created_at),
+    }
+    record["record_sha256"] = compute_analysis_provenance_sha256(record)
+    return record
