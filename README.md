@@ -93,7 +93,10 @@ flowchart TD
 | **AutoCAD Native Integration** | **Implemented** | M5 (M5.1 – M5.5) | C# .NET 8 standalone worker shim, in-process `.bundle` plugin, drawing inspection, and controlled 2-phase mutations. |
 | **RFEM 6 Structural Analysis** | **Implemented** | M6.0 – M6.8 | Pilot structural adapter, read-only inspection, 2-phase model mutation, solver lifecycle, results extraction, generic `cemp_structural_verify`, DASK dynamic workflow, compatibility policy, diagnostics & packaging. |
 | **Engineering Verification** | **Implemented** | M6.6, M6.7.6 | Generic `cemp_structural_verify` (`EngineeringChecked` Levels 1–7, `CHK-01`..`CHK-15`, property-level provenance). |
-| **CSI SAP2000 Integration** | **Planned** | M7 | OAPI-based structural adapter reusing CEMP's shared structural domain and units abstractions. |
+| **Primavera P6 & CPM Scheduling** | **Planned** | M7 | Rust-first deterministic CPM, calendar, budget/S-curve engine (`cemp-schedule`) and non-destructive XER/PMXML adapters. |
+| **Python Engineering Worker Runtime** | **Planned** | M8 | Isolated Python worker runtime for allowlisted parametric modeling and scientific stack operations. |
+| **CSI SAP2000 Integration** | **Planned** | M9 | OAPI-based structural adapter reusing CEMP's shared structural domain and units abstractions (deferred after M8). |
+| **CSI ETABS Integration** | **Planned** | M10 | Building-system CSI OAPI structural adapter reusing M6/M9 domain and worker contracts. |
 
 ---
 

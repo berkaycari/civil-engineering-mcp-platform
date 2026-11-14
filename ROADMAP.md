@@ -3,7 +3,7 @@
 **Project:** Civil Engineering MCP Platform (CEMP)
 **Repository:** `berkaycari/civil-engineering-mcp-platform`
 **Primary branch:** `main`
-**Last roadmap review:** 2026-11-13
+**Last roadmap review:** 2026-11-14
 
 This is the single source of truth for project progress. Detailed implementation
 evidence remains in the linked architecture, ADR, and milestone documents.
@@ -65,7 +65,7 @@ M6.2.1 (RFEM Data Integrity & Security Hardening), M6.2.2 (Live RFEM Read-Only V
 M6.3 (Controlled Model Creation and Batch Mutation), M6.3.1 (Security, Engineering Fidelity & Mutation Reliability Hardening),
 M6.3.1.1 (Approval Ledger & Live Acceptance Harness Hardening), M6.3.1.2 (Staged Approval & Truthful Live Acceptance Harness), M6.3.2 (Live RFEM Scratch Model Acceptance), M6.4 (Live RFEM Solver Execution & Lifecycle Orchestration), and M6.5 (Live Results Extraction, EngineeringTables & Contract Audit — Accepted with Documented Contract Limitations) are completed ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md), [M6.2.2 acceptance record](docs/milestones/M6.2.2-acceptance-record.md), [M6.3 acceptance record](docs/milestones/M6.3-acceptance-record.md), [M6.3.1 acceptance record](docs/milestones/M6.3.1-acceptance-record.md), [M6.3.1.1 acceptance record](docs/milestones/M6.3.1.1-acceptance-record.md), [M6.3.1.2 acceptance record](docs/milestones/M6.3.1.2-acceptance-record.md), [M6.3.2 acceptance record](docs/milestones/M6.3.2-acceptance-record.md), [M6.4 live solver acceptance](docs/milestones/M6.4-live-solver-acceptance.md), [M6.5 live results acceptance](docs/milestones/M6.5-live-results-acceptance.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
-and adapter contracts that will subsequently be reused for CSI SAP2000 and CSI ETABS. M6.6 through M6.8 are next.
+and adapter contracts that will subsequently be reused for CSI SAP2000 (M9) and CSI ETABS (M10). Completing M6.8 (M6.8.6–M6.8.7) is Priority 1, followed by M7 (Primavera P6 Integration & Deterministic CPM Scheduling), M8 (Python Engineering Worker Runtime), M9 (SAP2000), and M10 (ETABS).
 
 Latest completed implementation commits:
 
@@ -1162,9 +1162,59 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 ---
 
-### M7 — SAP2000 structural analysis integration
+### M7 — Primavera P6 integration & deterministic CPM scheduling
 
 **Status:** Planned
+
+**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
+
+**Objectives and deliverables**
+
+- Implement a vendor-neutral **Canonical Schedule Domain Model** (`Project`, `WBS`, `Activity`, `Dependency`, `Calendar`, `Resource/Cost`, `CPMResult`, `ScheduleConstraint`) in a dedicated Rust crate (`crates/cemp-schedule`), completely decoupled from `cemp-structural` and with **zero dependency on M8** (Python Engineering Worker Runtime).
+- Build a **Deterministic CPM & Calendar Engine** in Rust supporting DAG/cycle validation, Forward/Backward pass, `FS`/`SS`/`FF`/`SF` relationships, positive/negative lag with explicit lag calendar basis, successor-aware Free Float, multiple critical paths, negative float, 5/6/7-day calendars, holidays, special working exceptions, activity-specific calendars, and integer-tick time arithmetic to prevent floating-point drift.
+- Build a **Budget & Cash Flow Engine** supporting activity fixed budgets, resource `unit_cost * quantity`, planned/actual/remaining costs, explicit currency/FX provenance, daily/weekly/monthly distributions, cumulative S-curves, Early vs Late Start cash-flow scenarios, and explicit unknown-cost vs zero-cost semantics.
+- Enforce the **LLM Authority Boundary & Human Review Gate** for PDF-to-schedule extraction: the LLM extracts structured inputs with source PDF provenance (`pdf_page`, `table_id`, `row_index`) and uncertainty flags; CEMP validates and computes CPM/cash flow; final Primavera export is blocked until human review/approval is recorded (`cemp-schedule` has zero dependency on PDF OCR engines).
+- Implement non-destructive **Primavera P6 File Adapters** (`XER` and `PMXML` read/write) with schema, foreign-key, encoding, and SHA-256 manifest verification.
+- Expose the unified scheduling MCP tool set: `build_and_calculate_schedule`, `validate_schedule_model`, `export_primavera_file`, `read_and_audit_schedule`, `simulate_what_if_scenario`, and `compare_schedules`.
+
+**Sub-milestone plan (`M7.1`–`M7.8`):**
+
+- `M7.1` — Canonical Schedule Domain Model
+- `M7.2` — Calendar Engine & Deterministic CPM Core
+- `M7.3` — Budget, Resource Cost & Cash Flow Engine
+- `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review
+- `M7.5` — Primavera XER Read Adapter & Schedule Audit
+- `M7.6` — Primavera PMXML / XER Export Adapter
+- `M7.7` — MCP Tool Integration & Security
+- `M7.8` — Live P6 Interoperability, Round-trip Tests & Final Acceptance
+
+**Acceptance criteria**
+
+- CPM, calendar, and cash-flow calculations are 100% deterministic, offline-testable, and match analytical benchmarks.
+- Exported XER/PMXML artifacts are non-destructive, SHA-256 verified, and bound to `cemp-project` revisions.
+- Live Primavera P6 import/round-trip verification is explicitly distinguished from synthetic tests; synthetic passes are never claimed as live P6 acceptance.
+
+### M8 — Python engineering worker runtime (Parametric Modeling & Scientific Stack)
+
+**Status:** Planned (Independent of M7 Primavera; M7 does **not** depend on M8)
+
+**Objectives and deliverables**
+
+- Add Python worker bootstrap, versioned JSON IPC, health, and capability reporting.
+- Add allowlisted typed NumPy/SciPy, pandas, Shapely, and parametric-modeling operations.
+- Enforce resource limits, process isolation, and integration tests.
+- Python workers interoperate without leaking Python objects into Rust.
+- Note: While M7 Primavera is Rust-first and independent of M8, future optional Python-based Primavera REST/SDK/automation adapters can leverage the M8 worker runtime without altering M7's core scope.
+
+**Acceptance criteria**
+
+- Only allowlisted typed operations are callable through MCP.
+- Resource, timeout, crash, and isolation behavior is tested.
+- Python workers interoperate without leaking Python objects into Rust.
+
+### M9 — SAP2000 structural analysis integration
+
+**Status:** Planned (Deferred from M7 to follow M8; depends on M6 structural domain model)
 
 **Objectives and deliverables**
 
@@ -1185,34 +1235,31 @@ a complete SAP2000 API copy.
 - Supported SAP2000 versions and Windows prerequisites are explicit.
 - Model changes and analyses are safely bounded, revision-aware, and independently verified.
 
-### M8 — Python engineering worker runtime (Parametric Modeling & Scientific Stack)
+### M10 — CSI ETABS structural analysis integration
 
-**Status:** Planned
+**Status:** Planned (Follows M9 SAP2000; reuses M6/M9 unified structural domain model & CSI OAPI adapter patterns)
 
 **Objectives and deliverables**
 
-- Add Python worker bootstrap, versioned JSON IPC, health, and capability reporting.
-- Add allowlisted typed NumPy/SciPy, pandas, Shapely, and parametric-modeling operations.
-- Enforce resource limits, process isolation, and integration tests.
-- Python workers interoperate without leaking Python objects into Rust.
+- Extend the shared structural analysis domain model and CSI OAPI worker infrastructure for CSI ETABS building-system workflows (stories, diaphragms, shear walls/spandrels, modal/response-spectrum & static load cases).
+- Implement read-only inspection, controlled model mutation, solver lifecycle, and verified result extraction behind `cemp-adapter-api` and `cemp_structural_verify`.
 
 **Acceptance criteria**
 
-- Only allowlisted typed operations are callable through MCP.
-- Resource, timeout, crash, and isolation behavior is tested.
-- Python workers interoperate without leaking Python objects into Rust.
+- ETABS adapter shares the vendor-neutral `cemp-structural` domain model and `cemp.worker.ipc` v1.0 contract.
+- Supported ETABS versions, Windows prerequisites, and readback verification gates are explicit.
 
-### M9 — Cross-application engineering workflow
+### M11 — Cross-application engineering workflow
 
 **Status:** Planned
 
 **Objectives and deliverables**
 
-- Maintain one project model and revision graph across DXF, XLSX, RFEM 6, and SAP2000.
-- Map common element IDs and metadata between artifacts.
+- Maintain one project model and revision graph across DXF, XLSX, RFEM 6, Primavera P6 (schedule/cost), SAP2000, and ETABS.
+- Map common element IDs and metadata between artifacts while keeping structural and schedule domain types cleanly separated.
 - Generate structural models from DXF, drawings from structural models, and Excel
-  quantities from the same source model.
-- Import solver results, detect revision mismatches, and validate cross-artifact consistency.
+  quantities/schedules from the same source project manifest.
+- Import solver and schedule results, detect revision mismatches, and validate cross-artifact consistency.
 - Orchestrate preview, approval, apply, hashes, and verification through one bounded MCP workflow.
 
 **Acceptance criteria**
@@ -1221,7 +1268,7 @@ a complete SAP2000 API copy.
 - Inconsistent or stale artifacts are detected before mutation or delivery.
 - Every workflow produces traceable verification evidence.
 
-### M10 — Production readiness and platform hardening
+### M12 — Production readiness and platform hardening
 
 **Status:** Planned
 
@@ -1244,8 +1291,8 @@ a complete SAP2000 API copy.
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
 M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), and M6.8 (`M6.8`–`M6.8.6` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, live isolated synthetic lifecycle, Linear Static solver, LoadCombination readback + multi-load superposition, and immutable analysis provenance + Level 7 acceptance).
-**Pending:** M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
-**Blocked / In Progress:** None for M6.8; M7 (SAP2000) next.
+**Pending:** M6.8.7 (RFEM final acceptance), M7 (Primavera P6 integration & deterministic CPM scheduling), M8 (Python engineering worker runtime), M9 (SAP2000 structural analysis integration), M10 (CSI ETABS structural analysis integration), M11 (cross-application workflow), and M12 (production hardening).
+**Blocked / In Progress:** M6.8 completion (`M6.8.6`–`M6.8.7`) is Priority 1; M7 (Primavera P6) is next after M6.8.
 
 ## Technical decisions and detailed documentation
 
@@ -1262,6 +1309,12 @@ M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6
 - [ADR-005: RFEM 6 Integration Strategy](docs/adr/ADR-005-rfem-6-integration-strategy.md) selects
   a CEMP-owned Python worker wrapping official `dlubal.api` over local gRPC (port 9000), enforcing
   batched mutations to preserve API subscription quotas, with official Dlubal MCP as optional external discovery.
+- [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
+  selects a Rust-first deterministic CPM, Calendar, and Budget/Cash-Flow core (`crates/cemp-schedule`) with
+  XER/PMXML file adapters, a mandatory Human Review Gate for extracted schedules, and zero dependency on M8.
+- [Primavera P6 integration architecture](docs/architecture/primavera-p6-integration.md) and
+  [M7 milestone plan](docs/milestones/M7-primavera-p6-milestone-plan.md) define the 4-layer architecture,
+  canonical schedule model, CPM/calendar rules, cash flow, XER/PMXML adapters, and M7.1–M7.8 roadmap.
 - [RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md) records the comprehensive
   architectural design, local environment findings, API comparison, and DASK Maket feasibility.
 - [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) details entity, loading,
@@ -1285,9 +1338,10 @@ M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6
   is limited to 500 Core requests/month, necessitating strict mutation batching.
 - Time History Analysis under earthquake accelerograms requires the Time History Analysis and
   Modal Analysis add-ons (enabled in the local Trial license; requires explicit entitlements for student/commercial).
-- SAP2000 compatibility is version- and Windows-dependent and requires a future installed-version spike (M7).
-- Excel formula evaluation/recalculation, live AutoCAD/SAP2000 bridges, Python engineering workers,
-  and cross-application structural orchestration remain future capabilities (M6–M9).
+- Primavera P6 XER/PMXML compatibility across target P6 versions requires real P6 import/round-trip verification (M7.8) and cannot be claimed from synthetic tests alone.
+- SAP2000 and ETABS compatibility is version- and Windows-dependent and requires a future installed-version spike (M9–M10).
+- Excel formula evaluation/recalculation, Primavera P6 scheduling/XER/PMXML adapters, Python engineering workers,
+  live AutoCAD/SAP2000/ETABS bridges, and cross-application engineering orchestration remain future capabilities (M7–M11).
 - Engineering outputs require independent professional review; CEMP is not a certification authority.
 
 ## Long-term product goals
@@ -1297,10 +1351,11 @@ As the milestones mature, CEMP should enable:
 1. AI agents to translate natural-language engineering tasks into typed MCP
    operations.
 2. DXF drawings and Excel quantities to be generated from one engineering model.
-3. Controlled SAP2000 model creation, analysis, and result extraction.
-4. Consistent model and revision state across all integrated applications.
-5. Preview, approval, execution, and verification for every consequential operation.
-6. Traceable hashes, revisions, and audit evidence for important engineering
+3. Deterministic CPM scheduling, cash-flow/S-curve generation, and non-destructive Primavera P6 XER/PMXML export.
+4. Controlled RFEM 6, SAP2000, and ETABS model creation, analysis, and result extraction.
+5. Consistent model and revision state across all integrated applications.
+6. Preview, approval, execution, and verification for every consequential operation.
+7. Traceable hashes, revisions, and audit evidence for important engineering
    artifacts.
 
 ## Change-control rule

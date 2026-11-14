@@ -2,7 +2,8 @@
 
 **Status:** Accepted for M4 (`M4.1`, `M4.2`, `M4.3`, `M4.4`)  
 **Date:** 2026-11-09  
-**Target:** M4 Worker Runtime and Process Infrastructure (Foundation for M5 AutoCAD .NET, M6 SAP2000 CSI OAPI, and M7 Python Engineering Workers)
+**Target:** M4 Worker Runtime and Process Infrastructure (Foundation for M5 AutoCAD .NET, M6 SAP2000 CSI OAPI, and M7 Python Engineering Workers)  
+**Roadmap Alignment Note (2026-11-14):** Subsequent roadmap revisions assigned **M6** to RFEM 6 (see [ADR-005](ADR-005-rfem-6-integration-strategy.md)), **M7** to Rust-first Primavera P6 & CPM Scheduling (see [ADR-006](ADR-006-primavera-p6-and-schedule-domain-strategy.md), zero Python worker dependency), **M8** to the Python Engineering Worker Runtime, **M9** to CSI SAP2000, and **M10** to CSI ETABS. The M4 worker runtime decisions below remain unchanged.
 
 ---
 
