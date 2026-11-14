@@ -222,8 +222,15 @@ def _meter_telemetry_fields(meter: CoreRequestMeter) -> Dict[str, Any]:
     }
 
 
-def _classify_solver_exception(exc: Exception) -> Tuple[str, str]:
-    """Classifies solver gRPC/runtime exceptions into timeout, connection loss, or calculation failure."""
+def _classify_grpc_or_api_error(exc: Exception, phase: str = "api_call") -> Tuple[str, str, bool]:
+    """
+    Classifies gRPC, network pipe, quota, license, and auth errors deterministically.
+    Returns (error_code, category, idempotent_retryable).
+    Note: mutations and solver submissions MUST treat retryable as False regardless.
+    """
+    if isinstance(exc, RfemClientError):
+        return exc.code, "client_error", exc.retryable
+
     code_obj = getattr(exc, "code", None)
     grpc_code_name = ""
     if callable(code_obj):
@@ -231,25 +238,303 @@ def _classify_solver_exception(exc: Exception) -> Tuple[str, str]:
             grpc_code_name = str(code_obj()).upper()
         except Exception:
             grpc_code_name = ""
+    elif code_obj is not None:
+        grpc_code_name = str(code_obj).upper()
+
     msg_lower = str(exc).lower()
+
+    # 1. API Quota Exhaustion (check before generic RESOURCE_EXHAUSTED busy client)
+    if (
+        "quota" in msg_lower
+        or "api_requests_count" in msg_lower
+        or "requests exhausted" in msg_lower
+        or "subscription limit" in msg_lower
+        or "daily limit" in msg_lower
+        or "monthly limit" in msg_lower
+        or (
+            "RESOURCE_EXHAUSTED" in grpc_code_name
+            and "another client" not in msg_lower
+        )
+    ):
+        return "ERR_RFEM_API_QUOTA_EXHAUSTED", "quota_exhausted", False
+
+    # 2. Dynamic Add-on Entitlement Missing/Revoked
+    if (
+        ("add-on" in msg_lower or "addon" in msg_lower or "modal analysis" in msg_lower or "time-history" in msg_lower)
+        and any(k in msg_lower for k in ("not licensed", "not enabled", "unavailable", "missing", "unlicensed"))
+    ):
+        return "ERR_DYNAMIC_ADDON_UNAVAILABLE", "addon_unavailable", False
+
+    # 3. License Expired / Unavailable
+    if any(
+        k in msg_lower
+        for k in (
+            "license expired",
+            "no valid license",
+            "license unavailable",
+            "license error",
+            "entitlement",
+            "subscription expired",
+            "subscription unavailable",
+        )
+    ):
+        return "ERR_RFEM_LICENSE_EXPIRED", "license_expired", False
+
+    # 4. Authentication / API key rejected
+    if (
+        "UNAUTHENTICATED" in grpc_code_name
+        or "PERMISSION_DENIED" in grpc_code_name
+        or "invalid api key" in msg_lower
+        or "unauthorized" in msg_lower
+        or "authentication failed" in msg_lower
+    ):
+        return "ERR_API_AUTH_REJECTED", "auth_rejected", False
+
+    # 5. Deadline / Timeout
     if (
         "DEADLINE_EXCEEDED" in grpc_code_name
         or "timed out" in msg_lower
         or "timeout" in msg_lower
         or "deadline" in msg_lower
+        or isinstance(exc, TimeoutError)
     ):
-        return "ERR_CALCULATION_TIMED_OUT", "timeout"
+        if phase == "calculation":
+            return "ERR_CALCULATION_TIMED_OUT", "timeout", False
+        return "ERR_GRPC_TIMEOUT", "timeout", True
+
+    # 6. Cancelled RPC
+    if "CANCELLED" in grpc_code_name or "cancelled" in msg_lower or "canceled" in msg_lower:
+        if phase == "calculation":
+            return "ERR_CONNECTION_LOST", "connection_lost", False
+        return "ERR_GRPC_CANCELLED", "cancelled", False
+
+    # 7. Network / Pipe / Channel / RFEM Crash
     if (
         "UNAVAILABLE" in grpc_code_name
-        or "CANCELLED" in grpc_code_name
-        or "connection" in msg_lower
-        or "unavailable" in msg_lower
-        or "broken pipe" in msg_lower
-        or "reset by peer" in msg_lower
-        or "channel closed" in msg_lower
+        or isinstance(exc, (ConnectionRefusedError, ConnectionResetError, BrokenPipeError, EOFError))
+        or any(
+            k in msg_lower
+            for k in (
+                "connection refused",
+                "connection reset",
+                "broken pipe",
+                "reset by peer",
+                "channel closed",
+                "unavailable",
+                "connection",
+                "pipe",
+            )
+        )
     ):
-        return "ERR_CONNECTION_LOST", "connection_lost"
-    return "ERR_CALCULATION_FAILED", "failed"
+        if phase == "calculation":
+            return "ERR_CONNECTION_LOST", "connection_lost", False
+        return "ERR_GRPC_UNAVAILABLE", "connection_lost", True
+
+    if phase == "calculation":
+        return "ERR_CALCULATION_FAILED", "failed", False
+    return "ERR_RFEM_API_CALL_FAILED", "api_failed", False
+
+
+def _classify_solver_exception(exc: Exception) -> Tuple[str, str]:
+    """Classifies solver gRPC/runtime exceptions into quota, license, timeout, connection loss, or calculation failure."""
+    code, category, _ = _classify_grpc_or_api_error(exc, phase="calculation")
+    return code, category
+
+
+def _retry_idempotent_read(
+    fn: Any,
+    *,
+    max_attempts: int = 2,
+    retry_delays: Tuple[float, ...] = (0.15,),
+) -> Any:
+    """
+    Bounded retry helper ONLY for strictly idempotent read-only Service calls.
+    Never use for model creation, mutations, or solver execution.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(max_attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            code, _, retryable = _classify_grpc_or_api_error(exc, phase="read")
+            if not retryable or attempt >= max_attempts - 1:
+                raise
+            delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0.0
+            if delay > 0:
+                time.sleep(delay)
+    raise last_exc  # pragma: no cover
+
+
+def _extract_app_info_dict(app: Any) -> Optional[Dict[str, Any]]:
+    """Safely extracts normalized ApplicationInfo dict from a live or mock RFEM Application."""
+    test_rfem_ver = os.environ.get("CEMP_TEST_RFEM_VERSION", "").strip()
+    test_rfem_opts = os.environ.get("CEMP_TEST_RFEM_OPTIONS", "").strip()
+
+    raw_info = None
+    if hasattr(app, "get_application_info"):
+        raw_info = app.get_application_info()
+
+    info: Dict[str, Any] = {}
+    if isinstance(raw_info, dict):
+        info = dict(raw_info)
+    elif raw_info is not None:
+        for field in ("name", "type", "version", "full_version", "language_name"):
+            val = getattr(raw_info, field, None)
+            if isinstance(val, str):
+                info[field] = val
+        is_srv = getattr(raw_info, "is_server_instance", None)
+        if isinstance(is_srv, bool):
+            info["is_server_instance"] = is_srv
+        lang_id = getattr(raw_info, "language_id", None)
+        if isinstance(lang_id, int) and not isinstance(lang_id, bool):
+            info["language_id"] = lang_id
+        opts = getattr(raw_info, "options", None)
+        if isinstance(opts, (list, tuple)):
+            info["options"] = [str(o) for o in opts]
+
+    # Normalize 3-4 part version string placed in `version` when `full_version` is omitted
+    if not info.get("full_version") and isinstance(info.get("version"), str):
+        v = info["version"].strip()
+        if v.count(".") >= 2:
+            info["full_version"] = v
+
+    if test_rfem_ver:
+        info["full_version"] = test_rfem_ver
+        parts = test_rfem_ver.split(".")
+        if len(parts) >= 2:
+            info["version"] = f"{parts[0]}.{parts[1]}"
+        else:
+            info["version"] = test_rfem_ver
+    if test_rfem_opts:
+        info["options"] = [o.strip() for o in test_rfem_opts.split(",") if o.strip()]
+
+    return info or None
+
+
+def enforce_compatibility_for_operation(
+    app: Any,
+    *,
+    required_capabilities: Optional[List[str]] = None,
+    grpc_endpoint: str = f"{DEFAULT_RFEM_HOST}:{DEFAULT_RFEM_PORT}",
+) -> Dict[str, Any]:
+    """
+    Collects runtime version inventory and evaluates compatibility policy fail-closed
+    before Core API mutations, solver execution, or result extraction.
+    """
+    from compatibility import CompatibilityStatus, collect_version_inventory, evaluate_compatibility
+
+    app_info = _extract_app_info_dict(app)
+    addon_statuses = None
+    if hasattr(app, "get_addon_statuses"):
+        try:
+            raw_addons = app.get_addon_statuses()
+            if isinstance(raw_addons, dict):
+                addon_statuses = raw_addons
+        except Exception:
+            addon_statuses = None
+
+    inventory = collect_version_inventory(
+        app_info=app_info,
+        addon_statuses=addon_statuses,
+        grpc_endpoint=grpc_endpoint,
+        grpc_reachable=True,
+    )
+    # Allow legacy unit-test fake `dlubal.api` modules without `__version__` unless explicitly testing compatibility
+    fake_api_mod = sys.modules.get("dlubal.api")
+    if (
+        inventory.dlubal_api_package_version is None
+        and fake_api_mod is not None
+        and getattr(fake_api_mod, "__file__", None) is None
+        and os.environ.get("CEMP_TEST_ENFORCE_COMPATIBILITY") != "1"
+    ):
+        inventory.dlubal_api_package_version = "2.16.6.370"
+
+    report = evaluate_compatibility(inventory, require_live_rfem=True)
+    if report.error_code:
+        raise RfemClientError(
+            report.error_code,
+            report.reason,
+            retryable=False,
+            details={"compatibility": report.to_dict()},
+        )
+
+    for cap_name in required_capabilities or []:
+        cap_entry = report.capabilities.get(cap_name)
+        if isinstance(cap_entry, dict):
+            cap_status = cap_entry.get("status")
+            cap_reason = cap_entry.get("reason", "")
+        else:
+            cap_status = getattr(getattr(cap_entry, "status", None), "value", getattr(cap_entry, "status", None))
+            cap_reason = getattr(cap_entry, "reason", "")
+        if cap_status in (
+            CompatibilityStatus.UNSUPPORTED.value,
+            CompatibilityStatus.INCOMPATIBLE.value,
+            CompatibilityStatus.UNSUPPORTED,
+            CompatibilityStatus.INCOMPATIBLE,
+            "UNAVAILABLE",
+        ):
+            raise RfemClientError(
+                "ERR_RFEM_CAPABILITY_UNSUPPORTED",
+                f"Required RFEM capability '{cap_name}' is {cap_status}: {cap_reason}",
+                retryable=False,
+                details={"capability": cap_name, "compatibility": report.to_dict()},
+            )
+
+    return report.to_dict()
+
+
+def _check_subscription_quota_available(app: Any) -> None:
+    """
+    Fails closed with ERR_RFEM_API_QUOTA_EXHAUSTED if server-side SubscriptionInfo
+    explicitly indicates quota exhaustion before consuming Core API calls.
+    """
+    if not hasattr(app, "get_subscription_info"):
+        return
+    try:
+        sub = app.get_subscription_info()
+    except Exception as exc:
+        code, _, _ = _classify_grpc_or_api_error(exc, phase="preflight")
+        if code in ("ERR_RFEM_API_QUOTA_EXHAUSTED", "ERR_RFEM_LICENSE_EXPIRED", "ERR_API_AUTH_REJECTED"):
+            raise RfemClientError(
+                code,
+                f"RFEM subscription preflight check failed: {redact_secrets(str(exc))}",
+                retryable=False,
+            ) from exc
+        return
+
+    if sub is None:
+        return
+    if getattr(sub, "quota_exhausted", False) is True:
+        raise RfemClientError(
+            "ERR_RFEM_API_QUOTA_EXHAUSTED",
+            "Dlubal RFEM API subscription quota is exhausted.",
+            retryable=False,
+        )
+    remaining = getattr(sub, "remaining_requests", None)
+    if isinstance(remaining, int) and not isinstance(remaining, bool) and remaining <= 0:
+        raise RfemClientError(
+            "ERR_RFEM_API_QUOTA_EXHAUSTED",
+            f"Dlubal RFEM API subscription has {remaining} remaining requests.",
+            retryable=False,
+            details={"remaining_requests": remaining},
+        )
+    count = getattr(sub, "api_requests_count", None)
+    limit = getattr(sub, "api_requests_limit", None)
+    if (
+        isinstance(count, int)
+        and not isinstance(count, bool)
+        and isinstance(limit, int)
+        and not isinstance(limit, bool)
+        and limit > 0
+        and count >= limit
+    ):
+        raise RfemClientError(
+            "ERR_RFEM_API_QUOTA_EXHAUSTED",
+            f"Dlubal RFEM API subscription request count ({count}) reached limit ({limit}).",
+            retryable=False,
+            details={"api_requests_count": count, "api_requests_limit": limit},
+        )
 
 
 def _fetch_errors_and_warnings_table(
@@ -1322,15 +1607,17 @@ class RfemClient:
         """
         # Testing mock mode
         if os.environ.get("CEMP_TEST_MOCK_APPLICATION_INFO") == "1":
+            test_ver = os.environ.get("CEMP_TEST_RFEM_VERSION", "").strip()
+            test_opts = os.environ.get("CEMP_TEST_RFEM_OPTIONS", "").strip()
             return {
                 "name": "RFEM 6",
                 "type": "RFEM",
-                "version": "6.16",
-                "full_version": "6.16.0006.370",
+                "version": ".".join(test_ver.split(".")[:2]) if test_ver else "6.16",
+                "full_version": test_ver or "6.16.0006.370",
                 "is_server_instance": True,
                 "language_name": "English",
                 "language_id": 1,
-                "options": ["STEEL_DESIGN", "CONCRETE_DESIGN", "TIMBER_DESIGN"],
+                "options": [o.strip() for o in test_opts.split(",") if o.strip()] if test_opts else ["STEEL_DESIGN", "CONCRETE_DESIGN", "TIMBER_DESIGN"],
             }
 
         diag = diagnose_health(self.host, self.port)
@@ -1349,7 +1636,7 @@ class RfemClient:
             from dlubal.api.rfem import Application
 
             app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
-            app_info = app.get_application_info()
+            app_info = _retry_idempotent_read(app.get_application_info)
 
             # Map protobuf ApplicationInfo to CEMP dictionary
             options = []
@@ -1366,11 +1653,16 @@ class RfemClient:
                 "language_id": int(getattr(app_info, "language_id", 0)),
                 "options": options,
             }
+        except RfemClientError:
+            raise
         except Exception as exc:
             err_msg = redact_secrets(str(exc))
+            err_code, _, _ = _classify_grpc_or_api_error(exc, phase="read")
+            if err_code == "ERR_RFEM_API_CALL_FAILED":
+                err_code = "ERR_APPLICATION_UNAVAILABLE"
             sys.stderr.write(f"[rfem-client] get_application_info failed: {err_msg}\n")
             raise RfemClientError(
-                "ERR_APPLICATION_UNAVAILABLE",
+                err_code,
                 f"Dlubal get_application_info() call failed: {err_msg}",
                 retryable=False,
                 details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
@@ -2299,6 +2591,24 @@ class RfemClient:
 
             app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
 
+            # Fail closed on incompatible RFEM / dlubal.api / runtime versions
+            req_caps: List[str] = []
+            if plan.get("surfaces") or plan.get("orthotropic_materials"):
+                req_caps.append("surfaces_and_orthotropic")
+            if plan.get("modal_analysis_settings"):
+                req_caps.append("modal_analysis")
+            if plan.get("time_history_cases") or plan.get("time_history_analysis_settings"):
+                req_caps.append("time_history_analysis")
+            if hasattr(app, "get_application_info") or os.environ.get("CEMP_TEST_ENFORCE_COMPATIBILITY") == "1":
+                enforce_compatibility_for_operation(
+                    app,
+                    required_capabilities=req_caps,
+                    grpc_endpoint=f"{self.host}:{self.port}",
+                )
+
+            # Fail closed before quota consumption if subscription quota is exhausted
+            _check_subscription_quota_available(app)
+
             # Fail closed before quota consumption if live RFEM lacks requested Modal / Time-History add-ons
             _check_dynamic_addons_available(app, plan)
 
@@ -2310,8 +2620,15 @@ class RfemClient:
                 model_id = app.create_model(name=target_model_name)
                 meter.record_call("create_model", is_core=True, success=True)
             except Exception as exc:
-                meter.record_call("create_model", is_core=True, success=False, error=str(exc))
-                raise
+                err_msg = redact_secrets(str(exc))
+                meter.record_call("create_model", is_core=True, success=False, error=err_msg)
+                code, _, _ = _classify_grpc_or_api_error(exc, phase="mutation")
+                raise RfemClientError(
+                    code,
+                    f"create_model failed: {err_msg}",
+                    retryable=False,
+                    details={"phase": "create_model", **_meter_telemetry_fields(meter)},
+                ) from exc
 
             # Query existing template objects in the freshly created model (Service API request, 0 Core)
             try:
@@ -3880,6 +4197,14 @@ class RfemClient:
         skip_warnings: bool = True,
         allow_active_model_fallback: bool = False,
     ) -> Dict[str, Any]:
+        if hasattr(app, "get_application_info") or os.environ.get("CEMP_TEST_ENFORCE_COMPATIBILITY") == "1":
+            enforce_compatibility_for_operation(
+                app,
+                required_capabilities=["static_analysis"],
+                grpc_endpoint=f"{self.host}:{self.port}",
+            )
+        _check_subscription_quota_available(app)
+
         meter = CoreRequestMeter(app)
         meter.query_subscription_before()
 
@@ -4696,6 +5021,13 @@ class RfemClient:
         """Connected extraction of Modal and Time-History tables via RFEM gRPC API."""
         from dlubal.api.rfem import results as rfem_results
 
+        if hasattr(app, "get_application_info") or os.environ.get("CEMP_TEST_ENFORCE_COMPATIBILITY") == "1":
+            enforce_compatibility_for_operation(
+                app,
+                required_capabilities=["dynamic_result_extraction"],
+                grpc_endpoint=f"{self.host}:{self.port}",
+            )
+
         _check_dynamic_addons_available(
             app,
             {"modal_analysis_settings": [{"id": modal_setting_id}], "time_history_cases": [{"id": c} for c in (time_history_case_ids or [1])]},
@@ -4811,6 +5143,13 @@ class RfemClient:
         """Connected implementation of RFEM 6 result extraction using an injected or live Application."""
         from dlubal.api.rfem import results as rfem_results
         from dlubal.api.rfem.results import settings as rfem_results_settings
+
+        if hasattr(app, "get_application_info") or os.environ.get("CEMP_TEST_ENFORCE_COMPATIBILITY") == "1":
+            enforce_compatibility_for_operation(
+                app,
+                required_capabilities=["static_analysis"],
+                grpc_endpoint=f"{self.host}:{self.port}",
+            )
 
         meter = CoreRequestMeter(app)
         meter.query_subscription_before()

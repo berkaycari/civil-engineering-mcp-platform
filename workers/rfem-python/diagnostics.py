@@ -331,6 +331,15 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
         else:
             details = "RFEM 6 environment is fully ready for API connectivity."
 
+    from compatibility import collect_version_inventory, evaluate_compatibility
+
+    inventory = collect_version_inventory(
+        executable_path=exe_path,
+        grpc_endpoint=f"{valid_host}:{valid_port}",
+        grpc_reachable=port_reachable,
+    )
+    compat_report = evaluate_compatibility(inventory, require_live_rfem=False)
+
     return {
         "status": status,
         "installed": installed,
@@ -341,4 +350,164 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
         "api_key_configured": key_configured,
         "key_source": key_source,
         "details": details,
+        "version_inventory": inventory.to_dict(),
+        "compatibility": compat_report.to_dict(),
+    }
+
+
+def _check_api_key_format(key_source: str) -> Optional[bool]:
+    if key_source != "ENVIRONMENT":
+        return None
+    raw_key = os.environ.get("DLUBAL_API_KEY", "")
+    clean_key = raw_key.strip().strip('"\'')
+    if clean_key.lower().startswith("bearer "):
+        clean_key = clean_key[7:].strip()
+    if not clean_key:
+        return False
+    return clean_key.startswith("ak-")
+
+
+def build_comprehensive_diagnostic_report(
+    host: str = "127.0.0.1",
+    port: int = 9000,
+    probe_live: bool = False,
+) -> Dict[str, Any]:
+    """
+    Build a read-only, secret-safe 14-dimension diagnostic and preflight report
+    for the CEMP RFEM 6 worker environment.
+    """
+    import platform
+    import sys
+
+    from compatibility import collect_version_inventory, evaluate_compatibility
+    import protocol
+
+    health = diagnose_health(host=host, port=port)
+    exe_path = health.get("rfem_executable")
+    grpc_endpoint = health.get("grpc_endpoint", f"{host}:{port}")
+    port_reachable = bool(health.get("grpc_port_reachable"))
+    key_source = str(health.get("key_source") or "NONE")
+
+    live_app_info: Optional[Dict[str, Any]] = None
+    live_probe_error: Optional[str] = None
+    addon_statuses: Optional[Dict[str, Any]] = None
+    quota_status: Dict[str, Any] = {
+        "probed": False,
+        "status": "NOT_PROBED",
+    }
+
+    if probe_live and health.get("status") == "READY":
+        try:
+            from client import RfemClient
+
+            client = RfemClient(host=host, port=port)
+            live_app_info = client.get_application_info()
+            addon_statuses = (
+                live_app_info.get("addon_statuses")
+                or live_app_info.get("addons")
+            )
+            quota_status = {
+                "probed": True,
+                "status": "AVAILABLE",
+                "meter": client.meter.snapshot(),
+            }
+            if isinstance(live_app_info.get("subscription"), dict):
+                quota_status["subscription"] = live_app_info["subscription"]
+        except Exception as exc:
+            live_probe_error = redact_secrets(str(exc))
+            quota_status = {
+                "probed": True,
+                "status": "PROBE_FAILED",
+                "error": live_probe_error,
+            }
+    elif probe_live:
+        live_probe_error = f"Skipped live probe because health status is {health.get('status')}."
+
+    inventory = collect_version_inventory(
+        executable_path=exe_path,
+        app_info=live_app_info,
+        addon_statuses=addon_statuses,
+        grpc_endpoint=grpc_endpoint,
+        grpc_reachable=port_reachable,
+    )
+    compat_report = evaluate_compatibility(
+        inventory,
+        require_live_rfem=bool(probe_live and live_app_info is not None),
+    )
+
+    remediations = []
+    if health.get("status") == "RFEM_NOT_INSTALLED":
+        remediations.append("Install Dlubal RFEM 6 (verified baseline: 6.16.0006.370) or set RFEM6_PATH.")
+    elif health.get("status") == "PROCESS_NOT_RUNNING":
+        remediations.append("Launch RFEM 6 and open a session before running live operations.")
+    elif health.get("status") == "GRPC_PORT_UNREACHABLE":
+        remediations.append(f"Enable the RFEM gRPC API server on {grpc_endpoint} (Options > Program Options > API Settings).")
+    elif health.get("status") == "API_KEY_MISSING":
+        remediations.append("Configure DLUBAL_API_KEY in the environment or %LOCALAPPDATA%\\Dlubal\\api\\config.ini.")
+
+    key_format_valid = _check_api_key_format(key_source)
+    if key_format_valid is False:
+        remediations.append("Verify DLUBAL_API_KEY contains the generated secret key ('ak-...') rather than its label.")
+    if compat_report.remediation and compat_report.remediation != "No action required.":
+        remediations.append(compat_report.remediation)
+    if live_probe_error and probe_live and health.get("status") == "READY":
+        remediations.append(f"Resolve live RFEM probe error: {live_probe_error}")
+
+    return {
+        "overall_status": health.get("status"),
+        "ready_for_live_rfem": (
+            health.get("status") == "READY"
+            and compat_report.error_code is None
+            and (not probe_live or live_probe_error is None)
+        ),
+        "environment": {
+            "os": platform.system(),
+            "os_release": platform.release(),
+            "architecture": platform.machine(),
+            "platform": platform.platform(),
+        },
+        "python_runtime": {
+            "version": sys.version.split()[0],
+            "executable": sys.executable,
+        },
+        "worker": {
+            "worker_id": getattr(protocol, "WORKER_ID", "cemp-rfem"),
+            "implementation_version": getattr(protocol, "IMPLEMENTATION_VERSION", "unknown"),
+            "protocol_id": getattr(protocol, "PROTOCOL_ID", "cemp.worker.ipc"),
+            "protocol_version": f"{getattr(protocol, 'PROTOCOL_MAJOR', 1)}.{getattr(protocol, 'PROTOCOL_MINOR', 0)}",
+        },
+        "dlubal_api": {
+            "version": inventory.dlubal_api_package_version,
+        },
+        "rfem_installation": {
+            "installed": health.get("installed"),
+            "executable_path": exe_path,
+            "executable_file_version": inventory.rfem_executable_file_version,
+        },
+        "rfem_process": {
+            "running": health.get("process_running"),
+        },
+        "grpc": {
+            "endpoint": grpc_endpoint,
+            "reachable": port_reachable,
+        },
+        "api_key": {
+            "configured": health.get("api_key_configured"),
+            "source": key_source,
+            "format_starts_with_ak": key_format_valid,
+        },
+        "live_application_info": {
+            "probed": bool(probe_live and live_app_info is not None),
+            "app_info": live_app_info,
+            "error": live_probe_error,
+        },
+        "license_and_addons": {
+            "probed": addon_statuses is not None,
+            "addon_statuses": addon_statuses if addon_statuses is not None else "NOT_PROBED",
+        },
+        "quota_and_subscription": quota_status,
+        "compatibility": compat_report.to_dict(),
+        "capabilities": compat_report.to_dict().get("capabilities", {}),
+        "remediations": remediations,
+        "details": health.get("details"),
     }

@@ -38,7 +38,7 @@ flowchart TD
     subgraph HostLayer["CEMP MCP Server (Rust)"]
         MCPServer["apps/cemp-mcp (rmcp v0.3)"]
         Supervisor["Worker Runtime & Process Supervisor"]
-        Tools["19 Engineering MCP Tools"]
+        Tools["29 Engineering MCP Tools"]
     end
 
     subgraph DomainLayer["Core Engineering Domain (Rust)"]
@@ -91,8 +91,8 @@ flowchart TD
 | **DXF-to-Excel Quantity Takeoff** | **Implemented** | M3.5 (M3.5.1 – M3.5.5) | Measurement extraction correlated against Excel bill of quantities recipes with preview diffs. |
 | **Worker Process Infrastructure** | **Implemented** | M4 (M4.1 – M4.4) | Out-of-process supervision, JSON Lines framing (`cemp.worker.ipc` v1.0), environment isolation, 7-level verification. |
 | **AutoCAD Native Integration** | **Implemented** | M5 (M5.1 – M5.5) | C# .NET 8 standalone worker shim, in-process `.bundle` plugin, drawing inspection, and controlled 2-phase mutations. |
-| **RFEM 6 Structural Analysis** | **Implemented (Inspection)** | M6.0, M6.1, M6.2, M6.2.1 | Pilot structural adapter, vendor-neutral domain model, read-only inspection, data integrity hardening, local loopback security. |
-| **RFEM Model Mutations & Solver** | **Planned** | M6.3 – M6.7 | Controlled 2-phase FEM model generation, batch creation, solver lifecycle execution, and results extraction. |
+| **RFEM 6 Structural Analysis** | **Implemented** | M6.0 – M6.8 | Pilot structural adapter, read-only inspection, 2-phase model mutation, solver lifecycle, results extraction, generic `cemp_structural_verify`, DASK dynamic workflow, compatibility policy, diagnostics & packaging. |
+| **Engineering Verification** | **Implemented** | M6.6, M6.7.6 | Generic `cemp_structural_verify` (`EngineeringChecked` Levels 1–7, `CHK-01`..`CHK-15`, property-level provenance). |
 | **CSI SAP2000 Integration** | **Planned** | M7 | OAPI-based structural adapter reusing CEMP's shared structural domain and units abstractions. |
 
 ---

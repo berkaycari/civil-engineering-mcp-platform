@@ -2800,5 +2800,424 @@ class M674ExtendedAndDynamicWorkerTests(unittest.TestCase):
         self.assertEqual(ctx_bad.exception.code, "ERR_INVALID_RESULT_VALUE")
 
 
+class M68CompatibilityAndDiagnosticsTests(unittest.TestCase):
+    """M6.8: Version inventory, compatibility policy, fail-closed enforcement, and 14-dimension diagnostics."""
+
+    def test_compatibility_policy_classifications(self):
+        from compatibility import (
+            DEFAULT_COMPATIBILITY_POLICY,
+            CompatibilityStatus,
+            VersionInventory,
+            evaluate_compatibility,
+        )
+
+        # 1. VERIFIED baseline
+        inv_ok = VersionInventory(
+            rfem_application_name="RFEM 6",
+            rfem_marketing_version="6.16",
+            rfem_full_build_version="6.16.0006.370",
+            rfem_application_reported_version="6.16.0006.370",
+            dlubal_api_package_version="2.16.6.370",
+            python_interpreter_version=DEFAULT_COMPATIBILITY_POLICY.verified_python_version,
+            operating_system="win32",
+            architecture="x86_64",
+            available_options=["MODAL_ANALYSIS", "TIME_HISTORY_ANALYSIS"],
+        )
+        rep_ok = evaluate_compatibility(inv_ok, require_live_rfem=True)
+        self.assertEqual(rep_ok.overall_status, CompatibilityStatus.VERIFIED)
+        self.assertIsNone(rep_ok.error_code)
+        self.assertEqual(rep_ok.capabilities["static_analysis"]["status"], "VERIFIED")
+        self.assertEqual(rep_ok.capabilities["modal_analysis"]["status"], "AVAILABLE")
+        self.assertEqual(rep_ok.capabilities["time_history_analysis"]["status"], "AVAILABLE")
+
+        # 2. SUPPORTED (same 6.16 family, different build)
+        inv_sup = VersionInventory(
+            rfem_marketing_version="6.16",
+            rfem_full_build_version="6.16.0007.400",
+            dlubal_api_package_version="2.16.6.370",
+            python_interpreter_version="3.12.2",
+            operating_system="win32",
+            architecture="x86_64",
+        )
+        rep_sup = evaluate_compatibility(inv_sup, require_live_rfem=True)
+        self.assertEqual(rep_sup.overall_status, CompatibilityStatus.SUPPORTED)
+        self.assertIsNone(rep_sup.error_code)
+
+        # 3. UNVERIFIED (newer 6.17 minor -> fail-closed when allow_unverified=False)
+        inv_unv = VersionInventory(
+            rfem_marketing_version="6.17",
+            rfem_full_build_version="6.17.0001.100",
+            dlubal_api_package_version="2.16.6.370",
+            python_interpreter_version=DEFAULT_COMPATIBILITY_POLICY.verified_python_version,
+            operating_system="win32",
+            architecture="x86_64",
+        )
+        rep_unv = evaluate_compatibility(inv_unv, require_live_rfem=True)
+        self.assertEqual(rep_unv.overall_status, CompatibilityStatus.UNVERIFIED)
+        self.assertEqual(rep_unv.error_code, "ERR_RFEM_VERSION_UNSUPPORTED")
+
+        # 4. UNSUPPORTED (RFEM 5 / major mismatch)
+        inv_unsup = VersionInventory(
+            rfem_marketing_version="5.35",
+            rfem_full_build_version="5.35.0001.0",
+            dlubal_api_package_version="2.16.6.370",
+            python_interpreter_version="3.12.2",
+            operating_system="win32",
+            architecture="x86_64",
+        )
+        rep_unsup = evaluate_compatibility(inv_unsup, require_live_rfem=True)
+        self.assertEqual(rep_unsup.overall_status, CompatibilityStatus.UNSUPPORTED)
+        self.assertEqual(rep_unsup.error_code, "ERR_RFEM_VERSION_UNSUPPORTED")
+
+        # 5. INCOMPATIBLE (dlubal.api major mismatch)
+        inv_api_bad = VersionInventory(
+            rfem_marketing_version="6.16",
+            rfem_full_build_version="6.16.0006.370",
+            dlubal_api_package_version="1.99.0",
+            python_interpreter_version="3.12.2",
+            operating_system="win32",
+            architecture="x86_64",
+        )
+        rep_api_bad = evaluate_compatibility(inv_api_bad, require_live_rfem=True)
+        self.assertEqual(rep_api_bad.overall_status, CompatibilityStatus.INCOMPATIBLE)
+        self.assertEqual(rep_api_bad.error_code, "ERR_RFEM_API_VERSION_INCOMPATIBLE")
+
+        # 6. INCOMPATIBLE runtime (Python 3.9)
+        inv_py_bad = VersionInventory(
+            rfem_marketing_version="6.16",
+            rfem_full_build_version="6.16.0006.370",
+            dlubal_api_package_version="2.16.6.370",
+            python_interpreter_version="3.9.13",
+            operating_system="win32",
+            architecture="x86_64",
+        )
+        rep_py_bad = evaluate_compatibility(inv_py_bad, require_live_rfem=True)
+        self.assertEqual(rep_py_bad.overall_status, CompatibilityStatus.INCOMPATIBLE)
+        self.assertEqual(rep_py_bad.error_code, "ERR_RFEM_RUNTIME_INCOMPATIBLE")
+
+        # 7. UNKNOWN when live RFEM version is missing
+        inv_unk = VersionInventory(
+            dlubal_api_package_version="2.16.6.370",
+            python_interpreter_version="3.12.2",
+            operating_system="win32",
+            architecture="x86_64",
+        )
+        rep_unk = evaluate_compatibility(inv_unk, require_live_rfem=True)
+        self.assertEqual(rep_unk.overall_status, CompatibilityStatus.UNKNOWN)
+        self.assertEqual(rep_unk.error_code, "ERR_RFEM_VERSION_UNKNOWN")
+
+    def test_feature_level_capability_independence_and_fail_closed(self):
+        from unittest import mock
+        from client import RfemClientError, enforce_compatibility_for_operation
+
+        class AppMissingDynamic:
+            def get_application_info(self):
+                return types.SimpleNamespace(
+                    name="RFEM 6",
+                    version="6.16",
+                    full_version="6.16.0006.370",
+                    options=["STEEL_DESIGN"],
+                )
+
+            def get_addon_statuses(self):
+                return {"modal_analysis": False, "time_history_analysis": False}
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CEMP_TEST_DLUBAL_API_VERSION": "2.16.6.370",
+                "CEMP_TEST_ENFORCE_COMPATIBILITY": "1",
+            },
+        ):
+            # Static analysis is allowed even when Modal/TH are unavailable
+            rep = enforce_compatibility_for_operation(
+                AppMissingDynamic(),
+                required_capabilities=["static_analysis"],
+            )
+            self.assertIn(rep["capabilities"]["static_analysis"]["status"], ("VERIFIED", "SUPPORTED"))
+            self.assertEqual(rep["capabilities"]["modal_analysis"]["status"], "UNAVAILABLE")
+
+            # Modal analysis fails closed
+            with self.assertRaises(RfemClientError) as ctx:
+                enforce_compatibility_for_operation(
+                    AppMissingDynamic(),
+                    required_capabilities=["modal_analysis"],
+                )
+            self.assertEqual(ctx.exception.code, "ERR_RFEM_CAPABILITY_UNSUPPORTED")
+
+            # Unknown version fails closed
+            class AppUnknown:
+                def get_application_info(self):
+                    return None
+
+            with self.assertRaises(RfemClientError) as ctx_unk:
+                enforce_compatibility_for_operation(AppUnknown())
+            self.assertEqual(ctx_unk.exception.code, "ERR_RFEM_VERSION_UNKNOWN")
+
+    def test_comprehensive_diagnostic_report_redacts_secrets(self):
+        from unittest import mock
+        from diagnostics import build_comprehensive_diagnostic_report
+
+        secret = "ak-super-secret-dask-key-987654"
+        with mock.patch.dict(os.environ, {"DLUBAL_API_KEY": secret}, clear=False):
+            report = build_comprehensive_diagnostic_report(probe_live=False)
+
+        serialized = json.dumps(report)
+        self.assertNotIn(secret, serialized)
+        for key in (
+            "overall_status",
+            "environment",
+            "python_runtime",
+            "worker",
+            "dlubal_api",
+            "rfem_installation",
+            "rfem_process",
+            "grpc",
+            "api_key",
+            "live_application_info",
+            "license_and_addons",
+            "quota_and_subscription",
+            "compatibility",
+            "capabilities",
+            "remediations",
+        ):
+            self.assertIn(key, report)
+
+
+class M68FaultInjectionReliabilityTests(unittest.TestCase):
+    """M6.8: Deterministic fault-injection tests for crash, pipe loss, quota, license, and IPC."""
+
+    def _make_fake_rfem_mod(self):
+        return types.SimpleNamespace(
+            ModelId=lambda guid="": types.SimpleNamespace(guid=guid),
+            OBJECT_TYPE_LOAD_CASE=1,
+            ObjectId=lambda **kw: types.SimpleNamespace(**kw),
+        )
+
+    def test_4_1_solver_crash_all_four_stages_and_reconciliation(self):
+        from unittest import mock
+        from client import RfemClient, RfemClientError
+
+        client = RfemClient()
+        rfem_mod = self._make_fake_rfem_mod()
+        guid = "11111111-2222-3333-4444-555555555555"
+
+        class BaseApp:
+            def get_application_info(self):
+                return types.SimpleNamespace(version="6.16.0006.370")
+
+            def get_subscription_info(self):
+                return types.SimpleNamespace(api_requests_count=10, remaining_requests=500)
+
+            def get_model_list(self):
+                return types.SimpleNamespace(
+                    model_info=[
+                        types.SimpleNamespace(
+                            name="MODEL_A",
+                            model_id=types.SimpleNamespace(guid=guid),
+                        )
+                    ]
+                )
+
+            def get_model_main_parameters(self, model_id=None):
+                return types.SimpleNamespace(model_name="MODEL_A")
+
+        with mock.patch.dict(os.environ, {"CEMP_TEST_DLUBAL_API_VERSION": "2.16.6.370"}):
+            # Stage 1: Crash before solver submission (preflight has_results)
+            class CrashBeforeSubmit(BaseApp):
+                def has_results(self, model_id=None):
+                    raise ConnectionResetError("connection reset by peer")
+
+            with self.assertRaises(RfemClientError) as ctx1:
+                client._run_analysis_connected(CrashBeforeSubmit(), rfem_mod, target_model_name="MODEL_A", expected_model_id=guid)
+            self.assertEqual(ctx1.exception.code, "ERR_HAS_RESULTS_QUERY_FAILED")
+            self.assertFalse(ctx1.exception.retryable)
+
+            # Stage 2: Crash during solver submission (BrokenPipeError -> ERR_CONNECTION_LOST)
+            class CrashDuringSubmit(BaseApp):
+                def __init__(self):
+                    self.calc_calls = 0
+
+                def has_results(self, model_id=None):
+                    return False
+
+                def calculate_all(self, **kw):
+                    self.calc_calls += 1
+                    raise BrokenPipeError("broken pipe during calculate_all")
+
+            app2 = CrashDuringSubmit()
+            with self.assertRaises(RfemClientError) as ctx2:
+                client._run_analysis_connected(app2, rfem_mod, target_model_name="MODEL_A", expected_model_id=guid)
+            self.assertEqual(ctx2.exception.code, "ERR_CONNECTION_LOST")
+            self.assertTrue(ctx2.exception.details.get("reconciliation_required"))
+            self.assertFalse(ctx2.exception.retryable)
+            self.assertEqual(app2.calc_calls, 1)  # Zero auto-replay!
+
+            # Stage 3: Crash during running + reconciliation while RFEM is down
+            with mock.patch("client.diagnose_health", return_value={"status": "PROCESS_NOT_RUNNING", "details": "RFEM exited"}):
+                rec = client.reconcile_analysis(target_model_name="MODEL_A", expected_model_id=guid, has_results_before=False)
+            self.assertEqual(rec["status"], "RECONCILIATION_REQUIRED")
+            self.assertFalse(rec["reachable"])
+            self.assertIsNone(rec["has_results"])
+
+            # Stage 4: Crash during post-solve has_results check
+            class CrashPostSolve(BaseApp):
+                def __init__(self):
+                    self.calls = 0
+
+                def has_results(self, model_id=None):
+                    self.calls += 1
+                    if self.calls == 1:
+                        return False
+                    raise ConnectionResetError("pipe closed after solve")
+
+                def calculate_all(self, **kw):
+                    return types.SimpleNamespace(succeeded=True, message="OK")
+
+            with self.assertRaises(RfemClientError) as ctx4:
+                client._run_analysis_connected(CrashPostSolve(), rfem_mod, target_model_name="MODEL_A", expected_model_id=guid)
+            self.assertEqual(ctx4.exception.code, "ERR_HAS_RESULTS_QUERY_FAILED")
+            self.assertTrue(ctx4.exception.details.get("reconciliation_required"))
+
+    def test_4_2_grpc_interruption_classification_and_idempotent_retry(self):
+        from client import _classify_grpc_or_api_error, _retry_idempotent_read
+
+        class FakeGrpcErr(Exception):
+            def __init__(self, grpc_code, msg):
+                super().__init__(msg)
+                self._c = grpc_code
+
+            def code(self):
+                return self._c
+
+        self.assertEqual(_classify_grpc_or_api_error(ConnectionRefusedError("refused"))[0], "ERR_GRPC_UNAVAILABLE")
+        self.assertEqual(_classify_grpc_or_api_error(ConnectionResetError("reset"))[0], "ERR_GRPC_UNAVAILABLE")
+        self.assertEqual(_classify_grpc_or_api_error(FakeGrpcErr("StatusCode.UNAVAILABLE", "unavailable"))[0], "ERR_GRPC_UNAVAILABLE")
+        self.assertEqual(_classify_grpc_or_api_error(FakeGrpcErr("StatusCode.CANCELLED", "cancelled"))[0], "ERR_GRPC_CANCELLED")
+        self.assertEqual(_classify_grpc_or_api_error(FakeGrpcErr("StatusCode.DEADLINE_EXCEEDED", "deadline"))[0], "ERR_GRPC_TIMEOUT")
+
+        # Idempotent read retries once and succeeds
+        attempts = {"n": 0}
+
+        def flaky_read():
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise FakeGrpcErr("StatusCode.UNAVAILABLE", "transient pipe drop")
+            return {"version": "6.16"}
+
+        res = _retry_idempotent_read(flaky_read, max_attempts=2, retry_delays=(0.0,))
+        self.assertEqual(attempts["n"], 2)
+        self.assertEqual(res["version"], "6.16")
+
+    def test_4_3_api_quota_exhaustion_and_meter_accounting(self):
+        from unittest import mock
+        from client import CoreRequestMeter, RfemClient, RfemClientError
+
+        client = RfemClient()
+        rfem_mod = self._make_fake_rfem_mod()
+
+        class QuotaExhaustedApp:
+            def get_application_info(self):
+                return types.SimpleNamespace(version="6.16.0006.370")
+
+            def get_subscription_info(self):
+                return types.SimpleNamespace(api_requests_count=1000, api_requests_limit=1000, remaining_requests=0)
+
+        with mock.patch.dict(os.environ, {"CEMP_TEST_DLUBAL_API_VERSION": "2.16.6.370"}):
+            with self.assertRaises(RfemClientError) as ctx:
+                client._run_analysis_connected(QuotaExhaustedApp(), rfem_mod, target_model_name="M1")
+            self.assertEqual(ctx.exception.code, "ERR_RFEM_API_QUOTA_EXHAUSTED")
+            self.assertFalse(ctx.exception.retryable)
+
+        # Meter distinguishes Service vs Core calls
+        meter = CoreRequestMeter()
+        meter.record_call("get_application_info", is_core=False, success=True)
+        meter.record_call("calculate_all", is_core=True, success=False, error="quota exhausted")
+        self.assertEqual(meter.service_successes, 1)
+        self.assertEqual(meter.core_attempts, 1)
+        self.assertEqual(meter.core_failures, 1)
+
+    def test_4_4_license_expiration_and_entitlement_revocation(self):
+        from client import _check_dynamic_addons_available, _classify_grpc_or_api_error, RfemClientError
+
+        self.assertEqual(
+            _classify_grpc_or_api_error(RuntimeError("No valid license: license expired"))[0],
+            "ERR_RFEM_LICENSE_EXPIRED",
+        )
+
+        # Entitlement changes between preview and solve
+        plan = {"modal_analysis_settings": [{"id": 1}], "time_history_cases": [{"id": 1}]}
+
+        class DynamicApp:
+            def __init__(self, modal_ok, th_ok):
+                self._addons = {"modal_analysis": modal_ok, "time_history_analysis": th_ok}
+
+            def get_addon_statuses(self):
+                return self._addons
+
+        # Initially licensed at preview time
+        _check_dynamic_addons_available(DynamicApp(True, True), plan)
+
+        # License revoked before solve -> fails closed
+        with self.assertRaises(RfemClientError) as ctx:
+            _check_dynamic_addons_available(DynamicApp(True, False), plan)
+        self.assertEqual(ctx.exception.code, "ERR_DYNAMIC_ADDON_UNAVAILABLE")
+
+    def test_4_5_worker_ipc_malformed_and_protocol_mismatch(self):
+        import subprocess
+        from protocol import PROTOCOL_ID
+
+        worker_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "cemp_rfem_worker.py"))
+        proc = subprocess.Popen(
+            [sys.executable, worker_path],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        try:
+            # 1. Malformed JSON frame
+            proc.stdin.write("{not-valid-json\n")
+            proc.stdin.flush()
+            resp1 = json.loads(proc.stdout.readline())
+            self.assertEqual(resp1["message"]["kind"], "protocol_error")
+            self.assertTrue(resp1["message"]["body"]["code"])
+
+            # 2. Protocol major version check: worker advertises its true major=1 descriptor
+            bad_hello = {
+                "protocol_version": {
+                    "protocol_id": PROTOCOL_ID,
+                    "major": 99,
+                    "minor": 0,
+                    "patch": 0,
+                },
+                "correlation_id": "corr-mismatch-1",
+                "message": {
+                    "kind": "host_handshake",
+                    "body": {
+                        "expected_worker_id": "cemp-rfem",
+                        "host_protocol_range": {
+                            "protocol_id": PROTOCOL_ID,
+                            "major": 99,
+                            "min_minor": 0,
+                            "max_minor": 0,
+                        },
+                    },
+                },
+            }
+            proc.stdin.write(json.dumps(bad_hello) + "\n")
+            proc.stdin.flush()
+            resp2 = json.loads(proc.stdout.readline())
+            self.assertEqual(resp2["correlation_id"], "corr-mismatch-1")
+            self.assertEqual(resp2["message"]["kind"], "worker_hello")
+            self.assertEqual(resp2["protocol_version"]["major"], 1)
+        finally:
+            proc.stdin.close()
+            proc.stdout.close()
+            proc.stderr.close()
+            proc.wait(timeout=5)
+
+
 if __name__ == "__main__":
     unittest.main()

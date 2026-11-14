@@ -27,6 +27,8 @@ jobs:
           python-version: '3.12'
       - name: Run offline Python RFEM worker tests (mock, protocol, quota, serialization)
         run: python -m unittest discover -s workers/rfem-python/tests -p "test_worker.py" -v
+      - name: Verify RFEM diagnostic CLI (read-only)
+        run: python -c "import json, subprocess, sys; p = subprocess.run([sys.executable, 'workers/rfem-python/scripts/diagnose_rfem.py', '--json'], capture_output=True, text=True); json.loads(p.stdout); sys.exit(0 if p.returncode in (0, 1, 2) else 1)"
       - name: Setup .NET 10 SDK (Windows)
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4
@@ -41,6 +43,10 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File workers/autocad-dotnet/scripts/Publish-CempAutoCadPackage.ps1 -Configuration Release
+      - name: Package RFEM Python worker bundle (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File workers/rfem-python/scripts/Package-CempRfemWorker.ps1
       - name: Format
         run: cargo fmt --check
       - name: Check workspace
