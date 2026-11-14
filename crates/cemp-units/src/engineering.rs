@@ -32,6 +32,12 @@ pub enum EngineeringUnit {
     Gal,
     NmPerRad,
     KNmPerRad,
+    S,
+    Ms,
+    Hz,
+    RadPerS,
+    Mps,
+    Mmps,
 }
 
 impl EngineeringUnit {
@@ -64,6 +70,12 @@ impl EngineeringUnit {
             Self::Gal => "cm/s²",
             Self::NmPerRad => "N·m/rad",
             Self::KNmPerRad => "kN·m/rad",
+            Self::S => "s",
+            Self::Ms => "ms",
+            Self::Hz => "Hz",
+            Self::RadPerS => "rad/s",
+            Self::Mps => "m/s",
+            Self::Mmps => "mm/s",
         }
     }
 
@@ -96,6 +108,12 @@ impl EngineeringUnit {
             Self::Gal,
             Self::NmPerRad,
             Self::KNmPerRad,
+            Self::S,
+            Self::Ms,
+            Self::Hz,
+            Self::RadPerS,
+            Self::Mps,
+            Self::Mmps,
         ]
         .into_iter()
         .find(|unit| unit.symbol() == symbol)
@@ -114,6 +132,12 @@ impl EngineeringUnit {
                 Some(Self::StandardGravityG)
             }
             (Dimension::Acceleration, "cm/s²" | "cm/s^2" | "Gal" | "gal") => Some(Self::Gal),
+            (Dimension::Time, "s" | "sec") => Some(Self::S),
+            (Dimension::Time, "ms" | "msec") => Some(Self::Ms),
+            (Dimension::Frequency, "Hz" | "hz" | "cps") => Some(Self::Hz),
+            (Dimension::Frequency, "rad/s" | "rad_s") => Some(Self::RadPerS),
+            (Dimension::Velocity, "m/s" | "mps") => Some(Self::Mps),
+            (Dimension::Velocity, "mm/s" | "mmps") => Some(Self::Mmps),
             _ => Self::parse(normalized),
         };
         match parsed {
@@ -143,6 +167,9 @@ impl EngineeringUnit {
             Self::Rad | Self::Mrad | Self::Deg => Dimension::Angle,
             Self::Mps2 | Self::StandardGravityG | Self::Gal => Dimension::Acceleration,
             Self::NmPerRad | Self::KNmPerRad => Dimension::RotationalStiffness,
+            Self::S | Self::Ms => Dimension::Time,
+            Self::Hz | Self::RadPerS => Dimension::Frequency,
+            Self::Mps | Self::Mmps => Dimension::Velocity,
         }
     }
 
@@ -159,8 +186,11 @@ impl EngineeringUnit {
             | Self::KgM3
             | Self::Rad
             | Self::Mps2
-            | Self::NmPerRad => 1.0,
-            Self::Mm => 0.001,
+            | Self::NmPerRad
+            | Self::S
+            | Self::Hz
+            | Self::Mps => 1.0,
+            Self::Mm | Self::Ms | Self::Mmps => 0.001,
             Self::Cm => 0.01,
             Self::Mm2 => 1e-6,
             Self::Mm3 => 1e-9,
@@ -171,6 +201,7 @@ impl EngineeringUnit {
             Self::Deg => std::f64::consts::PI / 180.0,
             Self::StandardGravityG => STANDARD_GRAVITY_M_S2,
             Self::Gal => 0.01,
+            Self::RadPerS => 1.0 / (2.0 * std::f64::consts::PI),
         }
     }
 

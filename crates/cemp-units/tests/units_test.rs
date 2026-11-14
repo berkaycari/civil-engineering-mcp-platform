@@ -453,3 +453,42 @@ fn test_rotational_stiffness_units() {
     assert!((eu_knm.convert(3.5, eu_nm).unwrap() - 3500.0).abs() < 1e-12);
     assert!(eu_nm.convert(1.0, EngineeringUnit::NPerM).is_err());
 }
+
+#[test]
+fn test_dynamic_time_frequency_velocity_units() {
+    use cemp_units::{
+        AngularFrequencyRadS, Frequency, FrequencyHz, Time, TimeMs, TimeS, Velocity, VelocityMmps,
+        VelocityMps,
+    };
+
+    let dt_ms: TimeMs = Time::milliseconds(5.0);
+    let dt_s: TimeS = dt_ms.to();
+    assert!((dt_s.value() - 0.005).abs() < 1e-12);
+    assert_eq!(dt_s.dimension(), Dimension::Time);
+
+    let f_hz: FrequencyHz = Frequency::hertz(10.0);
+    let w_rad: AngularFrequencyRadS = f_hz.to();
+    assert!((w_rad.value() - 20.0 * std::f64::consts::PI).abs() < 1e-10);
+    assert_eq!(w_rad.dimension(), Dimension::Frequency);
+
+    let v_mm: VelocityMmps = Velocity::millimeters_per_second(250.0);
+    let v_m: VelocityMps = v_mm.to();
+    assert!((v_m.value() - 0.25).abs() < 1e-12);
+    assert_eq!(v_m.dimension(), Dimension::Velocity);
+
+    assert_eq!(
+        EngineeringUnit::parse_for_dimension("ms", Dimension::Time).unwrap(),
+        EngineeringUnit::Ms
+    );
+    assert_eq!(
+        EngineeringUnit::parse_for_dimension("hz", Dimension::Frequency).unwrap(),
+        EngineeringUnit::Hz
+    );
+    assert_eq!(
+        EngineeringUnit::parse_for_dimension("mm/s", Dimension::Velocity).unwrap(),
+        EngineeringUnit::Mmps
+    );
+    assert!(EngineeringUnit::Hz
+        .convert(5.0, EngineeringUnit::S)
+        .is_err());
+}

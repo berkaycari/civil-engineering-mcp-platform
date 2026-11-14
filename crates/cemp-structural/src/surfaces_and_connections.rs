@@ -5,6 +5,11 @@
 //! properties, line boundary supports, and typed semi-rigid joint springs while
 //! preserving 100% backward compatibility with M6.5/M6.6 schemas.
 
+use crate::dynamic::{
+    validate_dynamic_definitions, AccelerationTimeHistory, LoadToMassConversion,
+    StructuralDampingDefinition, StructuralModalAnalysisSettings, StructuralNodalMass,
+    StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase,
+};
 use crate::verification::InputProvenanceStatus;
 use crate::{
     HingeRelease, MaterialCategory, StructuralModel, StructuralModelSummary, StructuralNode,
@@ -564,10 +569,18 @@ pub struct ExtendedStructuralModelSummary {
     pub surface_opening_count: usize,
     pub line_support_count: usize,
     pub semi_rigid_joint_count: usize,
+    pub nodal_mass_count: usize,
+    pub load_to_mass_count: usize,
+    pub damping_definition_count: usize,
+    pub modal_analysis_setting_count: usize,
+    pub accelerogram_count: usize,
+    pub time_history_setting_count: usize,
+    pub time_history_case_count: usize,
 }
 
 /// Backward-compatible extended structural model schema supporting 1D members,
-/// 2D surfaces/openings, orthotropic materials, line supports, and semi-rigid joints.
+/// 2D surfaces/openings, orthotropic materials, line supports, semi-rigid joints,
+/// and dynamic modal/time-history definitions.
 ///
 /// Uses `#[serde(flatten)]` on `base` with `skip_serializing_if = "Vec::is_empty"` on
 /// extension vectors so models with only 1D static components serialize byte-for-byte
@@ -586,6 +599,20 @@ pub struct ExtendedStructuralModel {
     pub line_supports: Vec<StructuralLineSupport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub semi_rigid_joints: Vec<StructuralSemiRigidJoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodal_masses: Vec<StructuralNodalMass>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub load_to_mass_conversions: Vec<LoadToMassConversion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub damping_definitions: Vec<StructuralDampingDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modal_analysis_settings: Vec<StructuralModalAnalysisSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accelerograms: Vec<AccelerationTimeHistory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_history_analysis_settings: Vec<StructuralTimeHistoryAnalysisSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_history_cases: Vec<StructuralTimeHistoryCase>,
 }
 
 impl From<StructuralModel> for ExtendedStructuralModel {
@@ -604,6 +631,13 @@ impl ExtendedStructuralModel {
             surfaces: Vec::new(),
             line_supports: Vec::new(),
             semi_rigid_joints: Vec::new(),
+            nodal_masses: Vec::new(),
+            load_to_mass_conversions: Vec::new(),
+            damping_definitions: Vec::new(),
+            modal_analysis_settings: Vec::new(),
+            accelerograms: Vec::new(),
+            time_history_analysis_settings: Vec::new(),
+            time_history_cases: Vec::new(),
         }
     }
 
@@ -618,6 +652,13 @@ impl ExtendedStructuralModel {
             surface_opening_count: opening_count,
             line_support_count: self.line_supports.len(),
             semi_rigid_joint_count: self.semi_rigid_joints.len(),
+            nodal_mass_count: self.nodal_masses.len(),
+            load_to_mass_count: self.load_to_mass_conversions.len(),
+            damping_definition_count: self.damping_definitions.len(),
+            modal_analysis_setting_count: self.modal_analysis_settings.len(),
+            accelerogram_count: self.accelerograms.len(),
+            time_history_setting_count: self.time_history_analysis_settings.len(),
+            time_history_case_count: self.time_history_cases.len(),
         }
     }
 
@@ -1010,6 +1051,18 @@ impl ExtendedStructuralModel {
                 [joint.rotation_x, joint.rotation_y, joint.rotation_z],
             )?;
         }
+
+        validate_dynamic_definitions(
+            &self.base.nodes,
+            &self.base.load_cases,
+            &self.nodal_masses,
+            &self.load_to_mass_conversions,
+            &self.damping_definitions,
+            &self.modal_analysis_settings,
+            &self.accelerograms,
+            &self.time_history_analysis_settings,
+            &self.time_history_cases,
+        )?;
 
         Ok(())
     }

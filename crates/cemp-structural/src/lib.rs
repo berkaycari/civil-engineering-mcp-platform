@@ -17,10 +17,26 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
+pub mod dynamic;
+pub mod dynamic_results;
 pub mod results;
 pub mod solver;
 pub mod surfaces_and_connections;
 pub mod verification;
+pub use dynamic::{
+    validate_dynamic_definitions, AccelerationSample, AccelerationTimeHistory, AccelerationUnitTag,
+    DampingModel, ExcitationAxis, LoadToMassConversion, MassMatrixType, ModalEigenSolverMethod,
+    StructuralDampingDefinition, StructuralModalAnalysisSettings, StructuralNodalMass,
+    StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase, TimeHistoryExcitation,
+    TimeIntegrationScheme,
+};
+pub use dynamic_results::{
+    DynamicAnalysisKind, DynamicEngineeringTables, DynamicResultValidationError,
+    StructuralDynamicResultBundle, StructuralDynamicResultSet, StructuralDynamicResultSummary,
+    StructuralModalModeResult, StructuralModalResultSet, StructuralTimeHistoryResultSet,
+    TimeHistoryPeakResponse, TimeHistoryStepPoint, TimeHistoryStepSeries,
+    STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION, STRUCTURAL_DYNAMIC_RESULT_BUNDLE_SCHEMA_VERSION,
+};
 pub use results::{
     RawResultUnitMetadata, StructuralEngineeringTables, StructuralLoadingMetadata,
     StructuralMemberInternalForce, StructuralNodalDisplacement, StructuralResultBundle,
@@ -41,13 +57,14 @@ pub use surfaces_and_connections::{
     SurfaceNormalSense, SurfaceStiffnessType, TranslationalDofBehavior,
 };
 pub use verification::{
-    verify_extended_structural_engineering, verify_structural_engineering, CheckSeverity,
-    CheckStatus, ConnectionClassification, ConnectionEnd, ConnectionStiffnessSpec,
-    DeclaredResultUnits, EngineeringCheckResult, EvidenceReference, GateStatus,
-    HumanEngineeringReview, InputProvenanceStatus, InputProvenanceSummary, LoadingVerificationSpec,
-    MaterialConstitutiveModel, PromotionOutcome, PropertyProvenanceRecord, SolverExecutionEvidence,
-    StructuralVerificationReport, SupportReactionConvention, UnitVerificationSpec,
-    UnsupportedEntityKind, UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
+    verify_dynamic_structural_engineering, verify_extended_structural_engineering,
+    verify_structural_engineering, CheckSeverity, CheckStatus, ConnectionClassification,
+    ConnectionEnd, ConnectionStiffnessSpec, DeclaredResultUnits, EngineeringCheckResult,
+    EvidenceReference, GateStatus, HumanEngineeringReview, InputProvenanceStatus,
+    InputProvenanceSummary, LoadingVerificationSpec, MaterialConstitutiveModel, PromotionOutcome,
+    PropertyProvenanceRecord, SolverExecutionEvidence, StructuralVerificationReport,
+    SupportReactionConvention, UnitVerificationSpec, UnsupportedEntityKind,
+    UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
     VerificationEvidenceContext, VerificationFreshnessReport, VerificationTolerances,
     STRUCTURAL_VERIFICATION_SCHEMA_VERSION,
 };

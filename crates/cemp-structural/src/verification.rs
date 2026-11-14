@@ -7,9 +7,10 @@
 
 use crate::{
     ConnectionModelKind, ExtendedStructuralModel, LoadActionCategory, MaterialReference,
-    RotationalDofBehavior, SolverLifecycleState, StructuralCrossSection, StructuralLoadCase,
-    StructuralMaterial, StructuralMemberHinge, StructuralModel, StructuralNodalSupport,
-    StructuralResultBundle, StructuralSurface, SurfaceStiffnessType, TranslationalDofBehavior,
+    RotationalDofBehavior, SolverLifecycleState, StructuralCrossSection,
+    StructuralDynamicResultBundle, StructuralLoadCase, StructuralMaterial, StructuralMemberHinge,
+    StructuralModel, StructuralNodalSupport, StructuralResultBundle, StructuralSurface,
+    SurfaceStiffnessType, TranslationalDofBehavior,
 };
 use cemp_adapter_api::VerificationLevel;
 use cemp_units::{Dimension, EngineeringUnit, TableDataType};
@@ -551,7 +552,15 @@ pub fn verify_structural_engineering(
     let model_sha256 = model
         .canonical_sha256()
         .unwrap_or_else(|_| "UNSERIALIZABLE_MODEL".to_string());
-    verify_structural_engineering_core(model, None, model_sha256, result_bundle, context)
+    verify_structural_engineering_core(
+        model,
+        None,
+        model_sha256,
+        result_bundle,
+        None,
+        false,
+        context,
+    )
 }
 
 /// Evaluates all 12 core verification categories plus 2D surface/orthotropic/joint checks
@@ -569,6 +578,31 @@ pub fn verify_extended_structural_engineering(
         Some(model),
         model_sha256,
         result_bundle,
+        None,
+        false,
+        context,
+    )
+}
+
+/// Evaluates static/extended checks (`CHK-01`..`CHK-14`) plus dynamic modal & time-history
+/// verification (`CHK-15-DYNAMIC-MODEL-AND-RESULTS`) strictly separating dynamic result
+/// bundles from static equilibrium results.
+pub fn verify_dynamic_structural_engineering(
+    model: &ExtendedStructuralModel,
+    static_bundle: Option<&StructuralResultBundle>,
+    dynamic_bundle: Option<&StructuralDynamicResultBundle>,
+    context: &VerificationEvidenceContext,
+) -> StructuralVerificationReport {
+    let model_sha256 = model
+        .canonical_sha256()
+        .unwrap_or_else(|_| "UNSERIALIZABLE_MODEL".to_string());
+    verify_structural_engineering_core(
+        &model.base,
+        Some(model),
+        model_sha256,
+        static_bundle,
+        dynamic_bundle,
+        true,
         context,
     )
 }
@@ -578,6 +612,8 @@ fn verify_structural_engineering_core(
     ext: Option<&ExtendedStructuralModel>,
     model_sha256: String,
     result_bundle: Option<&StructuralResultBundle>,
+    dynamic_bundle: Option<&StructuralDynamicResultBundle>,
+    include_dynamic_check: bool,
     context: &VerificationEvidenceContext,
 ) -> StructuralVerificationReport {
     let bundle_sha256 = result_bundle.and_then(|b| b.canonical_sha256().ok());
@@ -655,6 +691,15 @@ fn verify_structural_engineering_core(
         checks.push(check_12);
         checks.push(check_13);
         checks.push(check_14);
+        if include_dynamic_check || dynamic_bundle.is_some() {
+            checks.push(check_dynamic_model_and_results(
+                extended,
+                &model_sha256,
+                &node_map,
+                dynamic_bundle,
+                &mut staleness_reasons,
+            ));
+        }
     } else {
         checks.push(check_12);
     }
@@ -4027,6 +4072,269 @@ fn check_semi_rigid_joints_and_line_supports(
             )
         } else {
             "All line supports and semi-rigid joints passed verification.".into()
+        },
+        needs_review,
+    )
+}
+
+fn check_dynamic_model_and_results(
+    model: &ExtendedStructuralModel,
+    model_sha256: &str,
+    node_map: &BTreeMap<u32, &crate::StructuralNode>,
+    dynamic_bundle: Option<&StructuralDynamicResultBundle>,
+    staleness_reasons: &mut Vec<String>,
+) -> EngineeringCheckResult {
+    let has_dynamic_defs = !model.nodal_masses.is_empty()
+        || !model.load_to_mass_conversions.is_empty()
+        || !model.damping_definitions.is_empty()
+        || !model.modal_analysis_settings.is_empty()
+        || !model.accelerograms.is_empty()
+        || !model.time_history_analysis_settings.is_empty()
+        || !model.time_history_cases.is_empty();
+
+    if !has_dynamic_defs && dynamic_bundle.is_none() {
+        return make_check(
+            "CHK-15-DYNAMIC-MODEL-AND-RESULTS",
+            VerificationCategory::AnalysisConfiguration,
+            CheckStatus::NotApplicable,
+            CheckSeverity::Info,
+            false,
+            Vec::new(),
+            Vec::new(),
+            "No dynamic mass, modal, accelerogram, or time-history definitions present.",
+            false,
+        );
+    }
+
+    let mut failures = Vec::new();
+    let mut blocked_reasons = Vec::new();
+    let mut review_notes = Vec::new();
+    let mut entities = Vec::new();
+
+    for nm in &model.nodal_masses {
+        if nm.provenance != InputProvenanceStatus::Measured {
+            review_notes.push(format!(
+                "nodal_mass {} has {:?} provenance",
+                nm.id, nm.provenance
+            ));
+        }
+    }
+    for damp in &model.damping_definitions {
+        if damp.provenance != InputProvenanceStatus::Measured {
+            review_notes.push(format!(
+                "damping_definition {} has {:?} provenance",
+                damp.id, damp.provenance
+            ));
+        }
+    }
+    for acc in &model.accelerograms {
+        if acc.provenance != InputProvenanceStatus::Measured {
+            review_notes.push(format!(
+                "accelerogram {} has {:?} provenance",
+                acc.id, acc.provenance
+            ));
+        }
+    }
+
+    let modal_map: BTreeMap<u32, &crate::StructuralModalAnalysisSettings> = model
+        .modal_analysis_settings
+        .iter()
+        .map(|m| (m.id, m))
+        .collect();
+    let th_case_map: BTreeMap<u32, &crate::StructuralTimeHistoryCase> =
+        model.time_history_cases.iter().map(|c| (c.id, c)).collect();
+    let th_setting_map: BTreeMap<u32, &crate::StructuralTimeHistoryAnalysisSettings> = model
+        .time_history_analysis_settings
+        .iter()
+        .map(|s| (s.id, s))
+        .collect();
+
+    if (!modal_map.is_empty() || !th_case_map.is_empty()) && dynamic_bundle.is_none() {
+        blocked_reasons.push(format!(
+            "Dynamic analyses defined ({} modal setting(s), {} time-history case(s)) require a verified dynamic result bundle before Level 7 promotion.",
+            modal_map.len(),
+            th_case_map.len()
+        ));
+    }
+
+    let mut ev_refs = Vec::new();
+    if let Some(bundle) = dynamic_bundle {
+        if let Err(err) = bundle.result_set.validate() {
+            failures.push(format!("Dynamic result set validation failed: {err}"));
+        }
+        match bundle.compute_canonical_sha256() {
+            Ok(recomputed) => {
+                if recomputed != bundle.canonical_sha256 {
+                    failures.push(format!(
+                        "Dynamic result bundle SHA-256 mismatch: stored '{}' vs recomputed '{}'",
+                        bundle.canonical_sha256, recomputed
+                    ));
+                }
+            }
+            Err(err) => {
+                failures.push(format!("Failed recomputing dynamic bundle SHA-256: {err}"));
+            }
+        }
+        if let Some(ref b_model_hash) = bundle.model_sha256 {
+            if b_model_hash != model_sha256 {
+                let reason = format!(
+                    "Dynamic result bundle model_sha256 '{}' does not match current model '{}'",
+                    b_model_hash, model_sha256
+                );
+                staleness_reasons.push(reason.clone());
+                blocked_reasons.push(reason);
+            }
+        }
+
+        let mut min_modal_period_s: Option<f64> = None;
+        for mset in &bundle.result_set.modal_results {
+            match modal_map.get(&mset.modal_setting_id) {
+                None => failures.push(format!(
+                    "Dynamic modal result references unknown modal_setting_id {}",
+                    mset.modal_setting_id
+                )),
+                Some(setting) => {
+                    if mset.modes.len() != setting.mode_count as usize {
+                        failures.push(format!(
+                            "Modal setting {} requested {} modes, extracted {}",
+                            setting.id,
+                            setting.mode_count,
+                            mset.modes.len()
+                        ));
+                    }
+                    if let Some(last) = mset.modes.last() {
+                        if let Some(target) = setting.target_cumulative_mass_ratio {
+                            if last.cumulative_mass_factor_x < target
+                                && last.cumulative_mass_factor_y < target
+                            {
+                                failures.push(format!(
+                                    "Modal setting {} horizontal cumulative mass ratio ({:.3}, {:.3}) below target {:.3}",
+                                    setting.id,
+                                    last.cumulative_mass_factor_x,
+                                    last.cumulative_mass_factor_y,
+                                    target
+                                ));
+                            }
+                        }
+                    }
+                    for mode in &mset.modes {
+                        let t = mode.period.value();
+                        min_modal_period_s = Some(min_modal_period_s.map_or(t, |cur| cur.min(t)));
+                    }
+                }
+            }
+        }
+
+        for th_res in &bundle.result_set.time_history_results {
+            match th_case_map.get(&th_res.time_history_case_id) {
+                None => failures.push(format!(
+                    "Time-history result references unknown time_history_case_id {}",
+                    th_res.time_history_case_id
+                )),
+                Some(th_case) => {
+                    if let (Some(t_min), Some(setting)) = (
+                        min_modal_period_s,
+                        th_setting_map.get(&th_case.analysis_setting_id),
+                    ) {
+                        if setting.time_step.value() > t_min {
+                            failures.push(format!(
+                                "Time-history case {} integration step {:.4} s exceeds shortest extracted modal period {:.4} s",
+                                th_case.id,
+                                setting.time_step.value(),
+                                t_min
+                            ));
+                        }
+                    }
+                }
+            }
+            for peak in &th_res.nodal_peaks {
+                if !node_map.contains_key(&peak.node_id) {
+                    failures.push(format!(
+                        "Time-history peak references unknown node {}",
+                        peak.node_id
+                    ));
+                    entities.push(VerificationEntityRef::new(
+                        "time_history_peak",
+                        Some(peak.node_id.to_string()),
+                        Some("unknown node".into()),
+                    ));
+                }
+            }
+            for series in &th_res.step_series {
+                if !node_map.contains_key(&series.node_id) {
+                    failures.push(format!(
+                        "Time-history step series references unknown node {}",
+                        series.node_id
+                    ));
+                }
+            }
+        }
+
+        ev_refs.push(EvidenceReference {
+            kind: "dynamic_result_bundle".into(),
+            reference_id: format!(
+                "{}_modal_sets_{}_th_sets",
+                bundle.result_set.modal_results.len(),
+                bundle.result_set.time_history_results.len()
+            ),
+            sha256: Some(bundle.canonical_sha256.clone()),
+            detail:
+                "Validated dynamic modal and time-history results separately from static results."
+                    .into(),
+        });
+    }
+
+    if !failures.is_empty() {
+        return make_check(
+            "CHK-15-DYNAMIC-MODEL-AND-RESULTS",
+            VerificationCategory::AnalysisConfiguration,
+            CheckStatus::Fail,
+            CheckSeverity::Critical,
+            true,
+            ev_refs,
+            entities,
+            format!(
+                "Dynamic model/result verification failed: {}",
+                failures.join("; ")
+            ),
+            true,
+        );
+    }
+
+    if !blocked_reasons.is_empty() {
+        return make_check(
+            "CHK-15-DYNAMIC-MODEL-AND-RESULTS",
+            VerificationCategory::AnalysisConfiguration,
+            CheckStatus::Blocked,
+            CheckSeverity::Error,
+            true,
+            ev_refs,
+            entities,
+            blocked_reasons.join("; "),
+            true,
+        );
+    }
+
+    let needs_review = !review_notes.is_empty();
+    make_check(
+        "CHK-15-DYNAMIC-MODEL-AND-RESULTS",
+        VerificationCategory::AnalysisConfiguration,
+        CheckStatus::Pass,
+        if needs_review {
+            CheckSeverity::Warning
+        } else {
+            CheckSeverity::Info
+        },
+        true,
+        ev_refs,
+        Vec::new(),
+        if needs_review {
+            format!(
+                "Dynamic model and results verified; human review required ({}).",
+                review_notes.join("; ")
+            )
+        } else {
+            "All dynamic masses, damping, accelerograms, modal results, and time-history results verified cleanly.".into()
         },
         needs_review,
     )

@@ -55,6 +55,9 @@ pub enum Dimension {
     Angle,
     Acceleration,
     RotationalStiffness,
+    Time,
+    Frequency,
+    Velocity,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -214,6 +217,39 @@ impl PhysicalDimension for RotationalStiffnessDimension {
     }
     fn dimension_name() -> &'static str {
         "RotationalStiffness"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimeDimension;
+impl PhysicalDimension for TimeDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Time
+    }
+    fn dimension_name() -> &'static str {
+        "Time"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrequencyDimension;
+impl PhysicalDimension for FrequencyDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Frequency
+    }
+    fn dimension_name() -> &'static str {
+        "Frequency"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VelocityDimension;
+impl PhysicalDimension for VelocityDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Velocity
+    }
+    fn dimension_name() -> &'static str {
+        "Velocity"
     }
 }
 
@@ -727,6 +763,82 @@ impl Unit for KilonewtonMeterPerRadian {
     }
     fn to_base_factor() -> f64 {
         1000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Time, Frequency & Velocity Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Second;
+impl Unit for Second {
+    type Dimension = TimeDimension;
+    fn symbol() -> &'static str {
+        "s"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Millisecond;
+impl Unit for Millisecond {
+    type Dimension = TimeDimension;
+    fn symbol() -> &'static str {
+        "ms"
+    }
+    fn to_base_factor() -> f64 {
+        0.001
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hertz;
+impl Unit for Hertz {
+    type Dimension = FrequencyDimension;
+    fn symbol() -> &'static str {
+        "Hz"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RadiansPerSecond;
+impl Unit for RadiansPerSecond {
+    type Dimension = FrequencyDimension;
+    fn symbol() -> &'static str {
+        "rad/s"
+    }
+    fn to_base_factor() -> f64 {
+        1.0 / (2.0 * std::f64::consts::PI)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MeterPerSecond;
+impl Unit for MeterPerSecond {
+    type Dimension = VelocityDimension;
+    fn symbol() -> &'static str {
+        "m/s"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MillimeterPerSecond;
+impl Unit for MillimeterPerSecond {
+    type Dimension = VelocityDimension;
+    fn symbol() -> &'static str {
+        "mm/s"
+    }
+    fn to_base_factor() -> f64 {
+        0.001
     }
 }
 
@@ -1283,6 +1395,12 @@ pub type AccelerationG = Quantity<StandardGravityG>;
 pub type AccelerationGal = Quantity<Gal>;
 pub type RotationalStiffnessNmRad = Quantity<NewtonMeterPerRadian>;
 pub type RotationalStiffnessKNmRad = Quantity<KilonewtonMeterPerRadian>;
+pub type TimeS = Quantity<Second>;
+pub type TimeMs = Quantity<Millisecond>;
+pub type FrequencyHz = Quantity<Hertz>;
+pub type AngularFrequencyRadS = Quantity<RadiansPerSecond>;
+pub type VelocityMps = Quantity<MeterPerSecond>;
+pub type VelocityMmps = Quantity<MillimeterPerSecond>;
 
 /// Standard acceleration due to gravity g0 in m/s² (ISO 80000-3).
 pub const STANDARD_GRAVITY_M_S2: f64 = 9.80665;
@@ -1466,5 +1584,35 @@ impl RotationalStiffness {
     }
     pub const fn kilonewton_meters_per_radian(v: f64) -> RotationalStiffnessKNmRad {
         RotationalStiffnessKNmRad::new(v)
+    }
+}
+
+pub struct Time;
+impl Time {
+    pub const fn seconds(v: f64) -> TimeS {
+        TimeS::new(v)
+    }
+    pub const fn milliseconds(v: f64) -> TimeMs {
+        TimeMs::new(v)
+    }
+}
+
+pub struct Frequency;
+impl Frequency {
+    pub const fn hertz(v: f64) -> FrequencyHz {
+        FrequencyHz::new(v)
+    }
+    pub const fn radians_per_second(v: f64) -> AngularFrequencyRadS {
+        AngularFrequencyRadS::new(v)
+    }
+}
+
+pub struct Velocity;
+impl Velocity {
+    pub const fn meters_per_second(v: f64) -> VelocityMps {
+        VelocityMps::new(v)
+    }
+    pub const fn millimeters_per_second(v: f64) -> VelocityMmps {
+        VelocityMmps::new(v)
     }
 }
