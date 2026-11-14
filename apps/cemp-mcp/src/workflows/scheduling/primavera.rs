@@ -186,11 +186,12 @@ pub fn parse_mcp_primavera_version(
 ) -> Result<PrimaveraExportVersion, SchedulingToolError> {
     let trimmed = raw.trim();
     let ver = match trimmed {
-        "P6R20_12" | "p6r20_12" => PrimaveraExportVersion::P6R20_12,
-        "P6R21_12" | "p6r21_12" => PrimaveraExportVersion::P6R21_12,
-        "P6R22_12" | "p6r22_12" => PrimaveraExportVersion::P6R22_12,
-        "P6R23_12" | "p6r23_12" => PrimaveraExportVersion::P6R23_12,
-        "P6R24_12" | "p6r24_12" => PrimaveraExportVersion::P6R24_12,
+        "P6R20_12" | "p6r20_12" | "p6_r20_12" => PrimaveraExportVersion::P6R20_12,
+        "P6R21_12" | "p6r21_12" | "p6_r21_12" => PrimaveraExportVersion::P6R21_12,
+        "P6R22_12" | "p6r22_12" | "p6_r22_12" => PrimaveraExportVersion::P6R22_12,
+        "P6R23_12" | "p6r23_12" | "p6_r23_12" => PrimaveraExportVersion::P6R23_12,
+        "P6R24_12" | "p6r24_12" | "p6_r24_12" => PrimaveraExportVersion::P6R24_12,
+        "P6R25_12" | "p6r25_12" | "p6_r25_12" => PrimaveraExportVersion::P6R25_12,
         other => PrimaveraExportVersion::parse_strict(other),
     };
     if let PrimaveraExportVersion::Unsupported(ref u) = ver {
@@ -198,7 +199,7 @@ pub fn parse_mcp_primavera_version(
             SchedulingErrorKind::UnsupportedOperation,
             "UNSUPPORTED_PRIMAVERA_VERSION",
             format!(
-                "Unsupported Primavera P6 target_version '{u}'. Supported versions: 20.12 (P6R20_12), 21.12 (P6R21_12), 22.12 (P6R22_12), 23.12 (P6R23_12), 24.12 (P6R24_12)."
+                "Unsupported Primavera P6 target_version '{u}'. Supported versions: 20.12 (P6R20_12), 21.12 (P6R21_12), 22.12 (P6R22_12), 23.12 (P6R23_12), 24.12 (P6R24_12), 25.12 (P6R25_12)."
             ),
         ));
     }

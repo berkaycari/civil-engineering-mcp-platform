@@ -42,6 +42,8 @@ pub enum PrimaveraExportVersion {
     P6R23_12,
     /// Primavera P6 v24.12
     P6R24_12,
+    /// Primavera P6 v25.12
+    P6R25_12,
     /// Explicit unsupported/unknown version token so callers fail closed rather than
     /// silently falling back to a different version.
     Unsupported(String),
@@ -56,6 +58,7 @@ impl PrimaveraExportVersion {
             Self::P6R22_12 => Some("22.12"),
             Self::P6R23_12 => Some("23.12"),
             Self::P6R24_12 => Some("24.12"),
+            Self::P6R25_12 => Some("25.12"),
             Self::Unsupported(_) => None,
         }
     }
@@ -68,6 +71,7 @@ impl PrimaveraExportVersion {
             "22.12" | "22" => Self::P6R22_12,
             "23.12" | "23" => Self::P6R23_12,
             "24.12" | "24" => Self::P6R24_12,
+            "25.12" | "25" => Self::P6R25_12,
             other => Self::Unsupported(other.to_string()),
         }
     }
@@ -89,6 +93,9 @@ impl PrimaveraExportVersion {
             }
             Self::P6R24_12 => {
                 Some("http://xmlns.oracle.com/Primavera/P6/V24.12/API/BusinessObjects")
+            }
+            Self::P6R25_12 => {
+                Some("http://xmlns.oracle.com/Primavera/P6/V25.12/API/BusinessObjects")
             }
             Self::Unsupported(_) => None,
         }

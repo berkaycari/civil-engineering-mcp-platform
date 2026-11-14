@@ -324,13 +324,16 @@ pub(crate) fn collect_raw_xer_audit(
 
     let mut wbs_ids = BTreeSet::new();
     let mut wbs_count = 0usize;
-    let mut wbs_parent_links: Vec<(String, String, usize, usize)> = Vec::new();
+    let mut wbs_parent_links: Vec<(String, String, bool, usize, usize)> = Vec::new();
     if let Some(wbs_tbl) = wbs_table {
         for row in &wbs_tbl.rows {
             if !row_belongs_to_project(row, resolved_proj_id.as_deref()) {
                 continue;
             }
             wbs_count += 1;
+            let is_proj_root = row
+                .get_non_empty("proj_node_flag")
+                .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
             if let Some(wid) = row.get_non_empty("wbs_id") {
                 if !wbs_ids.insert(wid.to_string()) {
                     issues.push(duplicate_pk_issue("PROJWBS", row, "wbs_id", wid));
@@ -339,6 +342,7 @@ pub(crate) fn collect_raw_xer_audit(
                     wbs_parent_links.push((
                         wid.to_string(),
                         parent_id.to_string(),
+                        is_proj_root,
                         row.row_index,
                         row.source_line,
                     ));
@@ -348,22 +352,39 @@ pub(crate) fn collect_raw_xer_audit(
             }
         }
     }
-    for (wid, parent_id, row_idx, line) in wbs_parent_links {
+    for (wid, parent_id, is_proj_root, row_idx, line) in wbs_parent_links {
         if !wbs_ids.contains(&parent_id) {
-            issues.push(XerAuditIssue {
-                severity: XerAuditSeverity::Error,
-                category: XerAuditCategory::StructuralIntegrity,
-                code: "XER_ORPHAN_WBS_PARENT".to_string(),
-                table: Some("PROJWBS".to_string()),
-                row_index: Some(row_idx),
-                source_line: Some(line),
-                field: Some("parent_wbs_id".to_string()),
-                entity_id: Some(wid),
-                message: format!(
-                    "WBS element references missing or cross-project parent_wbs_id '{parent_id}'."
-                ),
-                remediation: None,
-            });
+            if is_proj_root {
+                issues.push(XerAuditIssue {
+                    severity: XerAuditSeverity::Info,
+                    category: XerAuditCategory::StructuralIntegrity,
+                    code: "XER_PROJECT_ROOT_EPS_PARENT".to_string(),
+                    table: Some("PROJWBS".to_string()),
+                    row_index: Some(row_idx),
+                    source_line: Some(line),
+                    field: Some("parent_wbs_id".to_string()),
+                    entity_id: Some(wid),
+                    message: format!(
+                        "Project root WBS element (proj_node_flag=Y) references external P6 EPS parent_wbs_id '{parent_id}' outside exported PROJWBS rows; mapped as canonical project root WBS."
+                    ),
+                    remediation: None,
+                });
+            } else {
+                issues.push(XerAuditIssue {
+                    severity: XerAuditSeverity::Error,
+                    category: XerAuditCategory::StructuralIntegrity,
+                    code: "XER_ORPHAN_WBS_PARENT".to_string(),
+                    table: Some("PROJWBS".to_string()),
+                    row_index: Some(row_idx),
+                    source_line: Some(line),
+                    field: Some("parent_wbs_id".to_string()),
+                    entity_id: Some(wid),
+                    message: format!(
+                        "WBS element references missing or cross-project parent_wbs_id '{parent_id}'."
+                    ),
+                    remediation: None,
+                });
+            }
         }
     }
 

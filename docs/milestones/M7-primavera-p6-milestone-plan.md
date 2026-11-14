@@ -1,9 +1,9 @@
 # M7 Milestone Plan — Primavera P6 Integration & Deterministic CPM Scheduling
 
-**Status:** In Progress (`M7.1`–`M7.5` Completed; `M7.6`–`M7.8` Planned)
-**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](../architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](../architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](../architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](../architecture/cemp-primavera-xer-mapping.md)
+**Status:** Partial / Completed Software & Offline + Genuine-XER Verification (`M7.1`–`M7.7` Completed; `M7.8` Partial — Software, Genuine P6 `.xer` Readback, `25.12` Cross-Format Round-Trip & MCP E2E Passed; Live P6 DB/GUI Import & Oracle PMXML `.xsd` Unverified)
+**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](../architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](../architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](../architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](../architecture/cemp-primavera-xer-mapping.md), [Primavera XER Export Adapter](../architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](../architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](../architecture/cemp-primavera-export-mapping.md), [MCP Scheduling Tools](../architecture/cemp-mcp-scheduling-tools.md), [MCP Scheduling Security](../architecture/cemp-mcp-scheduling-security.md)
 **ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md), [M7.4 Acceptance](M7.4-extraction-review-acceptance.md), [M7.5 Acceptance](M7.5-xer-read-adapter-acceptance.md)
+**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md), [M7.4 Acceptance](M7.4-extraction-review-acceptance.md), [M7.5 Acceptance](M7.5-xer-read-adapter-acceptance.md), [M7.6 Acceptance](M7.6-primavera-export-acceptance.md), [M7.7 Acceptance](M7.7-mcp-integration-acceptance.md), [M7.8 Final Acceptance](M7.8-final-acceptance.md)
 **Prerequisites:** M6.8 completion (`M6.8.6`–`M6.8.7`). Zero dependency on `M8` (Python Engineering Worker Runtime).
 
 ---
@@ -70,24 +70,24 @@
 - **Acceptance Criteria:** Met (offline synthetic structural & round-trip verification; live P6 & Oracle XSD deferred to M7.8) — see [M7.6 Acceptance Record](M7.6-primavera-export-acceptance.md).
 - **Out of Scope:** MCP tools (`M7.7`), live P6 GUI/COM/API automation or Oracle XSD checks (`M7.8`).
 
-### M7.7 — MCP Tool Integration & Security
+### M7.7 — MCP Tool Integration & Security (**COMPLETED**)
 - **Objective:** Expose the six unified scheduling MCP tools in `apps/cemp-mcp` with full validation, what-if dry-run, schedule comparison, and path/approval security.
 - **Scope:** Thin MCP handlers in `apps/cemp-mcp/src/workflows/scheduling/` (`build_and_calculate_schedule`, `validate_schedule_model`, `export_primavera_file`, `read_and_audit_schedule`, `simulate_what_if_scenario`, and `compare_schedules`) plus hardened stdio JSON-RPC line-byte and nesting-depth bounds (`apps/cemp-mcp/src/stdio_transport.rs`).
 - **Dependencies:** `M7.4`, `M7.5`, `M7.6`.
-- **Deliverables:** MCP tool registrations on `CempServer`, JSON schemas, workflow handlers, integration/security test suite (`apps/cemp-mcp/tests/scheduling_mcp_tests.rs`), and [MCP Scheduling Tools](file:///C:/Users/Berkay/Desktop/civil-engineering-mcp-platform/docs/architecture/cemp-mcp-scheduling-tools.md) / [MCP Scheduling Security](file:///C:/Users/Berkay/Desktop/civil-engineering-mcp-platform/docs/architecture/cemp-mcp-scheduling-security.md) specs.
+- **Deliverables:** MCP tool registrations on `CempServer`, JSON schemas, workflow handlers, integration/security test suite (`apps/cemp-mcp/tests/scheduling_mcp_tests.rs`), and [MCP Scheduling Tools](../architecture/cemp-mcp-scheduling-tools.md) / [MCP Scheduling Security](../architecture/cemp-mcp-scheduling-security.md) specs.
 - **Tests:** End-to-end `rmcp` protocol discovery/invocation, schema rejection, stdio line/depth limits, CPM/cost/cash-flow execution with `Unknown` vs `0` semantics, M7.4 approval/stale gate enforcement, synthetic vs genuine Primavera separation, multi-project XER isolation, baseline immutability under what-if & comparison, path traversal / Windows drive / UNC / ADS / junction containment, protected source overwrite prevention, and bounded file/request/output/entity limits.
 - **Security Boundaries:** Workspace-contained relative paths only, explicit `overwrite_authorized` + protected-source refusal, default `RequireHumanReview` gate for Primavera export, offline exports capped below `ImportReady`, `engineering_checked: false` on all scheduling outputs, and original model immutable during `simulate_what_if_scenario`.
 - **Acceptance Criteria:** Met — see [M7.7 Acceptance Record](M7.7-mcp-integration-acceptance.md).
 - **Out of Scope:** Live Primavera P6 GUI/COM/REST execution (`M7.8`) or M8 Python worker execution.
 
-### M7.8 — Live P6 Interoperability, Round-Trip Tests & Final Acceptance
-- **Objective:** Verify exported XER and PMXML artifacts against real Primavera P6 (when available), run export -> P6 import -> P6 re-export -> CEMP readback comparison, and produce the M7 Acceptance Record.
-- **Scope:** Live P6 import smoke tests, round-trip comparison against synthetic and real P6 sample files, full Rust workspace quality gates, and final acceptance documentation.
+### M7.8 — Live P6 Interoperability, Round-Trip Tests & Final Acceptance (**PARTIAL — Software, Genuine `.xer` Readback, `25.12` Round-Trip & MCP E2E Passed; Live P6 DB Import & Oracle XSD Unverified**)
+- **Objective:** Verify exported XER and PMXML artifacts against real Primavera P6 (when available), run export -> P6 import -> P6 re-export -> CEMP readback comparison, harden real P6 `.xer` interoperability, and produce the M7 Final Acceptance Record.
+- **Scope:** Primavera `25.12` support, genuine 9-token `ERMHDR` + EPS project-root WBS + sibling `wbs_short_name` disambiguation + `RSRC.curr_id`/`CURRTYPE.base_exch_rate` FX synthesis, read-only smoke verification on six genuine P6 `.xer` files (`15.2`, `23.12`, `25.12`), synthetic `25.12` cross-format & CPM round-trip tests, spawned `cemp-mcp` stdio JSON-RPC E2E suite, full Rust workspace quality gates, and final acceptance documentation.
 - **Dependencies:** `M7.7`.
-- **Deliverables:** Live interoperability test report, sample-file round-trip evidence, and `docs/milestones/M7-acceptance-record.md`.
-- **Tests:** Real P6-generated XER/PMXML readback, CEMP-exported XER/PMXML import into target P6 version, re-export round-trip diff.
-- **Security Boundaries:** Explicit distinction between offline synthetic verification and live P6 verification; never claim live P6 compatibility from synthetic tests alone.
-- **Acceptance Criteria:** All offline quality gates pass (`fmt`, `check`, `test`, `test --release`, `clippy -D warnings`); live P6 import/round-trip results (or explicit environment unavailability) are truthfully documented in the acceptance record.
+- **Deliverables:** `crates/cemp-primavera/tests/m78_interoperability_and_reproducibility_tests.rs`, `apps/cemp-mcp/tests/m78_mcp_e2e_stdio_test.rs`, and [M7.8 Final Acceptance Record](M7.8-final-acceptance.md).
+- **Tests:** Genuine local P6 `.xer` read/audit/CPM smoke verification (read-only), synthetic `23.12`/`25.12` P6 convention round-trip, `25.12` XER vs PMXML consistency & determinism tests, and spawned `cemp-mcp` stdio JSON-RPC E2E test (`425` debug / `427` release workspace tests passing).
+- **Security Boundaries:** Explicit distinction between offline/readback verification and live P6 GUI/database import (`ImportReady` blocked offline); private local `.xer` exports read-only and never committed.
+- **Acceptance Criteria:** `Partial` accepted — all local/CI offline quality gates and genuine `.xer` readback pass; live P6 GUI/database import/re-export and official Oracle PMXML `.xsd` validation remain truthfully documented as unverified.
 - **Out of Scope:** Direct P6 database writes or M8 Python worker runtime features.
 
 ---

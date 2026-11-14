@@ -496,22 +496,49 @@ fn parse_ermhdr(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    let extra_fields = if raw_fields.len() > 6 {
-        raw_fields[6..].to_vec()
-    } else {
-        Vec::new()
-    };
+    // Genuine Primavera P6 XER exports use 9 tab-separated tokens on line 1 (8 fields after
+    // ERMHDR): version, export_date, export_type ("Project"), user_name, user_display,
+    // database_name, application ("Project Management"), currency_code.
+    // Compact synthetic 7-token headers omit export_type and user_display (6 fields).
+    let (export_date, application, user_name, database_name, currency_code, extra_fields) =
+        if raw_fields.len() >= 8 {
+            let mut extra = Vec::new();
+            if let Some(export_type) = raw_fields.get(2).filter(|s| !s.trim().is_empty()) {
+                extra.push(export_type.clone());
+            }
+            if let Some(user_display) = raw_fields.get(4).filter(|s| !s.trim().is_empty()) {
+                extra.push(user_display.clone());
+            }
+            if raw_fields.len() > 8 {
+                extra.extend(raw_fields[8..].iter().cloned());
+            }
+            (
+                opt(1),
+                opt(6).or_else(|| opt(2)),
+                opt(3),
+                opt(5),
+                opt(7),
+                extra,
+            )
+        } else {
+            let extra = if raw_fields.len() > 6 {
+                raw_fields[6..].to_vec()
+            } else {
+                Vec::new()
+            };
+            (opt(1), opt(2), opt(3), opt(4), opt(5), extra)
+        };
 
     Ok(XerHeader {
         raw_line: line.to_string(),
         source_line: line_no,
-        raw_fields: raw_fields.clone(),
+        raw_fields,
         version,
-        export_date: opt(1),
-        application: opt(2),
-        user_name: opt(3),
-        database_name: opt(4),
-        currency_code: opt(5),
+        export_date,
+        application,
+        user_name,
+        database_name,
+        currency_code,
         extra_fields,
     })
 }

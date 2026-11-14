@@ -23,11 +23,12 @@ use crate::xer_model::{
 use crate::xer_parser::{parse_xer_bytes, XerParseError};
 use crate::xer_provenance::XerImportProvenance;
 use cemp_schedule::{
-    Activity, ActivityId, ActivityStatus, ActivityType, Calendar, CalendarId, CempRevisionBinding,
-    ConstraintId, ConstraintScope, ConstraintStrength, ConstraintType, CostAmount, CurrencyCode,
-    Dependency, DependencyId, ExactDecimal, ExtensionMap, LagCalendarBasis, LocalCalendarDateTime,
-    Money, PercentComplete, PercentCompleteType, Project, ProjectId, RelationshipType, Resource,
-    ResourceAssignment, ResourceAssignmentId, ResourceId, ResourceType, ResourceUnit,
+    Activity, ActivityId, ActivityStatus, ActivityType, Calendar, CalendarDate, CalendarId,
+    CempRevisionBinding, ConstraintId, ConstraintScope, ConstraintStrength, ConstraintType,
+    CostAmount, CurrencyCode, Dependency, DependencyId, ExactDecimal, ExchangeRateRecord,
+    ExtensionMap, LagCalendarBasis, LocalCalendarDateTime, Money, PercentComplete,
+    PercentCompleteType, Project, ProjectId, RelationshipType, Resource, ResourceAssignment,
+    ResourceAssignmentId, ResourceId, ResourceType, ResourceUnit, RoundingMode,
     ScheduleAuthorityStatus, ScheduleCalculationOutput, ScheduleConstraint, ScheduleDateTime,
     ScheduleDuration, ScheduleEngine, ScheduleEngineError, ScheduleMode, ScheduleModel,
     ScheduleValidationError, SignedDuration, SourceProvenance, TimeZoneId, WbsElement, WbsId,
@@ -144,8 +145,10 @@ pub fn map_xer_to_schedule_model(
         .map_err(|e| XerMappingError::InvalidCanonicalModel(e.to_string()))?;
 
     let currency_lookup = build_currency_lookup(doc);
+    let currency_rate_lookup = build_currency_rate_lookup(doc);
     let unit_lookup = build_unit_lookup(doc);
     let rate_lookup = build_resource_rate_lookup(doc, &mut issues);
+    let rsrc_curr_lookup = build_resource_currency_lookup(doc, &currency_lookup);
 
     // 1. Parse CALENDARS (needed to resolve project.default_calendar_id and activities).
     let mut selected_task_calendar_ids = BTreeSet::new();
@@ -226,28 +229,117 @@ pub fn map_xer_to_schedule_model(
             }
         }
     }
-    let mut seen_wbs_ids = BTreeSet::new();
+    let mut seen_raw_wids = BTreeSet::new();
+    let mut dedup_wbs_rows: Vec<&XerRow> = Vec::new();
+    let mut raw_short_by_wid: BTreeMap<String, String> = BTreeMap::new();
+    let mut raw_parent_by_wid: BTreeMap<String, String> = BTreeMap::new();
+    let mut short_name_counts: BTreeMap<String, usize> = BTreeMap::new();
     for row in selected_wbs_rows {
         let Some(raw_wid) = row.get_non_empty("wbs_id") else {
             continue;
         };
-        if !seen_wbs_ids.insert(raw_wid.to_string()) {
+        if !seen_raw_wids.insert(raw_wid.to_string()) {
             continue;
         }
-        let wbs_id = p6_to_canonical_wbs[raw_wid].clone();
-        let wbs_code = row
+        let raw_short = row
             .get_non_empty("wbs_short_name")
             .map(ToString::to_string)
             .unwrap_or_else(|| raw_wid.to_string());
+        *short_name_counts.entry(raw_short.clone()).or_insert(0) += 1;
+        raw_short_by_wid.insert(raw_wid.to_string(), raw_short);
+        if let Some(pid) = row.get_non_empty("parent_wbs_id") {
+            if p6_to_canonical_wbs.contains_key(pid) {
+                raw_parent_by_wid.insert(raw_wid.to_string(), pid.to_string());
+            }
+        }
+        dedup_wbs_rows.push(row);
+    }
+
+    // P6 enforces uniqueness of `wbs_short_name` only among siblings under a parent WBS node,
+    // whereas canonical `ScheduleModel` requires project-unique `wbs_code`. Preserve the exact
+    // `wbs_short_name` whenever unique; disambiguate colliding nodes deterministically while
+    // retaining the raw `p6_wbs_short_name` in adapter extensions.
+    let mut candidate_wbs_codes: BTreeMap<String, String> = BTreeMap::new();
+    let mut candidate_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (raw_wid, raw_short) in &raw_short_by_wid {
+        let code = if short_name_counts.get(raw_short).copied().unwrap_or(0) <= 1 {
+            raw_short.clone()
+        } else {
+            let mut segments = Vec::new();
+            let mut visited = BTreeSet::new();
+            let mut cursor: Option<&str> = Some(raw_wid.as_str());
+            while let Some(curr) = cursor {
+                if !visited.insert(curr) {
+                    break;
+                }
+                if let Some(seg) = raw_short_by_wid.get(curr) {
+                    segments.push(seg.as_str());
+                }
+                cursor = raw_parent_by_wid.get(curr).map(String::as_str);
+            }
+            segments.reverse();
+            if segments.is_empty() {
+                raw_short.clone()
+            } else {
+                segments.join(".")
+            }
+        };
+        *candidate_counts.entry(code.clone()).or_insert(0) += 1;
+        candidate_wbs_codes.insert(raw_wid.clone(), code);
+    }
+
+    let mut used_wbs_codes = BTreeSet::new();
+    for row in dedup_wbs_rows {
+        let Some(raw_wid) = row.get_non_empty("wbs_id") else {
+            continue;
+        };
+        let wbs_id = p6_to_canonical_wbs[raw_wid].clone();
+        let raw_short = raw_short_by_wid
+            .get(raw_wid)
+            .cloned()
+            .unwrap_or_else(|| raw_wid.to_string());
+        let candidate = candidate_wbs_codes
+            .get(raw_wid)
+            .cloned()
+            .unwrap_or_else(|| raw_short.clone());
+        let mut wbs_code = if candidate_counts.get(&candidate).copied().unwrap_or(0) <= 1
+            && !used_wbs_codes.contains(&candidate)
+        {
+            candidate
+        } else {
+            let mut unique = format!("{candidate}~{raw_wid}");
+            let mut suffix = 2usize;
+            while used_wbs_codes.contains(&unique) {
+                unique = format!("{candidate}~{raw_wid}_{suffix}");
+                suffix += 1;
+            }
+            unique
+        };
+        if !used_wbs_codes.insert(wbs_code.clone()) {
+            let mut suffix = 2usize;
+            while used_wbs_codes.contains(&format!("{wbs_code}_{suffix}")) {
+                suffix += 1;
+            }
+            wbs_code = format!("{wbs_code}_{suffix}");
+            used_wbs_codes.insert(wbs_code.clone());
+        }
         let name = row
             .get_non_empty("wbs_name")
             .map(ToString::to_string)
-            .unwrap_or_else(|| wbs_code.clone());
+            .unwrap_or_else(|| raw_short.clone());
+        let is_proj_root = row
+            .get_non_empty("proj_node_flag")
+            .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+        let mut external_eps_parent: Option<String> = None;
         let parent_wbs_id = row.get_non_empty("parent_wbs_id").and_then(|pid| {
-            p6_to_canonical_wbs
-                .get(pid)
-                .cloned()
-                .or_else(|| make_wbs_id(pid))
+            if let Some(canonical_parent) = p6_to_canonical_wbs.get(pid) {
+                Some(canonical_parent.clone())
+            } else if is_proj_root {
+                external_eps_parent = Some(pid.to_string());
+                None
+            } else {
+                make_wbs_id(pid)
+            }
         });
         let display_order = row
             .get_non_empty("seq_num")
@@ -256,8 +348,14 @@ pub fn map_xer_to_schedule_model(
 
         let mut p6_ext = BTreeMap::new();
         p6_ext.insert("p6_wbs_id".to_string(), json!(raw_wid));
+        if let Some(short) = row.get_non_empty("wbs_short_name") {
+            p6_ext.insert("p6_wbs_short_name".to_string(), json!(short));
+        }
         if let Some(proj_node) = row.get_non_empty("proj_node_flag") {
             p6_ext.insert("proj_node_flag".to_string(), json!(proj_node));
+        }
+        if let Some(eps_parent) = external_eps_parent {
+            p6_ext.insert("p6_eps_parent_wbs_id".to_string(), json!(eps_parent));
         }
         if let Some(status) = row.get_non_empty("status_code") {
             p6_ext.insert("status_code".to_string(), json!(status));
@@ -448,6 +546,7 @@ pub fn map_xer_to_schedule_model(
             let rsrc_curr = row
                 .get_non_empty("curr_id")
                 .and_then(|cid| currency_lookup.get(cid).cloned())
+                .or_else(|| rsrc_curr_lookup.get(raw_rid).cloned())
                 .unwrap_or_else(|| project.base_currency.clone());
 
             let planned_qty = parse_optional_decimal(
@@ -653,6 +752,14 @@ pub fn map_xer_to_schedule_model(
         }
     }
 
+    let exchange_rates = build_model_exchange_rates(
+        &project,
+        &resources,
+        &assignments,
+        &currency_rate_lookup,
+        options.imported_at,
+    );
+
     let mut model = ScheduleModel::new(project);
     model.wbs = wbs;
     model.activities = activities;
@@ -661,6 +768,7 @@ pub fn map_xer_to_schedule_model(
     model.resources = resources;
     model.resource_assignments = assignments;
     model.constraints = constraints;
+    model.exchange_rates = exchange_rates;
     // CRITICAL INVARIANT: never populate ScheduleModel.calculation_results with imported P6 CPM values.
     model.calculation_results = None;
     model.revision = CempRevisionBinding {
@@ -820,6 +928,128 @@ fn build_currency_lookup(doc: &XerDocument) -> BTreeMap<String, CurrencyCode> {
         }
     }
     map
+}
+
+fn build_currency_rate_lookup(doc: &XerDocument) -> BTreeMap<CurrencyCode, ExactDecimal> {
+    let mut map = BTreeMap::new();
+    let Some(tbl) = doc.table("CURRTYPE") else {
+        return map;
+    };
+    for row in &tbl.rows {
+        let Some(short) = row.get_non_empty("curr_short_name") else {
+            continue;
+        };
+        let Some(raw_rate) = row.get_non_empty("base_exch_rate") else {
+            continue;
+        };
+        let Ok(code) = CurrencyCode::new(short.to_ascii_uppercase()) else {
+            continue;
+        };
+        let Ok(rate) = ExactDecimal::parse(raw_rate) else {
+            continue;
+        };
+        if rate.is_positive() {
+            map.entry(code).or_insert(rate);
+        }
+    }
+    map
+}
+
+fn build_resource_currency_lookup(
+    doc: &XerDocument,
+    currency_lookup: &BTreeMap<String, CurrencyCode>,
+) -> BTreeMap<String, CurrencyCode> {
+    let mut map = BTreeMap::new();
+    let Some(tbl) = doc.table("RSRC") else {
+        return map;
+    };
+    for row in &tbl.rows {
+        let Some(rid) = row.get_non_empty("rsrc_id") else {
+            continue;
+        };
+        let Some(cid) = row.get_non_empty("curr_id") else {
+            continue;
+        };
+        if let Some(code) = currency_lookup.get(cid) {
+            map.insert(rid.to_string(), code.clone());
+        }
+    }
+    map
+}
+
+fn project_effective_calendar_date(project: &Project) -> CalendarDate {
+    let from_dt = |opt: Option<&ScheduleDateTime>| -> Option<CalendarDate> {
+        match opt? {
+            ScheduleDateTime::DateOnly(d) => Some(*d),
+            ScheduleDateTime::LocalDateTime { date_time, .. } => {
+                Some(CalendarDate(date_time.0.date()))
+            }
+            ScheduleDateTime::Utc(ts) => Some(CalendarDate(ts.0.date_naive())),
+        }
+    };
+    from_dt(project.data_date.as_ref())
+        .or_else(|| from_dt(project.project_start.as_ref()))
+        .unwrap_or_else(|| CalendarDate::from_ymd(2000, 1, 1).expect("valid fallback date"))
+}
+
+fn build_model_exchange_rates(
+    project: &Project,
+    resources: &[Resource],
+    assignments: &[ResourceAssignment],
+    currency_rate_lookup: &BTreeMap<CurrencyCode, ExactDecimal>,
+    recorded_at: Option<cemp_schedule::TimestampUtc>,
+) -> Vec<ExchangeRateRecord> {
+    let mut foreign_currencies: BTreeSet<CurrencyCode> = BTreeSet::new();
+    let mut record_cost_curr = |cost: &CostAmount| {
+        if let Some(money) = cost.as_known() {
+            if money.currency != project.base_currency {
+                foreign_currencies.insert(money.currency.clone());
+            }
+        }
+    };
+
+    for res in resources {
+        record_cost_curr(&res.unit_cost);
+    }
+    for assign in assignments {
+        record_cost_curr(&assign.planned_cost);
+        record_cost_curr(&assign.actual_cost);
+        record_cost_curr(&assign.remaining_cost);
+    }
+
+    let Some(&target_rate) = currency_rate_lookup.get(&project.base_currency) else {
+        return Vec::new();
+    };
+    if !target_rate.is_positive() {
+        return Vec::new();
+    }
+
+    let effective_date = project_effective_calendar_date(project);
+    let mut rates = Vec::new();
+    for src_curr in foreign_currencies {
+        let Some(&src_rate) = currency_rate_lookup.get(&src_curr) else {
+            continue;
+        };
+        if !src_rate.is_positive() {
+            continue;
+        }
+        let Ok(rate) = target_rate.checked_div_rounded(src_rate, 8, RoundingMode::HalfUp) else {
+            continue;
+        };
+        if !rate.is_positive() {
+            continue;
+        }
+        rates.push(ExchangeRateRecord {
+            source_currency: src_curr,
+            target_currency: project.base_currency.clone(),
+            rate,
+            effective_date,
+            rate_source: "Primavera P6 CURRTYPE.base_exch_rate".to_string(),
+            reference_id: None,
+            recorded_at,
+        });
+    }
+    rates
 }
 
 fn build_unit_lookup(doc: &XerDocument) -> BTreeMap<String, String> {
