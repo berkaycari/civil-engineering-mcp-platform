@@ -1164,9 +1164,9 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 ### M7 — Primavera P6 integration & deterministic CPM scheduling
 
-**Status:** In Progress (`M7.1`–`M7.5` Completed; `M7.6`–`M7.8` Planned)
+**Status:** In Progress (`M7.1`–`M7.6` Completed; `M7.7`–`M7.8` Planned)
 
-**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
+**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [Primavera XER Export Adapter](docs/architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](docs/architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](docs/architecture/cemp-primavera-export-mapping.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
 
 **Objectives and deliverables**
 
@@ -1184,7 +1184,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - `M7.3` — Budget, Resource Cost & Cash Flow Engine (**COMPLETED** — [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [M7.3 Acceptance Record](docs/milestones/M7.3-budget-cashflow-acceptance.md))
 - `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review (**COMPLETED** — [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [M7.4 Acceptance Record](docs/milestones/M7.4-extraction-review-acceptance.md))
 - `M7.5` — Primavera XER Read Adapter & Schedule Audit (**COMPLETED** — [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [M7.5 Acceptance Record](docs/milestones/M7.5-xer-read-adapter-acceptance.md))
-- `M7.6` — Primavera PMXML / XER Export Adapter (**Planned**)
+- `M7.6` — Primavera PMXML / XER Export Adapter (**COMPLETED — Offline Synthetic Verification** — [Primavera XER Export Adapter](docs/architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](docs/architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](docs/architecture/cemp-primavera-export-mapping.md), [M7.6 Acceptance Record](docs/milestones/M7.6-primavera-export-acceptance.md))
 - `M7.7` — MCP Tool Integration & Security (**Planned**)
 - `M7.8` — Live P6 Interoperability, Round-trip Tests & Final Acceptance (**Planned**)
 

@@ -1,33 +1,62 @@
 //! # CEMP Primavera (`cemp-primavera`)
 //!
-//! Read-only, deterministic Primavera P6 `.xer` adapter and Schedule Audit crate for CEMP.
+//! Deterministic Primavera P6 read (`M7.5`) and PMXML / XER export (`M7.6`) adapter crate for CEMP.
 //!
-//! ## Architecture Boundaries (M7.5)
+//! ## Architecture Boundaries (`M7.5` + `M7.6`)
 //!
 //! - Depends strictly on `cemp-schedule` (never the reverse), keeping `cemp-schedule`
 //!   100% vendor-neutral.
-//! - Read-only XER parsing, typed read model, canonical mapping, relational integrity
-//!   auditing, and import provenance only.
-//! - Does **not** write `.xer` or PMXML files (reserved for M7.6+), expose MCP tools,
-//!   invoke live Primavera P6 COM/API services, or execute Python workers.
+//! - Provides read-only `.xer` parsing, auditing, and provenance (`M7.5`) plus deterministic,
+//!   version-aware XER and native Oracle Primavera P6 XML (PMXML) exporters (`M7.6`).
+//! - Does **not** expose MCP tools (`M7.7`), invoke live Primavera P6 COM/API services (`M7.8`),
+//!   or execute Python workers.
 
 pub mod encoding;
+pub mod export_canonical;
+pub mod export_fs;
+pub mod export_profile;
+pub mod pmxml_export;
 pub mod xer_audit;
 pub mod xer_calendar;
+pub mod xer_export;
 pub mod xer_mapping;
 pub mod xer_model;
 pub mod xer_parser;
 pub mod xer_provenance;
+pub mod xer_template;
 
 pub use encoding::{
     compute_xer_bytes_sha256, decode_xer_bytes, DetectedEncoding, XerEncoding, XerEncodingError,
     XerSecurityLimits,
+};
+pub use export_canonical::{
+    build_canonical_export_package, CanonicalExportPackage, ExportActivity,
+    ExportAuthorizationContext, ExportCalendar, ExportCalendarException, ExportConstraintInfo,
+    ExportCurrency, ExportDependency, ExportProject, ExportResource, ExportResourceAssignment,
+    ExportUnit, ExportWbs, P6IdRegistry, ReservedP6Ids,
+};
+pub use export_fs::{write_export_artifact_atomic, ExportFileWriteError, WrittenExportArtifact};
+pub use export_profile::{
+    ComparisonEquivalence, CompatibilityGatePolicy, ExportArtifactCertification,
+    ExportAuthorizationPolicy, ExportDiagnosticSeverity, ExportExecutionMetadata,
+    ExportIdMappingEntry, ExportIdMappingManifest, FeatureLossRecord, IdAllocationOrigin,
+    P6ChecksumStatus, PrimaveraExportCapabilities, PrimaveraExportDiagnostic,
+    PrimaveraExportEntityCounts, PrimaveraExportFormat, PrimaveraExportManifest,
+    PrimaveraExportMode, PrimaveraExportResult, PrimaveraExportValidationReport,
+    PrimaveraExportVersion, PRIMAVERA_EXPORT_MANIFEST_SCHEMA_VERSION,
+    PRIMAVERA_EXPORT_VALIDATION_SCHEMA_VERSION,
+};
+pub use pmxml_export::{
+    export_schedule_model_to_pmxml, PmxmlExportError, PmxmlExportOptions, PmxmlSchemaSource,
 };
 pub use xer_audit::{
     audit_xer_document, convert_domain_validation_issues, XerAuditCounts, XerAuditOverallStatus,
     XerAuditSummary, XerScheduleAuditReport, XER_AUDIT_REPORT_SCHEMA_VERSION,
 };
 pub use xer_calendar::{parse_p6_calendar_row, ParsedXerCalendar};
+pub use xer_export::{
+    compare_xer_round_trip, export_schedule_model_to_xer, XerExportError, XerExportOptions,
+};
 pub use xer_mapping::{
     inspect_and_audit_xer_bytes, map_xer_to_schedule_model, read_and_map_xer_bytes,
     XerMappingError, XerReadError, XerReadResult, XerScheduleMapping,
@@ -38,3 +67,7 @@ pub use xer_model::{
 };
 pub use xer_parser::{parse_xer_bytes, XerParseError};
 pub use xer_provenance::{XerImportProvenance, XER_IMPORT_PROVENANCE_SCHEMA_VERSION};
+pub use xer_template::{
+    build_synthetic_test_xer_template, load_and_verify_xer_template, ParsedXerTemplate,
+    XerTemplateError, XerTemplateOrigin, XerTemplateSpec,
+};

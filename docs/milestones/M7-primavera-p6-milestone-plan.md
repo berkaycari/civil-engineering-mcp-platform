@@ -60,15 +60,15 @@
 - **Acceptance Criteria:** Met (offline synthetic verification) — see [M7.5 Acceptance Record](M7.5-xer-read-adapter-acceptance.md).
 - **Out of Scope:** XER/PMXML writing (`M7.6`), MCP tools (`M7.7`), live P6 database access (`M7.8`).
 
-### M7.6 — Primavera PMXML / XER Export Adapter
-- **Objective:** Implement non-destructive `XER` and `PMXML` export adapters with structural, reference, schema, and SHA-256 integrity checks.
-- **Scope:** Template-assisted XER writer (validating all tables, keys, date formats, encoding, delimiters, WBS/TASK/TASKPRED/CALENDAR/TASKRSRC links), PMXML writer/reader with XSD schema validation, non-destructive versioned file creation, SHA-256 digest generation, and `cemp-project` revision binding.
+### M7.6 — Primavera PMXML / XER Export Adapter (**COMPLETED — Offline Synthetic Verification**)
+- **Objective:** Implement non-destructive `XER` and `PMXML` export adapters with structural, reference, schema/profile, M7.4 authorization, and SHA-256 integrity checks.
+- **Scope:** Canonical export IR & deterministic P6 ID registry (`export_canonical.rs`), version-aware compatibility/certification profile (`export_profile.rs`), template SHA-256/version verification & project isolation (`xer_template.rs`), XER exporter + M7.5 round-trip self-validator (`xer_export.rs`), native Oracle `<APIBusinessObjects>` PMXML exporter + `quick-xml` streaming self-validator (`pmxml_export.rs`), and non-destructive atomic file writer (`export_fs.rs`).
 - **Dependencies:** `M7.4`, `M7.5`.
-- **Deliverables:** `XerWriter`, `PmxmlAdapter`, and non-destructive export pipeline in `crates/cemp-schedule` + `cemp-project`.
-- **Tests:** Valid PMXML generation & XSD validation, malformed XML rejection, XER export structural/key verification, non-overwrite verification (original untouched), offline XER/PMXML export-then-readback comparison.
-- **Security Boundaries:** Never overwrite original user files; require explicit human approval; SHA-256 proves integrity/revision binding only (not engineering correctness).
-- **Acceptance Criteria:** Exported XER and PMXML files pass offline structural, foreign-key, schema, and readback checks with deterministic SHA-256 manifest records.
-- **Out of Scope:** Live P6 GUI automation or direct SQL writes.
+- **Deliverables:** Export modules in `crates/cemp-primavera` (`export_profile`, `export_canonical`, `xer_template`, `xer_export`, `pmxml_export`, `export_fs`) + architecture & mapping specs + offline test suites.
+- **Tests:** Template integrity/version mismatch/project isolation, P6 ID preservation & collision reallocation, M7.4 human review & revision hash enforcement, control-char/unsupported-feature/non-terminating-decimal blocking, `Unknown` vs `0` preservation, native PMXML namespaces/date-only rejection, cross-format consistency & atomic write, and 100/1,000/5,000 scale benchmarks (`xer_export_tests`, `pmxml_export_and_cross_format_tests`, `export_scale_performance_tests`).
+- **Security Boundaries:** Never overwrite original user/template files; require explicit human approval for PDF-origin models; never claim `ImportReady` without verified P6 checksums / Oracle XSDs (`StructurallyVerifiedSyntheticOnly` offline).
+- **Acceptance Criteria:** Met (offline synthetic structural & round-trip verification; live P6 & Oracle XSD deferred to M7.8) — see [M7.6 Acceptance Record](M7.6-primavera-export-acceptance.md).
+- **Out of Scope:** MCP tools (`M7.7`), live P6 GUI/COM/API automation or Oracle XSD checks (`M7.8`).
 
 ### M7.7 — MCP Tool Integration & Security
 - **Objective:** Expose the six unified scheduling MCP tools in `apps/cemp-mcp` with full validation, what-if dry-run, schedule comparison, and path/approval security.

@@ -4,12 +4,13 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Read-only Primavera P6 XER adapter, mapping, provenance, and schedule audit for CEMP"
+description = "Primavera P6 XER read/audit and deterministic XER/PMXML export adapters for CEMP"
 
 [dependencies]
 cemp-schedule = { path = "../cemp-schedule" }
 chrono = { workspace = true }
 hex = { workspace = true }
+quick-xml = "0.42"
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
