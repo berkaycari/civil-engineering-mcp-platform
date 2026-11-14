@@ -1164,14 +1164,14 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 ### M7 — Primavera P6 integration & deterministic CPM scheduling
 
-**Status:** In Progress (`M7.1` Completed; `M7.2`–`M7.8` Planned)
+**Status:** In Progress (`M7.1`–`M7.2` Completed; `M7.3`–`M7.8` Planned)
 
-**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
+**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
 
 **Objectives and deliverables**
 
 - Implement a vendor-neutral **Canonical Schedule Domain Model** (`Project`, `WBS`, `Activity`, `Dependency`, `Calendar`, `Resource/Cost`, `CPMResult`, `ScheduleConstraint`) in a dedicated Rust crate (`crates/cemp-schedule`), completely decoupled from `cemp-structural` and with **zero dependency on M8** (Python Engineering Worker Runtime). *(Completed in M7.1)*
-- Build a **Deterministic CPM & Calendar Engine** in Rust supporting DAG/cycle validation, Forward/Backward pass, `FS`/`SS`/`FF`/`SF` relationships, positive/negative lag with explicit lag calendar basis, successor-aware Free Float, multiple critical paths, negative float, 5/6/7-day calendars, holidays, special working exceptions, activity-specific calendars, and integer-tick time arithmetic to prevent floating-point drift.
+- Build a **Deterministic CPM & Calendar Engine** in Rust supporting DAG/cycle validation, Forward/Backward pass, `FS`/`SS`/`FF`/`SF` relationships, positive/negative lag with explicit lag calendar basis, successor-aware Free Float, multiple critical paths, negative float, 5/6/7-day calendars, holidays, special working exceptions, activity-specific calendars, and integer-tick time arithmetic to prevent floating-point drift. *(Completed in M7.2)*
 - Build a **Budget & Cash Flow Engine** supporting activity fixed budgets, resource `unit_cost * quantity`, planned/actual/remaining costs, explicit currency/FX provenance, daily/weekly/monthly distributions, cumulative S-curves, Early vs Late Start cash-flow scenarios, and explicit unknown-cost vs zero-cost semantics.
 - Enforce the **LLM Authority Boundary & Human Review Gate** for PDF-to-schedule extraction: the LLM extracts structured inputs with source PDF provenance (`pdf_page`, `table_id`, `row_index`) and uncertainty flags; CEMP validates and computes CPM/cash flow; final Primavera export is blocked until human review/approval is recorded (`cemp-schedule` has zero dependency on PDF OCR engines).
 - Implement non-destructive **Primavera P6 File Adapters** (`XER` and `PMXML` read/write) with schema, foreign-key, encoding, and SHA-256 manifest verification.
@@ -1180,7 +1180,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 **Sub-milestone plan (`M7.1`–`M7.8`):**
 
 - `M7.1` — Canonical Schedule Domain Model (**COMPLETED** — [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [M7.1 Acceptance Record](docs/milestones/M7.1-canonical-schedule-domain-acceptance.md))
-- `M7.2` — Calendar Engine & Deterministic CPM Core (**Planned**)
+- `M7.2` — Calendar Engine & Deterministic CPM Core (**COMPLETED** — [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [M7.2 Acceptance Record](docs/milestones/M7.2-calendar-cpm-acceptance.md))
 - `M7.3` — Budget, Resource Cost & Cash Flow Engine (**Planned**)
 - `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review (**Planned**)
 - `M7.5` — Primavera XER Read Adapter & Schedule Audit (**Planned**)

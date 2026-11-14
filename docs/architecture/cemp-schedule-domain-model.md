@@ -1,9 +1,9 @@
 # Canonical Schedule Domain Model (`crates/cemp-schedule`)
 
-**Milestone:** M7.1 — Canonical Schedule Domain Model
-**Status:** Implemented (`M7.1` accepted; `M7.2`–`M7.8` planned)
+**Milestone:** M7.1 — Canonical Schedule Domain Model (extended by M7.2 Calendar & CPM Engine)
+**Status:** Implemented (`M7.1`–`M7.2` accepted; `M7.3`–`M7.8` planned)
 **Related ADR:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**Architecture Context:** [Primavera P6 Integration Architecture](primavera-p6-integration.md)
+**Architecture Context:** [Primavera P6 Integration Architecture](primavera-p6-integration.md), [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md)
 **Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/M7-primavera-p6-milestone-plan.md)
 
 ---
@@ -125,10 +125,11 @@ Ten distinct newtype identifiers (`ProjectId`, `WbsId`, `ActivityId`, `Dependenc
 
 ---
 
-## 6. Deferred Scope (M7.2–M7.8)
+## 6. Operational Modules & Deferred Scope (`M7.3`–`M7.8`)
 
-The following capabilities are **intentionally excluded** from M7.1 and deferred to subsequent milestones:
-- **M7.2:** Calendar working-time arithmetic, topological sorting, CPM Forward/Backward pass, Total/Free float, and critical path calculation.
+- **Implemented in M7.2:** Deterministic calendar working-time engine (`calendar_engine`), DAG topological validation (`graph`), constraint solver (`constraints_engine`), Forward/Backward/ALAP CPM solver (`cpm`), and orchestration/provenance API (`analysis`) — see [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md).
+
+The following capabilities remain **intentionally excluded** and deferred to subsequent milestones:
 - **M7.3:** Budget aggregation, time-phased cost distribution, and S-curve / cash-flow engines.
 - **M7.4:** PDF extraction ingestion contract, ambiguity workflow, and mandatory human approval gate.
 - **M7.5–M7.6:** Primavera P6 `.xer` and `.pmxml` read/write adapters and XSD/foreign-key export pipelines.

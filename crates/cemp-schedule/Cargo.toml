@@ -8,6 +8,7 @@ description = "Vendor-neutral canonical project scheduling domain model, calenda
 
 [dependencies]
 chrono = { workspace = true }
+chrono-tz = { workspace = true }
 hex = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

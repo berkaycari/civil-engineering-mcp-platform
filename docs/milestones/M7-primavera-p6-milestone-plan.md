@@ -1,9 +1,9 @@
 # M7 Milestone Plan — Primavera P6 Integration & Deterministic CPM Scheduling
 
-**Status:** In Progress (`M7.1` Completed; `M7.2`–`M7.8` Planned)
-**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md)
+**Status:** In Progress (`M7.1`–`M7.2` Completed; `M7.3`–`M7.8` Planned)
+**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md)
 **ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**M7.1 Acceptance Record:** [M7.1 Canonical Schedule Domain Acceptance](M7.1-canonical-schedule-domain-acceptance.md)
+**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md)
 **Prerequisites:** M6.8 completion (`M6.8.6`–`M6.8.7`). Zero dependency on `M8` (Python Engineering Worker Runtime).
 
 ---
@@ -20,15 +20,15 @@
 - **Acceptance Criteria:** Met — see [M7.1 Acceptance Record](M7.1-canonical-schedule-domain-acceptance.md).
 - **Out of Scope:** CPM calculation, cash flow, PDF parsing, XER/PMXML I/O, MCP tool wiring.
 
-### M7.2 — Calendar Engine & Deterministic CPM Core
+### M7.2 — Calendar Engine & Deterministic CPM Core (**COMPLETED**)
 - **Objective:** Implement deterministic working-calendar arithmetic, DAG validation, Forward/Backward pass, and float analysis.
-- **Scope:** 5/6/7-day calendars, holidays, special working exceptions, activity-specific vs project default calendars, working time intervals, timezone/integer-tick time representation, `FS`/`SS`/`FF`/`SF` relationships, positive/negative lag with explicit `lag_calendar_basis`, multi-critical-path support, negative float, and successor-aware Free Float.
+- **Scope:** 5/6/7-day calendars, holidays, special working exceptions, activity-specific vs project default calendars, working time intervals, timezone (`chrono-tz` + fixed offsets)/integer-tick time representation, `FS`/`SS`/`FF`/`SF` relationships, positive/negative lag with explicit `lag_calendar_basis`, all 10 constraint types (`Hard` vs `PreferredTarget`), multi-critical-path support, negative float, and relationship-aware Free Float.
 - **Dependencies:** `M7.1`.
-- **Deliverables:** `CalendarEngine`, `DagValidator`, `CpmSolver`, and deterministic float/critical-path analyzer in `crates/cemp-schedule`.
-- **Tests:** Single activity, FS chain, SS/FF/SF links, positive/negative lag, multi-predecessor/successor, cycle detection, disconnected activities, multiple critical paths, negative float, 5/6/7-day calendars, holidays, special workdays, weekend boundary dates.
-- **Security Boundaries:** Bounded graph traversal (cycle/depth limits), zero floating-point schedule drift, fail-closed on dangling or cyclic references.
-- **Acceptance Criteria:** All CPM and calendar test cases match hand-verified analytical benchmarks deterministically across platforms.
-- **Out of Scope:** Resource leveling, Monte Carlo simulation, Python worker execution.
+- **Deliverables:** `calendar_engine`, `graph`, `constraints_engine`, `cpm`, and `analysis` modules in `crates/cemp-schedule` (`CalendarRegistry`, `CompiledCalendar`, `ScheduleDag`, `run_cpm`, `ScheduleEngine`).
+- **Tests:** Offline calendar, constraint, CPM analytical, property-style inverse, determinism/provenance, and 100/1,000/10,000 scalability tests (`calendar_engine_tests`, `cpm_engine_tests`, `cpm_performance_tests`).
+- **Security Boundaries:** Bounded graph/calendar traversal (`MAX_CALENDAR_SEARCH_DAYS`, `max_critical_paths`), zero floating-point schedule drift, fail-closed on dangling, cyclic, non-working strict pin, DST ambiguity/gap, or stale revision references.
+- **Acceptance Criteria:** Met — see [M7.2 Acceptance Record](M7.2-calendar-cpm-acceptance.md).
+- **Out of Scope:** Resource leveling, Monte Carlo simulation, Python worker execution, budget/S-curves (`M7.3`), PDF extraction (`M7.4`), XER/PMXML (`M7.5`–`M7.6`), MCP tools (`M7.7`).
 
 ### M7.3 — Budget, Resource Cost & Cash Flow Engine
 - **Objective:** Implement deterministic cost aggregation, time-phased distribution, and S-curve generation decoupled from CPM internals.
