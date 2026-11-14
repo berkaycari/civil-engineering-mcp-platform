@@ -24,6 +24,7 @@ $RootFiles = @(
     "client.py",
     "compatibility.py",
     "diagnostics.py",
+    "lifecycle_acceptance.py",
     "protocol.py"
 )
 

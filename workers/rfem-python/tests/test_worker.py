@@ -3409,5 +3409,189 @@ class M682LicenseAddonDiscoveryTests(unittest.TestCase):
             self.assertNotIn(secret, ctx.exception.message)
 
 
+class M683SyntheticLifecycleTests(unittest.TestCase):
+    def test_offline_mock_lifecycle_passes_all_checks_without_solver(self) -> None:
+        from lifecycle_acceptance import (
+            CEMP_SYNTHETIC_MODEL_PREFIX,
+            run_m683_synthetic_lifecycle,
+        )
+
+        report = run_m683_synthetic_lifecycle(mock_mode=True)
+        self.assertEqual(report["milestone"], "M6.8.3")
+        self.assertEqual(report["overall_status"], "PASS")
+        self.assertFalse(report["solver_executed"])
+        self.assertTrue(report["synthetic_model"]["name"].startswith(CEMP_SYNTHETIC_MODEL_PREFIX))
+        self.assertEqual(report["cleanup"]["cleanup_status"], "CLEANED")
+        self.assertFalse(report["cleanup"]["model_still_open"])
+
+        checks = {c["check"]: c for c in report["readback_checks"]}
+        self.assertEqual(len(checks), 7)
+        for name, check in checks.items():
+            self.assertEqual(check["status"], "PASS", f"Expected {name} PASS, got {check}")
+
+    def test_preflight_failure_aborts_before_model_creation(self) -> None:
+        from lifecycle_acceptance import run_m683_synthetic_lifecycle
+
+        class _FailingClient:
+            def __init__(self) -> None:
+                self.create_called = False
+
+            def get_capabilities(self, refresh: bool = True) -> dict:
+                return {
+                    "rfem_version": "6.16.0006.370",
+                    "api_version": "2.16.6.370",
+                    "compatibility_status": "INCOMPATIBLE",
+                    "capabilities": {
+                        "static_analysis": {"status": "UNSUPPORTED"},
+                    },
+                    "quota_remaining": 0,
+                    "core_requests_consumed": 0,
+                    "service_requests_consumed": 0,
+                    "dlubal_subscription_requests_used": None,
+                }
+
+            def create_and_populate_model(self, *args, **kwargs):
+                self.create_called = True
+                raise AssertionError("create_and_populate_model must not be called")
+
+        client = _FailingClient()
+        report = run_m683_synthetic_lifecycle(mock_mode=False, client=client)
+        self.assertFalse(client.create_called)
+        self.assertEqual(report["overall_status"], "ABORTED_PREFLIGHT")
+        self.assertEqual(report["error"]["code"], "ERR_M683_PREFLIGHT_FAILED")
+        self.assertFalse(report["solver_executed"])
+
+    def test_cleanup_refuses_non_cemp_model_or_missing_guid(self) -> None:
+        from lifecycle_acceptance import cleanup_cemp_synthetic_model
+
+        class _DummyClient:
+            def _connect_app(self):
+                raise AssertionError("_connect_app must not be called on ownership violation")
+
+        with self.assertRaises(RfemClientError) as ctx1:
+            cleanup_cemp_synthetic_model(
+                _DummyClient(),
+                model_name="Yildirim_Tower_Real_Model",
+                model_guid="11111111-1111-1111-1111-111111111111",
+            )
+        self.assertEqual(ctx1.exception.code, "ERR_OWNERSHIP_VIOLATION")
+
+        with self.assertRaises(RfemClientError) as ctx2:
+            cleanup_cemp_synthetic_model(
+                _DummyClient(),
+                model_name="CEMP_M683_SYNTH_TEST_001",
+                model_guid="",
+            )
+        self.assertEqual(ctx2.exception.code, "ERR_OWNERSHIP_VIOLATION")
+
+    def test_model_name_collision_rejected_before_creation(self) -> None:
+        from lifecycle_acceptance import run_m683_synthetic_lifecycle
+
+        class _CollisionClient:
+            def __init__(self) -> None:
+                self.create_called = False
+
+            def get_capabilities(self, refresh: bool = True) -> dict:
+                return {
+                    "rfem_version": "6.16.0006.370",
+                    "api_version": "2.16.6.370",
+                    "compatibility_status": "COMPATIBLE",
+                    "capabilities": {
+                        "static_analysis": {"status": "SUPPORTED"},
+                    },
+                    "quota_remaining": 100,
+                    "core_requests_consumed": 1,
+                    "service_requests_consumed": 0,
+                    "dlubal_subscription_requests_used": 100,
+                }
+
+            def _connect_app(self):
+                class _App:
+                    def get_model_list(self):
+                        return [{"name": "CEMP_M683_SYNTH_COLLIDE", "guid": "aaaa"}]
+
+                return _App()
+
+            def create_and_populate_model(self, *args, **kwargs):
+                self.create_called = True
+                raise AssertionError("create_and_populate_model must not be called on collision")
+
+        client = _CollisionClient()
+        report = run_m683_synthetic_lifecycle(
+            mock_mode=False,
+            target_model_name="CEMP_M683_SYNTH_COLLIDE",
+            client=client,
+        )
+        self.assertFalse(client.create_called)
+        self.assertEqual(report["overall_status"], "FAIL")
+        self.assertEqual(report["error"]["code"], "ERR_MODEL_NAME_COLLISION")
+
+    def test_cleanup_failure_reports_honestly_when_close_raises_or_model_remains_open(self) -> None:
+        from lifecycle_acceptance import cleanup_cemp_synthetic_model
+
+        class _CloseFailApp:
+            def close_model(self, **kwargs):
+                raise RuntimeError("gRPC connection lost during close")
+
+            def get_model_list(self):
+                return [{"name": "CEMP_M683_SYNTH_FAIL", "guid": "guid-123"}]
+
+        class _CloseFailClient:
+            def _connect_app(self):
+                return _CloseFailApp()
+
+        res1 = cleanup_cemp_synthetic_model(
+            _CloseFailClient(),
+            model_name="CEMP_M683_SYNTH_FAIL",
+            model_guid="guid-123",
+        )
+        self.assertEqual(res1["cleanup_status"], "CLEANUP_FAILED")
+        self.assertTrue(res1["model_still_open"])
+
+        class _StillOpenApp:
+            def close_model(self, **kwargs):
+                return None
+
+            def get_model_list(self):
+                return [{"name": "CEMP_M683_SYNTH_STILL_OPEN", "guid": "guid-456"}]
+
+        class _StillOpenClient:
+            def _connect_app(self):
+                return _StillOpenApp()
+
+        res2 = cleanup_cemp_synthetic_model(
+            _StillOpenClient(),
+            model_name="CEMP_M683_SYNTH_STILL_OPEN",
+            model_guid="guid-456",
+        )
+        self.assertEqual(res2["cleanup_status"], "CLEANUP_FAILED")
+        self.assertTrue(res2["model_still_open"])
+
+    def test_verify_readback_checks_detects_coordinate_drift(self) -> None:
+        from lifecycle_acceptance import (
+            build_synthetic_3d_frame_plan,
+            verify_readback_checks,
+        )
+
+        plan = build_synthetic_3d_frame_plan()
+        drifted_nodes = [dict(n) for n in plan["nodes"]]
+        drifted_nodes[1] = {**drifted_nodes[1], "z": {"value": 4.25, "unit": "m"}}
+        fake_create_result = {
+            "verification": {"status": "PASS", "mismatches": []},
+            "model": {
+                "metadata": dict(plan["metadata"]),
+                "nodes": drifted_nodes,
+                "lines": list(plan["lines"]),
+                "members": list(plan["members"]),
+                "materials": list(plan["materials"]),
+                "cross_sections": list(plan["cross_sections"]),
+                "nodal_supports": list(plan["nodal_supports"]),
+            },
+        }
+        checks = verify_readback_checks(plan, fake_create_result)
+        by_name = {c["check"]: c for c in checks}
+        self.assertEqual(by_name["node_coordinates"]["status"], "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()

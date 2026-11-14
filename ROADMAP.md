@@ -941,7 +941,7 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 
 ### M6 — RFEM 6 structural analysis integration (Pilot Structural Adapter)
 
-**Status:** In Progress (M6.0–M6.8 Implemented; M6.5 Accepted with Documented Contract Limitations; M6.8 Code, Fault-Injection, Packaging & CI Verified, Live RFEM 6.16 Session Execution Not Verified in M6.8 Pass)
+**Status:** **COMPLETED** (M6.0–M6.8.3 Implemented & Verified; M6.5 Accepted with Documented Contract Limitations; Live RFEM 6.16 ApplicationInfo, License/Add-on Discovery, and Isolated Synthetic Model Lifecycle Verified)
 **Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md), [`docs/milestones/M6.2.2-acceptance-record.md`](docs/milestones/M6.2.2-acceptance-record.md), [`docs/milestones/M6.3-acceptance-record.md`](docs/milestones/M6.3-acceptance-record.md), [`docs/milestones/M6.3.1-acceptance-record.md`](docs/milestones/M6.3.1-acceptance-record.md), [`docs/milestones/M6.3.1.1-acceptance-record.md`](docs/milestones/M6.3.1.1-acceptance-record.md), [`docs/milestones/M6.3.1.2-acceptance-record.md`](docs/milestones/M6.3.1.2-acceptance-record.md), [`docs/milestones/M6.3.2-stage-1-preview-acceptance.md`](docs/milestones/M6.3.2-stage-1-preview-acceptance.md), [`docs/milestones/M6.3.2-stage-2-live-acceptance.md`](docs/milestones/M6.3.2-stage-2-live-acceptance.md), [`docs/milestones/M6.3.2-acceptance-record.md`](docs/milestones/M6.3.2-acceptance-record.md), [`docs/milestones/M6.4-live-solver-acceptance.md`](docs/milestones/M6.4-live-solver-acceptance.md), [`docs/milestones/M6.5-live-results-acceptance.md`](docs/milestones/M6.5-live-results-acceptance.md), [`docs/milestones/M6.6-engineering-verification-acceptance.md`](docs/milestones/M6.6-engineering-verification-acceptance.md)
 **Technical Specifications:** [RFEM 6 Integration Architecture](docs/architecture/rfem-6-integration.md), [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](docs/architecture/rfem-6-capability-matrix.md)
 
@@ -1153,7 +1153,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.8 — Packaging, compatibility and reliability acceptance
 
-**Status:** **COMPLETED** (Offline/CI/Fault-Injection/Packaging Verified; Live RFEM 6.16 Execution Not Verified in M6.8 Pass — see [M6.8 Acceptance Record](docs/milestones/M6.8-packaging-compatibility-reliability-acceptance.md))
+**Status:** **COMPLETED** (Offline/CI/Fault-Injection/Packaging Verified + M6.8.1/M6.8.2/M6.8.3 Live RFEM 6.16 Verified — see [M6.8 Acceptance Record](docs/milestones/M6.8-packaging-compatibility-reliability-acceptance.md))
 
 - Centralized RFEM 6.16 / `dlubal.api` 2.16 / Python 3.12+ compatibility inventory and fail-closed enforcement (`workers/rfem-python/compatibility.py`, `client.py`, `docs/architecture/rfem-6-compatibility-matrix.md`).
 - Read-only 14-dimension diagnostic & preflight system (`workers/rfem-python/diagnostics.py`, `workers/rfem-python/scripts/diagnose_rfem.py`) with strict secret redaction.
@@ -1243,9 +1243,9 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), and M6.8 (packaging, compatibility matrix, 14-dimension diagnostics, and deterministic fault-injection acceptance; live RFEM 6.16 session execution not verified in M6.8 pass).
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), and M6.8 (`M6.8`–`M6.8.3` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, and live isolated synthetic model lifecycle acceptance).
 **Pending:** M7 (SAP2000), M8 (Python scientific worker), M9 (cross-application workflow), and M10 (production hardening).
-**Blocked / In Progress:** M6.8 live RFEM 6.16 session re-verification (host `RFEM6.exe` not running during M6.8 automated pass); M7 (SAP2000) next.
+**Blocked / In Progress:** None for M6.8; M7 (SAP2000) next.
 
 ## Technical decisions and detailed documentation
 
