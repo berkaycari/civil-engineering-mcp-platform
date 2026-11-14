@@ -436,3 +436,20 @@ fn test_acceleration_units_and_mass_gram_disambiguation() {
         .convert(1.0, EngineeringUnit::Kg)
         .is_err());
 }
+
+#[test]
+fn test_rotational_stiffness_units() {
+    use cemp_units::{RotationalStiffness, RotationalStiffnessKNmRad, RotationalStiffnessNmRad};
+
+    let k_nm = RotationalStiffness::newton_meters_per_radian(2500.0);
+    let k_knm: RotationalStiffnessKNmRad = k_nm.to();
+    assert!((k_knm.value() - 2.5).abs() < 1e-12);
+    let back: RotationalStiffnessNmRad = k_knm.to();
+    assert!((back.value() - 2500.0).abs() < 1e-12);
+
+    let eu_nm = EngineeringUnit::parse("N·m/rad").unwrap();
+    let eu_knm = EngineeringUnit::parse("kN·m/rad").unwrap();
+    assert_eq!(eu_nm.dimension(), Dimension::RotationalStiffness);
+    assert!((eu_knm.convert(3.5, eu_nm).unwrap() - 3500.0).abs() < 1e-12);
+    assert!(eu_nm.convert(1.0, EngineeringUnit::NPerM).is_err());
+}

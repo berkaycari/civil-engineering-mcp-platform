@@ -19,6 +19,7 @@ use thiserror::Error;
 
 pub mod results;
 pub mod solver;
+pub mod surfaces_and_connections;
 pub mod verification;
 pub use results::{
     RawResultUnitMetadata, StructuralEngineeringTables, StructuralLoadingMetadata,
@@ -31,14 +32,22 @@ pub use solver::{
     DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,
     SolverLifecycleState, SolverLifecycleStateMachine, SolverTransitionError,
 };
+pub use surfaces_and_connections::{
+    ConnectionModelKind, ExtendedStructuralModel, ExtendedStructuralModelSummary,
+    LineSupportCoordinateSystem, MaterialReference, OrthotropicAxisConvention,
+    RotationalDofBehavior, StructuralLineSupport, StructuralOrthotropicMaterial,
+    StructuralSemiRigidJoint, StructuralSurface, StructuralSurfaceClassification,
+    StructuralSurfaceLocalAxes, StructuralSurfaceOpening, StructuralSurfaceThickness,
+    SurfaceNormalSense, SurfaceStiffnessType, TranslationalDofBehavior,
+};
 pub use verification::{
-    verify_structural_engineering, CheckSeverity, CheckStatus, ConnectionClassification,
-    ConnectionEnd, ConnectionStiffnessSpec, DeclaredResultUnits, EngineeringCheckResult,
-    EvidenceReference, GateStatus, HumanEngineeringReview, InputProvenanceStatus,
-    InputProvenanceSummary, LoadingVerificationSpec, MaterialConstitutiveModel, PromotionOutcome,
-    PropertyProvenanceRecord, SolverExecutionEvidence, StructuralVerificationReport,
-    SupportReactionConvention, UnitVerificationSpec, UnsupportedEntityKind,
-    UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
+    verify_extended_structural_engineering, verify_structural_engineering, CheckSeverity,
+    CheckStatus, ConnectionClassification, ConnectionEnd, ConnectionStiffnessSpec,
+    DeclaredResultUnits, EngineeringCheckResult, EvidenceReference, GateStatus,
+    HumanEngineeringReview, InputProvenanceStatus, InputProvenanceSummary, LoadingVerificationSpec,
+    MaterialConstitutiveModel, PromotionOutcome, PropertyProvenanceRecord, SolverExecutionEvidence,
+    StructuralVerificationReport, SupportReactionConvention, UnitVerificationSpec,
+    UnsupportedEntityKind, UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
     VerificationEvidenceContext, VerificationFreshnessReport, VerificationTolerances,
     STRUCTURAL_VERIFICATION_SCHEMA_VERSION,
 };

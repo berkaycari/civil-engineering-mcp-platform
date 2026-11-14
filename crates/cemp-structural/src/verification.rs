@@ -6,9 +6,10 @@
 //! `VerificationLevel::EngineeringChecked` (Level 7).
 
 use crate::{
-    LoadActionCategory, SolverLifecycleState, StructuralCrossSection, StructuralLoadCase,
+    ConnectionModelKind, ExtendedStructuralModel, LoadActionCategory, MaterialReference,
+    RotationalDofBehavior, SolverLifecycleState, StructuralCrossSection, StructuralLoadCase,
     StructuralMaterial, StructuralMemberHinge, StructuralModel, StructuralNodalSupport,
-    StructuralResultBundle,
+    StructuralResultBundle, StructuralSurface, SurfaceStiffnessType, TranslationalDofBehavior,
 };
 use cemp_adapter_api::VerificationLevel;
 use cemp_units::{Dimension, EngineeringUnit, TableDataType};
@@ -550,6 +551,35 @@ pub fn verify_structural_engineering(
     let model_sha256 = model
         .canonical_sha256()
         .unwrap_or_else(|_| "UNSERIALIZABLE_MODEL".to_string());
+    verify_structural_engineering_core(model, None, model_sha256, result_bundle, context)
+}
+
+/// Evaluates all 12 core verification categories plus 2D surface/orthotropic/joint checks
+/// (`CHK-13`, `CHK-14`) against an [`ExtendedStructuralModel`] using its canonical SHA-256.
+pub fn verify_extended_structural_engineering(
+    model: &ExtendedStructuralModel,
+    result_bundle: Option<&StructuralResultBundle>,
+    context: &VerificationEvidenceContext,
+) -> StructuralVerificationReport {
+    let model_sha256 = model
+        .canonical_sha256()
+        .unwrap_or_else(|_| "UNSERIALIZABLE_MODEL".to_string());
+    verify_structural_engineering_core(
+        &model.base,
+        Some(model),
+        model_sha256,
+        result_bundle,
+        context,
+    )
+}
+
+fn verify_structural_engineering_core(
+    model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
+    model_sha256: String,
+    result_bundle: Option<&StructuralResultBundle>,
+    context: &VerificationEvidenceContext,
+) -> StructuralVerificationReport {
     let bundle_sha256 = result_bundle.and_then(|b| b.canonical_sha256().ok());
 
     let node_map: BTreeMap<u32, &crate::StructuralNode> =
@@ -571,11 +601,11 @@ pub fn verify_structural_engineering(
         model.load_cases.iter().map(|lc| (lc.id, lc)).collect();
 
     let mut staleness_reasons = Vec::new();
-    let check_01 = check_model_completeness(model);
-    let check_02 = check_connectivity(model, &node_map, &line_map, &context.tolerances);
-    let check_03 = check_materials(model, context);
-    let check_04 = check_cross_sections(model, &mat_map);
-    let check_05 = check_supports(model, &node_map, &line_map, &context.tolerances);
+    let check_01 = check_model_completeness(model, ext);
+    let check_02 = check_connectivity(model, ext, &node_map, &line_map, &context.tolerances);
+    let check_03 = check_materials(model, ext, context);
+    let check_04 = check_cross_sections(model, ext, &mat_map);
+    let check_05 = check_supports(model, ext, &node_map, &line_map, &context.tolerances);
     let check_06 = check_hinges_and_connections(model, &hinge_map, context);
     let check_07 = check_load_cases_and_combinations(model, &lc_map, context);
     let check_08 = check_analysis_configuration(model, &setting_map);
@@ -595,12 +625,39 @@ pub fn verify_structural_engineering(
     );
     let (check_11, input_provenance_summary) =
         check_input_provenance(model, &model_sha256, bundle_sha256.as_deref(), context);
-    let (check_12, unsupported_findings) = check_unsupported_elements(model, context);
+    let (mut check_12, mut unsupported_findings) = check_unsupported_elements(model, context);
 
-    let checks = vec![
+    let mut checks = vec![
         check_01, check_02, check_03, check_04, check_05, check_06, check_07, check_08, check_09,
-        check_10, check_11, check_12,
+        check_10, check_11,
     ];
+
+    if let Some(extended) = ext {
+        let mut ext_unsupported = Vec::new();
+        let check_13 = check_surfaces_and_orthotropy(
+            extended,
+            &node_map,
+            &line_map,
+            &mat_map,
+            context,
+            &mut ext_unsupported,
+        );
+        let check_14 = check_semi_rigid_joints_and_line_supports(
+            extended,
+            &node_map,
+            &line_map,
+            &mut ext_unsupported,
+        );
+        if !ext_unsupported.is_empty() {
+            unsupported_findings.extend(ext_unsupported);
+            check_12 = build_unsupported_elements_check(&unsupported_findings);
+        }
+        checks.push(check_12);
+        checks.push(check_13);
+        checks.push(check_14);
+    } else {
+        checks.push(check_12);
+    }
 
     let evidence_fresh = staleness_reasons.is_empty();
     let provenance = VerificationProvenance {
@@ -681,32 +738,56 @@ fn make_check(
     }
 }
 
-fn check_model_completeness(model: &StructuralModel) -> EngineeringCheckResult {
+fn check_model_completeness(
+    model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
+) -> EngineeringCheckResult {
     let mut issues = Vec::new();
     let mut entities = Vec::new();
 
     if model.metadata.model_name.trim().is_empty() {
         issues.push("metadata.model_name is empty".to_string());
     }
-    if let Err(err) = model.validate() {
+    if let Some(extended) = ext {
+        if let Err(err) = extended.validate() {
+            issues.push(format!("ExtendedStructuralModel::validate() failed: {err}"));
+        }
+    } else if let Err(err) = model.validate() {
         issues.push(format!("StructuralModel::validate() failed: {err}"));
     }
 
+    let has_surfaces = ext.is_some_and(|e| !e.surfaces.is_empty());
+    let has_ortho = ext.is_some_and(|e| !e.orthotropic_materials.is_empty());
+    let has_line_supports = ext.is_some_and(|e| !e.line_supports.is_empty());
+
     let required_counts = [
-        ("nodes", model.nodes.len()),
-        ("lines", model.lines.len()),
-        ("members", model.members.len()),
-        ("materials", model.materials.len()),
-        ("cross_sections", model.cross_sections.len()),
-        ("nodal_supports", model.nodal_supports.len()),
-        ("load_cases", model.load_cases.len()),
+        ("nodes", model.nodes.len(), true),
+        ("lines", model.lines.len(), !has_surfaces),
+        ("members", model.members.len(), !has_surfaces),
+        (
+            "materials",
+            model.materials.len() + usize::from(has_ortho),
+            true,
+        ),
+        (
+            "cross_sections",
+            model.cross_sections.len(),
+            !model.members.is_empty() || !has_surfaces,
+        ),
+        (
+            "nodal_supports",
+            model.nodal_supports.len() + usize::from(has_line_supports),
+            true,
+        ),
+        ("load_cases", model.load_cases.len(), true),
         (
             "static_analysis_settings",
             model.static_analysis_settings.len(),
+            true,
         ),
     ];
-    for (name, count) in required_counts {
-        if count == 0 {
+    for (name, count, required) in required_counts {
+        if required && count == 0 {
             issues.push(format!("Required structural collection '{name}' is empty"));
             entities.push(VerificationEntityRef::new(name, None, Some("empty".into())));
         }
@@ -757,11 +838,13 @@ fn check_model_completeness(model: &StructuralModel) -> EngineeringCheckResult {
 
 fn check_connectivity(
     model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
     node_map: &BTreeMap<u32, &crate::StructuralNode>,
     line_map: &BTreeMap<u32, &crate::StructuralLine>,
     tol: &VerificationTolerances,
 ) -> EngineeringCheckResult {
-    if model.nodes.is_empty() || model.members.is_empty() {
+    let has_surfaces = ext.is_some_and(|e| !e.surfaces.is_empty());
+    if model.nodes.is_empty() || (model.members.is_empty() && !has_surfaces) {
         return make_check(
             "CHK-02-CONNECTIVITY",
             VerificationCategory::NodeMemberConnectivity,
@@ -770,7 +853,7 @@ fn check_connectivity(
             true,
             Vec::new(),
             Vec::new(),
-            "Cannot verify node and member connectivity because nodes or members are empty.",
+            "Cannot verify node and member/surface connectivity because nodes or structural elements are empty.",
             false,
         );
     }
@@ -847,6 +930,38 @@ fn check_connectivity(
         }
         if total_len <= tol.geometry_length_tol_m {
             issues.push(format!("Member {} has zero total length", member.id));
+        }
+    }
+
+    if let Some(extended) = ext {
+        for surface in &extended.surfaces {
+            let n = surface.boundary_node_ids.len();
+            for i in 0..n {
+                let a = surface.boundary_node_ids[i];
+                let b = surface.boundary_node_ids[(i + 1) % n];
+                adj.entry(a).or_default().insert(b);
+                adj.entry(b).or_default().insert(a);
+                connected_nodes.insert(a);
+                connected_nodes.insert(b);
+            }
+            for opening in &surface.openings {
+                let m = opening.boundary_node_ids.len();
+                for i in 0..m {
+                    let a = opening.boundary_node_ids[i];
+                    let b = opening.boundary_node_ids[(i + 1) % m];
+                    adj.entry(a).or_default().insert(b);
+                    adj.entry(b).or_default().insert(a);
+                    connected_nodes.insert(a);
+                    connected_nodes.insert(b);
+                }
+                if let (Some(&surf_anchor), Some(&op_anchor)) = (
+                    surface.boundary_node_ids.first(),
+                    opening.boundary_node_ids.first(),
+                ) {
+                    adj.entry(surf_anchor).or_default().insert(op_anchor);
+                    adj.entry(op_anchor).or_default().insert(surf_anchor);
+                }
+            }
         }
     }
 
@@ -943,8 +1058,28 @@ fn connected_components(adj: &BTreeMap<u32, BTreeSet<u32>>) -> Vec<BTreeSet<u32>
 
 fn check_materials(
     model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
     context: &VerificationEvidenceContext,
 ) -> EngineeringCheckResult {
+    let has_ortho = ext.is_some_and(|e| !e.orthotropic_materials.is_empty());
+    if model.materials.is_empty() && has_ortho {
+        return make_check(
+            "CHK-03-MATERIAL-COMPLETENESS",
+            VerificationCategory::MaterialCompleteness,
+            CheckStatus::Pass,
+            CheckSeverity::Info,
+            true,
+            vec![EvidenceReference {
+                kind: "material_catalog".into(),
+                reference_id: "orthotropic_only".into(),
+                sha256: None,
+                detail: "Model relies exclusively on orthotropic materials validated in CHK-13-SURFACES-AND-ORTHOTROPY.".into(),
+            }],
+            Vec::new(),
+            "Isotropic base material list is empty; orthotropic materials are verified in CHK-13.",
+            false,
+        );
+    }
     if model.materials.is_empty() {
         return make_check(
             "CHK-03-MATERIAL-COMPLETENESS",
@@ -1194,9 +1329,23 @@ fn check_materials(
 
 fn check_cross_sections(
     model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
     mat_map: &BTreeMap<u32, &StructuralMaterial>,
 ) -> EngineeringCheckResult {
     if model.cross_sections.is_empty() {
+        if model.members.is_empty() && ext.is_some_and(|e| !e.surfaces.is_empty()) {
+            return make_check(
+                "CHK-04-CROSS-SECTION-COMPLETENESS",
+                VerificationCategory::CrossSectionCompleteness,
+                CheckStatus::NotApplicable,
+                CheckSeverity::Info,
+                false,
+                Vec::new(),
+                Vec::new(),
+                "No 1D members or cross-sections defined; 2D surface thicknesses are validated in CHK-13.",
+                false,
+            );
+        }
         return make_check(
             "CHK-04-CROSS-SECTION-COMPLETENESS",
             VerificationCategory::CrossSectionCompleteness,
@@ -1308,13 +1457,31 @@ fn is_restrained(spring: crate::SupportSpring) -> bool {
     }
 }
 
+fn is_translational_restrained(beh: TranslationalDofBehavior) -> bool {
+    match beh {
+        TranslationalDofBehavior::Fixed => true,
+        TranslationalDofBehavior::Free => false,
+        TranslationalDofBehavior::Spring(k) => k.is_finite() && k.value() > 0.0,
+    }
+}
+
+fn is_rotational_restrained(beh: RotationalDofBehavior) -> bool {
+    match beh {
+        RotationalDofBehavior::Fixed => true,
+        RotationalDofBehavior::Free => false,
+        RotationalDofBehavior::Spring(k) => k.is_finite() && k.value() > 0.0,
+    }
+}
+
 fn check_supports(
     model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
     node_map: &BTreeMap<u32, &crate::StructuralNode>,
     line_map: &BTreeMap<u32, &crate::StructuralLine>,
     tol: &VerificationTolerances,
 ) -> EngineeringCheckResult {
-    if model.nodal_supports.is_empty() {
+    let has_line_supports = ext.is_some_and(|e| !e.line_supports.is_empty());
+    if model.nodal_supports.is_empty() && !has_line_supports {
         return make_check(
             "CHK-05-SUPPORT-COMPLETENESS",
             VerificationCategory::SupportBoundaryConditions,
@@ -1323,7 +1490,7 @@ fn check_supports(
             true,
             Vec::new(),
             Vec::new(),
-            "Missing support conditions: model defines zero nodal supports.",
+            "Missing support conditions: model defines zero nodal or line supports.",
             false,
         );
     }
@@ -1331,6 +1498,7 @@ fn check_supports(
     let mut issues = Vec::new();
     let mut entities = Vec::new();
     let mut supported_nodes: BTreeMap<u32, &StructuralNodalSupport> = BTreeMap::new();
+    let mut all_supported_node_ids = BTreeSet::new();
     let mut tx = false;
     let mut ty = false;
     let mut tz = false;
@@ -1346,6 +1514,7 @@ fn check_supports(
                     nid
                 ));
             }
+            all_supported_node_ids.insert(nid);
         }
         tx |= is_restrained(sup.translation_x);
         ty |= is_restrained(sup.translation_y);
@@ -1353,6 +1522,24 @@ fn check_supports(
         rx |= is_restrained(sup.rotation_x);
         ry |= is_restrained(sup.rotation_y);
         rz |= is_restrained(sup.rotation_z);
+    }
+
+    if let Some(extended) = ext {
+        for lsup in &extended.line_supports {
+            tx |= is_translational_restrained(lsup.translation_x);
+            ty |= is_translational_restrained(lsup.translation_y);
+            tz |= is_translational_restrained(lsup.translation_z);
+            rx |= is_rotational_restrained(lsup.rotation_x);
+            ry |= is_rotational_restrained(lsup.rotation_y);
+            rz |= is_rotational_restrained(lsup.rotation_z);
+            for &lid in &lsup.line_ids {
+                if let Some(line) = line_map.get(&lid) {
+                    for &nid in &line.node_ids {
+                        all_supported_node_ids.insert(nid);
+                    }
+                }
+            }
+        }
     }
 
     for node in &model.nodes {
@@ -1381,8 +1568,8 @@ fn check_supports(
     }
 
     // Check 3D rigid-body rotational stability across supported node geometry.
-    let support_pts: Vec<[f64; 3]> = supported_nodes
-        .keys()
+    let support_pts: Vec<[f64; 3]> = all_supported_node_ids
+        .iter()
         .filter_map(|nid| node_map.get(nid))
         .map(|n| [n.x.value(), n.y.value(), n.z.value()])
         .collect();
@@ -1450,8 +1637,35 @@ fn check_supports(
             }
         }
     }
+    if let Some(extended) = ext {
+        for surface in &extended.surfaces {
+            let n = surface.boundary_node_ids.len();
+            for i in 0..n {
+                let a = surface.boundary_node_ids[i];
+                let b = surface.boundary_node_ids[(i + 1) % n];
+                adj.entry(a).or_default().insert(b);
+                adj.entry(b).or_default().insert(a);
+            }
+            for opening in &surface.openings {
+                let m = opening.boundary_node_ids.len();
+                for i in 0..m {
+                    let a = opening.boundary_node_ids[i];
+                    let b = opening.boundary_node_ids[(i + 1) % m];
+                    adj.entry(a).or_default().insert(b);
+                    adj.entry(b).or_default().insert(a);
+                }
+                if let (Some(&surf_anchor), Some(&op_anchor)) = (
+                    surface.boundary_node_ids.first(),
+                    opening.boundary_node_ids.first(),
+                ) {
+                    adj.entry(surf_anchor).or_default().insert(op_anchor);
+                    adj.entry(op_anchor).or_default().insert(surf_anchor);
+                }
+            }
+        }
+    }
     for (idx, comp) in connected_components(&adj).iter().enumerate() {
-        if !comp.iter().any(|nid| supported_nodes.contains_key(nid)) {
+        if !comp.iter().any(|nid| all_supported_node_ids.contains(nid)) {
             issues.push(format!(
                 "Disconnected structural component {} has no support",
                 idx + 1
@@ -3109,25 +3323,29 @@ fn check_unsupported_elements(
         }
     }
 
+    (build_unsupported_elements_check(&findings), findings)
+}
+
+fn build_unsupported_elements_check(
+    findings: &[UnsupportedEntityNotice],
+) -> EngineeringCheckResult {
     if findings.is_empty() {
-        return (
-            make_check(
-                "CHK-12-UNSUPPORTED-ELEMENTS",
-                VerificationCategory::UnsupportedElements,
-                CheckStatus::Pass,
-                CheckSeverity::Info,
-                true,
-                vec![EvidenceReference {
-                    kind: "unsupported_entity_scan".into(),
-                    reference_id: "none_detected".into(),
-                    sha256: None,
-                    detail: "All model elements fall within supported 1D linear structural verification scope.".into(),
-                }],
-                Vec::new(),
-                "No unsupported structural elements, materials, or analysis capabilities detected.",
-                false,
-            ),
-            findings,
+        return make_check(
+            "CHK-12-UNSUPPORTED-ELEMENTS",
+            VerificationCategory::UnsupportedElements,
+            CheckStatus::Pass,
+            CheckSeverity::Info,
+            true,
+            vec![EvidenceReference {
+                kind: "unsupported_entity_scan".into(),
+                reference_id: "none_detected".into(),
+                sha256: None,
+                detail: "All model elements fall within supported structural verification scope."
+                    .into(),
+            }],
+            Vec::new(),
+            "No unsupported structural elements, materials, or analysis capabilities detected.",
+            false,
         );
     }
 
@@ -3144,31 +3362,28 @@ fn check_unsupported_elements(
     let has_blocking = findings.iter().any(|f| f.blocking_for_level7);
     let summary_list: Vec<String> = findings.iter().map(|f| f.reason.clone()).collect();
 
-    (
-        make_check(
-            "CHK-12-UNSUPPORTED-ELEMENTS",
-            VerificationCategory::UnsupportedElements,
-            if has_blocking {
-                CheckStatus::Blocked
-            } else {
-                CheckStatus::Pass
-            },
-            if has_blocking {
-                CheckSeverity::Error
-            } else {
-                CheckSeverity::Warning
-            },
-            true,
-            Vec::new(),
-            entities,
-            format!(
-                "Explicitly reported {} unsupported element/capability notice(s) without silent discarding: {}",
-                findings.len(),
-                summary_list.join("; ")
-            ),
-            true,
+    make_check(
+        "CHK-12-UNSUPPORTED-ELEMENTS",
+        VerificationCategory::UnsupportedElements,
+        if has_blocking {
+            CheckStatus::Blocked
+        } else {
+            CheckStatus::Pass
+        },
+        if has_blocking {
+            CheckSeverity::Error
+        } else {
+            CheckSeverity::Warning
+        },
+        true,
+        Vec::new(),
+        entities,
+        format!(
+            "Explicitly reported {} unsupported element/capability notice(s) without silent discarding: {}",
+            findings.len(),
+            summary_list.join("; ")
         ),
-        findings,
+        true,
     )
 }
 
@@ -3286,4 +3501,533 @@ fn evaluate_level7_promotion(
         human_review_required: any_human_review_required,
         human_review_satisfied,
     }
+}
+
+fn check_surfaces_and_orthotropy(
+    model: &ExtendedStructuralModel,
+    node_map: &BTreeMap<u32, &crate::StructuralNode>,
+    line_map: &BTreeMap<u32, &crate::StructuralLine>,
+    iso_mat_map: &BTreeMap<u32, &StructuralMaterial>,
+    context: &VerificationEvidenceContext,
+    unsupported_out: &mut Vec<UnsupportedEntityNotice>,
+) -> EngineeringCheckResult {
+    if model.orthotropic_materials.is_empty()
+        && model.surface_thicknesses.is_empty()
+        && model.surfaces.is_empty()
+    {
+        return make_check(
+            "CHK-13-SURFACES-AND-ORTHOTROPY",
+            VerificationCategory::MaterialCompleteness,
+            CheckStatus::NotApplicable,
+            CheckSeverity::Info,
+            false,
+            Vec::new(),
+            Vec::new(),
+            "No 2D surfaces or orthotropic materials defined in model.",
+            false,
+        );
+    }
+
+    let mut failures = Vec::new();
+    let mut review_notes = Vec::new();
+    let mut entities = Vec::new();
+    let ortho_mat_map: BTreeMap<u32, &crate::StructuralOrthotropicMaterial> = model
+        .orthotropic_materials
+        .iter()
+        .map(|m| (m.id, m))
+        .collect();
+    let thickness_map: BTreeMap<u32, &crate::StructuralSurfaceThickness> = model
+        .surface_thicknesses
+        .iter()
+        .map(|t| (t.id, t))
+        .collect();
+
+    for mat in &model.orthotropic_materials {
+        let mid = Some(mat.id.to_string());
+        if let Err(err) = mat.validate() {
+            failures.push(format!("Orthotropic material {} invalid: {err}", mat.id));
+            entities.push(VerificationEntityRef::new(
+                "orthotropic_material",
+                mid.clone(),
+                Some(err.to_string()),
+            ));
+        }
+        match mat.density {
+            Some(rho) => {
+                let expected_gamma = rho.value() * STANDARD_GRAVITY_M_S2;
+                let rel_diff =
+                    (mat.unit_weight.value() - expected_gamma).abs() / expected_gamma.max(1.0);
+                if rel_diff > context.tolerances.material_weight_rel_tol {
+                    failures.push(format!(
+                        "Orthotropic material {} unit_weight={:.2} N/m³ diverges {:.2}% from rho*g0={:.2} N/m³",
+                        mat.id,
+                        mat.unit_weight.value(),
+                        rel_diff * 100.0,
+                        expected_gamma
+                    ));
+                }
+            }
+            None => {
+                failures.push(format!(
+                    "Orthotropic material {} is missing mass density rho",
+                    mat.id
+                ));
+                entities.push(VerificationEntityRef::new(
+                    "orthotropic_material",
+                    mid.clone(),
+                    Some("missing density".into()),
+                ));
+            }
+        }
+        if mat.category == crate::MaterialCategory::Other {
+            unsupported_out.push(UnsupportedEntityNotice {
+                kind: UnsupportedEntityKind::Other,
+                entity_id: Some(format!("orthotropic_material:{}", mat.id)),
+                name: Some(mat.name.clone()),
+                reason: "Unsupported MaterialCategory::Other in orthotropic material requires explicit verification".into(),
+                blocking_for_level7: true,
+            });
+        }
+        match mat.provenance {
+            Some(InputProvenanceStatus::Measured) => {}
+            Some(status) => {
+                review_notes.push(format!(
+                    "orthotropic_material {} has {:?} provenance",
+                    mat.id, status
+                ));
+            }
+            None => {
+                review_notes.push(format!(
+                    "orthotropic_material {} lacks explicit Measured provenance",
+                    mat.id
+                ));
+            }
+        }
+    }
+
+    for thk in &model.surface_thicknesses {
+        if thk.name.trim().is_empty() {
+            failures.push(format!("Surface thickness {} has empty name", thk.id));
+        }
+        if !thk.thickness.is_finite() || thk.thickness.value() <= 0.0 {
+            failures.push(format!(
+                "Surface thickness {} has non-positive or non-finite thickness",
+                thk.id
+            ));
+        }
+        if !thk.orthotropic_rotation_rad.is_finite() {
+            failures.push(format!(
+                "Surface thickness {} has non-finite orthotropic_rotation_rad",
+                thk.id
+            ));
+        }
+        match thk.material {
+            MaterialReference::Isotropic(id) => {
+                if !iso_mat_map.contains_key(&id) {
+                    failures.push(format!(
+                        "Surface thickness {} references missing isotropic material {}",
+                        thk.id, id
+                    ));
+                }
+            }
+            MaterialReference::Orthotropic(id) => {
+                if !ortho_mat_map.contains_key(&id) {
+                    failures.push(format!(
+                        "Surface thickness {} references missing orthotropic material {}",
+                        thk.id, id
+                    ));
+                }
+            }
+        }
+    }
+
+    for surface in &model.surfaces {
+        let sid = Some(surface.id.to_string());
+        if surface.name.trim().is_empty() {
+            failures.push(format!("Surface {} has empty name", surface.id));
+        }
+        if !thickness_map.contains_key(&surface.thickness_id) {
+            failures.push(format!(
+                "Surface {} references missing thickness {}",
+                surface.id, surface.thickness_id
+            ));
+            entities.push(VerificationEntityRef::new(
+                "surface",
+                sid.clone(),
+                Some("missing thickness_id".into()),
+            ));
+        }
+        if !surface.planarity_tolerance_m.is_finite()
+            || surface.planarity_tolerance_m.value() <= 0.0
+        {
+            failures.push(format!(
+                "Surface {} has invalid planarity tolerance",
+                surface.id
+            ));
+        }
+        for &lid in &surface.boundary_line_ids {
+            if !line_map.contains_key(&lid) {
+                failures.push(format!(
+                    "Surface {} references missing boundary line {}",
+                    surface.id, lid
+                ));
+            }
+        }
+        if surface.surface_type == SurfaceStiffnessType::Other {
+            unsupported_out.push(UnsupportedEntityNotice {
+                kind: UnsupportedEntityKind::Surface2D,
+                entity_id: Some(format!("surface:{}", surface.id)),
+                name: Some(surface.name.clone()),
+                reason:
+                    "Unsupported SurfaceStiffnessType::Other requires explicit formulation review"
+                        .into(),
+                blocking_for_level7: true,
+            });
+        }
+        match StructuralSurface::polygon_metrics(&surface.boundary_node_ids, node_map) {
+            Ok((normal, area, centroid, max_dev)) => {
+                if max_dev > surface.planarity_tolerance_m.value() {
+                    failures.push(format!(
+                        "Surface {} perimeter is non-planar (deviation {:.3e} m > tol {:.3e} m)",
+                        surface.id,
+                        max_dev,
+                        surface.planarity_tolerance_m.value()
+                    ));
+                    entities.push(VerificationEntityRef::new(
+                        "surface",
+                        sid.clone(),
+                        Some("non-planar boundary".into()),
+                    ));
+                }
+                for opening in &surface.openings {
+                    match StructuralSurface::polygon_metrics(&opening.boundary_node_ids, node_map) {
+                        Ok((op_normal, op_area, _op_centroid, op_dev)) => {
+                            if op_dev > surface.planarity_tolerance_m.value() {
+                                failures.push(format!(
+                                    "Opening {} on surface {} is non-planar (dev {:.3e} m)",
+                                    opening.id, surface.id, op_dev
+                                ));
+                            }
+                            let dot = (op_normal[0] * normal[0]
+                                + op_normal[1] * normal[1]
+                                + op_normal[2] * normal[2])
+                                .abs();
+                            if dot < 0.999 {
+                                failures.push(format!(
+                                    "Opening {} on surface {} does not lie parallel to parent surface plane",
+                                    opening.id, surface.id
+                                ));
+                            }
+                            for &nid in &opening.boundary_node_ids {
+                                if let Some(node) = node_map.get(&nid) {
+                                    let plane_dist = ((node.x.value() - centroid[0]) * normal[0]
+                                        + (node.y.value() - centroid[1]) * normal[1]
+                                        + (node.z.value() - centroid[2]) * normal[2])
+                                        .abs();
+                                    if plane_dist > surface.planarity_tolerance_m.value() {
+                                        failures.push(format!(
+                                            "Opening {} node {} on surface {} lies {:.3e} m off surface plane",
+                                            opening.id, nid, surface.id, plane_dist
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                            if op_area >= area {
+                                failures.push(format!(
+                                    "Opening {} area ({op_area:.4} m²) is not strictly smaller than surface {} area ({area:.4} m²)",
+                                    opening.id, surface.id
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            failures.push(format!(
+                                "Opening {} on surface {} invalid: {err}",
+                                opening.id, surface.id
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                failures.push(format!("Surface {} geometry invalid: {err}", surface.id));
+                entities.push(VerificationEntityRef::new("surface", sid, Some(err)));
+            }
+        }
+    }
+
+    if !failures.is_empty() {
+        return make_check(
+            "CHK-13-SURFACES-AND-ORTHOTROPY",
+            VerificationCategory::MaterialCompleteness,
+            CheckStatus::Fail,
+            CheckSeverity::Critical,
+            true,
+            Vec::new(),
+            entities,
+            format!(
+                "2D surface / orthotropic material verification failed: {}",
+                failures.join("; ")
+            ),
+            true,
+        );
+    }
+
+    let needs_review = !review_notes.is_empty();
+    make_check(
+        "CHK-13-SURFACES-AND-ORTHOTROPY",
+        VerificationCategory::MaterialCompleteness,
+        CheckStatus::Pass,
+        if needs_review {
+            CheckSeverity::Warning
+        } else {
+            CheckSeverity::Info
+        },
+        true,
+        vec![EvidenceReference {
+            kind: "surfaces_and_orthotropy".into(),
+            reference_id: format!(
+                "{}_surfaces_{}_ortho_mats",
+                model.surfaces.len(),
+                model.orthotropic_materials.len()
+            ),
+            sha256: None,
+            detail: if needs_review {
+                format!(
+                    "Valid 2D geometry and orthotropic stiffness tensors; human review required ({}).",
+                    review_notes.join("; ")
+                )
+            } else {
+                "All 2D surfaces, openings, thicknesses, and orthotropic materials are valid and measured.".into()
+            },
+        }],
+        Vec::new(),
+        if needs_review {
+            format!(
+                "2D surfaces and orthotropic materials passed geometric/constitutive checks; human review required ({}).",
+                review_notes.join("; ")
+            )
+        } else {
+            "All 2D surfaces, openings, thicknesses, and orthotropic materials passed verification."
+                .into()
+        },
+        needs_review,
+    )
+}
+
+fn check_semi_rigid_joints_and_line_supports(
+    model: &ExtendedStructuralModel,
+    node_map: &BTreeMap<u32, &crate::StructuralNode>,
+    line_map: &BTreeMap<u32, &crate::StructuralLine>,
+    unsupported_out: &mut Vec<UnsupportedEntityNotice>,
+) -> EngineeringCheckResult {
+    if model.line_supports.is_empty() && model.semi_rigid_joints.is_empty() {
+        return make_check(
+            "CHK-14-SEMI-RIGID-JOINTS-AND-LINE-SUPPORTS",
+            VerificationCategory::HingeAndConnections,
+            CheckStatus::NotApplicable,
+            CheckSeverity::Info,
+            false,
+            Vec::new(),
+            Vec::new(),
+            "No line supports or semi-rigid joint connections defined in model.",
+            false,
+        );
+    }
+
+    let mut failures = Vec::new();
+    let mut blocked_reasons = Vec::new();
+    let mut review_notes = Vec::new();
+    let mut entities = Vec::new();
+
+    let member_map: BTreeMap<u32, &crate::StructuralMember> =
+        model.base.members.iter().map(|m| (m.id, m)).collect();
+    let surface_map: BTreeMap<u32, &StructuralSurface> =
+        model.surfaces.iter().map(|s| (s.id, s)).collect();
+
+    let check_trans =
+        |beh: TranslationalDofBehavior, label: &str, ctx: &str, out: &mut Vec<String>| {
+            if let TranslationalDofBehavior::Spring(k) = beh {
+                if !k.is_finite() || k.value() <= 0.0 {
+                    out.push(format!(
+                        "{ctx} has non-positive/non-finite {label} translational spring"
+                    ));
+                }
+            }
+        };
+    let check_rot = |beh: RotationalDofBehavior, label: &str, ctx: &str, out: &mut Vec<String>| {
+        if let RotationalDofBehavior::Spring(k) = beh {
+            if !k.is_finite() || k.value() <= 0.0 {
+                out.push(format!(
+                    "{ctx} has non-positive/non-finite {label} rotational spring"
+                ));
+            }
+        }
+    };
+
+    for lsup in &model.line_supports {
+        let ctx = format!("Line support {}", lsup.id);
+        if lsup.name.trim().is_empty() {
+            failures.push(format!("{ctx} has empty name"));
+        }
+        if lsup.line_ids.is_empty() {
+            failures.push(format!("{ctx} defines empty line_ids"));
+        }
+        for &lid in &lsup.line_ids {
+            if !line_map.contains_key(&lid) {
+                failures.push(format!("{ctx} references missing line {lid}"));
+            }
+        }
+        check_trans(lsup.translation_x, "ux", &ctx, &mut failures);
+        check_trans(lsup.translation_y, "uy", &ctx, &mut failures);
+        check_trans(lsup.translation_z, "uz", &ctx, &mut failures);
+        check_rot(lsup.rotation_x, "rx", &ctx, &mut failures);
+        check_rot(lsup.rotation_y, "ry", &ctx, &mut failures);
+        check_rot(lsup.rotation_z, "rz", &ctx, &mut failures);
+    }
+
+    for joint in &model.semi_rigid_joints {
+        let ctx = format!("Semi-rigid joint {}", joint.id);
+        let jid = Some(joint.id.to_string());
+        if joint.name.trim().is_empty() {
+            failures.push(format!("{ctx} has empty name"));
+        }
+        if !node_map.contains_key(&joint.node_id) {
+            failures.push(format!("{ctx} references missing node {}", joint.node_id));
+            entities.push(VerificationEntityRef::new(
+                "semi_rigid_joint",
+                jid.clone(),
+                Some("missing node".into()),
+            ));
+        }
+        if joint.connected_member_ids.is_empty() && joint.connected_surface_ids.is_empty() {
+            failures.push(format!("{ctx} must connect at least one member or surface"));
+        }
+        for &mid in &joint.connected_member_ids {
+            match member_map.get(&mid) {
+                None => failures.push(format!("{ctx} references missing member {mid}")),
+                Some(m) => {
+                    if let Some(line) = line_map.get(&m.line_id) {
+                        if !line.node_ids.contains(&joint.node_id) {
+                            failures.push(format!(
+                                "{ctx} node {} does not lie on connected member {mid}",
+                                joint.node_id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for &sid in &joint.connected_surface_ids {
+            match surface_map.get(&sid) {
+                None => failures.push(format!("{ctx} references missing surface {sid}")),
+                Some(s) => {
+                    if !s.boundary_node_ids.contains(&joint.node_id) {
+                        failures.push(format!(
+                            "{ctx} node {} does not lie on boundary of connected surface {sid}",
+                            joint.node_id
+                        ));
+                    }
+                }
+            }
+        }
+        check_trans(joint.translation_x, "ux", &ctx, &mut failures);
+        check_trans(joint.translation_y, "uy", &ctx, &mut failures);
+        check_trans(joint.translation_z, "uz", &ctx, &mut failures);
+        check_rot(joint.rotation_x, "rx", &ctx, &mut failures);
+        check_rot(joint.rotation_y, "ry", &ctx, &mut failures);
+        check_rot(joint.rotation_z, "rz", &ctx, &mut failures);
+
+        if joint.connection_kind == ConnectionModelKind::NonlinearSpring {
+            let reason = format!(
+                "{ctx} uses NonlinearSpring connection_kind beyond linear verification scope"
+            );
+            blocked_reasons.push(reason.clone());
+            unsupported_out.push(UnsupportedEntityNotice {
+                kind: UnsupportedEntityKind::NonLinearSupportOrHinge,
+                entity_id: Some(format!("semi_rigid_joint:{}", joint.id)),
+                name: Some(joint.name.clone()),
+                reason,
+                blocking_for_level7: true,
+            });
+        }
+        if joint.provenance != InputProvenanceStatus::Measured {
+            review_notes.push(format!(
+                "joint {} stiffness provenance is {:?}",
+                joint.id, joint.provenance
+            ));
+        }
+    }
+
+    if !failures.is_empty() {
+        return make_check(
+            "CHK-14-SEMI-RIGID-JOINTS-AND-LINE-SUPPORTS",
+            VerificationCategory::HingeAndConnections,
+            CheckStatus::Fail,
+            CheckSeverity::Critical,
+            true,
+            Vec::new(),
+            entities,
+            format!(
+                "Line support / semi-rigid joint verification failed: {}",
+                failures.join("; ")
+            ),
+            true,
+        );
+    }
+
+    if !blocked_reasons.is_empty() {
+        return make_check(
+            "CHK-14-SEMI-RIGID-JOINTS-AND-LINE-SUPPORTS",
+            VerificationCategory::HingeAndConnections,
+            CheckStatus::Blocked,
+            CheckSeverity::Error,
+            true,
+            Vec::new(),
+            entities,
+            blocked_reasons.join("; "),
+            true,
+        );
+    }
+
+    let needs_review = !review_notes.is_empty();
+    make_check(
+        "CHK-14-SEMI-RIGID-JOINTS-AND-LINE-SUPPORTS",
+        VerificationCategory::HingeAndConnections,
+        CheckStatus::Pass,
+        if needs_review {
+            CheckSeverity::Warning
+        } else {
+            CheckSeverity::Info
+        },
+        true,
+        vec![EvidenceReference {
+            kind: "line_supports_and_joints".into(),
+            reference_id: format!(
+                "{}_line_supports_{}_joints",
+                model.line_supports.len(),
+                model.semi_rigid_joints.len()
+            ),
+            sha256: None,
+            detail: if needs_review {
+                format!(
+                    "Valid line supports and semi-rigid spring definitions; human review required ({}).",
+                    review_notes.join("; ")
+                )
+            } else {
+                "All line supports and semi-rigid joints are complete, attached, and measured."
+                    .into()
+            },
+        }],
+        Vec::new(),
+        if needs_review {
+            format!(
+                "Line supports and semi-rigid joints verified; human review required ({}).",
+                review_notes.join("; ")
+            )
+        } else {
+            "All line supports and semi-rigid joints passed verification.".into()
+        },
+        needs_review,
+    )
 }

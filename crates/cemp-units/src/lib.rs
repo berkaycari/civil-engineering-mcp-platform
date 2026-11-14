@@ -54,6 +54,7 @@ pub enum Dimension {
     Density,
     Angle,
     Acceleration,
+    RotationalStiffness,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -202,6 +203,17 @@ impl PhysicalDimension for AccelerationDimension {
     }
     fn dimension_name() -> &'static str {
         "Acceleration"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RotationalStiffnessDimension;
+impl PhysicalDimension for RotationalStiffnessDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::RotationalStiffness
+    }
+    fn dimension_name() -> &'static str {
+        "RotationalStiffness"
     }
 }
 
@@ -687,6 +699,34 @@ impl Unit for Gal {
     }
     fn to_base_factor() -> f64 {
         0.01
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Rotational Stiffness Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NewtonMeterPerRadian;
+impl Unit for NewtonMeterPerRadian {
+    type Dimension = RotationalStiffnessDimension;
+    fn symbol() -> &'static str {
+        "N·m/rad"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KilonewtonMeterPerRadian;
+impl Unit for KilonewtonMeterPerRadian {
+    type Dimension = RotationalStiffnessDimension;
+    fn symbol() -> &'static str {
+        "kN·m/rad"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
     }
 }
 
@@ -1241,6 +1281,8 @@ pub type AngleDeg = Quantity<Degree>;
 pub type AccelerationMps2 = Quantity<MeterPerSecondSquared>;
 pub type AccelerationG = Quantity<StandardGravityG>;
 pub type AccelerationGal = Quantity<Gal>;
+pub type RotationalStiffnessNmRad = Quantity<NewtonMeterPerRadian>;
+pub type RotationalStiffnessKNmRad = Quantity<KilonewtonMeterPerRadian>;
 
 /// Standard acceleration due to gravity g0 in m/s² (ISO 80000-3).
 pub const STANDARD_GRAVITY_M_S2: f64 = 9.80665;
@@ -1414,5 +1456,15 @@ impl Acceleration {
     }
     pub const fn gal(v: f64) -> AccelerationGal {
         AccelerationGal::new(v)
+    }
+}
+
+pub struct RotationalStiffness;
+impl RotationalStiffness {
+    pub const fn newton_meters_per_radian(v: f64) -> RotationalStiffnessNmRad {
+        RotationalStiffnessNmRad::new(v)
+    }
+    pub const fn kilonewton_meters_per_radian(v: f64) -> RotationalStiffnessKNmRad {
+        RotationalStiffnessKNmRad::new(v)
     }
 }

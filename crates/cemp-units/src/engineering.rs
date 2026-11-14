@@ -30,6 +30,8 @@ pub enum EngineeringUnit {
     Mps2,
     StandardGravityG,
     Gal,
+    NmPerRad,
+    KNmPerRad,
 }
 
 impl EngineeringUnit {
@@ -60,6 +62,8 @@ impl EngineeringUnit {
             Self::Mps2 => "m/s²",
             Self::StandardGravityG => "g₀",
             Self::Gal => "cm/s²",
+            Self::NmPerRad => "N·m/rad",
+            Self::KNmPerRad => "kN·m/rad",
         }
     }
 
@@ -90,6 +94,8 @@ impl EngineeringUnit {
             Self::Mps2,
             Self::StandardGravityG,
             Self::Gal,
+            Self::NmPerRad,
+            Self::KNmPerRad,
         ]
         .into_iter()
         .find(|unit| unit.symbol() == symbol)
@@ -136,6 +142,7 @@ impl EngineeringUnit {
             Self::KgM3 => Dimension::Density,
             Self::Rad | Self::Mrad | Self::Deg => Dimension::Angle,
             Self::Mps2 | Self::StandardGravityG | Self::Gal => Dimension::Acceleration,
+            Self::NmPerRad | Self::KNmPerRad => Dimension::RotationalStiffness,
         }
     }
 
@@ -151,14 +158,15 @@ impl EngineeringUnit {
             | Self::NM3
             | Self::KgM3
             | Self::Rad
-            | Self::Mps2 => 1.0,
+            | Self::Mps2
+            | Self::NmPerRad => 1.0,
             Self::Mm => 0.001,
             Self::Cm => 0.01,
             Self::Mm2 => 1e-6,
             Self::Mm3 => 1e-9,
             Self::G => 0.001,
             Self::Tonne => 1000.0,
-            Self::KN | Self::KNPerM | Self::KNm | Self::KNM3 => 1000.0,
+            Self::KN | Self::KNPerM | Self::KNm | Self::KNM3 | Self::KNmPerRad => 1000.0,
             Self::Mrad => 0.001,
             Self::Deg => std::f64::consts::PI / 180.0,
             Self::StandardGravityG => STANDARD_GRAVITY_M_S2,
