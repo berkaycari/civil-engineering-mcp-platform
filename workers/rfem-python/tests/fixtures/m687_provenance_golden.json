@@ -1,0 +1,43 @@
+{
+  "schema_version": "cemp.analysis.provenance.v1",
+  "project_id": "proj-m687-golden",
+  "manifest_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "rfem_model_name": "Yük Durumu — Şekil Değiştirme (Δ)",
+  "rfem_model_guid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "model_revision": 3,
+  "model_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "rfem_version": "6.16.6.370",
+  "dlubal_api_version": "UNKNOWN",
+  "analysis_id": "ana-golden-001",
+  "executed_at": "2026-11-14T17:00:00Z",
+  "load_case_ids": [
+    1,
+    2
+  ],
+  "load_combination_ids": [
+    1
+  ],
+  "loading_factors": {
+    "CO1": [
+      {
+        "load_case_id": 1,
+        "factor": 1.35
+      },
+      {
+        "load_case_id": 2,
+        "factor": 1.5
+      }
+    ]
+  },
+  "analysis_type": "LINEAR_STATIC",
+  "solver_status": "COMPLETED",
+  "result_units": {
+    "moment": "N·m",
+    "displacement": "m",
+    "force": "N"
+  },
+  "result_bundle_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "source": "rfem-6-live",
+  "created_at": "2026-11-14T17:00:01Z",
+  "record_sha256": "ae629082690cfa15a290a935f269b7bdffc5808db460124e3d58e66390948124"
+}

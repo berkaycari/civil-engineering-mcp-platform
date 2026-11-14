@@ -195,3 +195,123 @@ fn test_directory_rejected_as_file_artifact() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_m687_manifest_hash_determinism_no_circular_ref_and_legacy_compat() {
+    use cemp_project::manifest::{
+        AnalysisProvenanceRecord, LoadingFactorEntry, ANALYSIS_PROVENANCE_SCHEMA_VERSION,
+    };
+    use std::collections::BTreeMap;
+
+    let temp_dir = std::env::temp_dir().join(format!("cemp_m687_man_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(temp_dir.join("model.json"), b"{\"nodes\":[]}").unwrap();
+    fs::write(temp_dir.join("results.json"), b"{\"ok\":true}").unwrap();
+
+    let mut manifest = ArtifactManifest::new("CEMP-M687", 1);
+    manifest
+        .add_artifact_from_file(&temp_dir, "model.json", ArtifactType::MetadataJson)
+        .unwrap();
+    manifest
+        .add_artifact_from_file(&temp_dir, "results.json", ArtifactType::MetadataJson)
+        .unwrap();
+
+    // 1. Canonical manifest SHA-256 before registering any analysis record
+    let sha_before = manifest.canonical_manifest_sha256().unwrap();
+
+    let mut loading_factors = BTreeMap::new();
+    loading_factors.insert(
+        "CO1".to_string(),
+        vec![LoadingFactorEntry {
+            load_case_id: 1,
+            factor: 1.35,
+        }],
+    );
+    let mut result_units = BTreeMap::new();
+    result_units.insert("displacement".to_string(), "m".to_string());
+    result_units.insert("force".to_string(), "N".to_string());
+
+    let make_rec = |aid: &str| {
+        AnalysisProvenanceRecord {
+            schema_version: ANALYSIS_PROVENANCE_SCHEMA_VERSION.to_string(),
+            project_id: "CEMP-M687".to_string(),
+            manifest_sha256: sha_before.clone(),
+            rfem_model_name: "M687_SYNTH".to_string(),
+            rfem_model_guid: "11111111-2222-3333-4444-555555555555".to_string(),
+            model_revision: 1,
+            model_sha256: "a".repeat(64),
+            rfem_version: "6.16.6.370".to_string(),
+            dlubal_api_version: "2.16.6.370".to_string(),
+            analysis_id: aid.to_string(),
+            executed_at: "2026-11-14T16:50:00Z".to_string(),
+            load_case_ids: vec![1],
+            load_combination_ids: vec![1],
+            loading_factors: loading_factors.clone(),
+            analysis_type: "LINEAR_STATIC".to_string(),
+            solver_status: "COMPLETED".to_string(),
+            result_units: result_units.clone(),
+            result_bundle_sha256: "b".repeat(64),
+            source: "rfem-6-live".to_string(),
+            created_at: "2026-11-14T16:50:01Z".to_string(),
+            record_sha256: String::new(),
+        }
+        .seal()
+        .unwrap()
+    };
+
+    let rec1 = make_rec("ana-1");
+    let rec2 = make_rec("ana-2");
+    manifest.register_analysis_record(rec1).unwrap();
+    manifest.register_analysis_record(rec2).unwrap();
+
+    // 2. Registering analysis_records does NOT mutate canonical_manifest_sha256 (no circular hash)
+    let sha_after = manifest.canonical_manifest_sha256().unwrap();
+    assert_eq!(sha_before, sha_after);
+
+    // 3. Serialize -> deserialize -> verify produces identical results
+    let json = serde_json::to_string_pretty(&manifest).unwrap();
+    let roundtrip: ArtifactManifest = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip.canonical_manifest_sha256().unwrap(), sha_before);
+    let v1 =
+        roundtrip.verify_analysis_record("ana-1", Some(&"a".repeat(64)), Some(&"b".repeat(64)));
+    assert!(v1.valid);
+
+    // 4. Tampering one record does NOT corrupt canonical_manifest_sha256 or the other record
+    let mut tampered = roundtrip.clone();
+    tampered.analysis_records[0].solver_status = "FAILED".to_string();
+    assert_eq!(tampered.canonical_manifest_sha256().unwrap(), sha_before);
+    assert!(
+        !tampered
+            .verify_analysis_record("ana-1", Some(&"a".repeat(64)), Some(&"b".repeat(64)))
+            .valid
+    );
+    assert!(
+        tampered
+            .verify_analysis_record("ana-2", Some(&"a".repeat(64)), Some(&"b".repeat(64)))
+            .valid
+    );
+
+    // 5. Changing manifest project_revision changes canonical_manifest_sha256 and invalidates record
+    let mut bumped = roundtrip;
+    bumped.project_revision = 2;
+    assert_ne!(bumped.canonical_manifest_sha256().unwrap(), sha_before);
+    let v_bumped =
+        bumped.verify_analysis_record("ana-1", Some(&"a".repeat(64)), Some(&"b".repeat(64)));
+    assert!(!v_bumped.valid);
+    assert!(!v_bumped.revision_current);
+    assert!(!v_bumped.manifest_sha256_matches);
+
+    // 6. Legacy v1.0.0 manifest without `analysis_records` deserializes cleanly
+    let legacy_json = r#"{
+        "manifest_version": "1.0.0",
+        "project_id": "LEGACY-01",
+        "project_revision": 1,
+        "created_at": "2026-01-01T00:00:00Z",
+        "artifacts": []
+    }"#;
+    let legacy: ArtifactManifest = serde_json::from_str(legacy_json).unwrap();
+    assert!(legacy.analysis_records.is_empty());
+    assert_eq!(legacy.project_id, "LEGACY-01");
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

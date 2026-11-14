@@ -4068,6 +4068,21 @@ class M685MultiLoadCombinationTests(unittest.TestCase):
         tampered["solver_status"] = "FAILED"
         self.assertNotEqual(tampered["record_sha256"], compute_analysis_provenance_sha256(tampered))
 
+    def test_m687_golden_fixture_cross_language_canonical_sha256(self) -> None:
+        from pathlib import Path
+        from lifecycle_acceptance import compute_analysis_provenance_sha256
+
+        fixture_path = Path(__file__).parent / "fixtures" / "m687_provenance_golden.json"
+        data = json.loads(fixture_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            compute_analysis_provenance_sha256(data),
+            data["record_sha256"],
+        )
+        self.assertEqual(
+            data["record_sha256"],
+            "ae629082690cfa15a290a935f269b7bdffc5808db460124e3d58e66390948124",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

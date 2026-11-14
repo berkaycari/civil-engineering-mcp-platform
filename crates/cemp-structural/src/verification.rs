@@ -4667,11 +4667,38 @@ fn check_analysis_provenance_integrity(
         }
     }
 
-    if ap.solver_status != "COMPLETED" && ap.solver_status != "MOCK_COMPLETED" {
+    if ap.solver_status == "MOCK_COMPLETED" {
+        failures.push(
+            "Analysis provenance solver_status is 'MOCK_COMPLETED' (mock execution cannot grant production EngineeringChecked)"
+                .to_string(),
+        );
+    } else if ap.solver_status != "COMPLETED" {
         failures.push(format!(
-            "Analysis provenance solver_status is '{}' (must be COMPLETED or MOCK_COMPLETED)",
+            "Analysis provenance solver_status is '{}' (must be COMPLETED for production EngineeringChecked)",
             ap.solver_status
         ));
+    }
+
+    match &context.solver_evidence {
+        None => {
+            failures.push(
+                "Analysis provenance requires SolverExecutionEvidence for production Level 7 promotion"
+                    .to_string(),
+            );
+        }
+        Some(se) if se.is_fake_solver => {
+            failures.push(
+                "SolverExecutionEvidence.is_fake_solver is true; fake/mock solver cannot pass CHK-16"
+                    .to_string(),
+            );
+        }
+        Some(se) if se.lifecycle_state != SolverLifecycleState::Completed => {
+            failures.push(format!(
+                "SolverExecutionEvidence.lifecycle_state is {:?} (must be Completed)",
+                se.lifecycle_state
+            ));
+        }
+        Some(_) => {}
     }
 
     if ap.load_case_ids.is_empty() {
@@ -4681,9 +4708,55 @@ fn check_analysis_provenance_integrity(
         );
     }
 
-    if !ap.load_combination_ids.is_empty() && ap.loading_factors.is_empty() {
+    if !ap.load_combination_ids.is_empty() {
+        if ap.loading_factors.is_empty() {
+            failures.push(
+                "Analysis provenance records load_combination_ids without loading_factors"
+                    .to_string(),
+            );
+        } else {
+            let lc_set: BTreeSet<u32> = ap.load_case_ids.iter().copied().collect();
+            for &co_id in &ap.load_combination_ids {
+                let co_key = format!("CO{co_id}");
+                let id_key = co_id.to_string();
+                let entries = ap
+                    .loading_factors
+                    .get(&co_key)
+                    .or_else(|| ap.loading_factors.get(&id_key));
+                match entries {
+                    None => {
+                        failures.push(format!(
+                            "Analysis provenance missing loading_factors for load combination CO{co_id}"
+                        ));
+                    }
+                    Some(items) if items.is_empty() => {
+                        failures.push(format!(
+                            "Analysis provenance has empty loading_factors for load combination CO{co_id}"
+                        ));
+                    }
+                    Some(items) => {
+                        for item in items {
+                            if !item.factor.is_finite() {
+                                failures.push(format!(
+                                    "Load combination CO{co_id} has non-finite factor for LC{}",
+                                    item.load_case_id
+                                ));
+                            }
+                            if !lc_set.contains(&item.load_case_id) {
+                                failures.push(format!(
+                                    "Load combination CO{co_id} references LC{} which is absent from load_case_ids",
+                                    item.load_case_id
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if !ap.loading_factors.is_empty() {
         failures.push(
-            "Analysis provenance records load_combination_ids without loading_factors".to_string(),
+            "Analysis provenance defines loading_factors while load_combination_ids is empty"
+                .to_string(),
         );
     }
 
