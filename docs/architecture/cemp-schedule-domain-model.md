@@ -1,9 +1,9 @@
 # Canonical Schedule Domain Model (`crates/cemp-schedule`)
 
-**Milestone:** M7.1 — Canonical Schedule Domain Model (extended by M7.2 Calendar & CPM Engine)
-**Status:** Implemented (`M7.1`–`M7.2` accepted; `M7.3`–`M7.8` planned)
+**Milestone:** M7.1 — Canonical Schedule Domain Model (extended by M7.2 Calendar/CPM Engine and M7.3 Budget/Cash Flow Engine)
+**Status:** Implemented (`M7.1`–`M7.3` accepted; `M7.4`–`M7.8` planned)
 **Related ADR:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**Architecture Context:** [Primavera P6 Integration Architecture](primavera-p6-integration.md), [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md)
+**Architecture Context:** [Primavera P6 Integration Architecture](primavera-p6-integration.md), [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](cemp-schedule-cost-and-cashflow-engine.md)
 **Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/M7-primavera-p6-milestone-plan.md)
 
 ---
@@ -125,12 +125,12 @@ Ten distinct newtype identifiers (`ProjectId`, `WbsId`, `ActivityId`, `Dependenc
 
 ---
 
-## 6. Operational Modules & Deferred Scope (`M7.3`–`M7.8`)
+## 6. Operational Modules & Deferred Scope (`M7.4`–`M7.8`)
 
 - **Implemented in M7.2:** Deterministic calendar working-time engine (`calendar_engine`), DAG topological validation (`graph`), constraint solver (`constraints_engine`), Forward/Backward/ALAP CPM solver (`cpm`), and orchestration/provenance API (`analysis`) — see [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md).
+- **Implemented in M7.3:** Exact FX conversion (`fx`), resource assignment costing (`resource_cost`), non-double-counted activity composition (`budget_engine`), multi-level project/WBS/account/resource/currency rollups (`cost_aggregation`), time-phased Daily/Weekly/Monthly cash flows & cumulative S-curves (`cash_flow`), and provenance-checked orchestration (`cost_analysis`) — see [Budget, Resource Cost & Cash Flow Engine](cemp-schedule-cost-and-cashflow-engine.md).
 
 The following capabilities remain **intentionally excluded** and deferred to subsequent milestones:
-- **M7.3:** Budget aggregation, time-phased cost distribution, and S-curve / cash-flow engines.
 - **M7.4:** PDF extraction ingestion contract, ambiguity workflow, and mandatory human approval gate.
 - **M7.5–M7.6:** Primavera P6 `.xer` and `.pmxml` read/write adapters and XSD/foreign-key export pipelines.
 - **M7.7–M7.8:** Scheduling MCP tool wiring in `apps/cemp-mcp` and live Primavera P6 round-trip acceptance.

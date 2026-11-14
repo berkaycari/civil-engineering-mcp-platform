@@ -1,9 +1,9 @@
 # M7 Milestone Plan — Primavera P6 Integration & Deterministic CPM Scheduling
 
-**Status:** In Progress (`M7.1`–`M7.2` Completed; `M7.3`–`M7.8` Planned)
-**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md)
+**Status:** In Progress (`M7.1`–`M7.3` Completed; `M7.4`–`M7.8` Planned)
+**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md)
 **ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md)
+**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md)
 **Prerequisites:** M6.8 completion (`M6.8.6`–`M6.8.7`). Zero dependency on `M8` (Python Engineering Worker Runtime).
 
 ---
@@ -30,15 +30,15 @@
 - **Acceptance Criteria:** Met — see [M7.2 Acceptance Record](M7.2-calendar-cpm-acceptance.md).
 - **Out of Scope:** Resource leveling, Monte Carlo simulation, Python worker execution, budget/S-curves (`M7.3`), PDF extraction (`M7.4`), XER/PMXML (`M7.5`–`M7.6`), MCP tools (`M7.7`).
 
-### M7.3 — Budget, Resource Cost & Cash Flow Engine
-- **Objective:** Implement deterministic cost aggregation, time-phased distribution, and S-curve generation decoupled from CPM internals.
-- **Scope:** Activity fixed budgets, resource `unit_cost * quantity`, planned/actual/remaining costs, explicit currency & FX provenance, daily/weekly/monthly distributions, cumulative S-curve, Early Start vs Late Start cash-flow scenarios, extensible distribution strategy (linear baseline), and explicit unknown-cost vs zero-cost semantics.
+### M7.3 — Budget, Resource Cost & Cash Flow Engine (**COMPLETED**)
+- **Objective:** Implement deterministic cost aggregation, resource costing, FX provenance, time-phased distribution, and S-curve generation decoupled from CPM internals.
+- **Scope:** Activity control budgets vs resource `unit_cost * quantity` composition without double counting, planned/actual/remaining costs, explicit currency & offline FX provenance, daily/weekly (`ISO_MONDAY`)/monthly working-time cash-flow distributions, cumulative S-curves across `PlannedEarly`/`PlannedLate`/`Actual`/`RemainingForecast`/`ActualPlusRemaining` scenarios, explicit unknown-cost vs zero-cost semantics, exact residual conservation (`sum == total`), and stale-CPM provenance rejection.
 - **Dependencies:** `M7.1`, `M7.2`.
-- **Deliverables:** `BudgetEngine` and `CashFlowEngine` in `crates/cemp-schedule`.
-- **Tests:** Fixed budget, unit-price × quantity, multi-resource, multi-currency rejection/FX provenance, daily/weekly/monthly buckets, cumulative S-curve conservation, Early vs Late S-curve divergence, missing-budget flagging (never silent `0.0`).
-- **Security Boundaries:** Reject NaN/infinity/negative invalid costs and silent currency mixing.
-- **Acceptance Criteria:** Sum of distributed periodic costs equals total planned/remaining cost within exact tolerance; missing budgets trigger explicit review flags.
-- **Out of Scope:** Earned Value Management (EVM) forecasting variants beyond planned/actual/remaining, accounting/ERP integration.
+- **Deliverables:** `fx`, `resource_cost`, `budget_engine`, `cost_aggregation`, `cash_flow`, and `cost_analysis` modules in `crates/cemp-schedule` (`FxConverter`, `CostEngine`, `CostCalculationOutput`, `CostAggregationReport`, `CashFlowResult`).
+- **Tests:** Offline decimal/rounding, resource costing, double-counting prevention, FX provenance, daily/weekly/monthly cash flow, multi-calendar & milestone scenarios, S-curve conservation, WBS rollups, stale CPM rejection, canonical SHA-256 invariance, and 100/1,000/10,000 scalability suites (`cost_and_fx_tests`, `cash_flow_and_scurve_tests`, `cost_performance_tests`).
+- **Security Boundaries:** Zero floating-point monetary arithmetic, fail closed on ambiguous FX or stale CPM/revision, never silently coerce unknown costs to zero or alter `ScheduleAuthorityStatus`.
+- **Acceptance Criteria:** Met — see [M7.3 Acceptance Record](M7.3-budget-cashflow-acceptance.md).
+- **Out of Scope:** Earned Value Management (EVM) forecasting indices, resource leveling, historical rate tables, PDF extraction (`M7.4`), XER/PMXML (`M7.5`–`M7.6`), MCP tools (`M7.7`).
 
 ### M7.4 — PDF-to-Schedule Extraction Contract, Provenance & Human Review
 - **Objective:** Define the structured extraction contract, source provenance (`pdf_page`, `table_id`, `row_index`), uncertainty reporting, and mandatory Human Review Gate.

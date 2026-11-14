@@ -35,6 +35,26 @@ pub enum CostError {
     NegativeCost(String),
     #[error("Exchange rate must be strictly positive: {0}")]
     InvalidExchangeRate(String),
+    #[error("Division by zero in exact decimal arithmetic")]
+    DivisionByZero,
+    #[error("Invalid decimal allocation: {0}")]
+    InvalidAllocation(String),
+}
+
+/// Deterministic rounding strategy used when scaling or dividing [`ExactDecimal`] values.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundingMode {
+    /// Round halfway values away from zero (standard commercial rounding).
+    HalfUp,
+    /// Round halfway values to the nearest even digit (banker's rounding).
+    HalfEven,
+    /// Truncate fractional digits beyond target scale toward zero.
+    TruncateTowardZero,
+    /// Round toward negative infinity.
+    Floor,
 }
 
 /// Exact base-10 decimal value stored as `(mantissa, scale)` where `value = mantissa * 10^(-scale)`.
@@ -229,6 +249,240 @@ impl ExactDecimal {
             scale,
         }
         .normalized())
+    }
+
+    /// Checked negation.
+    pub fn checked_neg(self) -> Result<Self, CostError> {
+        let neg = self
+            .mantissa
+            .checked_neg()
+            .ok_or(CostError::ArithmeticOverflow)?;
+        Ok(Self {
+            mantissa: neg,
+            scale: self.scale,
+        }
+        .normalized())
+    }
+
+    /// Checked absolute value.
+    pub fn abs(self) -> Result<Self, CostError> {
+        if self.mantissa < 0 {
+            self.checked_neg()
+        } else {
+            Ok(self.normalized())
+        }
+    }
+
+    /// Rescales `self` to at most `target_scale` fractional digits using explicit `rounding`.
+    pub fn round_to_scale(
+        self,
+        target_scale: u8,
+        rounding: RoundingMode,
+    ) -> Result<Self, CostError> {
+        if target_scale > MAX_DECIMAL_SCALE {
+            return Err(CostError::ScaleOverflow(target_scale));
+        }
+        let n = self.normalized();
+        if n.scale <= target_scale {
+            return Ok(n);
+        }
+        let drop_digits = u32::from(n.scale - target_scale);
+        let divisor = 10_i128
+            .checked_pow(drop_digits)
+            .ok_or(CostError::ArithmeticOverflow)?;
+        let rounded_mantissa = div_rem_rounded_i128(n.mantissa, divisor, rounding)?;
+        Ok(Self {
+            mantissa: rounded_mantissa,
+            scale: target_scale,
+        }
+        .normalized())
+    }
+
+    /// Checked exact division rounded deterministically to `target_scale`.
+    ///
+    /// Uses integer cross-scaling without binary floats and fails closed on zero
+    /// divisors, overflow, or invalid scale `> MAX_DECIMAL_SCALE`.
+    pub fn checked_div_rounded(
+        self,
+        rhs: Self,
+        target_scale: u8,
+        rounding: RoundingMode,
+    ) -> Result<Self, CostError> {
+        if target_scale > MAX_DECIMAL_SCALE {
+            return Err(CostError::ScaleOverflow(target_scale));
+        }
+        let num = self.normalized();
+        let den = rhs.normalized();
+        if den.mantissa == 0 {
+            return Err(CostError::DivisionByZero);
+        }
+        if num.mantissa == 0 {
+            return Ok(Self::ZERO);
+        }
+
+        // Value = (num.mantissa / den.mantissa) * 10^(den.scale - num.scale)
+        // At target_scale: scaled = (num.mantissa * 10^(target_scale + den.scale - num.scale)) / den.mantissa
+        let power_signed = i32::from(target_scale) + i32::from(den.scale) - i32::from(num.scale);
+        let (numerator, denominator) = if power_signed >= 0 {
+            let factor = 10_i128
+                .checked_pow(power_signed as u32)
+                .ok_or(CostError::ArithmeticOverflow)?;
+            let scaled_num = num
+                .mantissa
+                .checked_mul(factor)
+                .ok_or(CostError::ArithmeticOverflow)?;
+            (scaled_num, den.mantissa)
+        } else {
+            let factor = 10_i128
+                .checked_pow((-power_signed) as u32)
+                .ok_or(CostError::ArithmeticOverflow)?;
+            let scaled_den = den
+                .mantissa
+                .checked_mul(factor)
+                .ok_or(CostError::ArithmeticOverflow)?;
+            (num.mantissa, scaled_den)
+        };
+
+        let q = div_rem_rounded_i128(numerator, denominator, rounding)?;
+        Ok(Self {
+            mantissa: q,
+            scale: target_scale,
+        }
+        .normalized())
+    }
+
+    /// Deterministically allocates `total` across non-negative integer `weights`
+    /// rounded to `target_scale`, assigning any rounding residual to the final
+    /// positive-weight bucket so `sum(allocated) == total` holds identically.
+    ///
+    /// Returns `(allocated_amounts, residual_assigned_to_last)`.
+    pub fn allocate_proportionally(
+        total: Self,
+        weights: &[i128],
+        target_scale: u8,
+        rounding: RoundingMode,
+    ) -> Result<(Vec<Self>, Self), CostError> {
+        if target_scale > MAX_DECIMAL_SCALE {
+            return Err(CostError::ScaleOverflow(target_scale));
+        }
+        if weights.is_empty() {
+            return Err(CostError::InvalidAllocation(
+                "Allocation weights cannot be empty".to_string(),
+            ));
+        }
+        let mut total_weight: i128 = 0;
+        let mut last_positive_idx: Option<usize> = None;
+        for (idx, &w) in weights.iter().enumerate() {
+            if w < 0 {
+                return Err(CostError::InvalidAllocation(format!(
+                    "Negative allocation weight {w} at index {idx}"
+                )));
+            }
+            if w > 0 {
+                last_positive_idx = Some(idx);
+            }
+            total_weight = total_weight
+                .checked_add(w)
+                .ok_or(CostError::ArithmeticOverflow)?;
+        }
+        let Some(last_idx) = last_positive_idx else {
+            return Err(CostError::InvalidAllocation(
+                "Total allocation weight must be strictly positive".to_string(),
+            ));
+        };
+
+        let n_total = total.normalized();
+        let total_weight_dec = Self {
+            mantissa: total_weight,
+            scale: 0,
+        };
+
+        let mut allocated = vec![Self::ZERO; weights.len()];
+        let mut running_sum = Self::ZERO;
+
+        for (idx, &w) in weights.iter().enumerate() {
+            if w == 0 || idx == last_idx {
+                continue;
+            }
+            let weighted = n_total.checked_mul(Self {
+                mantissa: w,
+                scale: 0,
+            })?;
+            let share = weighted.checked_div_rounded(total_weight_dec, target_scale, rounding)?;
+            allocated[idx] = share;
+            running_sum = running_sum.checked_add(share)?;
+        }
+
+        let remainder_exact = n_total.checked_sub(running_sum)?;
+        let final_share_unadjusted = {
+            let weighted = n_total.checked_mul(Self {
+                mantissa: weights[last_idx],
+                scale: 0,
+            })?;
+            weighted.checked_div_rounded(total_weight_dec, target_scale, rounding)?
+        };
+        let residual = remainder_exact.checked_sub(final_share_unadjusted)?;
+        allocated[last_idx] = remainder_exact;
+
+        Ok((allocated, residual))
+    }
+}
+
+fn div_rem_rounded_i128(
+    numerator: i128,
+    denominator: i128,
+    rounding: RoundingMode,
+) -> Result<i128, CostError> {
+    if denominator == 0 {
+        return Err(CostError::DivisionByZero);
+    }
+    let result_neg = (numerator < 0) ^ (denominator < 0);
+    let abs_num = numerator
+        .checked_abs()
+        .ok_or(CostError::ArithmeticOverflow)?;
+    let abs_den = denominator
+        .checked_abs()
+        .ok_or(CostError::ArithmeticOverflow)?;
+
+    let q_mag = abs_num / abs_den;
+    let rem = abs_num % abs_den;
+
+    let bump = if rem == 0 {
+        false
+    } else {
+        match rounding {
+            RoundingMode::TruncateTowardZero => false,
+            RoundingMode::Floor => result_neg,
+            RoundingMode::HalfUp => {
+                // Compare 2 * rem >= abs_den without overflowing i128: rem >= abs_den - rem
+                rem >= (abs_den - rem)
+            }
+            RoundingMode::HalfEven => {
+                let half_floor = abs_den / 2;
+                if abs_den % 2 == 0 {
+                    rem > half_floor || (rem == half_floor && (q_mag % 2 == 1))
+                } else {
+                    rem > half_floor
+                }
+            }
+        }
+    };
+
+    let adjusted_mag = if bump {
+        q_mag.checked_add(1).ok_or(CostError::ArithmeticOverflow)?
+    } else {
+        q_mag
+    };
+
+    if adjusted_mag == 0 {
+        return Ok(0);
+    }
+    if result_neg {
+        adjusted_mag
+            .checked_neg()
+            .ok_or(CostError::ArithmeticOverflow)
+    } else {
+        Ok(adjusted_mag)
     }
 }
 

@@ -14,22 +14,30 @@
 //! - Zero floating-point representation for durations or money.
 //! - Provides the deterministic M7.2 calendar engine, DAG topological analysis,
 //!   constraint resolution, and CPM scheduling engine.
-//! - Does **not** implement cash-flow distribution (M7.3), PDF extraction/review
-//!   workflows (M7.4), or Primavera XER/PMXML I/O (M7.5–M7.6).
+//! - Provides the deterministic M7.3 budget, resource costing, FX conversion,
+//!   multi-level aggregation, and time-phased cash-flow / S-curve engine.
+//! - Does **not** implement PDF extraction/review workflows (M7.4) or Primavera
+//!   XER/PMXML I/O (M7.5–M7.6).
 
 pub mod activity;
 pub mod analysis;
+pub mod budget_engine;
 pub mod calendar;
 pub mod calendar_engine;
+pub mod cash_flow;
 pub mod constraints;
 pub mod constraints_engine;
 pub mod cost;
+pub mod cost_aggregation;
+pub mod cost_analysis;
 pub mod cpm;
 pub mod dependency;
+pub mod fx;
 pub mod graph;
 pub mod ids;
 pub mod project;
 pub mod resource;
+pub mod resource_cost;
 pub mod result;
 pub mod schema;
 pub mod time;
@@ -42,6 +50,11 @@ pub use analysis::{
     CalculationDiagnostic, DiagnosticSeverity, ScheduleCalculationOutput, ScheduleEngine,
     ScheduleEngineError,
 };
+pub use budget_engine::{
+    compose_activity_costs, ActivityCostBasis, ActivityCostComposition, BudgetDiagnostic,
+    BudgetError, ComposedProjectCosts, ControlVsResourceVariance, ConvertedBucketTotal,
+    CostBucketSummary, CostCompositionPolicy, UnknownCostRef,
+};
 pub use calendar::{
     Calendar, CalendarException, CalendarExceptionKind, CalendarType, DaySchedule,
     HolidayDefinition, Weekday, WorkingInterval, WorkingWeek,
@@ -50,6 +63,11 @@ pub use calendar_engine::{
     resolve_project_datetime, CalendarEngineError, CalendarRegistry, CompiledCalendar,
     CompiledTimeZone, DateResolutionRole, ResolvedLagCalendar, MAX_CALENDAR_SEARCH_DAYS,
 };
+pub use cash_flow::{
+    compute_cash_flows, CashFlowActivityNotice, CashFlowConfig, CashFlowDiagnostics, CashFlowError,
+    CashFlowGranularity, CashFlowPeriod, CashFlowPeriodEntry, CashFlowResult, CashFlowScenario,
+    CostDistributionMethod, CumulativeCashFlowPoint,
+};
 pub use constraints::{ConstraintScope, ConstraintStrength, ConstraintType, ScheduleConstraint};
 pub use constraints_engine::{
     collect_preferred_deviations, resolve_constraints, ActivityConstraintEnvelope,
@@ -57,13 +75,25 @@ pub use constraints_engine::{
 };
 pub use cost::{
     CostAccount, CostAmount, CostError, CurrencyCode, ExactDecimal, ExchangeRateRecord, Money,
-    MAX_DECIMAL_SCALE,
+    RoundingMode, MAX_DECIMAL_SCALE,
+};
+pub use cost_aggregation::{
+    aggregate_project_costs, BaseCurrencyConsolidation, BudgetReconciliationSummary,
+    CostAggregationError, CostAggregationReport, CurrencySliceSummary, PhaseCostTotals,
+    WbsCostRollup,
+};
+pub use cost_analysis::{
+    calculate_project_costs, calculate_project_costs_with_config,
+    compute_canonical_cost_result_sha256, CostCalculationOutput, CostCalculationProvenance,
+    CostCalculationResult, CostEngine, CostEngineConfig, CostEngineError,
+    COST_CALCULATION_RESULT_SCHEMA_VERSION, COST_ENGINE_NAME, COST_ENGINE_VERSION,
 };
 pub use cpm::{
     compute_input_model_sha256, run_cpm, CpmComputation, CpmConfig, CpmError,
     DEFAULT_MAX_CRITICAL_PATHS,
 };
 pub use dependency::{Dependency, LagCalendarBasis, RelationshipType};
+pub use fx::{FxConfig, FxConversionRecord, FxConverter, FxError};
 pub use graph::{DagEdge, GraphError, ScheduleDag};
 pub use ids::{
     ActivityId, CalendarId, ConstraintId, CostAccountId, CriticalPathId, DependencyId, ProjectId,
@@ -71,6 +101,10 @@ pub use ids::{
 };
 pub use project::{Project, ScheduleMode};
 pub use resource::{Resource, ResourceAssignment, ResourceType, ResourceUnit};
+pub use resource_cost::{
+    evaluate_resource_assignments, traceable_unit_conversion_factor, ActualRateAssumptionPolicy,
+    CostComponentSource, EvaluatedAssignmentCost, ResourceCostDiagnostic, ResourceCostError,
+};
 pub use result::{
     CpmActivityResult, CpmCalculationMetadata, CriticalPathSummary, ScheduleCalculationResult,
 };
