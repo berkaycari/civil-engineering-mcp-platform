@@ -214,6 +214,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cemp-schedule"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "cemp-structural"
 version = "0.1.0"
 dependencies = [

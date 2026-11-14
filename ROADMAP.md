@@ -1164,13 +1164,13 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 ### M7 — Primavera P6 integration & deterministic CPM scheduling
 
-**Status:** Planned
+**Status:** In Progress (`M7.1` Completed; `M7.2`–`M7.8` Planned)
 
-**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
+**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
 
 **Objectives and deliverables**
 
-- Implement a vendor-neutral **Canonical Schedule Domain Model** (`Project`, `WBS`, `Activity`, `Dependency`, `Calendar`, `Resource/Cost`, `CPMResult`, `ScheduleConstraint`) in a dedicated Rust crate (`crates/cemp-schedule`), completely decoupled from `cemp-structural` and with **zero dependency on M8** (Python Engineering Worker Runtime).
+- Implement a vendor-neutral **Canonical Schedule Domain Model** (`Project`, `WBS`, `Activity`, `Dependency`, `Calendar`, `Resource/Cost`, `CPMResult`, `ScheduleConstraint`) in a dedicated Rust crate (`crates/cemp-schedule`), completely decoupled from `cemp-structural` and with **zero dependency on M8** (Python Engineering Worker Runtime). *(Completed in M7.1)*
 - Build a **Deterministic CPM & Calendar Engine** in Rust supporting DAG/cycle validation, Forward/Backward pass, `FS`/`SS`/`FF`/`SF` relationships, positive/negative lag with explicit lag calendar basis, successor-aware Free Float, multiple critical paths, negative float, 5/6/7-day calendars, holidays, special working exceptions, activity-specific calendars, and integer-tick time arithmetic to prevent floating-point drift.
 - Build a **Budget & Cash Flow Engine** supporting activity fixed budgets, resource `unit_cost * quantity`, planned/actual/remaining costs, explicit currency/FX provenance, daily/weekly/monthly distributions, cumulative S-curves, Early vs Late Start cash-flow scenarios, and explicit unknown-cost vs zero-cost semantics.
 - Enforce the **LLM Authority Boundary & Human Review Gate** for PDF-to-schedule extraction: the LLM extracts structured inputs with source PDF provenance (`pdf_page`, `table_id`, `row_index`) and uncertainty flags; CEMP validates and computes CPM/cash flow; final Primavera export is blocked until human review/approval is recorded (`cemp-schedule` has zero dependency on PDF OCR engines).
@@ -1179,14 +1179,14 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 **Sub-milestone plan (`M7.1`–`M7.8`):**
 
-- `M7.1` — Canonical Schedule Domain Model
-- `M7.2` — Calendar Engine & Deterministic CPM Core
-- `M7.3` — Budget, Resource Cost & Cash Flow Engine
-- `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review
-- `M7.5` — Primavera XER Read Adapter & Schedule Audit
-- `M7.6` — Primavera PMXML / XER Export Adapter
-- `M7.7` — MCP Tool Integration & Security
-- `M7.8` — Live P6 Interoperability, Round-trip Tests & Final Acceptance
+- `M7.1` — Canonical Schedule Domain Model (**COMPLETED** — [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [M7.1 Acceptance Record](docs/milestones/M7.1-canonical-schedule-domain-acceptance.md))
+- `M7.2` — Calendar Engine & Deterministic CPM Core (**Planned**)
+- `M7.3` — Budget, Resource Cost & Cash Flow Engine (**Planned**)
+- `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review (**Planned**)
+- `M7.5` — Primavera XER Read Adapter & Schedule Audit (**Planned**)
+- `M7.6` — Primavera PMXML / XER Export Adapter (**Planned**)
+- `M7.7` — MCP Tool Integration & Security (**Planned**)
+- `M7.8` — Live P6 Interoperability, Round-trip Tests & Final Acceptance (**Planned**)
 
 **Acceptance criteria**
 
@@ -1290,9 +1290,9 @@ a complete SAP2000 API copy.
 
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
-M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), and M6.8 (`M6.8`–`M6.8.6` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, live isolated synthetic lifecycle, Linear Static solver, LoadCombination readback + multi-load superposition, and immutable analysis provenance + Level 7 acceptance).
-**Pending:** M6.8.7 (RFEM final acceptance), M7 (Primavera P6 integration & deterministic CPM scheduling), M8 (Python engineering worker runtime), M9 (SAP2000 structural analysis integration), M10 (CSI ETABS structural analysis integration), M11 (cross-application workflow), and M12 (production hardening).
-**Blocked / In Progress:** M6.8 completion (`M6.8.6`–`M6.8.7`) is Priority 1; M7 (Primavera P6) is next after M6.8.
+M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), M6.8 (`M6.8`–`M6.8.7` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, live isolated synthetic lifecycle, Linear Static solver, LoadCombination readback + multi-load superposition, immutable analysis provenance + Level 7 acceptance, and final regression acceptance), and M7.1 (`crates/cemp-schedule` Canonical Schedule Domain Model).
+**Pending:** M7.2–M7.8 (deterministic CPM/calendar engine, budget/cash-flow engine, PDF provenance & review gate, Primavera P6 XER/PMXML adapters, MCP tools, and live P6 acceptance), M8 (Python engineering worker runtime), M9 (SAP2000 structural analysis integration), M10 (CSI ETABS structural analysis integration), M11 (cross-application workflow), and M12 (production hardening).
+**Blocked / In Progress:** M7 is active (`M7.1` completed; `M7.2` Calendar Engine & Deterministic CPM Core is next).
 
 ## Technical decisions and detailed documentation
 

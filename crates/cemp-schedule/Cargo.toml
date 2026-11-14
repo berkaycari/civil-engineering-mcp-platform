@@ -1,0 +1,19 @@
+[package]
+name = "cemp-schedule"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Vendor-neutral canonical project scheduling domain model, calendars, resources, costs, and validation for CEMP"
+
+[dependencies]
+chrono = { workspace = true }
+hex = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]

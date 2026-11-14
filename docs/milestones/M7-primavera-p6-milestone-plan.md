@@ -1,22 +1,23 @@
 # M7 Milestone Plan — Primavera P6 Integration & Deterministic CPM Scheduling
 
-**Status:** Planned  
-**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md)  
-**ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)  
+**Status:** In Progress (`M7.1` Completed; `M7.2`–`M7.8` Planned)
+**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md)
+**ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
+**M7.1 Acceptance Record:** [M7.1 Canonical Schedule Domain Acceptance](M7.1-canonical-schedule-domain-acceptance.md)
 **Prerequisites:** M6.8 completion (`M6.8.6`–`M6.8.7`). Zero dependency on `M8` (Python Engineering Worker Runtime).
 
 ---
 
 ## 1. Sub-Milestone Breakdown
 
-### M7.1 — Canonical Schedule Domain Model
+### M7.1 — Canonical Schedule Domain Model (**COMPLETED**)
 - **Objective:** Establish the vendor-neutral Rust scheduling domain model in `crates/cemp-schedule` compatible with Primavera P6 and future MS Project adapters.
-- **Scope:** Core types (`Project`, `WBS`, `Activity`, `Dependency`, `Calendar`, `Resource`/`Cost`, `CPMResult`, `ScheduleConstraint`), explicit units/currencies, `adapter_extensions` bag, NaN/infinity/invalid-value rejection, and `cemp-project` manifest artifact linking.
-- **Dependencies:** `cemp-units`, `cemp-project`, `cemp-adapter-api`.
-- **Deliverables:** `crates/cemp-schedule` workspace member with typed canonical schema, serde serialization, canonical SHA-256 hashing, and manifest integration.
-- **Tests:** Serialization/deserialization round-trips, canonical hash stability, NaN/negative-duration/unknown-currency rejection, extension-bag isolation.
-- **Security Boundaries:** Strict `#[serde(deny_unknown_fields)]` on core contracts; zero dependency on `cemp-structural`, `cemp-dask`, or external processes.
-- **Acceptance Criteria:** Canonical schedule model compiles cleanly, passes all schema/validation unit tests, and registers cleanly in `ArtifactManifest` without polluting structural types.
+- **Scope:** Strongly typed IDs, integer-second time representation (`1 tick = 1 second`), explicit date/time variants, exact decimal monetary amounts (`ExactDecimal`), unknown-vs-zero cost semantics (`CostAmount`), core entities (`Project`, `WbsElement`, `Activity`, `Dependency`, `Calendar`, `Resource`, `ResourceAssignment`, `CostAccount`, `ExchangeRateRecord`, `ScheduleConstraint`, `ScheduleCalculationResult`), `adapter_extensions` bags, explicit `CempRevisionBinding` contract, `#[serde(deny_unknown_fields)]`, canonical JSON/SHA-256, and structured validation (`ScheduleModel::validate`).
+- **Dependencies:** Pure workspace Rust dependencies only (`serde`, `serde_json`, `thiserror`, `schemars`, `chrono`, `uuid`, `sha2`, `hex`); decoupled from `cemp-structural`, `cemp-dask`, and `cemp-project` via `CempRevisionBinding`.
+- **Deliverables:** `crates/cemp-schedule` workspace member with typed canonical schema, serde serialization, canonical SHA-256 hashing, validation, design documentation, and acceptance record.
+- **Tests:** `18` offline tests (`7` domain entity tests, `10` validation/round-trip/determinism tests, `1` `compile_fail` ID type-safety doctest).
+- **Security Boundaries:** Strict `#[serde(deny_unknown_fields)]` on core contracts; zero dependency on `cemp-structural`, `cemp-dask`, or external processes; schedule model validity never grants structural `EngineeringChecked`.
+- **Acceptance Criteria:** Met — see [M7.1 Acceptance Record](M7.1-canonical-schedule-domain-acceptance.md).
 - **Out of Scope:** CPM calculation, cash flow, PDF parsing, XER/PMXML I/O, MCP tool wiring.
 
 ### M7.2 — Calendar Engine & Deterministic CPM Core
