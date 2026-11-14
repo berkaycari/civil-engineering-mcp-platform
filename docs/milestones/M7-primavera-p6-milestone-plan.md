@@ -72,13 +72,13 @@
 
 ### M7.7 — MCP Tool Integration & Security
 - **Objective:** Expose the six unified scheduling MCP tools in `apps/cemp-mcp` with full validation, what-if dry-run, schedule comparison, and path/approval security.
-- **Scope:** Thin MCP handlers for `build_and_calculate_schedule`, `validate_schedule_model`, `export_primavera_file`, `read_and_audit_schedule`, `simulate_what_if_scenario`, and `compare_schedules` (including Activity ID change matching & ambiguity reporting).
+- **Scope:** Thin MCP handlers in `apps/cemp-mcp/src/workflows/scheduling/` (`build_and_calculate_schedule`, `validate_schedule_model`, `export_primavera_file`, `read_and_audit_schedule`, `simulate_what_if_scenario`, and `compare_schedules`) plus hardened stdio JSON-RPC line-byte and nesting-depth bounds (`apps/cemp-mcp/src/stdio_transport.rs`).
 - **Dependencies:** `M7.4`, `M7.5`, `M7.6`.
-- **Deliverables:** MCP tool registrations, JSON schemas, workflow handlers, and integration tests in `apps/cemp-mcp`.
-- **Tests:** Input/output schema validation, error handling, deterministic outputs, path traversal blocking, workspace containment, oversized/malformed file rejection, original-file immutability under what-if & export.
-- **Security Boundaries:** No arbitrary file access outside workspace, no unapproved export, original model immutable during `simulate_what_if_scenario`.
-- **Acceptance Criteria:** All 6 MCP tools pass end-to-end Rust integration tests and security boundary checks.
-- **Out of Scope:** Live Primavera P6 GUI/COM/REST execution.
+- **Deliverables:** MCP tool registrations on `CempServer`, JSON schemas, workflow handlers, integration/security test suite (`apps/cemp-mcp/tests/scheduling_mcp_tests.rs`), and [MCP Scheduling Tools](file:///C:/Users/Berkay/Desktop/civil-engineering-mcp-platform/docs/architecture/cemp-mcp-scheduling-tools.md) / [MCP Scheduling Security](file:///C:/Users/Berkay/Desktop/civil-engineering-mcp-platform/docs/architecture/cemp-mcp-scheduling-security.md) specs.
+- **Tests:** End-to-end `rmcp` protocol discovery/invocation, schema rejection, stdio line/depth limits, CPM/cost/cash-flow execution with `Unknown` vs `0` semantics, M7.4 approval/stale gate enforcement, synthetic vs genuine Primavera separation, multi-project XER isolation, baseline immutability under what-if & comparison, path traversal / Windows drive / UNC / ADS / junction containment, protected source overwrite prevention, and bounded file/request/output/entity limits.
+- **Security Boundaries:** Workspace-contained relative paths only, explicit `overwrite_authorized` + protected-source refusal, default `RequireHumanReview` gate for Primavera export, offline exports capped below `ImportReady`, `engineering_checked: false` on all scheduling outputs, and original model immutable during `simulate_what_if_scenario`.
+- **Acceptance Criteria:** Met — see [M7.7 Acceptance Record](M7.7-mcp-integration-acceptance.md).
+- **Out of Scope:** Live Primavera P6 GUI/COM/REST execution (`M7.8`) or M8 Python worker execution.
 
 ### M7.8 — Live P6 Interoperability, Round-Trip Tests & Final Acceptance
 - **Objective:** Verify exported XER and PMXML artifacts against real Primavera P6 (when available), run export -> P6 import -> P6 re-export -> CEMP readback comparison, and produce the M7 Acceptance Record.

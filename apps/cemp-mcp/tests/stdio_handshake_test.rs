@@ -77,7 +77,13 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_rfem_results_extract"));
     assert!(tool_names.contains(&"cemp_structural_verify"));
     assert!(tool_names.contains(&"cemp_rfem_analysis_provenance"));
-    assert_eq!(tools.len(), 30);
+    assert!(tool_names.contains(&"build_and_calculate_schedule"));
+    assert!(tool_names.contains(&"validate_schedule_model"));
+    assert!(tool_names.contains(&"export_primavera_file"));
+    assert!(tool_names.contains(&"read_and_audit_schedule"));
+    assert!(tool_names.contains(&"simulate_what_if_scenario"));
+    assert!(tool_names.contains(&"compare_schedules"));
+    assert_eq!(tools.len(), 36);
 
     // Call cemp_system_info over real stdio
     stdin

@@ -715,6 +715,131 @@ impl CempServer {
             ))])),
         }
     }
+
+    #[tool(
+        name = "build_and_calculate_schedule",
+        description = "Read-only deterministic CPM scheduling (M7.2) and budget/resource/cash-flow calculation (M7.3) over a canonical ScheduleModel without mutating workspace files or granting EngineeringChecked."
+    )]
+    pub async fn build_and_calculate_schedule(
+        &self,
+        params: Parameters<workflows::scheduling::BuildAndCalculateScheduleParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome =
+            workflows::scheduling::handle_build_and_calculate_schedule(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("build_and_calculate_schedule", outcome, max_out)
+    }
+
+    #[tool(
+        name = "validate_schedule_model",
+        description = "Read-only domain, CPM/cost feasibility, M7.4 human-review eligibility, and Primavera capability check keeping structural validity, human approval, Primavera ImportReady, and structural EngineeringChecked strictly separate."
+    )]
+    pub async fn validate_schedule_model(
+        &self,
+        params: Parameters<workflows::scheduling::ValidateScheduleModelParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome =
+            workflows::scheduling::handle_validate_schedule_model(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("validate_schedule_model", outcome, max_out)
+    }
+
+    #[tool(
+        name = "export_primavera_file",
+        description = "Version-aware deterministic Primavera P6 XER or native Oracle P6 XML (PMXML <APIBusinessObjects>, never MS Project XML) export enforcing M7.4 approval gates, workspace-contained atomic output, and explicit overwrite protection."
+    )]
+    pub async fn export_primavera_file(
+        &self,
+        params: Parameters<workflows::scheduling::ExportPrimaveraFileParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome =
+            workflows::scheduling::handle_export_primavera_file(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("export_primavera_file", outcome, max_out)
+    }
+
+    #[tool(
+        name = "read_and_audit_schedule",
+        description = "Read-only bounded Primavera P6 .xer parser, relational/integrity auditor, and canonical ScheduleModel mapper keeping P6 dates/floats separate from M7.2 recalculated CPM and requiring explicit selected_project_id on multi-project XERs."
+    )]
+    pub async fn read_and_audit_schedule(
+        &self,
+        params: Parameters<workflows::scheduling::ReadAndAuditScheduleParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome =
+            workflows::scheduling::handle_read_and_audit_schedule(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("read_and_audit_schedule", outcome, max_out)
+    }
+
+    #[tool(
+        name = "simulate_what_if_scenario",
+        description = "Non-destructive in-memory what-if simulation cloning a baseline ScheduleModel, applying typed duration/status/dependency/constraint/cost changes, recalculating CPM and optional costs, and returning deltas without mutating baseline or workspace."
+    )]
+    pub async fn simulate_what_if_scenario(
+        &self,
+        params: Parameters<workflows::scheduling::SimulateWhatIfScenarioParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome =
+            workflows::scheduling::handle_simulate_what_if_scenario(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("simulate_what_if_scenario", outcome, max_out)
+    }
+
+    #[tool(
+        name = "compare_schedules",
+        description = "Read-only deterministic ID-based comparison across two canonical ScheduleModels reporting structural diffs, optional CPM finish/float/critical-path deltas, and optional currency-safe cost deltas preserving Unknown vs 0."
+    )]
+    pub async fn compare_schedules(
+        &self,
+        params: Parameters<workflows::scheduling::CompareSchedulesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome = workflows::scheduling::handle_compare_schedules(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("compare_schedules", outcome, max_out)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

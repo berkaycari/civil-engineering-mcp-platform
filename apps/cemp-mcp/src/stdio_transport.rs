@@ -1,3 +1,4 @@
+use cemp_schedule::enforce_json_nesting_depth;
 use rmcp::{
     model::ClientJsonRpcMessage,
     service::{RoleServer, RxJsonRpcMessage, TxJsonRpcMessage},
@@ -8,6 +9,11 @@ use std::future::Future;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Stdin, Stdout};
 use tokio::sync::Mutex;
+
+/// Maximum raw JSON-RPC message byte size accepted over stdio transport (16 MiB).
+pub const MAX_MCP_JSONRPC_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum JSON nesting depth accepted over stdio transport before DOM parsing.
+pub const MAX_MCP_JSONRPC_DEPTH: usize = 64;
 
 /// Stdio transport for `cemp-mcp` that enforces newline-delimited JSON-RPC
 /// framing on stdout, routes all diagnostics to stderr, tolerates blank lines
@@ -91,6 +97,24 @@ where
                     if line.is_empty() {
                         continue;
                     }
+                    if line.len() > MAX_MCP_JSONRPC_LINE_BYTES {
+                        eprintln!(
+                            "[cemp-mcp] Oversized JSON-RPC frame on stdin ({} > {} bytes)",
+                            line.len(),
+                            MAX_MCP_JSONRPC_LINE_BYTES
+                        );
+                        Self::write_json_rpc_error(
+                            &self.writer,
+                            Value::Null,
+                            -32600,
+                            &format!(
+                                "Invalid Request: frame exceeds maximum allowed size of {} bytes",
+                                MAX_MCP_JSONRPC_LINE_BYTES
+                            ),
+                        )
+                        .await;
+                        continue;
+                    }
 
                     let line_str = match std::str::from_utf8(line) {
                         Ok(s) => s,
@@ -106,6 +130,18 @@ where
                             continue;
                         }
                     };
+
+                    if let Err(err) = enforce_json_nesting_depth(line_str, MAX_MCP_JSONRPC_DEPTH) {
+                        eprintln!("[cemp-mcp] Excessive JSON nesting depth on stdin: {err}");
+                        Self::write_json_rpc_error(
+                            &self.writer,
+                            Value::Null,
+                            -32600,
+                            &format!("Invalid Request: {err}"),
+                        )
+                        .await;
+                        continue;
+                    }
 
                     let mut value: Value = match serde_json::from_str(line_str) {
                         Ok(v) => v,

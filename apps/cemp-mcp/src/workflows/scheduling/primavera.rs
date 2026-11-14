@@ -1,0 +1,869 @@
+//! MCP handlers for `export_primavera_file` and `read_and_audit_schedule`.
+
+use super::build_and_validate::{summarize_cpm_output, CpmSummaryView};
+use super::{
+    build_provenance_summary, enforce_model_collection_limits, enforce_request_bounds,
+    read_bounded_workspace_bytes, resolve_safe_read_file, resolve_safe_write_file,
+    resolve_schedule_model_input, SchedulingDiagnostic, SchedulingErrorKind, SchedulingMcpLimits,
+    SchedulingOutcomeKind, SchedulingToolError, SchedulingToolResponse,
+    SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION,
+};
+use cemp_primavera::{
+    audit_xer_document, build_synthetic_test_xer_template, compute_xer_bytes_sha256,
+    export_schedule_model_to_pmxml, export_schedule_model_to_xer, map_xer_to_schedule_model,
+    parse_xer_bytes, write_export_artifact_atomic, CompatibilityGatePolicy, DetectedEncoding,
+    ExportArtifactCertification, ExportAuthorizationPolicy, ExportDiagnosticSeverity,
+    ExportExecutionMetadata, ExportFileWriteError, PmxmlExportError, PmxmlExportOptions,
+    PmxmlSchemaSource, PrimaveraExportDiagnostic, PrimaveraExportFormat, PrimaveraExportManifest,
+    PrimaveraExportMode, PrimaveraExportResult, PrimaveraExportValidationReport,
+    PrimaveraExportVersion, XerEncoding, XerExportError, XerExportOptions, XerImportProvenance,
+    XerMappingError, XerParseError, XerParseMode, XerReadOptions, XerScheduleAuditReport,
+    XerSecurityLimits, XerTemplateOrigin, XerTemplateSpec,
+};
+use cemp_schedule::{
+    compute_bytes_sha256, enforce_json_nesting_depth, ExtractionBatch, ExtractionLimits,
+    HumanReviewRecord, ScheduleModel, TimestampUtc,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_require_human_review() -> ExportAuthorizationPolicy {
+    ExportAuthorizationPolicy::RequireHumanReview
+}
+
+/// Optional reference XER template source passed into `export_primavera_file`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportTemplateInput {
+    /// Workspace-relative `.xer` template file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_file: Option<String>,
+    /// Use built-in synthetic test XER template (`SyntheticTestTemplate`); never ImportReady.
+    #[serde(default)]
+    pub use_synthetic_test_template: bool,
+    /// Required SHA-256 hex digest when `template_file` is supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    /// Origin declaration (`genuine_verified_p6_template` or `synthetic_test_template`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<XerTemplateOrigin>,
+    /// Optional human description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Input parameters for `export_primavera_file`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportPrimaveraFileParams {
+    /// Inline canonical [`ScheduleModel`] JSON payload (mutually exclusive with `schedule_model_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_model: Option<ScheduleModel>,
+    /// Workspace-relative path to a canonical [`ScheduleModel`] JSON file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_model_file: Option<String>,
+    /// Inline M7.4 extraction batch (optional unless source-aware provenance is attached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_batch: Option<ExtractionBatch>,
+    /// Workspace-relative path to an M7.4 extraction batch JSON file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_batch_file: Option<String>,
+    /// Inline M7.4 human review record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_review: Option<HumanReviewRecord>,
+    /// Workspace-relative path to an M7.4 human review record JSON file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_review_file: Option<String>,
+    /// Primavera export format (`xer` or `pmxml`). Note: `pmxml` is native Oracle P6 XML, NOT MS Project XML.
+    pub format: PrimaveraExportFormat,
+    /// Strict target P6 version (e.g. `P6R22_12`, `P6R21_12`, `P6R20_12`, `P6R19_12`, `P6R18_8`, `P6R17_12`, `P6R16_2`, `P6R15_2`).
+    pub target_version: String,
+    /// Workspace-relative destination output file path (relative only; no traversal/symlinks outside workspace).
+    pub output_file: String,
+    /// Must be `true` to replace an existing non-source destination file (default `false`).
+    #[serde(default)]
+    pub overwrite_authorized: bool,
+    /// Export mode (`strict` or `preview`). Defaults to `strict`.
+    #[serde(default)]
+    pub mode: PrimaveraExportMode,
+    /// Native compatibility gate policy. Defaults to `require_verified_native_compatibility`.
+    #[serde(default)]
+    pub compatibility_policy: CompatibilityGatePolicy,
+    /// M7.4 approval policy. Defaults to `require_human_review` (fail closed without approving HumanReviewRecord).
+    #[serde(default = "default_require_human_review")]
+    pub authorization_policy: ExportAuthorizationPolicy,
+    /// Preserve existing valid P6 internal IDs from `adapter_extensions["primavera_p6"]` (default `true`).
+    #[serde(default = "default_true")]
+    pub preserve_existing_p6_ids: bool,
+    /// Optional XER reference template source (applicable when `format == "xer"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<ExportTemplateInput>,
+    /// Optional PMXML XSD provenance (applicable when `format == "pmxml"`). Defaults to `none_available`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pmxml_schema_source: Option<PmxmlSchemaSource>,
+    /// Optional deterministic timestamp recorded solely in runtime execution metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_at: Option<TimestampUtc>,
+    /// Optional security/resource bounds override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<SchedulingMcpLimits>,
+}
+
+/// Structured output returned by `export_primavera_file`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportPrimaveraFileData {
+    pub output_file: String,
+    pub bytes_written: usize,
+    pub verified_sha256: String,
+    pub certification: ExportArtifactCertification,
+    pub format_note: String,
+    pub manifest: PrimaveraExportManifest,
+    pub validation_report: PrimaveraExportValidationReport,
+}
+
+/// Input parameters for `read_and_audit_schedule`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAndAuditScheduleParams {
+    /// Workspace-relative path to a Primavera P6 `.xer` file (mutually exclusive with `xer_text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xer_file: Option<String>,
+    /// Optional bounded inline `.xer` content string (UTF-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xer_text: Option<String>,
+    /// Parsing strictness (`strict` or `diagnostic`, default `strict`).
+    #[serde(default)]
+    pub parse_mode: XerParseMode,
+    /// Character encoding policy (`auto`, `utf8`, `utf8_bom`, `windows1252`, `windows1254`, `latin1`).
+    #[serde(default)]
+    pub encoding: XerEncoding,
+    /// Explicit P6 `proj_id` when XER contains multiple `PROJECT` rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_project_id: Option<String>,
+    /// Optionally compute CEMP M7.2 CPM strictly separately in `recalculated_cpm` (default `false`).
+    #[serde(default)]
+    pub compute_cpm_after_import: bool,
+    /// Include canonical mapped `ScheduleModel` in response (default `true`).
+    #[serde(default = "default_true")]
+    pub include_mapped_model: bool,
+    /// Include activity detail slice inside `recalculated_cpm` (default `true`).
+    #[serde(default = "default_true")]
+    pub include_cpm_activity_details: bool,
+    /// Optional import timestamp metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_at: Option<TimestampUtc>,
+    /// Optional security/resource bounds override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<SchedulingMcpLimits>,
+}
+
+/// Structured output returned by `read_and_audit_schedule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAndAuditScheduleData {
+    pub selected_p6_proj_id: String,
+    pub source_sha256: String,
+    pub byte_len: usize,
+    pub detected_encoding: DetectedEncoding,
+    pub p6_reference_separation_note: String,
+    pub audit_report: XerScheduleAuditReport,
+    pub import_provenance: XerImportProvenance,
+    pub audit_issues_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped_model: Option<ScheduleModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalculated_cpm: Option<CpmSummaryView>,
+}
+
+pub fn parse_mcp_primavera_version(
+    raw: &str,
+) -> Result<PrimaveraExportVersion, SchedulingToolError> {
+    let trimmed = raw.trim();
+    let ver = match trimmed {
+        "P6R20_12" | "p6r20_12" => PrimaveraExportVersion::P6R20_12,
+        "P6R21_12" | "p6r21_12" => PrimaveraExportVersion::P6R21_12,
+        "P6R22_12" | "p6r22_12" => PrimaveraExportVersion::P6R22_12,
+        "P6R23_12" | "p6r23_12" => PrimaveraExportVersion::P6R23_12,
+        "P6R24_12" | "p6r24_12" => PrimaveraExportVersion::P6R24_12,
+        other => PrimaveraExportVersion::parse_strict(other),
+    };
+    if let PrimaveraExportVersion::Unsupported(ref u) = ver {
+        return Err(SchedulingToolError::new(
+            SchedulingErrorKind::UnsupportedOperation,
+            "UNSUPPORTED_PRIMAVERA_VERSION",
+            format!(
+                "Unsupported Primavera P6 target_version '{u}'. Supported versions: 20.12 (P6R20_12), 21.12 (P6R21_12), 22.12 (P6R22_12), 23.12 (P6R23_12), 24.12 (P6R24_12)."
+            ),
+        ));
+    }
+    Ok(ver)
+}
+
+pub fn handle_export_primavera_file(
+    workspace: &Path,
+    params: &ExportPrimaveraFileParams,
+) -> Result<SchedulingToolResponse<ExportPrimaveraFileData>, SchedulingToolError> {
+    let limits = params.limits.clone().unwrap_or_default();
+    enforce_request_bounds(params, &limits)?;
+
+    let target_version = parse_mcp_primavera_version(&params.target_version)?;
+
+    let (model, model_file_opt) = resolve_schedule_model_input(
+        workspace,
+        params.schedule_model.as_ref(),
+        params.schedule_model_file.as_deref(),
+        "schedule_model",
+        &limits,
+    )?;
+
+    let model_sha256 = model.canonical_sha256().map_err(|e| {
+        SchedulingToolError::new(
+            SchedulingErrorKind::InvalidSchedule,
+            "MODEL_HASH_FAILED",
+            e.to_string(),
+        )
+    })?;
+
+    let mut protected_canon_paths: Vec<PathBuf> = Vec::new();
+    if let Some((_, ref canon)) = model_file_opt {
+        protected_canon_paths.push(canon.clone());
+    }
+
+    let (batch_opt, batch_canon) = resolve_optional_json_input::<ExtractionBatch>(
+        workspace,
+        params.extraction_batch.as_ref(),
+        params.extraction_batch_file.as_deref(),
+        "extraction_batch",
+        &limits,
+    )?;
+    if let Some(p) = batch_canon {
+        protected_canon_paths.push(p);
+    }
+
+    let (review_opt, review_canon) = resolve_optional_json_input::<HumanReviewRecord>(
+        workspace,
+        params.human_review.as_ref(),
+        params.human_review_file.as_deref(),
+        "human_review",
+        &limits,
+    )?;
+    if let Some(p) = review_canon {
+        protected_canon_paths.push(p);
+    }
+
+    let template_spec = match (&params.format, &params.template) {
+        (PrimaveraExportFormat::Pmxml, Some(_)) => {
+            return Err(SchedulingToolError::new(
+                SchedulingErrorKind::InvalidRequest,
+                "TEMPLATE_NOT_APPLICABLE_TO_PMXML",
+                "XER reference template cannot be supplied when format is 'pmxml'.",
+            ));
+        }
+        (PrimaveraExportFormat::Xer, Some(tpl_in)) => {
+            let (spec, tpl_canon) =
+                resolve_xer_template_input(workspace, tpl_in, &target_version, &limits)?;
+            if let Some(p) = tpl_canon {
+                protected_canon_paths.push(p);
+            }
+            Some(spec)
+        }
+        (_, None) => None,
+    };
+
+    let protected_refs: Vec<&Path> = protected_canon_paths.iter().map(PathBuf::as_path).collect();
+
+    // Validate output destination path & overwrite permission BEFORE generating/writing artifact.
+    let (norm_out, canon_dest) = resolve_safe_write_file(
+        workspace,
+        &params.output_file,
+        params.overwrite_authorized,
+        &protected_refs,
+    )?;
+
+    let execution_metadata = ExportExecutionMetadata {
+        exported_at: params.exported_at,
+    };
+
+    let export_result: PrimaveraExportResult = match params.format {
+        PrimaveraExportFormat::Xer => {
+            let opts = XerExportOptions {
+                target_version,
+                mode: params.mode,
+                compatibility_policy: params.compatibility_policy,
+                authorization_policy: params.authorization_policy,
+                preserve_existing_p6_ids: params.preserve_existing_p6_ids,
+                template: template_spec,
+                execution_metadata,
+                extraction_limits: ExtractionLimits::default(),
+                self_validation_limits: XerSecurityLimits {
+                    max_file_bytes: limits.max_file_bytes,
+                    ..XerSecurityLimits::default()
+                },
+                ..XerExportOptions::default()
+            };
+            export_schedule_model_to_xer(&model, &opts, batch_opt.as_ref(), review_opt.as_ref())
+                .map_err(|err| {
+                    map_xer_export_error(
+                        err,
+                        &model,
+                        model_sha256.clone(),
+                        model_file_opt.as_ref().map(|(r, _)| r.clone()),
+                    )
+                })?
+        }
+        PrimaveraExportFormat::Pmxml => {
+            let opts = PmxmlExportOptions {
+                target_version,
+                mode: params.mode,
+                compatibility_policy: params.compatibility_policy,
+                authorization_policy: params.authorization_policy,
+                preserve_existing_p6_ids: params.preserve_existing_p6_ids,
+                schema_source: params
+                    .pmxml_schema_source
+                    .clone()
+                    .unwrap_or(PmxmlSchemaSource::NoneAvailable),
+                execution_metadata,
+                extraction_limits: ExtractionLimits::default(),
+                ..PmxmlExportOptions::default()
+            };
+            export_schedule_model_to_pmxml(&model, &opts, batch_opt.as_ref(), review_opt.as_ref())
+                .map_err(|err| {
+                map_pmxml_export_error(
+                    err,
+                    &model,
+                    model_sha256.clone(),
+                    model_file_opt.as_ref().map(|(r, _)| r.clone()),
+                )
+            })?
+        }
+    };
+
+    let written = write_export_artifact_atomic(
+        &export_result,
+        &canon_dest,
+        params.overwrite_authorized,
+        &protected_refs,
+    )
+    .map_err(map_export_write_error)?;
+
+    let diagnostics: Vec<SchedulingDiagnostic> = export_result
+        .manifest
+        .diagnostics
+        .iter()
+        .map(export_diag_to_scheduling)
+        .collect();
+
+    let mut warnings: Vec<String> = export_result
+        .manifest
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == ExportDiagnosticSeverity::Warning)
+        .map(|d| format!("[{}] {}", d.code, d.message))
+        .collect();
+
+    let format_note = match params.format {
+        PrimaveraExportFormat::Xer => {
+            "Primavera P6 XER export written atomically and post-write SHA-256 verified.".to_string()
+        }
+        PrimaveraExportFormat::Pmxml => {
+            "Oracle Primavera P6 XML (PMXML <APIBusinessObjects>) export written atomically; NOT Microsoft Project XML.".to_string()
+        }
+    };
+    if export_result.manifest.certification != ExportArtifactCertification::ImportReady {
+        warnings.push(format!(
+            "[CERTIFICATION:{:?}] Offline export cannot be certified ImportReady without genuine verified P6 artifacts / live M7.8 P6 verification.",
+            export_result.manifest.certification
+        ));
+    }
+
+    let outcome = if warnings.is_empty() {
+        SchedulingOutcomeKind::Succeeded
+    } else {
+        SchedulingOutcomeKind::SucceededWithWarnings
+    };
+
+    let provenance = build_provenance_summary(
+        &model,
+        Some(model_sha256.clone()),
+        None,
+        None,
+        model_file_opt.map(|(r, _)| r),
+        None,
+        format!(
+            "{format_note} Export certification: {:?}.",
+            export_result.manifest.certification
+        ),
+    );
+
+    Ok(SchedulingToolResponse {
+        schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
+        success: true,
+        operation: "export_primavera_file".to_string(),
+        outcome,
+        error_kind: None,
+        error_code: None,
+        error_message: None,
+        result: Some(ExportPrimaveraFileData {
+            output_file: norm_out,
+            bytes_written: written.bytes_written,
+            verified_sha256: written.verified_sha256,
+            certification: export_result.manifest.certification,
+            format_note,
+            manifest: export_result.manifest,
+            validation_report: export_result.validation_report,
+        }),
+        diagnostics,
+        provenance: Some(provenance),
+        model_sha256: Some(model_sha256),
+        revision: Some(model.revision.schedule_revision),
+        warnings,
+    })
+}
+
+pub fn handle_read_and_audit_schedule(
+    workspace: &Path,
+    params: &ReadAndAuditScheduleParams,
+) -> Result<SchedulingToolResponse<ReadAndAuditScheduleData>, SchedulingToolError> {
+    let limits = params.limits.clone().unwrap_or_default();
+    enforce_request_bounds(params, &limits)?;
+
+    let (source_label, raw_bytes): (Option<String>, Vec<u8>) =
+        match (&params.xer_file, &params.xer_text) {
+            (Some(_), Some(_)) => {
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::InvalidRequest,
+                    "AMBIGUOUS_XER_INPUT",
+                    "Provide either 'xer_file' OR 'xer_text', not both.",
+                ));
+            }
+            (None, None) => {
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::MissingScheduleReference,
+                    "MISSING_XER_INPUT",
+                    "Either workspace-relative 'xer_file' or 'xer_text' is required.",
+                ));
+            }
+            (Some(rel), None) => {
+                let (norm, canon) = resolve_safe_read_file(workspace, rel)?;
+                let bytes = read_bounded_workspace_bytes(&norm, &canon, limits.max_file_bytes)?;
+                (Some(norm), bytes)
+            }
+            (None, Some(text)) => {
+                let bytes = text.as_bytes().to_vec();
+                if bytes.len() > limits.max_file_bytes {
+                    return Err(SchedulingToolError::new(
+                        SchedulingErrorKind::FileTooLarge,
+                        "XER_TEXT_TOO_LARGE",
+                        format!(
+                            "Inline xer_text ({} bytes) exceeds limits.max_file_bytes ({} bytes)",
+                            bytes.len(),
+                            limits.max_file_bytes
+                        ),
+                    ));
+                }
+                (None, bytes)
+            }
+        };
+
+    let source_sha256 = compute_xer_bytes_sha256(&raw_bytes);
+    let xer_limits = XerSecurityLimits {
+        max_file_bytes: limits.max_file_bytes,
+        ..XerSecurityLimits::default()
+    };
+    let read_options = XerReadOptions {
+        encoding: params.encoding,
+        parse_mode: params.parse_mode,
+        limits: xer_limits,
+        selected_project_id: params.selected_project_id.clone(),
+        compute_cpm_after_import: params.compute_cpm_after_import,
+        imported_at: params.imported_at,
+    };
+
+    let doc = parse_xer_bytes(&raw_bytes, &read_options).map_err(map_xer_parse_error)?;
+    let mapping = match map_xer_to_schedule_model(&doc, &read_options) {
+        Ok(m) => m,
+        Err(err) => {
+            let partial_audit =
+                audit_xer_document(&doc, read_options.selected_project_id.as_deref());
+            return Err(map_xer_mapping_error(err, partial_audit));
+        }
+    };
+
+    enforce_model_collection_limits(&mapping.model, &limits)?;
+
+    let model_sha256 = mapping.model.canonical_sha256().map_err(|e| {
+        SchedulingToolError::new(
+            SchedulingErrorKind::InvalidSchedule,
+            "MAPPED_MODEL_HASH_FAILED",
+            e.to_string(),
+        )
+    })?;
+
+    let mut audit_report = mapping.audit.clone();
+    let audit_issues_truncated = audit_report.issues.len() > limits.max_detail_items;
+    if audit_issues_truncated {
+        audit_report.issues.truncate(limits.max_detail_items);
+    }
+
+    let diagnostics: Vec<SchedulingDiagnostic> = audit_report
+        .issues
+        .iter()
+        .map(|issue| SchedulingDiagnostic {
+            severity: format!("{:?}", issue.severity).to_lowercase(),
+            code: issue.code.clone(),
+            entity_type: issue.table.clone(),
+            entity_id: issue.entity_id.clone(),
+            field: issue.field.clone(),
+            message: issue.message.clone(),
+        })
+        .collect();
+
+    let warnings: Vec<String> = audit_report
+        .issues
+        .iter()
+        .filter(|i| matches!(i.severity, cemp_primavera::XerAuditSeverity::Warning))
+        .map(|i| format!("[{}] {}", i.code, i.message))
+        .collect();
+
+    let recalculated_cpm = mapping.recalculated_cpm.as_ref().map(|cpm_out| {
+        summarize_cpm_output(
+            &mapping.model,
+            cpm_out,
+            params.include_cpm_activity_details,
+            limits.max_detail_items,
+        )
+    });
+
+    let provenance = build_provenance_summary(
+        &mapping.model,
+        Some(model_sha256.clone()),
+        recalculated_cpm
+            .as_ref()
+            .map(|c| c.canonical_result_sha256.clone()),
+        None,
+        source_label,
+        Some(source_sha256.clone()),
+        "Read-only Primavera P6 XER import & audit. P6 dates/floats remain in adapter_extensions/external_reference_notes; never auto-approved or EngineeringChecked.",
+    );
+
+    let outcome = if audit_report.counts.error > 0 || audit_report.counts.fatal > 0 {
+        SchedulingOutcomeKind::SucceededWithWarnings
+    } else if warnings.is_empty() {
+        SchedulingOutcomeKind::Succeeded
+    } else {
+        SchedulingOutcomeKind::SucceededWithWarnings
+    };
+
+    Ok(SchedulingToolResponse {
+        schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
+        success: true,
+        operation: "read_and_audit_schedule".to_string(),
+        outcome,
+        error_kind: None,
+        error_code: None,
+        error_message: None,
+        result: Some(ReadAndAuditScheduleData {
+            selected_p6_proj_id: mapping.selected_p6_proj_id,
+            source_sha256,
+            byte_len: doc.byte_len,
+            detected_encoding: doc.detected_encoding,
+            p6_reference_separation_note: mapping.provenance.authority_boundary_note.clone(),
+            audit_report,
+            import_provenance: mapping.provenance,
+            audit_issues_truncated,
+            mapped_model: if params.include_mapped_model {
+                Some(mapping.model)
+            } else {
+                None
+            },
+            recalculated_cpm,
+        }),
+        diagnostics,
+        provenance: Some(provenance),
+        model_sha256: Some(model_sha256),
+        revision: Some(0),
+        warnings,
+    })
+}
+
+fn resolve_optional_json_input<T: for<'de> Deserialize<'de> + Clone>(
+    workspace: &Path,
+    inline_val: Option<&T>,
+    file_rel: Option<&str>,
+    label: &str,
+    limits: &SchedulingMcpLimits,
+) -> Result<(Option<T>, Option<PathBuf>), SchedulingToolError> {
+    match (inline_val, file_rel) {
+        (Some(_), Some(_)) => Err(SchedulingToolError::new(
+            SchedulingErrorKind::InvalidRequest,
+            "AMBIGUOUS_OPTIONAL_INPUT",
+            format!("Provide either inline '{label}' OR '{label}_file', not both."),
+        )),
+        (Some(val), None) => Ok((Some(val.clone()), None)),
+        (None, Some(rel)) => {
+            let (norm, canon) = resolve_safe_read_file(workspace, rel)?;
+            let bytes = read_bounded_workspace_bytes(&norm, &canon, limits.max_file_bytes)?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| {
+                SchedulingToolError::new(
+                    SchedulingErrorKind::InvalidRequest,
+                    "JSON_FILE_INVALID_UTF8",
+                    format!("File '{norm}' is not valid UTF-8 JSON"),
+                )
+            })?;
+            enforce_json_nesting_depth(text, limits.max_json_depth).map_err(|e| {
+                SchedulingToolError::new(
+                    SchedulingErrorKind::ResourceLimitExceeded,
+                    "JSON_FILE_DEPTH_EXCEEDED",
+                    format!("File '{norm}': {e}"),
+                )
+            })?;
+            let parsed: T = serde_json::from_str(text).map_err(|e| {
+                SchedulingToolError::new(
+                    SchedulingErrorKind::InvalidRequest,
+                    "JSON_FILE_SCHEMA_ERROR",
+                    format!("Failed to parse '{norm}' for '{label}': {e}"),
+                )
+            })?;
+            Ok((Some(parsed), Some(canon)))
+        }
+        (None, None) => Ok((None, None)),
+    }
+}
+
+fn resolve_xer_template_input(
+    workspace: &Path,
+    tpl_in: &ExportTemplateInput,
+    target_version: &PrimaveraExportVersion,
+    limits: &SchedulingMcpLimits,
+) -> Result<(XerTemplateSpec, Option<PathBuf>), SchedulingToolError> {
+    if tpl_in.use_synthetic_test_template {
+        if tpl_in.template_file.is_some() {
+            return Err(SchedulingToolError::new(
+                SchedulingErrorKind::InvalidRequest,
+                "AMBIGUOUS_TEMPLATE_INPUT",
+                "Provide either 'template.template_file' OR 'template.use_synthetic_test_template = true', not both.",
+            ));
+        }
+        return Ok((build_synthetic_test_xer_template(target_version), None));
+    }
+
+    let rel = tpl_in.template_file.as_deref().ok_or_else(|| {
+        SchedulingToolError::new(
+            SchedulingErrorKind::InvalidRequest,
+            "MISSING_TEMPLATE_FILE",
+            "Specify 'template.template_file' or set 'template.use_synthetic_test_template = true'.",
+        )
+    })?;
+    let (norm, canon) = resolve_safe_read_file(workspace, rel)?;
+    let bytes = read_bounded_workspace_bytes(&norm, &canon, limits.max_file_bytes)?;
+    let computed_sha = compute_bytes_sha256(&bytes);
+    let expected_sha = tpl_in.expected_sha256.clone().unwrap_or(computed_sha);
+
+    let spec = XerTemplateSpec {
+        raw_bytes: bytes,
+        expected_sha256: expected_sha,
+        expected_version: target_version.clone(),
+        origin: tpl_in
+            .origin
+            .unwrap_or(XerTemplateOrigin::SyntheticTestTemplate),
+        description: tpl_in
+            .description
+            .clone()
+            .unwrap_or_else(|| format!("Workspace XER template '{norm}'")),
+    };
+    Ok((spec, Some(canon)))
+}
+
+fn export_diag_to_scheduling(d: &PrimaveraExportDiagnostic) -> SchedulingDiagnostic {
+    SchedulingDiagnostic {
+        severity: match d.severity {
+            ExportDiagnosticSeverity::Info => "info",
+            ExportDiagnosticSeverity::Warning => "warning",
+            ExportDiagnosticSeverity::Error => "error",
+            ExportDiagnosticSeverity::Blocking => "error",
+        }
+        .to_string(),
+        code: d.code.clone(),
+        entity_type: d.entity_kind.clone(),
+        entity_id: d.entity_id.clone(),
+        field: d.field.clone(),
+        message: d.message.clone(),
+    }
+}
+
+fn classify_blocked_export_diagnostics(diags: &[PrimaveraExportDiagnostic]) -> SchedulingErrorKind {
+    for d in diags {
+        if d.code.contains("STALE")
+            || d.code.contains("PROVENANCE_MISMATCH")
+            || d.code.contains("PROVENANCEMISMATCH")
+        {
+            return SchedulingErrorKind::StaleApproval;
+        }
+        if d.code.contains("REVIEW") || d.code.contains("ELIGIB") || d.code.contains("APPROVAL") {
+            return SchedulingErrorKind::HumanReviewRequired;
+        }
+        if d.code.contains("XSD") {
+            return SchedulingErrorKind::PmxmlSchemaUnavailable;
+        }
+    }
+    SchedulingErrorKind::ExportCompatibilityBlocked
+}
+
+fn map_xer_export_error(
+    err: XerExportError,
+    model: &ScheduleModel,
+    model_sha256: String,
+    source_file: Option<String>,
+) -> SchedulingToolError {
+    let prov = build_provenance_summary(
+        model,
+        Some(model_sha256.clone()),
+        None,
+        None,
+        source_file,
+        None,
+        "Primavera XER export refused by governance/validation gate; no output file was written.",
+    );
+    match err {
+        XerExportError::Template(e) => SchedulingToolError::new(
+            SchedulingErrorKind::XerTemplateValidationFailure,
+            "XER_TEMPLATE_ERROR",
+            e.to_string(),
+        )
+        .with_provenance(
+            Some(prov),
+            Some(model_sha256),
+            Some(model.revision.schedule_revision),
+        ),
+        XerExportError::Blocked {
+            summary,
+            report,
+            diagnostics,
+            ..
+        } => {
+            let kind = classify_blocked_export_diagnostics(&diagnostics);
+            let mapped_diags: Vec<SchedulingDiagnostic> =
+                diagnostics.iter().map(export_diag_to_scheduling).collect();
+            SchedulingToolError::new(kind, "PRIMAVERA_XER_EXPORT_BLOCKED", summary)
+                .with_diagnostics(mapped_diags)
+                .with_provenance(
+                    Some(prov),
+                    Some(model_sha256),
+                    Some(model.revision.schedule_revision),
+                )
+                .with_partial_result(&*report)
+        }
+        XerExportError::Internal(msg) => SchedulingToolError::new(
+            SchedulingErrorKind::InternalServerError,
+            "XER_EXPORT_INTERNAL_ERROR",
+            msg,
+        )
+        .with_provenance(
+            Some(prov),
+            Some(model_sha256),
+            Some(model.revision.schedule_revision),
+        ),
+    }
+}
+
+fn map_pmxml_export_error(
+    err: PmxmlExportError,
+    model: &ScheduleModel,
+    model_sha256: String,
+    source_file: Option<String>,
+) -> SchedulingToolError {
+    let prov = build_provenance_summary(
+        model,
+        Some(model_sha256.clone()),
+        None,
+        None,
+        source_file,
+        None,
+        "Primavera PMXML export refused by governance/validation gate; no output file was written.",
+    );
+    match err {
+        PmxmlExportError::Blocked {
+            summary,
+            report,
+            diagnostics,
+            ..
+        } => {
+            let kind = classify_blocked_export_diagnostics(&diagnostics);
+            let mapped_diags: Vec<SchedulingDiagnostic> =
+                diagnostics.iter().map(export_diag_to_scheduling).collect();
+            SchedulingToolError::new(kind, "PRIMAVERA_PMXML_EXPORT_BLOCKED", summary)
+                .with_diagnostics(mapped_diags)
+                .with_provenance(
+                    Some(prov),
+                    Some(model_sha256),
+                    Some(model.revision.schedule_revision),
+                )
+                .with_partial_result(&*report)
+        }
+        PmxmlExportError::Internal(msg) => SchedulingToolError::new(
+            SchedulingErrorKind::InternalServerError,
+            "PMXML_EXPORT_INTERNAL_ERROR",
+            msg,
+        )
+        .with_provenance(
+            Some(prov),
+            Some(model_sha256),
+            Some(model.revision.schedule_revision),
+        ),
+    }
+}
+
+fn map_export_write_error(err: ExportFileWriteError) -> SchedulingToolError {
+    let kind = match &err {
+        ExportFileWriteError::InvalidDestination { .. } => SchedulingErrorKind::InvalidFilePath,
+        ExportFileWriteError::ProtectedSourcePath(_) => {
+            SchedulingErrorKind::WorkspaceBoundaryViolation
+        }
+        ExportFileWriteError::DestinationAlreadyExists(_) => {
+            SchedulingErrorKind::ExportWriteFailure
+        }
+        ExportFileWriteError::Io(_) | ExportFileWriteError::PostWriteDigestMismatch { .. } => {
+            SchedulingErrorKind::ExportWriteFailure
+        }
+    };
+    SchedulingToolError::new(kind, "EXPORT_FILE_WRITE_FAILED", err.to_string())
+}
+
+fn map_xer_parse_error(err: XerParseError) -> SchedulingToolError {
+    let msg = err.to_string();
+    let kind = match &err {
+        XerParseError::Encoding(_) => SchedulingErrorKind::XerParseFailure,
+        XerParseError::SecurityLimitExceeded { .. }
+        | XerParseError::LineTooLong { .. }
+        | XerParseError::ParsedSizeLimitExceeded { .. } => {
+            SchedulingErrorKind::ResourceLimitExceeded
+        }
+        _ => SchedulingErrorKind::XerParseFailure,
+    };
+    SchedulingToolError::new(kind, "XER_PARSE_FAILED", msg)
+}
+
+fn map_xer_mapping_error(
+    err: XerMappingError,
+    partial_audit: XerScheduleAuditReport,
+) -> SchedulingToolError {
+    let kind = match &err {
+        XerMappingError::AmbiguousMultiProject { .. } => {
+            SchedulingErrorKind::ProjectSelectionRequired
+        }
+        XerMappingError::SelectedProjectNotFound { .. } => SchedulingErrorKind::InvalidRequest,
+        XerMappingError::MissingProjectTable
+        | XerMappingError::MissingProjectId
+        | XerMappingError::InvalidCanonicalModel(_) => {
+            SchedulingErrorKind::ReferentialIntegrityFailure
+        }
+    };
+    SchedulingToolError::new(kind, "XER_MAPPING_FAILED", err.to_string())
+        .with_partial_result(&partial_audit)
+}
