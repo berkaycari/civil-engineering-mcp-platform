@@ -3593,5 +3593,224 @@ class M683SyntheticLifecycleTests(unittest.TestCase):
         self.assertEqual(by_name["node_coordinates"]["status"], "FAIL")
 
 
+class M684StaticSolverAcceptanceTests(unittest.TestCase):
+    def _make_analytical_client(
+        self,
+        *,
+        solver_error: Exception | None = None,
+        rz_override: float | None = None,
+        disp_unit_override: str | None = None,
+        empty_results: bool = False,
+    ):
+        from lifecycle_acceptance import (
+            build_cantilever_benchmark_plan,
+            compute_cantilever_analytical_solution,
+        )
+
+        plan = build_cantilever_benchmark_plan()
+        ana = compute_cantilever_analytical_solution(plan)
+        exp = ana["expected"]
+
+        class _MockCantileverClient:
+            def __init__(self) -> None:
+                self.closed_guids: list[str] = []
+
+            def get_capabilities(self, refresh: bool = True) -> dict:
+                return {
+                    "rfem_version": "6.16.0006.370",
+                    "api_version": "2.16.6.370",
+                    "compatibility_status": "COMPATIBLE",
+                    "capabilities": {"static_analysis": {"status": "SUPPORTED"}},
+                    "quota_remaining": 200,
+                }
+
+            def _connect_app(self):
+                client_ref = self
+
+                class _App:
+                    def get_model_list(self):
+                        return []
+
+                    def close_model(self, save_changes: bool = False, model_id=None):
+                        client_ref.closed_guids.append(str(model_id))
+
+                return _App()
+
+            def create_and_populate_model(self, *, plan, target_model_name, project_id, revision):
+                return {
+                    "status": "VERIFIED",
+                    "model_id": "11111111-2222-3333-4444-555555555555",
+                    "verification": {"status": "VERIFIED_MATCH", "discrepancies": []},
+                    "model": plan,
+                    "core_requests_consumed": 12,
+                    "service_requests_consumed": 2,
+                    "dlubal_subscription_requests_before": 187,
+                }
+
+            def run_analysis(self, **kwargs):
+                if solver_error is not None:
+                    raise solver_error
+                return {
+                    "status": "COMPLETED",
+                    "has_results": True,
+                    "elapsed_ms": 42,
+                    "core_requests_consumed": 1,
+                    "service_requests_consumed": 0,
+                }
+
+            def extract_results(self, **kwargs):
+                if empty_results:
+                    return {
+                        "status": "RESULTS_EXTRACTED",
+                        "has_results": False,
+                        "result_set": {
+                            "units": {"displacement": "m", "rotation": "rad", "force": "N", "moment": "N·m"},
+                            "nodal_displacements": [],
+                            "support_reactions": [],
+                            "member_internal_forces": [],
+                        },
+                        "core_requests_consumed": 3,
+                        "service_requests_consumed": 0,
+                    }
+                return {
+                    "status": "RESULTS_EXTRACTED",
+                    "has_results": True,
+                    "result_set": {
+                        "units": {
+                            "displacement": disp_unit_override or "m",
+                            "rotation": "rad",
+                            "force": "N",
+                            "moment": "N·m",
+                        },
+                        "nodal_displacements": [
+                            {"loading": "CO1", "node_id": 1, "ux": 0.0, "uy": 0.0, "uz": 0.0, "phix": 0.0, "phiy": 0.0, "phiz": 0.0},
+                            {
+                                "loading": "CO1",
+                                "node_id": 2,
+                                "ux": exp["ux_tip_m"],
+                                "uy": 0.0,
+                                "uz": exp["uz_tip_m"],
+                                "phix": 0.0,
+                                "phiy": exp["abs_phi_y_tip_rad"],
+                                "phiz": 0.0,
+                            },
+                        ],
+                        "support_reactions": [
+                            {
+                                "loading": "CO1",
+                                "node_id": 1,
+                                "rx": exp["rx_N"],
+                                "ry": exp["ry_N"],
+                                "rz": rz_override if rz_override is not None else exp["rz_N"],
+                                "mx": 0.0,
+                                "my": -exp["abs_my_react_Nm"],
+                                "mz": 0.0,
+                            }
+                        ],
+                        "member_internal_forces": [
+                            {
+                                "loading": "CO1",
+                                "member_id": 1,
+                                "location_x": 0.0,
+                                "n": exp["axial_n_N"],
+                                "vy": 0.0,
+                                "vz": exp["abs_shear_vz_N"],
+                                "mt": 0.0,
+                                "my": -exp["abs_moment_my_max_Nm"],
+                                "mz": 0.0,
+                            },
+                            {
+                                "loading": "CO1",
+                                "member_id": 1,
+                                "location_x": 4.0,
+                                "n": exp["axial_n_N"],
+                                "vy": 0.0,
+                                "vz": exp["abs_shear_vz_N"],
+                                "mt": 0.0,
+                                "my": 0.0,
+                                "mz": 0.0,
+                            },
+                        ],
+                    },
+                    "core_requests_consumed": 3,
+                    "service_requests_consumed": 3,
+                }
+
+            def get_subscription_info(self):
+                return {"api_requests_count": 203}
+
+        return _MockCantileverClient()
+
+    def test_analytical_cantilever_formulas_match_hand_calculation(self) -> None:
+        from lifecycle_acceptance import (
+            build_cantilever_benchmark_plan,
+            compute_cantilever_analytical_solution,
+        )
+
+        ana = compute_cantilever_analytical_solution(build_cantilever_benchmark_plan())
+        exp = ana["expected"]
+        self.assertAlmostEqual(exp["ux_tip_m"], 10000.0 * 4.0 / (2.1e11 * 0.00285), places=10)
+        self.assertAlmostEqual(exp["uz_tip_m"], -5000.0 * 64.0 / (3.0 * 2.1e11 * 1.943e-5), places=10)
+        self.assertAlmostEqual(exp["abs_phi_y_tip_rad"], 5000.0 * 16.0 / (2.0 * 2.1e11 * 1.943e-5), places=10)
+        self.assertEqual(exp["rx_N"], -10000.0)
+        self.assertEqual(exp["rz_N"], 5000.0)
+        self.assertEqual(exp["abs_my_react_Nm"], 20000.0)
+
+    def test_end_to_end_analytical_acceptance_passes_and_cleans_up(self) -> None:
+        from lifecycle_acceptance import run_m684_static_solver_acceptance
+
+        client = self._make_analytical_client()
+        report = run_m684_static_solver_acceptance(mock_mode=False, client=client)
+        self.assertEqual(report["overall_status"], "PASS")
+        self.assertEqual(report["analysis_type"], "LINEAR_STATIC_ONLY")
+        self.assertEqual(report["cleanup"]["cleanup_status"], "CLEANED")
+        self.assertEqual(len(client.closed_guids), 1)
+        for chk in report["engineering_checks"]:
+            self.assertEqual(chk["status"], "PASS", f"Expected PASS for {chk}")
+
+    def test_solver_timeout_or_connection_drop_fails_and_cleans_up(self) -> None:
+        from lifecycle_acceptance import run_m684_static_solver_acceptance
+
+        client = self._make_analytical_client(
+            solver_error=RfemClientError("ERR_SOLVER_TIMEOUT", "Solver timed out", retryable=False)
+        )
+        report = run_m684_static_solver_acceptance(mock_mode=False, client=client)
+        self.assertEqual(report["overall_status"], "FAIL")
+        self.assertEqual(report["error"]["code"], "ERR_SOLVER_TIMEOUT")
+        self.assertEqual(report["cleanup"]["cleanup_status"], "CLEANED")
+
+    def test_equilibrium_mismatch_wrong_unit_and_missing_results_fail(self) -> None:
+        from lifecycle_acceptance import run_m684_static_solver_acceptance
+
+        # Equilibrium / sign inversion failure (Rz = -5000 instead of +5000)
+        bad_eq = run_m684_static_solver_acceptance(
+            mock_mode=False, client=self._make_analytical_client(rz_override=-5000.0)
+        )
+        self.assertEqual(bad_eq["overall_status"], "FAIL")
+        eq_chk = {c["check"]: c for c in bad_eq["engineering_checks"]}["global_force_and_moment_equilibrium"]
+        self.assertEqual(eq_chk["status"], "FAIL")
+
+        # Wrong displacement unit
+        bad_unit = run_m684_static_solver_acceptance(
+            mock_mode=False, client=self._make_analytical_client(disp_unit_override="mm")
+        )
+        self.assertEqual(bad_unit["overall_status"], "FAIL")
+        u_chk = {c["check"]: c for c in bad_unit["engineering_checks"]}["units_and_finiteness"]
+        self.assertEqual(u_chk["status"], "FAIL")
+
+        # Missing results
+        no_res = run_m684_static_solver_acceptance(
+            mock_mode=False, client=self._make_analytical_client(empty_results=True)
+        )
+        self.assertEqual(no_res["overall_status"], "FAIL")
+
+    def test_rejects_non_cemp_model_name(self) -> None:
+        from lifecycle_acceptance import run_m684_static_solver_acceptance
+
+        with self.assertRaises(RfemClientError) as ctx:
+            run_m684_static_solver_acceptance(mock_mode=True, target_model_name="Yildirim_Tower")
+        self.assertEqual(ctx.exception.code, "ERR_OWNERSHIP_VIOLATION")
+
+
 if __name__ == "__main__":
     unittest.main()

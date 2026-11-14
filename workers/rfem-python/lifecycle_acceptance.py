@@ -21,13 +21,15 @@ from client import RfemClient, RfemClientError, _close_rfem_application, _connec
 from diagnostics import build_comprehensive_diagnostic_report, redact_secrets
 
 CEMP_SYNTHETIC_MODEL_PREFIX = "CEMP_M683_SYNTH_"
+CEMP_M684_SYNTHETIC_PREFIX = "CEMP_M684_CANTILEVER_"
+CEMP_OWNED_SYNTHETIC_PREFIXES = (CEMP_SYNTHETIC_MODEL_PREFIX, CEMP_M684_SYNTHETIC_PREFIX)
 MIN_REQUIRED_REMAINING_QUOTA = 15
 
 
-def generate_synthetic_model_name() -> str:
+def generate_synthetic_model_name(prefix: str = CEMP_SYNTHETIC_MODEL_PREFIX) -> str:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     suffix = uuid.uuid4().hex[:8].upper()
-    return f"{CEMP_SYNTHETIC_MODEL_PREFIX}{ts}_{suffix}"
+    return f"{prefix}{ts}_{suffix}"
 
 
 def build_synthetic_3d_frame_plan() -> Dict[str, Any]:
@@ -419,10 +421,10 @@ def cleanup_cemp_synthetic_model(
     Ownership-gated cleanup of a CEMP M6.8.3 synthetic model ONLY.
     Never deletes/closes user models and never claims success if cleanup failed.
     """
-    if not model_name or not model_name.startswith(CEMP_SYNTHETIC_MODEL_PREFIX):
+    if not model_name or not model_name.startswith(CEMP_OWNED_SYNTHETIC_PREFIXES):
         raise RfemClientError(
             "ERR_OWNERSHIP_VIOLATION",
-            f"Refusing cleanup of non-CEMP model '{model_name}' (must start with '{CEMP_SYNTHETIC_MODEL_PREFIX}').",
+            f"Refusing cleanup of non-CEMP model '{model_name}' (must start with one of {CEMP_OWNED_SYNTHETIC_PREFIXES}).",
             retryable=False,
         )
     if not model_guid or not str(model_guid).strip():
@@ -600,5 +602,612 @@ def run_m683_synthetic_lifecycle(
                 else create_res.get("dlubal_subscription_requests_after")
             ),
             "dlubal_subscription_delta": create_res.get("dlubal_subscription_counter_delta"),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# M6.8.4 — Linear Static Solver Execution & Analytical Result Verification
+# ---------------------------------------------------------------------------
+
+
+def build_cantilever_benchmark_plan() -> Dict[str, Any]:
+    """
+    Statically determinate 3D cantilever beam benchmark (SI units, Z-up, Linear Static):
+    - Node 1 (0, 0, 0): Fixed 6-DOF support
+    - Node 2 (4.0, 0, 0): Free tip with Fx = +10,000 N (tension) and Fz = -5,000 N (downward)
+    - Member 1: IPE 200 (S235, E = 210 GPa, A = 2.85e-3 m^2, Iy = 1.943e-5 m^4), L = 4.0 m
+    - Self-weight disabled so closed-form analytical solution is exact.
+    """
+    return {
+        "schema_version": "cemp.rfem.plan.v1",
+        "metadata": {
+            "model_name": "CEMP M6.8.4 Cantilever Benchmark",
+            "coordinate_system": "cartesian_z_up",
+            "unit_system": "MetricSI",
+            "gravity_direction": [0.0, 0.0, -1.0],
+            "units": {
+                "length": "m",
+                "force": "N",
+                "moment": "N*m",
+                "stress": "Pa",
+                "unit_weight": "N/m³",
+            },
+            "ownership": "CEMP_M684_SYNTHETIC",
+        },
+        "nodes": [
+            {"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+            {"id": 2, "x": {"value": 4.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+        ],
+        "lines": [
+            {"id": 1, "node_ids": [1, 2]},
+        ],
+        "materials": [
+            {
+                "id": 1,
+                "name": "S235",
+                "category": "steel",
+                "elastic_modulus": {"value": 2.1e11, "unit": "Pa"},
+                "poisson_ratio": 0.3,
+                "unit_weight": {"value": 78500.0, "unit": "N/m³"},
+            }
+        ],
+        "cross_sections": [
+            {
+                "id": 1,
+                "name": "IPE 200",
+                "material_id": 1,
+                "shape_type": "I-Section",
+                "area": {"value": 0.00285, "unit": "m²"},
+                "moment_of_inertia_y": {"value": 1.943e-5, "unit": "m⁴"},
+                "moment_of_inertia_z": {"value": 1.424e-6, "unit": "m⁴"},
+                "torsion_constant": {"value": 6.98e-8, "unit": "m⁴"},
+            }
+        ],
+        "members": [
+            {"id": 1, "line_id": 1, "section_id": 1, "member_type": "beam", "rotation_angle_rad": 0.0},
+        ],
+        "nodal_supports": [
+            {
+                "id": 1,
+                "node_ids": [1],
+                "translation_x": {"type": "fixed"},
+                "translation_y": {"type": "fixed"},
+                "translation_z": {"type": "fixed"},
+                "rotation_x": {"type": "fixed"},
+                "rotation_y": {"type": "fixed"},
+                "rotation_z": {"type": "fixed"},
+            }
+        ],
+        "static_analysis_settings": [
+            {
+                "id": 1,
+                "name": "Linear Static",
+                "analysis_type": "geometrically_linear",
+                "max_iterations": 100,
+            }
+        ],
+        "load_cases": [
+            {
+                "id": 1,
+                "name": "Tip Point Load",
+                "action_category": "variable",
+                "self_weight_active": False,
+                "self_weight_factor": [0.0, 0.0, 0.0],
+                "static_analysis_setting_id": 1,
+            }
+        ],
+        "nodal_forces": [
+            {
+                "id": 1,
+                "load_case_id": 1,
+                "node_id": 2,
+                "fx": {"value": 10000.0, "unit": "N"},
+                "fy": {"value": 0.0, "unit": "N"},
+                "fz": {"value": -5000.0, "unit": "N"},
+            }
+        ],
+    }
+
+
+def compute_cantilever_analytical_solution(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Independent closed-form analytical solution computed strictly before solver execution.
+    """
+    n1, n2 = plan["nodes"][0], plan["nodes"][1]
+    L = math.sqrt(
+        (_num(n2["x"]) - _num(n1["x"])) ** 2
+        + (_num(n2["y"]) - _num(n1["y"])) ** 2
+        + (_num(n2["z"]) - _num(n1["z"])) ** 2
+    )
+    mat = plan["materials"][0]
+    sec = plan["cross_sections"][0]
+    nf = plan["nodal_forces"][0]
+
+    E = _num(mat["elastic_modulus"])
+    A = _num(sec["area"])
+    Iy = _num(sec["moment_of_inertia_y"])
+    Fx = _num(nf["fx"])
+    Fy = _num(nf["fy"])
+    Fz = _num(nf["fz"])
+
+    ux_tip = Fx * L / (E * A)
+    uz_tip = Fz * (L ** 3) / (3.0 * E * Iy)
+    phi_y_tip_mag = abs(Fz) * (L ** 2) / (2.0 * E * Iy)
+
+    rx = -Fx
+    ry = -Fy
+    rz = -Fz
+    my_react_mag = abs(Fz) * L
+
+    return {
+        "assumptions": [
+            "Statically determinate cantilever fixed at Node 1 (x=0), free at Node 2 (x=L=4.0 m)",
+            "Linear elastic, isotropic S235 steel (E=210 GPa), small-displacement geometrically linear statics",
+            "Self-weight disabled (LC1 self_weight_active=False)",
+            "Euler-Bernoulli bending + axial bar theory (RFEM beam Timoshenko shear contribution < 1% for L/h=20)",
+        ],
+        "formulas": {
+            "ux_tip": "Fx * L / (E * A)",
+            "uz_tip": "Fz * L^3 / (3 * E * Iy)",
+            "abs_phi_y_tip": "|Fz| * L^2 / (2 * E * Iy)",
+            "reactions": "Rx = -Fx, Ry = -Fy, Rz = -Fz, |My_support| = |Fz| * L",
+            "internal_forces": "N = Fx (tension +), |Vz| = |Fz|, |My_max(x=0)| = |Fz| * L",
+        },
+        "inputs": {"L_m": L, "E_Pa": E, "A_m2": A, "Iy_m4": Iy, "Fx_N": Fx, "Fy_N": Fy, "Fz_N": Fz},
+        "expected": {
+            "tip_node_id": 2,
+            "support_node_id": 1,
+            "ux_tip_m": ux_tip,
+            "uz_tip_m": uz_tip,
+            "abs_phi_y_tip_rad": phi_y_tip_mag,
+            "rx_N": rx,
+            "ry_N": ry,
+            "rz_N": rz,
+            "abs_my_react_Nm": my_react_mag,
+            "axial_n_N": Fx,
+            "abs_shear_vz_N": abs(Fz),
+            "abs_moment_my_max_Nm": abs(Fz) * L,
+        },
+    }
+
+
+def _row_num(row: Dict[str, Any], *keys: str) -> Optional[float]:
+    for k in keys:
+        if k in row and row[k] is not None:
+            raw = row[k]
+            try:
+                val = float(raw["value"]) if isinstance(raw, dict) and "value" in raw else float(raw)
+                if not math.isfinite(val):
+                    return float("nan")
+                return val
+            except (TypeError, ValueError):
+                return float("nan")
+    return None
+
+
+def _within_tol(actual: float, expected: float, *, abs_tol: float, rel_tol: float) -> tuple[bool, float, Optional[float]]:
+    if not (math.isfinite(actual) and math.isfinite(expected)):
+        return False, float("nan"), None
+    abs_err = abs(actual - expected)
+    rel_err = abs_err / abs(expected) if abs(expected) > 1e-12 else None
+    ok = abs_err <= max(abs_tol, rel_tol * abs(expected))
+    return ok, abs_err, rel_err
+
+
+def verify_m684_engineering_results(
+    plan: Dict[str, Any],
+    analytical: Dict[str, Any],
+    analysis_res: Dict[str, Any],
+    extract_res: Dict[str, Any],
+    *,
+    disp_rel_tol: float = 0.02,
+    force_rel_tol: float = 1e-3,
+    abs_force_tol_n: float = 1.0,
+    abs_moment_tol_nm: float = 5.0,
+    abs_disp_tol_m: float = 1e-5,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Verifies RFEM linear static solver status, units, finiteness, global equilibrium,
+    displacements, support reactions, and member internal forces against analytical solution.
+    """
+    checks: List[Dict[str, Any]] = []
+    comparison_table: List[Dict[str, Any]] = []
+    exp = analytical["expected"]
+    inp = analytical["inputs"]
+
+    # 1. Solver completion & strict Linear Static Only
+    solver_status = str(analysis_res.get("status") or "")
+    has_results = bool(analysis_res.get("has_results")) and bool(extract_res.get("has_results", True))
+    solver_ok = solver_status in ("COMPLETED", "MOCK_COMPLETED") and has_results and not extract_res.get("dynamic_result_set")
+    checks.append({
+        "check": "solver_linear_static_completed",
+        "status": "PASS" if solver_ok else "FAIL",
+        "evidence": {
+            "solver_status": solver_status,
+            "has_results": has_results,
+            "dynamic_executed": bool(extract_res.get("dynamic_result_set")),
+        },
+    })
+
+    result_set = extract_res.get("result_set") or {}
+    disps = list(result_set.get("nodal_displacements") or [])
+    reacts = list(result_set.get("support_reactions") or [])
+    forces = list(result_set.get("member_internal_forces") or [])
+
+    # 2. Units & finiteness check
+    units_block = result_set.get("units") or {}
+    units_ok = True
+    if units_block:
+        expected_units = {
+            "displacement": "m",
+            "rotation": "rad",
+            "force": "N",
+            "moment": "N·m",
+        }
+        for k, expected_u in expected_units.items():
+            if k in units_block and units_block[k] not in (expected_u, "N*m"):
+                units_ok = False
+
+    all_numeric_finite = True
+    for row in disps + reacts + forces:
+        if not isinstance(row, dict):
+            all_numeric_finite = False
+            continue
+        for k, v in row.items():
+            if isinstance(v, dict) and "value" in v:
+                num_v = float(v["value"])
+                if not math.isfinite(num_v):
+                    all_numeric_finite = False
+                u = v.get("unit")
+                if k in ("u_x", "u_y", "u_z", "location_x") and u != "m":
+                    units_ok = False
+                elif k in ("phi_x", "phi_y", "phi_z") and u != "rad":
+                    units_ok = False
+                elif k in ("r_x", "r_y", "r_z", "n", "v_y", "v_z") and u != "N":
+                    units_ok = False
+                elif k in ("m_x", "m_y", "m_z", "m_t") and u not in ("N·m", "N*m"):
+                    units_ok = False
+            elif isinstance(v, (int, float)) and not math.isfinite(float(v)):
+                all_numeric_finite = False
+
+    non_empty = bool(disps) and bool(reacts) and bool(forces)
+    checks.append({
+        "check": "units_and_finiteness",
+        "status": "PASS" if (units_ok and all_numeric_finite and non_empty) else "FAIL",
+        "evidence": {
+            "units": units_block,
+            "counts": {"displacements": len(disps), "reactions": len(reacts), "internal_forces": len(forces)},
+            "all_finite": all_numeric_finite,
+        },
+    })
+
+    # Prefer CO1 / LC1 rows if multiple loadings exist
+    def _pick_loading(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        for tag in ("CO1", "LC1", "1"):
+            matched = [r for r in rows if str(r.get("loading", "")).strip() == tag or tag in str(r.get("loading", ""))]
+            if matched:
+                return matched
+        return rows
+
+    disps_sel = _pick_loading(disps)
+    reacts_sel = _pick_loading(reacts)
+    forces_sel = _pick_loading(forces)
+
+    # 3. Global force & moment equilibrium
+    # RFEM 6 SUPPORT_REACTIONS reports forces acting ON the support (P = +F, i.e. sign=-1 vs R=-F),
+    # whereas some conventions report reactions acting ON the structure (R = -F, sign=+1).
+    # Both are physically valid ONLY if consistent across ALL axes (single sign factor s in {+1, -1}).
+    sum_rx = sum((_row_num(r, "r_x", "rx", "p_x", "px") or 0.0) for r in reacts_sel)
+    sum_ry = sum((_row_num(r, "r_y", "ry", "p_y", "py") or 0.0) for r in reacts_sel)
+    sum_rz = sum((_row_num(r, "r_z", "rz", "p_z", "pz") or 0.0) for r in reacts_sel)
+    sum_my_abs = sum(abs(_row_num(r, "m_y", "my") or 0.0) for r in reacts_sel)
+
+    # Pick consistent sign convention that minimizes total force equilibrium error
+    err_pos = abs(sum_rx - exp["rx_N"]) + abs(sum_ry - exp["ry_N"]) + abs(sum_rz - exp["rz_N"])
+    err_neg = abs(sum_rx + exp["rx_N"]) + abs(sum_ry + exp["ry_N"]) + abs(sum_rz + exp["rz_N"])
+    if err_neg < err_pos:
+        sign_factor = -1.0
+        sign_convention = "action_on_support (RFEM P = +F)"
+    else:
+        sign_factor = 1.0
+        sign_convention = "reaction_on_structure (R = -F)"
+
+    exp_rx_signed = sign_factor * exp["rx_N"]
+    exp_ry_signed = sign_factor * exp["ry_N"]
+    exp_rz_signed = sign_factor * exp["rz_N"]
+
+    eq_fx_err = sum_rx - exp_rx_signed
+    eq_fy_err = sum_ry - exp_ry_signed
+    eq_fz_err = sum_rz - exp_rz_signed
+    rx_ok, rx_abs, rx_rel = _within_tol(sum_rx, exp_rx_signed, abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)
+    ry_ok, ry_abs, ry_rel = _within_tol(sum_ry, exp_ry_signed, abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)
+    rz_ok, rz_abs, rz_rel = _within_tol(sum_rz, exp_rz_signed, abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)
+    my_eq_ok, my_abs, my_rel = _within_tol(sum_my_abs, exp["abs_my_react_Nm"], abs_tol=abs_moment_tol_nm, rel_tol=force_rel_tol)
+
+    for label, actual, expected, ok, a_err, r_err, unit in (
+        ("Reaction Rx (Node 1)", sum_rx, exp_rx_signed, rx_ok, rx_abs, rx_rel, "N"),
+        ("Reaction Ry (Node 1)", sum_ry, exp_ry_signed, ry_ok, ry_abs, ry_rel, "N"),
+        ("Reaction Rz (Node 1)", sum_rz, exp_rz_signed, rz_ok, rz_abs, rz_rel, "N"),
+        ("|Reaction My| (Node 1)", sum_my_abs, exp["abs_my_react_Nm"], my_eq_ok, my_abs, my_rel, "N·m"),
+    ):
+        comparison_table.append({
+            "quantity": label,
+            "rfem_value": actual,
+            "analytical_value": expected,
+            "unit": unit,
+            "abs_error": a_err,
+            "rel_error": r_err,
+            "status": "PASS" if ok else "FAIL",
+        })
+
+    checks.append({
+        "check": "global_force_and_moment_equilibrium",
+        "status": "PASS" if (reacts_sel and rx_ok and ry_ok and rz_ok and my_eq_ok) else "FAIL",
+        "evidence": {
+            "reaction_sign_convention": sign_convention,
+            "equilibrium_residual_fx_N": eq_fx_err,
+            "equilibrium_residual_fy_N": eq_fy_err,
+            "equilibrium_residual_fz_N": eq_fz_err,
+            "sum_abs_my_Nm": sum_my_abs,
+            "expected_abs_my_Nm": exp["abs_my_react_Nm"],
+        },
+    })
+
+    # 4. Support node zero displacement & tip displacements vs analytical
+    disp_by_node = {int(r["node_id"]): r for r in disps_sel if r.get("node_id") is not None}
+    sup_row = disp_by_node.get(exp["support_node_id"])
+    tip_row = disp_by_node.get(exp["tip_node_id"])
+
+    sup_zero_ok = False
+    if sup_row:
+        sup_vals = [
+            abs(_row_num(sup_row, long_k, short_k) or 0.0)
+            for long_k, short_k in (
+                ("u_x", "ux"),
+                ("u_y", "uy"),
+                ("u_z", "uz"),
+                ("phi_x", "phix"),
+                ("phi_y", "phiy"),
+                ("phi_z", "phiz"),
+            )
+        ]
+        sup_zero_ok = all(math.isfinite(v) and v <= abs_disp_tol_m for v in sup_vals)
+    checks.append({
+        "check": "support_node_zero_displacement",
+        "status": "PASS" if sup_zero_ok else "FAIL",
+        "evidence": {"support_node": sup_row},
+    })
+
+    tip_disp_ok = False
+    if tip_row:
+        ux_act = _row_num(tip_row, "u_x", "ux") or float("nan")
+        uz_act = _row_num(tip_row, "u_z", "uz") or float("nan")
+        phiy_act = abs(_row_num(tip_row, "phi_y", "phiy") or float("nan"))
+        ux_ok, ux_abs, ux_rel = _within_tol(ux_act, exp["ux_tip_m"], abs_tol=abs_disp_tol_m, rel_tol=disp_rel_tol)
+        uz_ok, uz_abs, uz_rel = _within_tol(uz_act, exp["uz_tip_m"], abs_tol=abs_disp_tol_m, rel_tol=disp_rel_tol)
+        phiy_ok, phiy_abs, phiy_rel = _within_tol(phiy_act, exp["abs_phi_y_tip_rad"], abs_tol=abs_disp_tol_m, rel_tol=disp_rel_tol)
+        tip_disp_ok = ux_ok and uz_ok and phiy_ok
+        for label, actual, expected, ok, a_err, r_err, unit in (
+            ("Tip ux (Node 2)", ux_act, exp["ux_tip_m"], ux_ok, ux_abs, ux_rel, "m"),
+            ("Tip uz (Node 2)", uz_act, exp["uz_tip_m"], uz_ok, uz_abs, uz_rel, "m"),
+            ("|Tip phiy| (Node 2)", phiy_act, exp["abs_phi_y_tip_rad"], phiy_ok, phiy_abs, phiy_rel, "rad"),
+        ):
+            comparison_table.append({
+                "quantity": label,
+                "rfem_value": actual,
+                "analytical_value": expected,
+                "unit": unit,
+                "abs_error": a_err,
+                "rel_error": r_err,
+                "status": "PASS" if ok else "FAIL",
+            })
+    checks.append({
+        "check": "tip_displacements_analytical",
+        "status": "PASS" if tip_disp_ok else "FAIL",
+        "evidence": {"tip_node": tip_row, "disp_rel_tol": disp_rel_tol},
+    })
+
+    # 5. Member internal forces vs analytical (N, |Vz|, |My_max|)
+    m1_rows = [r for r in forces_sel if int(r.get("member_id", 1)) == 1]
+    forces_ok = False
+    if m1_rows:
+        n_vals = [_row_num(r, "n") for r in m1_rows]
+        vz_vals = [abs(_row_num(r, "v_z", "vz") or 0.0) for r in m1_rows]
+        my_vals = [abs(_row_num(r, "m_y", "my") or 0.0) for r in m1_rows]
+        n_act = sum(v for v in n_vals if v is not None) / len(n_vals)
+        vz_act = max(vz_vals)
+        my_max_act = max(my_vals)
+
+        n_ok, n_abs, n_rel = _within_tol(n_act, exp["axial_n_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)
+        vz_ok, vz_abs, vz_rel = _within_tol(vz_act, exp["abs_shear_vz_N"], abs_tol=abs_force_tol_n, rel_tol=force_rel_tol)
+        my_ok, my_m_abs, my_m_rel = _within_tol(my_max_act, exp["abs_moment_my_max_Nm"], abs_tol=abs_moment_tol_nm, rel_tol=force_rel_tol)
+        forces_ok = n_ok and vz_ok and my_ok
+        for label, actual, expected, ok, a_err, r_err, unit in (
+            ("Member 1 Axial N", n_act, exp["axial_n_N"], n_ok, n_abs, n_rel, "N"),
+            ("Member 1 |Vz|", vz_act, exp["abs_shear_vz_N"], vz_ok, vz_abs, vz_rel, "N"),
+            ("Member 1 max|My|", my_max_act, exp["abs_moment_my_max_Nm"], my_ok, my_m_abs, my_m_rel, "N·m"),
+        ):
+            comparison_table.append({
+                "quantity": label,
+                "rfem_value": actual,
+                "analytical_value": expected,
+                "unit": unit,
+                "abs_error": a_err,
+                "rel_error": r_err,
+                "status": "PASS" if ok else "FAIL",
+            })
+    checks.append({
+        "check": "member_internal_forces_analytical",
+        "status": "PASS" if forces_ok else "FAIL",
+        "evidence": {"station_count": len(m1_rows), "force_rel_tol": force_rel_tol},
+    })
+
+    return checks, comparison_table
+
+
+def run_m684_static_solver_acceptance(
+    host: str = "127.0.0.1",
+    port: int = 9000,
+    *,
+    mock_mode: bool = False,
+    target_model_name: Optional[str] = None,
+    client: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Executes M6.8.4 end-to-end Linear Static Solver Acceptance on an isolated
+    statically determinate cantilever model with independent analytical verification.
+    """
+    rfem_client = client or RfemClient(host=host, port=port)
+    model_name = target_model_name or generate_synthetic_model_name(CEMP_M684_SYNTHETIC_PREFIX)
+    if not model_name.startswith(CEMP_M684_SYNTHETIC_PREFIX):
+        raise RfemClientError(
+            "ERR_OWNERSHIP_VIOLATION",
+            f"M6.8.4 synthetic model name must start with '{CEMP_M684_SYNTHETIC_PREFIX}'.",
+            retryable=False,
+        )
+
+    try:
+        preflight = _check_preflight(host, port, mock_mode=mock_mode, client=client)
+    except RfemClientError as exc:
+        return {
+            "milestone": "M6.8.4",
+            "execution_mode": "mock" if mock_mode else "live",
+            "overall_status": "ABORTED_PREFLIGHT",
+            "error": {"code": exc.code, "message": redact_secrets(exc.message)},
+        }
+
+    pre_existing_models = _list_open_models(rfem_client, mock_mode=mock_mode)
+    if any(m.get("name") == model_name for m in pre_existing_models):
+        return {
+            "milestone": "M6.8.4",
+            "execution_mode": "mock" if mock_mode else "live",
+            "overall_status": "FAIL",
+            "preflight": preflight,
+            "pre_existing_models": pre_existing_models,
+            "error": {
+                "code": "ERR_MODEL_NAME_COLLISION",
+                "message": f"Generated synthetic model name '{model_name}' already exists in open RFEM models.",
+            },
+        }
+
+    plan = build_cantilever_benchmark_plan()
+    analytical = compute_cantilever_analytical_solution(plan)
+
+    env_keys = ("CEMP_TEST_MOCK_MODEL_CREATE", "CEMP_TEST_MOCK_SOLVER")
+    old_env = {k: os.environ.get(k) for k in env_keys}
+    if mock_mode:
+        os.environ["CEMP_TEST_MOCK_MODEL_CREATE"] = "1"
+        os.environ["CEMP_TEST_MOCK_SOLVER"] = "1"
+
+    model_guid = ""
+    cleanup_res: Dict[str, Any] = {"cleanup_status": "NOT_CREATED", "model_still_open": False}
+    create_res: Optional[Dict[str, Any]] = None
+    analysis_res: Optional[Dict[str, Any]] = None
+    extract_res: Optional[Dict[str, Any]] = None
+
+    try:
+        create_res = rfem_client.create_and_populate_model(
+            plan=plan,
+            target_model_name=model_name,
+            project_id="CEMP_M684_ACCEPTANCE",
+            revision="1",
+        )
+        model_guid = str(create_res.get("model_id") or "")
+        readback_checks = verify_readback_checks(plan, create_res)
+        if not all(c["status"] == "PASS" for c in readback_checks):
+            cleanup_res = cleanup_cemp_synthetic_model(
+                rfem_client, model_name=model_name, model_guid=model_guid, mock_mode=mock_mode
+            )
+            return {
+                "milestone": "M6.8.4",
+                "execution_mode": "mock" if mock_mode else "live",
+                "overall_status": "FAIL",
+                "preflight": preflight,
+                "analytical_solution": analytical,
+                "readback_checks": readback_checks,
+                "cleanup": cleanup_res,
+                "error": {"code": "ERR_READBACK_MISMATCH", "message": "Model readback verification failed before solver."},
+            }
+
+        analysis_res = rfem_client.run_analysis(
+            target_model_name=model_name,
+            expected_model_id=model_guid,
+            calculate_all=True,
+            allow_active_model_fallback=False,
+        )
+        extract_res = rfem_client.extract_results(
+            target_model_name=model_name,
+            expected_model_id=model_guid,
+            include_dynamic=False,
+        )
+        eng_checks, comparison_table = verify_m684_engineering_results(
+            plan, analytical, analysis_res, extract_res
+        )
+    except RfemClientError as exc:
+        return {
+            "milestone": "M6.8.4",
+            "execution_mode": "mock" if mock_mode else "live",
+            "overall_status": "FAIL",
+            "preflight": preflight,
+            "pre_existing_models": pre_existing_models,
+            "synthetic_model": {"name": model_name, "model_id": model_guid, "ownership": "CEMP_M684_SYNTHETIC"},
+            "analytical_solution": analytical,
+            "error": {"code": exc.code, "message": redact_secrets(exc.message)},
+            "cleanup": cleanup_cemp_synthetic_model(
+                rfem_client, model_name=model_name, model_guid=model_guid, mock_mode=mock_mode
+            ) if model_guid else cleanup_res,
+        }
+    finally:
+        if mock_mode:
+            for k, old_v in old_env.items():
+                if old_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_v
+
+    cleanup_res = cleanup_cemp_synthetic_model(
+        rfem_client, model_name=model_name, model_guid=model_guid, mock_mode=mock_mode
+    )
+    api_after = None if mock_mode else rfem_client.get_subscription_info()
+
+    all_ok = (
+        all(c["status"] == "PASS" for c in eng_checks)
+        and cleanup_res.get("cleanup_status") == "CLEANED"
+    )
+    core_total = (
+        (create_res.get("core_requests_consumed") or 0)
+        + (analysis_res.get("core_requests_consumed") or 0)
+        + (extract_res.get("core_requests_consumed") or 0)
+    )
+    service_total = (
+        (create_res.get("service_requests_consumed") or 0)
+        + (analysis_res.get("service_requests_consumed") or 0)
+        + (extract_res.get("service_requests_consumed") or 0)
+    )
+
+    return {
+        "milestone": "M6.8.4",
+        "execution_mode": "mock" if mock_mode else "live",
+        "analysis_type": "LINEAR_STATIC_ONLY",
+        "overall_status": "PASS" if all_ok else "FAIL",
+        "preflight": preflight,
+        "pre_existing_models": pre_existing_models,
+        "synthetic_model": {"name": model_name, "model_id": model_guid, "ownership": "CEMP_M684_SYNTHETIC"},
+        "analytical_solution": analytical,
+        "readback_checks": readback_checks,
+        "solver_result": {
+            "status": analysis_res.get("status"),
+            "has_results": analysis_res.get("has_results"),
+            "elapsed_ms": analysis_res.get("elapsed_ms"),
+        },
+        "engineering_checks": eng_checks,
+        "comparison_table": comparison_table,
+        "cleanup": cleanup_res,
+        "api_usage": {
+            "core_requests_consumed": core_total,
+            "service_requests_consumed": service_total,
+            "dlubal_subscription_before": create_res.get("dlubal_subscription_requests_before"),
+            "dlubal_subscription_after": api_after.get("api_requests_count") if isinstance(api_after, dict) else None,
         },
     }
