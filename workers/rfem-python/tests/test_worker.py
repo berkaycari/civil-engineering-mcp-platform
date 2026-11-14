@@ -2521,5 +2521,265 @@ class M65ResultsExtractionTests(unittest.TestCase):
             self.assertEqual(res["result_set"]["loading_catalog"][0]["loading"], "CO1")
 
 
+class M674ExtendedAndDynamicWorkerTests(unittest.TestCase):
+    """Offline tests for M6.7.4 2D surfaces, orthotropic materials, semi-rigid joints, and dynamic results."""
+
+    @staticmethod
+    def _sample_extended_plan():
+        return {
+            "metadata": {"model_name": "DASK_TOWER_EXT", "coordinate_system": "cartesian_z_up"},
+            "nodes": [
+                {"id": 1, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+                {"id": 2, "x": {"value": 0.30, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.0, "unit": "m"}},
+                {"id": 3, "x": {"value": 0.30, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.30, "unit": "m"}},
+                {"id": 4, "x": {"value": 0.0, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.30, "unit": "m"}},
+                {"id": 5, "x": {"value": 0.10, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.10, "unit": "m"}},
+                {"id": 6, "x": {"value": 0.20, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.10, "unit": "m"}},
+                {"id": 7, "x": {"value": 0.20, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.20, "unit": "m"}},
+                {"id": 8, "x": {"value": 0.10, "unit": "m"}, "y": {"value": 0.0, "unit": "m"}, "z": {"value": 0.20, "unit": "m"}},
+            ],
+            "lines": [
+                {"id": 1, "node_ids": [1, 2]},
+                {"id": 2, "node_ids": [2, 3]},
+                {"id": 3, "node_ids": [3, 4]},
+                {"id": 4, "node_ids": [4, 1]},
+            ],
+            "materials": [
+                {
+                    "id": 1,
+                    "name": "Balsa Stick",
+                    "category": "timber",
+                    "elastic_modulus": {"value": 3.0e9, "unit": "Pa"},
+                    "poisson_ratio": 0.3,
+                    "unit_weight": {"value": 1570.0, "unit": "N/m³"},
+                }
+            ],
+            "orthotropic_materials": [
+                {
+                    "id": 101,
+                    "name": "Balsa Sheet 3mm",
+                    "category": "timber",
+                    "e1": {"value": 3.0e9, "unit": "Pa"},
+                    "e2": {"value": 1.5e8, "unit": "Pa"},
+                    "e3": {"value": 1.5e8, "unit": "Pa"},
+                    "g12": {"value": 2.0e8, "unit": "Pa"},
+                    "nu12": 0.35,
+                    "nu13": 0.25,
+                    "nu23": 0.20,
+                    "unit_weight": {"value": 1570.0, "unit": "N/m³"},
+                }
+            ],
+            "surface_thicknesses": [
+                {
+                    "id": 1,
+                    "name": "Wall Panel 3mm",
+                    "thickness": {"value": 0.003, "unit": "m"},
+                    "material": {"kind": "orthotropic", "id": 101},
+                }
+            ],
+            "surfaces": [
+                {
+                    "id": 1,
+                    "name": "North Wall",
+                    "surface_type": "standard",
+                    "thickness_id": 1,
+                    "boundary_node_ids": [1, 2, 3, 4],
+                    "boundary_line_ids": [1, 2, 3, 4],
+                    "openings": [{"id": 1, "name": "Cutout", "boundary_node_ids": [5, 6, 7, 8]}],
+                }
+            ],
+            "line_supports": [
+                {
+                    "id": 1,
+                    "name": "Base Strip",
+                    "line_ids": [1],
+                    "translation_x": {"type": "fixed"},
+                    "translation_y": {"type": "fixed"},
+                    "translation_z": {"type": "fixed"},
+                    "rotation_x": {"type": "free"},
+                    "rotation_y": {"type": "free"},
+                    "rotation_z": {"type": "free"},
+                }
+            ],
+            "semi_rigid_joints": [
+                {
+                    "id": 1,
+                    "name": "Corner Joint",
+                    "node_id": 4,
+                    "connected_surface_ids": [1],
+                    "connection_kind": "semi_rigid",
+                    "translation_x": {"type": "spring", "stiffness": {"value": 1.5e6, "unit": "N/m"}},
+                    "translation_y": {"type": "fixed"},
+                    "translation_z": {"type": "fixed"},
+                    "rotation_x": {"type": "free"},
+                    "rotation_y": {"type": "spring", "stiffness": {"value": 2.5e3, "unit": "N·m/rad"}},
+                    "rotation_z": {"type": "free"},
+                }
+            ],
+            "load_cases": [{"id": 1, "name": "Self Weight", "self_weight_active": True}],
+            "nodal_masses": [
+                {
+                    "id": 1,
+                    "name": "Top Lumped Mass",
+                    "node_id": 3,
+                    "mass_x": {"value": 0.45, "unit": "kg"},
+                    "mass_y": {"value": 0.45, "unit": "kg"},
+                    "mass_z": {"value": 0.45, "unit": "kg"},
+                }
+            ],
+            "damping_definitions": [
+                {
+                    "id": 1,
+                    "name": "Timber 2%",
+                    "model": {"model_kind": "constant_modal_damping", "damping_ratio": 0.02},
+                }
+            ],
+            "modal_analysis_settings": [
+                {"id": 1, "name": "Modal", "mode_count": 6, "target_cumulative_mass_ratio": 0.90}
+            ],
+            "accelerograms": [
+                {
+                    "id": 1,
+                    "name": "KYH1",
+                    "samples": [
+                        {"time": {"value": 0.0, "unit": "s"}, "acceleration": {"value": 0.0, "unit": "m/s²"}},
+                        {"time": {"value": 5.0, "unit": "s"}, "acceleration": {"value": 2.45, "unit": "m/s²"}},
+                    ],
+                }
+            ],
+            "time_history_analysis_settings": [
+                {
+                    "id": 1,
+                    "name": "TH Newmark",
+                    "integration_scheme": {"scheme": "newmark_beta", "gamma": 0.5, "beta": 0.25},
+                    "time_step": {"value": 0.01, "unit": "s"},
+                    "duration": {"value": 5.0, "unit": "s"},
+                    "damping_id": 1,
+                    "modal_analysis_setting_id": 1,
+                }
+            ],
+            "time_history_cases": [
+                {
+                    "id": 1,
+                    "name": "KYH1_X",
+                    "analysis_setting_id": 1,
+                    "excitations": [
+                        {
+                            "accelerogram_id": 1,
+                            "direction": {"axis": "global_x"},
+                            "scale_factor": 1.0,
+                            "arrival_time_offset": {"value": 0.0, "unit": "s"},
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def test_extended_plan_mock_create_and_verify_readback(self):
+        plan = self._sample_extended_plan()
+        with patch.dict(os.environ, {"CEMP_TEST_MOCK_MODEL_CREATE": "1"}, clear=False):
+            c = RfemClient(host="127.0.0.1", port=9000)
+            rep = c.create_and_populate_model(plan=plan, target_model_name="DASK_M674_MOCK", project_id="DASK", revision="1")
+            self.assertEqual(rep["status"], "MOCK_VERIFIED")
+            self.assertEqual(rep["verification"]["status"], "VERIFIED_MATCH")
+            self.assertEqual(rep["created_counts"]["orthotropic_materials"], 1)
+            self.assertEqual(rep["created_counts"]["surfaces"], 1)
+            self.assertEqual(rep["created_counts"]["surface_openings"], 1)
+            self.assertEqual(rep["created_counts"]["line_supports"], 1)
+            self.assertEqual(rep["created_counts"]["semi_rigid_joints"], 1)
+            self.assertEqual(rep["created_counts"]["modal_analysis_settings"], 1)
+            self.assertEqual(rep["created_counts"]["time_history_cases"], 1)
+
+    def test_rejects_nonlinear_spring_joint_fail_closed(self):
+        from client import _validate_structural_plan
+
+        plan = self._sample_extended_plan()
+        plan["semi_rigid_joints"][0]["connection_kind"] = "nonlinear_spring"
+        with self.assertRaises(RfemClientError) as ctx:
+            _validate_structural_plan(plan)
+        self.assertEqual(ctx.exception.code, "ERR_UNSUPPORTED_DATA")
+
+    def test_rejects_orthotropic_violation_and_missing_mass_and_short_accelerogram(self):
+        from client import _validate_structural_plan
+
+        bad_ortho = self._sample_extended_plan()
+        bad_ortho["orthotropic_materials"][0]["nu12"] = 5.0  # violates 1 - nu12*nu21 > 0
+        with self.assertRaises(RfemClientError) as ctx:
+            _validate_structural_plan(bad_ortho)
+        self.assertEqual(ctx.exception.code, "ERR_INVALID_PLAN")
+
+        bad_mass = self._sample_extended_plan()
+        bad_mass["nodal_masses"] = []
+        bad_mass["load_cases"][0]["self_weight_active"] = False
+        with self.assertRaises(RfemClientError) as ctx2:
+            _validate_structural_plan(bad_mass)
+        self.assertEqual(ctx2.exception.code, "ERR_INVALID_PLAN")
+
+        short_acc = self._sample_extended_plan()
+        short_acc["time_history_analysis_settings"][0]["duration"] = {"value": 10.0, "unit": "s"}
+        with self.assertRaises(RfemClientError) as ctx3:
+            _validate_structural_plan(short_acc)
+        self.assertEqual(ctx3.exception.code, "ERR_INVALID_PLAN")
+
+    def test_dynamic_addon_availability_guard_fail_closed(self):
+        from client import _check_dynamic_addons_available
+
+        plan = self._sample_extended_plan()
+        app_unlicensed = types.SimpleNamespace(
+            get_addon_statuses=lambda: {"modal_analysis": True, "time_history_analysis": False}
+        )
+        with self.assertRaises(RfemClientError) as ctx:
+            _check_dynamic_addons_available(app_unlicensed, plan)
+        self.assertEqual(ctx.exception.code, "ERR_DYNAMIC_ADDON_UNAVAILABLE")
+
+    def test_dynamic_result_extraction_and_strict_static_separation(self):
+        from client import _SimpleTabularFrame, normalize_rfem_dynamic_result_tables
+
+        with patch.dict(os.environ, {"CEMP_TEST_MOCK_SOLVER": "1"}, clear=False):
+            c = RfemClient(host="127.0.0.1", port=9000)
+            dyn = c.extract_dynamic_results(target_model_name="DASK_TOWER", time_history_case_ids=[1, 2])
+            self.assertEqual(dyn["status"], "DYNAMIC_RESULTS_EXTRACTED")
+            dyn_set = dyn["dynamic_result_set"]
+            self.assertEqual(dyn_set["schema_version"], "cemp.structural.dynamic_results.v1")
+            self.assertEqual(len(dyn_set["modal_results"]), 1)
+            self.assertEqual(len(dyn_set["modal_results"][0]["modes"]), 3)
+            self.assertGreaterEqual(dyn_set["modal_results"][0]["modes"][-1]["cumulative_mass_factor_x"], 0.90)
+            self.assertEqual(len(dyn_set["time_history_results"]), 2)
+
+            # Combined extract_results with include_dynamic keeps static and dynamic schemas strictly separated
+            both = c.extract_results(target_model_name="DASK_TOWER", include_dynamic=True)
+            self.assertEqual(both["result_set"]["schema_version"], "cemp.structural.results.v1")
+            self.assertNotIn("modal_results", both["result_set"])
+            self.assertEqual(both["dynamic_result_set"]["schema_version"], "cemp.structural.dynamic_results.v1")
+
+            # Dispatch through handle_operation
+            state, data, err, _ = handle_operation(
+                "rfem.dynamic_results.extract",
+                {"target_model_name": "DASK_TOWER", "time_history_case_ids": [1]},
+            )
+            self.assertEqual(state, "succeeded")
+            self.assertIsNone(err)
+            self.assertEqual(data["dynamic_result_set"]["schema_version"], "cemp.structural.dynamic_results.v1")
+
+        # Reject inconsistent modal f*T != 1
+        bad_modal = types.SimpleNamespace(
+            data=_SimpleTabularFrame([
+                {
+                    "modal_setting_id": 1,
+                    "mode_no": 1,
+                    "frequency": 2.0,
+                    "period": 2.0,  # should be 0.5 s
+                    "effective_mass_factor_x": 0.9,
+                    "effective_mass_factor_y": 0.1,
+                    "effective_mass_factor_z": 0.1,
+                }
+            ]),
+            columns=[],
+        )
+        with self.assertRaises(RfemClientError) as ctx_bad:
+            normalize_rfem_dynamic_result_tables(bad_modal, None, "BAD", None)
+        self.assertEqual(ctx_bad.exception.code, "ERR_INVALID_RESULT_VALUE")
+
+
 if __name__ == "__main__":
     unittest.main()

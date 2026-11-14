@@ -1119,7 +1119,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.7 — DASK Maket end-to-end dynamic workflow
 
-**Status:** **IN PROGRESS** (`M6.7.1`–`M6.7.3` completed; `M6.7.4`–`M6.7.6` planned)
+**Status:** **IN PROGRESS** (`M6.7.1`–`M6.7.4` completed; `M6.7.5`–`M6.7.6` planned)
 
 - ##### M6.7.1 — Isolated DASK `engineering-v1` Converter & Unit/CI Foundation (**COMPLETED**)
   - Created isolated `crates/cemp-dask` (`cemp-dask`) supporting DASK `engineering-v1` schema versions `1.0.0`–`1.4.0` without introducing any DASK dependency into `cemp-structural`, `cemp-adapter-api`, or `cemp-project` ([M6.7.1 Acceptance Record](docs/milestones/M6.7.1-dask-converter-acceptance.md)).
@@ -1135,8 +1135,9 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
   - Extended `cemp-units` with `Dimension::Time` (`s`, `ms`), `Dimension::Frequency` (`Hz`, `rad/s`), and `Dimension::Velocity` (`m/s`, `mm/s`) typed quantity abstractions and `EngineeringUnit` conversions ([M6.7.3 Acceptance Record](docs/milestones/M6.7.3-dynamic-schema-acceptance.md)).
   - Added vendor-neutral dynamic definitions in `crates/cemp-structural/src/dynamic.rs`: `StructuralNodalMass`, `LoadToMassConversion`, `DampingModel` (`ConstantModalDamping`, `RayleighDamping`, `PerModeDamping`), `StructuralDampingDefinition`, `StructuralModalAnalysisSettings`, monotonic SI `AccelerationTimeHistory` accelerograms (`from_uniform_g0`, `from_uniform_mps2`, `canonical_sha256`), `TimeIntegrationScheme` (Newmark stability bounds, HHT-alpha, ModalSuperposition), `StructuralTimeHistoryAnalysisSettings`, and `StructuralTimeHistoryCase` attached via backward-compatible optional vectors on `ExtendedStructuralModel`.
   - Added strictly separated dynamic result bundles in `crates/cemp-structural/src/dynamic_results.rs` (`StructuralModalResultSet`, `StructuralTimeHistoryResultSet`, `StructuralDynamicResultBundle`, `DynamicEngineeringTables` via `cemp-units`) plus `verify_dynamic_structural_engineering` (`CHK-15-DYNAMIC-MODEL-AND-RESULTS`).
-- ##### M6.7.4 — RFEM 6.16 Worker Surface, Orthotropic & Dynamic Capabilities (**Planned**)
-  - Implement and test surface creation/readback (`Surface`, `Thickness`), orthotropic material serialization, Modal Analysis, and Time-History dynamic solver configuration and result extraction inside `workers/rfem-python`, explicitly verifying live RFEM 6.16 API & add-on availability/licensing boundaries.
+- ##### M6.7.4 — RFEM 6.16 Worker Surface, Orthotropic & Dynamic Capabilities (**COMPLETED**)
+  - Extended `workers/rfem-python` (`client.py`, `cemp_rfem_worker.py`, `tests/test_worker.py`) for `orthotropic_materials` (compliance positive-definiteness), `surface_thicknesses`, `surfaces` & `openings`, `line_supports`, `semi_rigid_joints` (fail-closed `ERR_UNSUPPORTED_DATA` on `NonlinearSpring`), `nodal_masses`, `load_to_mass_conversions`, `damping_definitions`, `modal_analysis_settings`, `accelerograms`, `time_history_analysis_settings`, and `time_history_cases` ([M6.7.4 Acceptance Record](docs/milestones/M6.7.4-rfem-dynamic-worker-acceptance.md)).
+  - Added fail-closed `ERR_DYNAMIC_ADDON_UNAVAILABLE` add-on guard, dynamic readback verification, and `normalize_rfem_dynamic_result_tables` / `extract_dynamic_results` (`cemp.structural.dynamic_results.v1`) strictly separated from static `cemp.structural.results.v1`; verified via `60/60` offline Python unit tests.
 - ##### M6.7.5 — Full DASK-to-`StructuralModel` Mapping (**Planned**)
   - Map 2D balsa panels, gusset plates, wall assemblies, floor plates, semi-rigid/hardware joints, gravity/superimposed masses, and KYH1/KYH2 accelerograms from `DaskIntermediateModel` into the extended generic `StructuralModel` and dynamic load profiles with provenance preservation.
 - ##### M6.7.6 — End-to-End DASK Verification, Dynamic `EngineeringChecked` & Cross-Artifact Provenance (**Planned**)

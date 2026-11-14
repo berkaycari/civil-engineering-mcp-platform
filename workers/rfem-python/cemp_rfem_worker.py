@@ -224,6 +224,7 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
         target_model_name = payload.get("target_model_name")
         expected_model_id = payload.get("expected_model_id")
         loading_filter = payload.get("loading_filter")
+        include_dynamic = bool(payload.get("include_dynamic", False))
         is_mock_mode = os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1"
         execution_mode = "mock" if is_mock_mode else "live"
         client = RfemClient(host=host, port=port)
@@ -232,6 +233,7 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
                 target_model_name=target_model_name,
                 expected_model_id=expected_model_id,
                 loading_filter=loading_filter,
+                include_dynamic=include_dynamic,
             )
             return "succeeded", report, None, "ContractVerified"
         except RfemClientError as exc:
@@ -265,6 +267,7 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
         target_model_name = payload.get("target_model_name")
         expected_model_id = payload.get("expected_model_id")
         loading_filter = payload.get("loading_filter")
+        include_dynamic = bool(payload.get("include_dynamic", False))
         is_mock_mode = os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1"
         execution_mode = "mock" if is_mock_mode else "live"
         client = RfemClient(host=host, port=port)
@@ -273,6 +276,7 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
                 target_model_name=target_model_name,
                 expected_model_id=expected_model_id,
                 loading_filter=loading_filter,
+                include_dynamic=include_dynamic,
             )
             return "succeeded", report, None, "ContractVerified"
         except RfemClientError as exc:
@@ -291,6 +295,49 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
             err = {
                 "code": "ERR_UNHANDLED_EXCEPTION",
                 "message": f"Unexpected error during results extraction: {err_msg}",
+                "retryable": False,
+                "details": {
+                    "exception_type": type(exc).__name__,
+                    "execution_mode": execution_mode,
+                    "is_fake_solver": is_mock_mode,
+                },
+            }
+            return "failed", None, err, "Called"
+
+    if capability_id == "rfem.dynamic_results.extract":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        target_model_name = payload.get("target_model_name")
+        expected_model_id = payload.get("expected_model_id")
+        modal_setting_id = int(payload.get("modal_setting_id", 1))
+        time_history_case_ids = payload.get("time_history_case_ids")
+        is_mock_mode = os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1"
+        execution_mode = "mock" if is_mock_mode else "live"
+        client = RfemClient(host=host, port=port)
+        try:
+            report = client.extract_dynamic_results(
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                modal_setting_id=modal_setting_id,
+                time_history_case_ids=time_history_case_ids,
+            )
+            return "succeeded", report, None, "ContractVerified"
+        except RfemClientError as exc:
+            details = dict(exc.details or {})
+            details.setdefault("execution_mode", execution_mode)
+            details.setdefault("is_fake_solver", is_mock_mode)
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during dynamic results extraction: {err_msg}",
                 "retryable": False,
                 "details": {
                     "exception_type": type(exc).__name__,
