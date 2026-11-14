@@ -260,6 +260,23 @@ pub struct AccelerationSample {
     pub acceleration: AccelerationMps2,
 }
 
+/// Explicit origin classification of a ground-motion accelerogram record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AccelerogramSourceKind {
+    /// Official competition / regulatory strong-motion record (e.g., verified KYH1/KYH2).
+    OfficialRecord,
+    /// Laboratory shake-table / sensor measurement.
+    Measured,
+    /// Synthetic or analytical test waveform (must never pass as official competition evidence).
+    SyntheticTest,
+    /// Assumed / engineering-judgment waveform.
+    Assumed,
+    /// Missing or unverified origin.
+    #[default]
+    Unknown,
+}
+
 /// Typed, monotonic ground-motion accelerogram stored strictly in SI `s` and `m/s²`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AccelerationTimeHistory {
@@ -269,6 +286,8 @@ pub struct AccelerationTimeHistory {
     pub samples: Vec<AccelerationSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_reference: Option<String>,
+    #[serde(default)]
+    pub source_kind: AccelerogramSourceKind,
     pub provenance: InputProvenanceStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
@@ -298,6 +317,7 @@ impl AccelerationTimeHistory {
             source_unit: AccelerationUnitTag::StandardGravityG,
             samples,
             source_reference,
+            source_kind: AccelerogramSourceKind::Unknown,
             provenance,
             comment: None,
         };
@@ -328,11 +348,25 @@ impl AccelerationTimeHistory {
             source_unit: AccelerationUnitTag::MetersPerSecondSquared,
             samples,
             source_reference,
+            source_kind: AccelerogramSourceKind::Unknown,
             provenance,
             comment: None,
         };
         record.validate()?;
         Ok(record)
+    }
+
+    /// Returns true iff this accelerogram is an `OfficialRecord` or `Measured` record with
+    /// `Measured` provenance and a non-empty `source_reference`.
+    pub fn is_official_or_measured(&self) -> bool {
+        matches!(
+            self.source_kind,
+            AccelerogramSourceKind::OfficialRecord | AccelerogramSourceKind::Measured
+        ) && self.provenance == InputProvenanceStatus::Measured
+            && self
+                .source_reference
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
     }
 
     /// Peak ground acceleration magnitude (`max |a|`) in SI `m/s²`.

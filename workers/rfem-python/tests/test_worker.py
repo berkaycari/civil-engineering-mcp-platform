@@ -2641,6 +2641,9 @@ class M674ExtendedAndDynamicWorkerTests(unittest.TestCase):
                 {
                     "id": 1,
                     "name": "KYH1",
+                    "source_kind": "official_record",
+                    "provenance": "measured",
+                    "source_reference": "DASK_KYH1_OFFICIAL",
                     "samples": [
                         {"time": {"value": 0.0, "unit": "s"}, "acceleration": {"value": 0.0, "unit": "m/s²"}},
                         {"time": {"value": 5.0, "unit": "s"}, "acceleration": {"value": 2.45, "unit": "m/s²"}},
@@ -2720,6 +2723,22 @@ class M674ExtendedAndDynamicWorkerTests(unittest.TestCase):
         with self.assertRaises(RfemClientError) as ctx3:
             _validate_structural_plan(short_acc)
         self.assertEqual(ctx3.exception.code, "ERR_INVALID_PLAN")
+
+    def test_rejects_unverified_and_synthetic_accelerograms(self):
+        from client import _validate_structural_plan
+
+        for bad_kind in ("synthetic_test", "assumed", "unknown"):
+            plan = self._sample_extended_plan()
+            plan["accelerograms"][0]["source_kind"] = bad_kind
+            with self.assertRaises(RfemClientError) as ctx:
+                _validate_structural_plan(plan)
+            self.assertEqual(ctx.exception.code, "ERR_UNVERIFIED_ACCELEROGRAM")
+
+        placeholder_plan = self._sample_extended_plan()
+        placeholder_plan["accelerograms"][0]["name"] = "KYH1_UNMEASURED_PLACEHOLDER"
+        with self.assertRaises(RfemClientError) as ctx_ph:
+            _validate_structural_plan(placeholder_plan)
+        self.assertEqual(ctx_ph.exception.code, "ERR_UNVERIFIED_ACCELEROGRAM")
 
     def test_dynamic_addon_availability_guard_fail_closed(self):
         from client import _check_dynamic_addons_available

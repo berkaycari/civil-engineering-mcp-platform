@@ -604,6 +604,7 @@ fn test_missing_and_invalid_material_properties_block_or_fail_promotion() {
         g13_pa: Some(1.5e8),
         g23_pa: Some(0.8e8),
         source_status: InputProvenanceStatus::Estimated,
+        property_provenance: None,
     }];
     let ortho_rep = verify_structural_engineering(&model_ok, Some(&bundle), &ctx_ortho);
     assert_eq!(
@@ -935,6 +936,7 @@ fn test_generic_dask_compatible_multi_finding_diagnostics_without_silent_discard
         g13_pa: None,
         g23_pa: None,
         source_status: InputProvenanceStatus::Unknown,
+        property_provenance: None,
     }];
     ctx.connection_specs = vec![ConnectionStiffnessSpec {
         member_id: 2,

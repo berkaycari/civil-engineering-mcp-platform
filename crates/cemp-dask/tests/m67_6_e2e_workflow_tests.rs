@@ -320,6 +320,7 @@ fn calibrated_options() -> DaskExtendedConversionOptions {
             perpendicular_strength_pa: Some(1.2e6),
             shear_strength_pa: Some(2.5e6),
             provenance: InputProvenanceStatus::Measured,
+            property_provenance: None,
             source_reference: Some("coupon-lab:BALSA-2026".into()),
         },
     );
@@ -384,6 +385,7 @@ fn calibrated_options() -> DaskExtendedConversionOptions {
             unit: AccelerationUnitTag::StandardGravityG,
             direction: ExcitationAxis::GlobalX,
             scale_factor: 1.0,
+            source_kind: cemp_structural::AccelerogramSourceKind::OfficialRecord,
             provenance: InputProvenanceStatus::Measured,
             source_reference: Some("DASK-2026:KYH1.txt".into()),
         }),
@@ -394,6 +396,7 @@ fn calibrated_options() -> DaskExtendedConversionOptions {
             unit: AccelerationUnitTag::StandardGravityG,
             direction: ExcitationAxis::GlobalY,
             scale_factor: 1.0,
+            source_kind: cemp_structural::AccelerogramSourceKind::OfficialRecord,
             provenance: InputProvenanceStatus::Measured,
             source_reference: Some("DASK-2026:KYH2.txt".into()),
         }),
@@ -868,9 +871,11 @@ fn test_e2e_default_unmeasured_dask_workflow_blocks_level7_promotion() {
         VerificationLevel::EngineeringChecked,
         "Unmeasured DASK model must NEVER promote to Level 7 EngineeringChecked"
     );
-    assert_eq!(
-        report.promotion.gate_status,
-        GateStatus::Blocked,
+    assert!(
+        matches!(
+            report.promotion.gate_status,
+            GateStatus::Blocked | GateStatus::Failed
+        ),
         "Unmeasured checks: {:#?}",
         report
             .checks
@@ -1033,4 +1038,166 @@ fn test_e2e_real_dask_r04_read_only_blocks_level7_when_uncalibrated() {
     assert!(report.checks.iter().any(|c| {
         c.check_id == "CHK-15-DYNAMIC-MODEL-AND-RESULTS" && c.status == CheckStatus::Blocked
     }));
+}
+
+#[test]
+fn test_m6761_engineering_provenance_hardening_negative_and_positive_gates() {
+    let raw = calibrated_dask_1_3_json(true);
+    let project = Project::new("DASK Hardening", UnitSystemPreset::SiMKn);
+
+    // Helper: run full verification for given DaskExtendedConversionOptions
+    let run_verify = |opts: &DaskExtendedConversionOptions| {
+        let converted = parse_and_convert_dask_to_extended_str(&raw, opts).unwrap();
+        let model_sha = converted.extended_model.canonical_sha256().unwrap();
+        let static_bundle = synthetic_matching_static_results(&converted, &project);
+        let dyn_bundle = synthetic_matching_dynamic_results(&converted, &project, &model_sha);
+        let static_sha = static_bundle.canonical_sha256().unwrap();
+        let ctx = VerificationEvidenceContext {
+            project_id: Some(project.id.clone()),
+            project_revision: Some(project.revision),
+            expected_model_sha256: Some(model_sha.clone()),
+            baseline_level: VerificationLevel::WorkflowVerified,
+            solver_evidence: Some(SolverExecutionEvidence {
+                solver_run_id: "rfem-run-hardening".into(),
+                application: "RFEM 6".into(),
+                application_version: Some("6.16.0006".into()),
+                lifecycle_state: SolverLifecycleState::Completed,
+                is_fake_solver: false,
+                has_results: true,
+                solved_model_sha256: model_sha.clone(),
+                result_bundle_sha256: Some(static_sha.clone()),
+                result_archive_path: Some("results/static.json".into()),
+                manifest_integrity_valid: Some(true),
+                manifest_freshness_current: Some(true),
+                executed_at_utc: Some("2026-11-14T10:30:00Z".into()),
+            }),
+            human_review: Some(cemp_structural::HumanEngineeringReview {
+                approved: true,
+                reviewer_name: "Lead Structural Engineer".into(),
+                reviewer_credential: Some("PE-DASK-2026".into()),
+                reviewed_at_utc: Some("2026-11-14T10:35:00Z".into()),
+                reviewed_model_sha256: model_sha,
+                reviewed_result_sha256: Some(static_sha),
+                notes: Some("M6.7.6.1 hardening gate verification".into()),
+            }),
+            ..VerificationEvidenceContext::default()
+        };
+        let rep = verify_dask_extended_workflow(
+            &converted,
+            Some(&static_bundle),
+            Some(&dyn_bundle),
+            &ctx,
+        );
+        (converted, rep)
+    };
+
+    // Case 1: Partial material measurements + blanket Measured provenance -> MUST block Level 7.
+    let mut partial_pp_opts = calibrated_options();
+    if let Some(balsa) = partial_pp_opts.orthotropic_materials.get_mut("balsa") {
+        let mut pp = cemp_structural::OrthotropicPropertyProvenance::uniform(
+            InputProvenanceStatus::Measured,
+        );
+        pp.g23 = InputProvenanceStatus::Assumed;
+        pp.nu23 = InputProvenanceStatus::Estimated;
+        balsa.property_provenance = Some(pp);
+    }
+    let (conv_pp, rep_pp) = run_verify(&partial_pp_opts);
+    assert_eq!(rep_pp.promotion.gate_status, GateStatus::Blocked);
+    assert_ne!(
+        rep_pp.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked
+    );
+    assert_ne!(
+        conv_pp.extended_model.orthotropic_materials[0].provenance,
+        Some(InputProvenanceStatus::Measured)
+    );
+
+    // Case 2: Missing G23 and nu23 even with blanket Measured -> MUST be forced Unknown and block Level 7.
+    let mut missing_g23_nu23_opts = calibrated_options();
+    if let Some(balsa) = missing_g23_nu23_opts.orthotropic_materials.get_mut("balsa") {
+        balsa.g23_pa = None;
+        balsa.nu23 = None;
+        balsa.provenance = InputProvenanceStatus::Measured;
+    }
+    let (conv_missing, rep_missing) = run_verify(&missing_g23_nu23_opts);
+    assert!(matches!(
+        rep_missing.promotion.gate_status,
+        GateStatus::Blocked | GateStatus::Failed
+    ));
+    assert_ne!(
+        rep_missing.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked
+    );
+    let ortho_pp = conv_missing.extended_model.orthotropic_materials[0]
+        .property_provenance
+        .as_ref()
+        .unwrap();
+    assert_eq!(ortho_pp.g23, InputProvenanceStatus::Unknown);
+    assert_eq!(ortho_pp.nu23, InputProvenanceStatus::Unknown);
+    assert!(rep_missing.input_provenance_summary.critical_unknown_count >= 2);
+
+    // Case 3: Unmeasured strength (parallel_strength_pa = None) -> MUST NOT fabricate 16 MPa as Measured.
+    let mut missing_str_opts = calibrated_options();
+    if let Some(balsa) = missing_str_opts.orthotropic_materials.get_mut("balsa") {
+        balsa.parallel_strength_pa = None;
+    }
+    let (conv_str, rep_str) = run_verify(&missing_str_opts);
+    assert!(conv_str.extended_model.base.materials[0]
+        .yield_strength
+        .is_none());
+    assert!(matches!(
+        rep_str.promotion.gate_status,
+        GateStatus::Blocked | GateStatus::Failed
+    ));
+    assert_ne!(
+        rep_str.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked
+    );
+
+    // Case 4: Missing KYH records -> Unknown placeholder, MUST NOT pass as official evidence.
+    let mut missing_kyh_opts = calibrated_options();
+    missing_kyh_opts.kyh1 = None;
+    missing_kyh_opts.kyh2 = None;
+    let (conv_no_kyh, rep_no_kyh) = run_verify(&missing_kyh_opts);
+    assert_eq!(
+        conv_no_kyh.extended_model.accelerograms[0].source_kind,
+        cemp_structural::AccelerogramSourceKind::Unknown
+    );
+    assert_eq!(
+        conv_no_kyh.extended_model.accelerograms[0].provenance,
+        InputProvenanceStatus::Unknown
+    );
+    assert_eq!(rep_no_kyh.promotion.gate_status, GateStatus::Blocked);
+
+    // Case 5: SyntheticTest KYH records -> even with provenance = Measured, MUST block Level 7.
+    let mut synth_kyh_opts = calibrated_options();
+    if let Some(kyh1) = &mut synth_kyh_opts.kyh1 {
+        kyh1.source_kind = cemp_structural::AccelerogramSourceKind::SyntheticTest;
+        kyh1.provenance = InputProvenanceStatus::Measured;
+    }
+    let (conv_synth, rep_synth) = run_verify(&synth_kyh_opts);
+    assert!(conv_synth
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "NON_OFFICIAL_ACCELEROGRAM"));
+    assert_eq!(rep_synth.promotion.gate_status, GateStatus::Blocked);
+    assert!(rep_synth
+        .promotion
+        .blocking_reasons
+        .iter()
+        .any(|r| r.contains("SyntheticTest")));
+
+    // Case 6: Complete verified measurements + OfficialRecord KYH1/KYH2 + human sign-off -> Promoted!
+    let full_opts = calibrated_options();
+    let (_, rep_ok) = run_verify(&full_opts);
+    assert_eq!(
+        rep_ok.promotion.gate_status,
+        GateStatus::Promoted,
+        "Fully verified model should promote (blocking reasons: {:?})",
+        rep_ok.promotion.blocking_reasons
+    );
+    assert_eq!(
+        rep_ok.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked
+    );
 }

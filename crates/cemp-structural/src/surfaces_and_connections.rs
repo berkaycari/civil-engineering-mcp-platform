@@ -37,6 +37,123 @@ pub enum OrthotropicAxisConvention {
     ExplicitVector([f64; 3]),
 }
 
+/// Per-property provenance tracking for orthotropic constitutive constants and strengths.
+///
+/// Prevents a single blanket `Measured` tag from masking unmeasured, assumed, or derived
+/// out-of-plane / strength parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OrthotropicPropertyProvenance {
+    #[serde(default)]
+    pub e1: InputProvenanceStatus,
+    #[serde(default)]
+    pub e2: InputProvenanceStatus,
+    #[serde(default)]
+    pub e3: InputProvenanceStatus,
+    #[serde(default)]
+    pub g12: InputProvenanceStatus,
+    #[serde(default)]
+    pub g13: InputProvenanceStatus,
+    #[serde(default)]
+    pub g23: InputProvenanceStatus,
+    #[serde(default)]
+    pub nu12: InputProvenanceStatus,
+    #[serde(default)]
+    pub nu13: InputProvenanceStatus,
+    #[serde(default)]
+    pub nu23: InputProvenanceStatus,
+    #[serde(default)]
+    pub density: InputProvenanceStatus,
+    #[serde(default)]
+    pub parallel_strength: InputProvenanceStatus,
+    #[serde(default)]
+    pub perpendicular_strength: InputProvenanceStatus,
+    #[serde(default)]
+    pub shear_strength: InputProvenanceStatus,
+}
+
+impl Default for OrthotropicPropertyProvenance {
+    fn default() -> Self {
+        Self::uniform(InputProvenanceStatus::Unknown)
+    }
+}
+
+impl OrthotropicPropertyProvenance {
+    /// Creates a property-level provenance map where every property shares `status`.
+    pub fn uniform(status: InputProvenanceStatus) -> Self {
+        Self {
+            e1: status,
+            e2: status,
+            e3: status,
+            g12: status,
+            g13: status,
+            g23: status,
+            nu12: status,
+            nu13: status,
+            nu23: status,
+            density: status,
+            parallel_strength: status,
+            perpendicular_strength: status,
+            shear_strength: status,
+        }
+    }
+
+    /// Returns `(field_name, status)` pairs for all 13 tracked orthotropic properties.
+    pub fn entries(&self) -> [(&'static str, InputProvenanceStatus); 13] {
+        [
+            ("e1", self.e1),
+            ("e2", self.e2),
+            ("e3", self.e3),
+            ("g12", self.g12),
+            ("g13", self.g13),
+            ("g23", self.g23),
+            ("nu12", self.nu12),
+            ("nu13", self.nu13),
+            ("nu23", self.nu23),
+            ("density", self.density),
+            ("parallel_strength", self.parallel_strength),
+            ("perpendicular_strength", self.perpendicular_strength),
+            ("shear_strength", self.shear_strength),
+        ]
+    }
+
+    /// Returns true iff every tracked orthotropic property is [`InputProvenanceStatus::Measured`].
+    pub fn all_measured(&self) -> bool {
+        self.entries()
+            .into_iter()
+            .all(|(_, s)| s == InputProvenanceStatus::Measured)
+    }
+
+    /// Returns all properties whose provenance is not [`InputProvenanceStatus::Measured`].
+    pub fn non_measured_fields(&self) -> Vec<(&'static str, InputProvenanceStatus)> {
+        self.entries()
+            .into_iter()
+            .filter(|(_, s)| *s != InputProvenanceStatus::Measured)
+            .collect()
+    }
+
+    /// Returns true if any tracked property has [`InputProvenanceStatus::Unknown`] provenance.
+    pub fn has_unknown(&self) -> bool {
+        self.entries()
+            .into_iter()
+            .any(|(_, s)| s == InputProvenanceStatus::Unknown)
+    }
+
+    /// Returns the most conservative (lowest-confidence) provenance across all 13 properties.
+    pub fn worst_status(&self) -> InputProvenanceStatus {
+        let rank = |s: InputProvenanceStatus| match s {
+            InputProvenanceStatus::Measured => 0,
+            InputProvenanceStatus::Estimated => 1,
+            InputProvenanceStatus::Assumed => 2,
+            InputProvenanceStatus::Unknown => 3,
+        };
+        self.entries()
+            .into_iter()
+            .map(|(_, s)| s)
+            .max_by_key(|s| rank(*s))
+            .unwrap_or(InputProvenanceStatus::Unknown)
+    }
+}
+
 /// Typed orthotropic constitutive material model (2D plane stress or 3D orthotropy).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralOrthotropicMaterial {
@@ -86,6 +203,9 @@ pub struct StructuralOrthotropicMaterial {
     /// Explicit provenance status when known at model construction time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<InputProvenanceStatus>,
+    /// Per-property provenance map for E1..E3, G12..G23, nu12..nu23, density, and strengths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_provenance: Option<OrthotropicPropertyProvenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
@@ -256,6 +376,9 @@ pub struct StructuralSurfaceThickness {
     /// Rotation angle in radians applied to orthotropic material axes relative to surface local X.
     #[serde(default)]
     pub orthotropic_rotation_rad: f64,
+    /// Optional provenance status of the thickness measurement or assumption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<InputProvenanceStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }

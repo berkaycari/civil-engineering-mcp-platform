@@ -15,11 +15,12 @@ use crate::schema::{DaskModel, DaskSchemaVersion};
 use crate::units::gravity_g_to_mps2;
 use crate::validation::validate_dask_model;
 use cemp_structural::{
-    AccelerationTimeHistory, AccelerationUnitTag, CombinationType, ConnectionModelKind,
-    DampingModel, ExcitationAxis, ExtendedStructuralModel, InputProvenanceStatus,
-    LineSupportCoordinateSystem, LoadActionCategory, LoadCombinationItem, LoadToMassConversion,
-    MassMatrixType, MaterialCategory, MaterialReference, ModalEigenSolverMethod,
-    OrthotropicAxisConvention, PropertyProvenanceRecord, RotationalDofBehavior, StaticAnalysisType,
+    AccelerationTimeHistory, AccelerationUnitTag, AccelerogramSourceKind, CombinationType,
+    ConnectionModelKind, DampingModel, ExcitationAxis, ExtendedStructuralModel,
+    InputProvenanceStatus, LineSupportCoordinateSystem, LoadActionCategory, LoadCombinationItem,
+    LoadToMassConversion, MassMatrixType, MaterialCategory, MaterialReference,
+    ModalEigenSolverMethod, OrthotropicAxisConvention, OrthotropicPropertyProvenance,
+    PropertyProvenanceRecord, RotationalDofBehavior, StaticAnalysisType,
     StructuralDampingDefinition, StructuralLineSupport, StructuralLoadCase,
     StructuralLoadCombination, StructuralModalAnalysisSettings, StructuralNodalMass,
     StructuralNodalSupport, StructuralOrthotropicMaterial, StructuralSemiRigidJoint,
@@ -64,6 +65,8 @@ pub struct DaskOrthotropicMaterialOverride {
     pub shear_strength_pa: Option<f64>,
     pub provenance: InputProvenanceStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_provenance: Option<OrthotropicPropertyProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_reference: Option<String>,
 }
 
@@ -88,6 +91,8 @@ pub struct DaskAccelerogramInput {
     pub direction: ExcitationAxis,
     #[serde(default = "default_scale_one")]
     pub scale_factor: f64,
+    #[serde(default)]
+    pub source_kind: AccelerogramSourceKind,
     pub provenance: InputProvenanceStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_reference: Option<String>,
@@ -579,7 +584,7 @@ pub fn convert_dask_intermediate_to_extended(
         let (ortho_mat, mat_prov, rho_used, e_iso_pa) =
             build_orthotropic_material(ortho_id, mat_name, options);
 
-        // Align base isotropic entry with resolved E1, G12, strength, and density so M6.6/M6.7 checks never contradict.
+        // Align base isotropic entry with resolved E1, G12, strength, and density without fabricating 16 MPa when unmeasured.
         if let Some(iso) = base_model
             .materials
             .iter_mut()
@@ -587,7 +592,7 @@ pub fn convert_dask_intermediate_to_extended(
         {
             iso.elastic_modulus = StressPa::new(e_iso_pa);
             iso.shear_modulus = Some(ortho_mat.g12);
-            iso.yield_strength = ortho_mat.parallel_strength.or(Some(StressPa::new(16.0e6)));
+            iso.yield_strength = ortho_mat.parallel_strength;
             iso.density = Some(DensityKgM3::new(rho_used));
             iso.unit_weight = SpecificWeightNM3::new(rho_used * STANDARD_GRAVITY_M_S2);
             iso.comment = Some(format!(
@@ -606,28 +611,33 @@ pub fn convert_dask_intermediate_to_extended(
             }
         }
 
-        provenance_records.push(PropertyProvenanceRecord {
-            entity_type: "orthotropic_material".into(),
-            entity_id: Some(ortho_id),
-            property_name: "e1_e2_e3_g12_nu12_density".into(),
-            status: mat_prov,
-            critical: true,
-            source_reference: Some(
-                options
-                    .orthotropic_materials
-                    .get(mat_name)
-                    .and_then(|o| o.source_reference.clone())
-                    .unwrap_or_else(|| format!("dask:material:{mat_name}")),
-            ),
-            note: Some(match mat_prov {
-                InputProvenanceStatus::Measured => {
-                    "Laboratory-measured orthotropic balsa/timber constitutive tensor supplied in options".into()
-                }
-                _ => {
-                    "Orthotropic timber constitutive stiffness uses reference nominal values because DASK JSON omits E1/E2/G12 test data; blocks EngineeringChecked without human/lab sign-off".into()
-                }
-            }),
-        });
+        let mat_src_ref = options
+            .orthotropic_materials
+            .get(mat_name)
+            .and_then(|o| o.source_reference.clone())
+            .unwrap_or_else(|| format!("dask:material:{mat_name}"));
+        let prop_prov = ortho_mat
+            .property_provenance
+            .clone()
+            .unwrap_or_else(|| OrthotropicPropertyProvenance::uniform(mat_prov));
+        for (prop_name, prop_status) in prop_prov.entries() {
+            provenance_records.push(PropertyProvenanceRecord {
+                entity_type: "orthotropic_material".into(),
+                entity_id: Some(ortho_id),
+                property_name: prop_name.into(),
+                status: prop_status,
+                critical: true,
+                source_reference: Some(mat_src_ref.clone()),
+                note: Some(match prop_status {
+                    InputProvenanceStatus::Measured => {
+                        format!("Laboratory-measured orthotropic property '{prop_name}'")
+                    }
+                    _ => {
+                        format!("Orthotropic property '{prop_name}' is {prop_status:?} (not lab-measured); blocks EngineeringChecked without verified measurement")
+                    }
+                }),
+            });
+        }
         if mat_prov != InputProvenanceStatus::Measured {
             diagnostics.push(DaskDiagnostic {
                 code: "UNMEASURED_ORTHOTROPIC_CONSTITUTIVE".into(),
@@ -674,6 +684,7 @@ pub fn convert_dask_intermediate_to_extended(
                 thickness: LengthMeter::new(t_mm / 1000.0),
                 material: MaterialReference::Orthotropic(primary_ortho_id),
                 orthotropic_rotation_rad: 0.0,
+                provenance: Some(InputProvenanceStatus::Measured),
                 comment: Some(format!("dask_thickness_key={key}")),
             });
         } else {
@@ -686,6 +697,7 @@ pub fn convert_dask_intermediate_to_extended(
                 thickness: LengthMeter::new(floor_plate_thickness_m),
                 material: MaterialReference::Orthotropic(primary_ortho_id),
                 orthotropic_rotation_rad: 0.0,
+                provenance: Some(floor_thickness_status),
                 comment: Some(format!(
                     "dask_thickness_key={key}; source={floor_thickness_source}; provenance={floor_thickness_status:?}"
                 )),
@@ -1133,6 +1145,7 @@ pub fn convert_dask_intermediate_to_extended(
     // 9. Nodal Masses (g -> kg) & Load-to-Mass Conversion.
     let mut nodal_masses = Vec::with_capacity(mass_report.by_node.len());
     let mut total_distributed_nodal_mass_kg = 0.0_f64;
+    let mut worst_mass_prov = InputProvenanceStatus::Measured;
     for (node_cemp, acc) in &mass_report.by_node {
         let dask_nid = node_dask_by_cemp
             .get(node_cemp)
@@ -1141,6 +1154,7 @@ pub fn convert_dask_intermediate_to_extended(
         let nm_key = format!("NM:{node_cemp}:{dask_nid}");
         let nm_id = lookup_ext(&id_map, DaskEntityKind::NodalMass, &nm_key)?;
         total_distributed_nodal_mass_kg += acc.mass_kg;
+        worst_mass_prov = combine_provenance(worst_mass_prov, acc.provenance);
         nodal_masses.push(StructuralNodalMass {
             id: nm_id,
             name: format!("Mass@{dask_nid}"),
@@ -1153,6 +1167,20 @@ pub fn convert_dask_intermediate_to_extended(
             inertia_zz_kg_m2: None,
             provenance: acc.provenance,
             comment: Some(acc.sources.join("; ")),
+        });
+    }
+    if !nodal_masses.is_empty() {
+        provenance_records.push(PropertyProvenanceRecord {
+            entity_type: "nodal_mass".into(),
+            entity_id: None,
+            property_name: "nodal_mass_properties".into(),
+            status: worst_mass_prov,
+            critical: true,
+            source_reference: Some("dask:mass_allocation".into()),
+            note: Some(format!(
+                "nodal_mass_count={}, total_distributed_kg={total_distributed_nodal_mass_kg:.6}, worst_provenance={worst_mass_prov:?}",
+                nodal_masses.len()
+            )),
         });
     }
 
@@ -1546,6 +1574,61 @@ fn build_orthotropic_material(
 ) {
     if let Some(ov) = options.orthotropic_materials.get(mat_name) {
         let gamma = ov.density_kg_m3 * STANDARD_GRAVITY_M_S2;
+        let base_pp = ov
+            .property_provenance
+            .clone()
+            .unwrap_or_else(|| OrthotropicPropertyProvenance::uniform(ov.provenance));
+
+        // Any omitted optional property MUST remain Unknown, never inheriting blanket Measured.
+        let prop_prov = OrthotropicPropertyProvenance {
+            e1: base_pp.e1,
+            e2: base_pp.e2,
+            e3: if ov.e3_pa.is_some() {
+                base_pp.e3
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            g12: base_pp.g12,
+            g13: if ov.g13_pa.is_some() {
+                base_pp.g13
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            g23: if ov.g23_pa.is_some() {
+                base_pp.g23
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            nu12: base_pp.nu12,
+            nu13: if ov.nu13.is_some() {
+                base_pp.nu13
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            nu23: if ov.nu23.is_some() {
+                base_pp.nu23
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            density: base_pp.density,
+            parallel_strength: if ov.parallel_strength_pa.is_some() {
+                base_pp.parallel_strength
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            perpendicular_strength: if ov.perpendicular_strength_pa.is_some() {
+                base_pp.perpendicular_strength
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+            shear_strength: if ov.shear_strength_pa.is_some() {
+                base_pp.shear_strength
+            } else {
+                InputProvenanceStatus::Unknown
+            },
+        };
+        let effective_prov = prop_prov.worst_status();
+
         return (
             StructuralOrthotropicMaterial {
                 id,
@@ -1566,13 +1649,14 @@ fn build_orthotropic_material(
                 parallel_strength: ov.parallel_strength_pa.map(StressPa::new),
                 perpendicular_strength: ov.perpendicular_strength_pa.map(StressPa::new),
                 shear_strength: ov.shear_strength_pa.map(StressPa::new),
-                provenance: Some(ov.provenance),
+                provenance: Some(effective_prov),
+                property_provenance: Some(prop_prov),
                 comment: Some(format!(
-                    "Calibrated orthotropic timber properties from {}",
+                    "Calibrated orthotropic timber properties from {}; effective_provenance={effective_prov:?}",
                     ov.source_reference.as_deref().unwrap_or("options")
                 )),
             },
-            ov.provenance,
+            effective_prov,
             ov.density_kg_m3,
             ov.e1_pa,
         );
@@ -1602,6 +1686,9 @@ fn build_orthotropic_material(
             perpendicular_strength: None,
             shear_strength: None,
             provenance: Some(InputProvenanceStatus::Unknown),
+            property_provenance: Some(OrthotropicPropertyProvenance::uniform(
+                InputProvenanceStatus::Unknown,
+            )),
             comment: Some(format!(
                 "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material={mat_name}; requires coupon measurement"
             )),
@@ -2160,8 +2247,20 @@ fn build_accelerogram(
         }
     }
 
+    let effective_prov = match inp.source_kind {
+        AccelerogramSourceKind::OfficialRecord | AccelerogramSourceKind::Measured => inp.provenance,
+        AccelerogramSourceKind::SyntheticTest | AccelerogramSourceKind::Assumed => {
+            if inp.provenance == InputProvenanceStatus::Unknown {
+                InputProvenanceStatus::Unknown
+            } else {
+                InputProvenanceStatus::Assumed
+            }
+        }
+        AccelerogramSourceKind::Unknown => InputProvenanceStatus::Unknown,
+    };
+
     let dt = TimeS::new(inp.dt_s);
-    let th = match inp.unit {
+    let mut th = match inp.unit {
         AccelerationUnitTag::StandardGravityG => {
             // Validate unit conversion explicitly via cemp_dask::units::gravity_g_to_mps2 on sample check.
             for (idx, &v) in inp.values.iter().enumerate() {
@@ -2173,7 +2272,7 @@ fn build_accelerogram(
                 inp.name.clone(),
                 dt,
                 &inp.values,
-                inp.provenance,
+                effective_prov,
                 inp.source_reference.clone(),
             )
         }
@@ -2182,7 +2281,7 @@ fn build_accelerogram(
             inp.name.clone(),
             dt,
             &inp.values,
-            inp.provenance,
+            effective_prov,
             inp.source_reference.clone(),
         ),
         AccelerationUnitTag::CentimetersPerSecondSquared => {
@@ -2192,7 +2291,7 @@ fn build_accelerogram(
                 inp.name.clone(),
                 dt,
                 &mps2,
-                inp.provenance,
+                effective_prov,
                 inp.source_reference.clone(),
             )
             .map_err(|e| DaskError::InvalidValue {
@@ -2211,6 +2310,23 @@ fn build_accelerogram(
         field: "samples".into(),
         reason: e.to_string(),
     })?;
+    th.source_kind = inp.source_kind;
+
+    if !matches!(
+        inp.source_kind,
+        AccelerogramSourceKind::OfficialRecord | AccelerogramSourceKind::Measured
+    ) {
+        diagnostics.push(DaskDiagnostic {
+            code: "NON_OFFICIAL_ACCELEROGRAM".into(),
+            severity: "warning".into(),
+            entity_kind: Some(DaskEntityKind::Accelerogram),
+            dask_id: Some(default_name.into()),
+            message: format!(
+                "{default_name} accelerogram has source_kind={:?}; cannot be used as official competition evidence",
+                inp.source_kind
+            ),
+        });
+    }
 
     // Check samples converted in SI accurately (zero unit confusion)
     let _pga_mps2: AccelerationMps2 = th.peak_ground_acceleration();
@@ -2218,11 +2334,12 @@ fn build_accelerogram(
         entity_type: "accelerogram".into(),
         entity_id: Some(id),
         property_name: format!("{default_name}_time_history"),
-        status: inp.provenance,
+        status: effective_prov,
         critical: true,
         source_reference: inp.source_reference.clone(),
         note: Some(format!(
-            "source_unit={:?}, samples={}, duration_s={:.3}, pga_mps2={:.4}",
+            "source_kind={:?}, source_unit={:?}, samples={}, duration_s={:.3}, pga_mps2={:.4}",
+            inp.source_kind,
             inp.unit,
             th.samples.len(),
             th.duration().value(),

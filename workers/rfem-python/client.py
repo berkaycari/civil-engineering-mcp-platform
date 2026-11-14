@@ -1169,6 +1169,21 @@ def _validate_structural_plan(plan: Dict[str, Any]) -> None:
             raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
         if not str(acc.get("name", "")).strip():
             raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} name cannot be empty.", retryable=False)
+        acc_name = str(acc.get("name", ""))
+        acc_source_kind = str(acc.get("source_kind", "")).strip().lower()
+        acc_provenance = str(acc.get("provenance", "")).strip().lower()
+        if (
+            "UNMEASURED_PLACEHOLDER" in acc_name
+            or acc_source_kind in ("synthetic_test", "assumed", "unknown")
+            or acc_provenance == "unknown"
+        ):
+            raise RfemClientError(
+                "ERR_UNVERIFIED_ACCELEROGRAM",
+                f"{ctx} ('{acc_name}') uses unverified/placeholder/synthetic accelerogram "
+                f"(source_kind={acc_source_kind or 'unspecified'}, provenance={acc_provenance or 'unspecified'}) "
+                "and is blocked from live RFEM dynamic analysis.",
+                retryable=False,
+            )
         samples = acc.get("samples") or []
         if len(samples) < 2:
             raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} requires at least 2 time-acceleration samples.", retryable=False)
@@ -2236,7 +2251,10 @@ class RfemClient:
                 "time_history_cases",
             )
         )
-        max_core_budget = 35 if has_extended else 25
+        # CEMP per-operation Core request guardrail (NOT Dlubal's monthly subscription quota):
+        # 3 setup/batch calls + at most 1 readback call per non-empty category
+        # (13 categories for 1D => max 16 <= 25; 25 categories for extended/dynamic => exact max 28).
+        max_core_budget = 28 if has_extended else 25
         if estimated_core_requests > max_core_budget:
             raise RfemClientError(
                 "ERR_QUOTA_BUDGET_EXCEEDED",

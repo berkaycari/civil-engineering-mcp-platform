@@ -253,17 +253,21 @@ fn attach_valid_dynamic_definitions(
             target_cumulative_mass_ratio: Some(0.90),
             comment: None,
         });
-    ext.accelerograms.push(
-        AccelerationTimeHistory::from_uniform_g0(
-            1,
-            "Record-X-Synthetic",
-            Time::milliseconds(5.0).to::<Second>(),
-            &[0.0, 0.15, -0.35, 0.22, 0.0],
-            provenance,
-            Some("synthetic_ground_motion_record_x.csv".to_string()),
-        )
-        .unwrap(),
-    );
+    let mut th = AccelerationTimeHistory::from_uniform_g0(
+        1,
+        "KYH1-Official-Record",
+        Time::milliseconds(5.0).to::<Second>(),
+        &[0.0, 0.15, -0.35, 0.22, 0.0],
+        provenance,
+        Some("official_kyh1_record.csv".to_string()),
+    )
+    .unwrap();
+    th.source_kind = if provenance == InputProvenanceStatus::Measured {
+        cemp_structural::AccelerogramSourceKind::OfficialRecord
+    } else {
+        cemp_structural::AccelerogramSourceKind::Assumed
+    };
+    ext.accelerograms.push(th);
     ext.time_history_analysis_settings
         .push(StructuralTimeHistoryAnalysisSettings {
             id: 1,
@@ -812,6 +816,29 @@ fn test_verify_dynamic_structural_engineering_promotion_and_safety_gates() {
         promoted_report.promotion.achieved_level,
         VerificationLevel::EngineeringChecked
     );
+
+    // SyntheticTest accelerogram must be blocked even when provenance is Marked Measured
+    let mut synth_ext = ext.clone();
+    synth_ext.accelerograms[0].source_kind = cemp_structural::AccelerogramSourceKind::SyntheticTest;
+    let synth_bundle = valid_dynamic_bundle(&synth_ext);
+    let mut synth_ctx = ctx.clone();
+    let synth_hash = synth_ext.canonical_sha256().unwrap();
+    synth_ctx.expected_model_sha256 = Some(synth_hash.clone());
+    if let Some(ev) = &mut synth_ctx.solver_evidence {
+        ev.solved_model_sha256 = synth_hash;
+    }
+    let synth_rep = verify_dynamic_structural_engineering(
+        &synth_ext,
+        Some(&static_bundle),
+        Some(&synth_bundle),
+        &synth_ctx,
+    );
+    assert_eq!(synth_rep.promotion.gate_status, GateStatus::Blocked);
+    assert!(synth_rep
+        .promotion
+        .blocking_reasons
+        .iter()
+        .any(|r| r.contains("SyntheticTest")));
 
     // Missing dynamic bundle blocks Level 7 even when static results are valid
     let missing_dyn = verify_dynamic_structural_engineering(&ext, Some(&static_bundle), None, &ctx);

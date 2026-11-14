@@ -25,10 +25,10 @@ pub mod surfaces_and_connections;
 pub mod verification;
 pub use dynamic::{
     validate_dynamic_definitions, AccelerationSample, AccelerationTimeHistory, AccelerationUnitTag,
-    DampingModel, ExcitationAxis, LoadToMassConversion, MassMatrixType, ModalEigenSolverMethod,
-    StructuralDampingDefinition, StructuralModalAnalysisSettings, StructuralNodalMass,
-    StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase, TimeHistoryExcitation,
-    TimeIntegrationScheme,
+    AccelerogramSourceKind, DampingModel, ExcitationAxis, LoadToMassConversion, MassMatrixType,
+    ModalEigenSolverMethod, StructuralDampingDefinition, StructuralModalAnalysisSettings,
+    StructuralNodalMass, StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase,
+    TimeHistoryExcitation, TimeIntegrationScheme,
 };
 pub use dynamic_results::{
     DynamicAnalysisKind, DynamicEngineeringTables, DynamicResultValidationError,
@@ -51,10 +51,10 @@ pub use solver::{
 pub use surfaces_and_connections::{
     ConnectionModelKind, ExtendedStructuralModel, ExtendedStructuralModelSummary,
     LineSupportCoordinateSystem, MaterialReference, OrthotropicAxisConvention,
-    RotationalDofBehavior, StructuralLineSupport, StructuralOrthotropicMaterial,
-    StructuralSemiRigidJoint, StructuralSurface, StructuralSurfaceClassification,
-    StructuralSurfaceLocalAxes, StructuralSurfaceOpening, StructuralSurfaceThickness,
-    SurfaceNormalSense, SurfaceStiffnessType, TranslationalDofBehavior,
+    OrthotropicPropertyProvenance, RotationalDofBehavior, StructuralLineSupport,
+    StructuralOrthotropicMaterial, StructuralSemiRigidJoint, StructuralSurface,
+    StructuralSurfaceClassification, StructuralSurfaceLocalAxes, StructuralSurfaceOpening,
+    StructuralSurfaceThickness, SurfaceNormalSense, SurfaceStiffnessType, TranslationalDofBehavior,
 };
 pub use verification::{
     verify_dynamic_structural_engineering, verify_extended_structural_engineering,

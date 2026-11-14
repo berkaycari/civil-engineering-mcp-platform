@@ -225,6 +225,9 @@ fn valid_balsa_orthotropic(provenance: InputProvenanceStatus) -> StructuralOrtho
         perpendicular_strength: Some(Stress::pascals(1.2e6)),
         shear_strength: Some(Stress::pascals(2.5e6)),
         provenance: Some(provenance),
+        property_provenance: Some(cemp_structural::OrthotropicPropertyProvenance::uniform(
+            provenance,
+        )),
         comment: None,
     }
 }
@@ -474,6 +477,7 @@ fn attach_valid_wall_panel_and_opening(ext: &mut ExtendedStructuralModel) {
         thickness: Length::millimeters(3.0).to::<Meter>(),
         material: MaterialReference::Orthotropic(101),
         orthotropic_rotation_rad: 0.0,
+        provenance: Some(InputProvenanceStatus::Measured),
         comment: None,
     });
     ext.surfaces.push(StructuralSurface {

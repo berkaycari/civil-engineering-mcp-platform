@@ -67,12 +67,13 @@ pub enum GateStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InputProvenanceStatus {
     Measured,
     Estimated,
     Assumed,
+    #[default]
     Unknown,
 }
 
@@ -160,6 +161,8 @@ pub enum MaterialConstitutiveModel {
         g13_pa: Option<f64>,
         g23_pa: Option<f64>,
         source_status: InputProvenanceStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        property_provenance: Option<crate::OrthotropicPropertyProvenance>,
     },
 }
 
@@ -1260,6 +1263,7 @@ fn check_materials(
             g13_pa,
             g23_pa,
             source_status,
+            property_provenance,
             ..
         }) = ortho_by_mat.get(&mat.id)
         {
@@ -1297,7 +1301,33 @@ fn check_materials(
                     Some(format!("missing orthotropic: {}", missing_ortho.join(", "))),
                 ));
             }
-            if *source_status != InputProvenanceStatus::Measured {
+            if let Some(pp) = property_provenance {
+                let non_measured = pp.non_measured_fields();
+                if !non_measured.is_empty() {
+                    let details: Vec<String> = non_measured
+                        .iter()
+                        .map(|(k, s)| format!("{k}={s:?}"))
+                        .collect();
+                    if *source_status == InputProvenanceStatus::Measured {
+                        review_notes.push(format!(
+                            "Material {} claims overall Measured provenance but individual orthotropic properties are non-Measured: {}",
+                            mat.id,
+                            details.join(", ")
+                        ));
+                    } else {
+                        review_notes.push(format!(
+                            "Material {} orthotropic property provenance incomplete: {}",
+                            mat.id,
+                            details.join(", ")
+                        ));
+                    }
+                    entities.push(VerificationEntityRef::new(
+                        "material",
+                        mid.clone(),
+                        Some(format!("non-measured orthotropic: {}", details.join(", "))),
+                    ));
+                }
+            } else if *source_status != InputProvenanceStatus::Measured {
                 review_notes.push(format!(
                     "Material {} orthotropic properties have provenance {:?}",
                     mat.id, source_status
@@ -3633,24 +3663,96 @@ fn check_surfaces_and_orthotropy(
                 blocking_for_level7: true,
             });
         }
-        match mat.provenance {
-            Some(InputProvenanceStatus::Measured) => {}
-            Some(status) => {
+        if let Some(pp) = &mat.property_provenance {
+            let non_measured = pp.non_measured_fields();
+            if !non_measured.is_empty() {
+                let details: Vec<String> = non_measured
+                    .iter()
+                    .map(|(k, s)| format!("{k}={s:?}"))
+                    .collect();
+                if mat.provenance == Some(InputProvenanceStatus::Measured) {
+                    review_notes.push(format!(
+                        "orthotropic_material {} claims blanket Measured provenance while individual properties are non-Measured: {}",
+                        mat.id,
+                        details.join(", ")
+                    ));
+                } else {
+                    review_notes.push(format!(
+                        "orthotropic_material {} has non-Measured property provenance: {}",
+                        mat.id,
+                        details.join(", ")
+                    ));
+                }
+            } else if mat.provenance != Some(InputProvenanceStatus::Measured) {
                 review_notes.push(format!(
-                    "orthotropic_material {} has {:?} provenance",
-                    mat.id, status
+                    "orthotropic_material {} has {:?} top-level provenance",
+                    mat.id, mat.provenance
                 ));
             }
-            None => {
-                review_notes.push(format!(
-                    "orthotropic_material {} lacks explicit Measured provenance",
-                    mat.id
-                ));
+        } else {
+            match mat.provenance {
+                Some(InputProvenanceStatus::Measured) => {
+                    let mut missing_measured = Vec::new();
+                    if mat.e3.is_none() {
+                        missing_measured.push("e3");
+                    }
+                    if mat.g13.is_none() {
+                        missing_measured.push("g13");
+                    }
+                    if mat.g23.is_none() {
+                        missing_measured.push("g23");
+                    }
+                    if mat.nu13.is_none() {
+                        missing_measured.push("nu13");
+                    }
+                    if mat.nu23.is_none() {
+                        missing_measured.push("nu23");
+                    }
+                    if mat.density.is_none() {
+                        missing_measured.push("density");
+                    }
+                    if mat.parallel_strength.is_none() {
+                        missing_measured.push("parallel_strength");
+                    }
+                    if mat.perpendicular_strength.is_none() {
+                        missing_measured.push("perpendicular_strength");
+                    }
+                    if mat.shear_strength.is_none() {
+                        missing_measured.push("shear_strength");
+                    }
+                    if !missing_measured.is_empty() {
+                        review_notes.push(format!(
+                            "orthotropic_material {} claims Measured provenance without per-property provenance and omits: {}",
+                            mat.id,
+                            missing_measured.join(", ")
+                        ));
+                    }
+                }
+                Some(status) => {
+                    review_notes.push(format!(
+                        "orthotropic_material {} has {:?} provenance",
+                        mat.id, status
+                    ));
+                }
+                None => {
+                    review_notes.push(format!(
+                        "orthotropic_material {} lacks explicit Measured provenance",
+                        mat.id
+                    ));
+                }
             }
         }
     }
 
     for thk in &model.surface_thicknesses {
+        if let Some(status) = thk.provenance {
+            if status != InputProvenanceStatus::Measured {
+                review_notes.push(format!(
+                    "surface_thickness {} ('{}') has {:?} provenance",
+                    thk.id, thk.name, status
+                ));
+            }
+        }
         if thk.name.trim().is_empty() {
             failures.push(format!("Surface thickness {} has empty name", thk.id));
         }
@@ -4128,6 +4230,29 @@ fn check_dynamic_model_and_results(
         }
     }
     for acc in &model.accelerograms {
+        match acc.source_kind {
+            crate::AccelerogramSourceKind::OfficialRecord
+            | crate::AccelerogramSourceKind::Measured => {
+                if acc
+                    .source_reference
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    review_notes.push(format!(
+                        "accelerogram {} ('{}') is {:?} but lacks source_reference",
+                        acc.id, acc.name, acc.source_kind
+                    ));
+                }
+            }
+            crate::AccelerogramSourceKind::SyntheticTest
+            | crate::AccelerogramSourceKind::Assumed
+            | crate::AccelerogramSourceKind::Unknown => {
+                blocked_reasons.push(format!(
+                    "accelerogram {} ('{}') has source_kind {:?} and cannot serve as official/measured seismic competition evidence",
+                    acc.id, acc.name, acc.source_kind
+                ));
+            }
+        }
         if acc.provenance != InputProvenanceStatus::Measured {
             review_notes.push(format!(
                 "accelerogram {} has {:?} provenance",

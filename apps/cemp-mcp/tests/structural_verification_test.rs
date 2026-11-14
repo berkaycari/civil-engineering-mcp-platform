@@ -691,10 +691,13 @@ async fn test_mcp_cemp_structural_verify_extended_and_dynamic_checks(
             unit_weight: SpecificWeightNM3::new(1520.0),
             density: Some(DensityKgM3::new(155.0)),
             fiber_axis_convention: OrthotropicAxisConvention::LocalX,
-            parallel_strength: None,
-            perpendicular_strength: None,
-            shear_strength: None,
+            parallel_strength: Some(Stress::pascals(1.6e7)),
+            perpendicular_strength: Some(Stress::pascals(1.2e6)),
+            shear_strength: Some(Stress::pascals(2.5e6)),
             provenance: Some(InputProvenanceStatus::Measured),
+            property_provenance: Some(cemp_structural::OrthotropicPropertyProvenance::uniform(
+                InputProvenanceStatus::Measured,
+            )),
             comment: None,
         });
     ext.surface_thicknesses.push(StructuralSurfaceThickness {
@@ -703,6 +706,7 @@ async fn test_mcp_cemp_structural_verify_extended_and_dynamic_checks(
         thickness: LengthMeter::new(0.003),
         material: MaterialReference::Orthotropic(1),
         orthotropic_rotation_rad: 0.0,
+        provenance: Some(InputProvenanceStatus::Measured),
         comment: None,
     });
     ext.surfaces.push(StructuralSurface {
@@ -776,7 +780,7 @@ async fn test_mcp_cemp_structural_verify_extended_and_dynamic_checks(
             target_cumulative_mass_ratio: Some(0.90),
             comment: None,
         });
-    let kyh1 = AccelerationTimeHistory::from_uniform_g0(
+    let mut kyh1 = AccelerationTimeHistory::from_uniform_g0(
         1,
         "KYH1",
         TimeS::new(0.01),
@@ -784,6 +788,7 @@ async fn test_mcp_cemp_structural_verify_extended_and_dynamic_checks(
         InputProvenanceStatus::Measured,
         Some("DASK:KYH1".to_string()),
     )?;
+    kyh1.source_kind = cemp_structural::AccelerogramSourceKind::OfficialRecord;
     ext.accelerograms.push(kyh1);
     ext.time_history_analysis_settings
         .push(StructuralTimeHistoryAnalysisSettings {

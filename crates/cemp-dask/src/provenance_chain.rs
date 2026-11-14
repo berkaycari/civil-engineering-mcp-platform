@@ -183,22 +183,25 @@ pub fn verify_dask_extended_workflow(
                 .find(|o| o.name == iso.name || o.name == format!("{}_orthotropic", iso.name))
         });
         if let Some(ortho) = ortho_match {
+            let effective_status = ortho
+                .property_provenance
+                .as_ref()
+                .map(|pp| pp.worst_status())
+                .unwrap_or_else(|| ortho.provenance.unwrap_or(InputProvenanceStatus::Unknown));
             ctx.material_constitutive_specs
                 .push(MaterialConstitutiveModel::Orthotropic {
                     material_id: iso.id,
                     e1_pa: Some(ortho.e1.value()),
                     e2_pa: Some(ortho.e2.value()),
-                    e3_pa: ortho.e3.map(|v| v.value()).or(Some(ortho.e2.value())),
+                    e3_pa: ortho.e3.map(|v| v.value()),
                     nu12: Some(ortho.nu12),
-                    nu13: ortho.nu13.or(Some(ortho.nu12)),
-                    nu23: ortho.nu23.or(Some(0.24)),
+                    nu13: ortho.nu13,
+                    nu23: ortho.nu23,
                     g12_pa: Some(ortho.g12.value()),
-                    g13_pa: ortho.g13.map(|v| v.value()).or(Some(ortho.g12.value())),
-                    g23_pa: ortho
-                        .g23
-                        .map(|v| v.value())
-                        .or(Some(ortho.g12.value() * 0.25)),
-                    source_status: ortho.provenance.unwrap_or(InputProvenanceStatus::Unknown),
+                    g13_pa: ortho.g13.map(|v| v.value()),
+                    g23_pa: ortho.g23.map(|v| v.value()),
+                    source_status: effective_status,
+                    property_provenance: ortho.property_provenance.clone(),
                 });
         }
     }
