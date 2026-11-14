@@ -3219,5 +3219,104 @@ class M68FaultInjectionReliabilityTests(unittest.TestCase):
             proc.wait(timeout=5)
 
 
+class M681ApplicationInfoLanguageTests(unittest.TestCase):
+    """M6.8.1: Safe normalization of ApplicationInfo language_id/language_code/language_name."""
+
+    def test_language_field_normalization_matrix(self):
+        from client import _normalize_application_info_language
+
+        # 1. language_id = "en"
+        lid, lcode, lname = _normalize_application_info_language("en", "")
+        self.assertIsNone(lid)
+        self.assertEqual(lcode, "en")
+        self.assertEqual(lname, "English")
+
+        # 2. language_id = "tr" (preserves explicit language_name if supplied)
+        lid, lcode, lname = _normalize_application_info_language("tr", None)
+        self.assertIsNone(lid)
+        self.assertEqual(lcode, "tr")
+        self.assertEqual(lname, "Turkish")
+
+        # 3. Numeric language_id
+        lid, lcode, lname = _normalize_application_info_language(1033, "English")
+        self.assertEqual(lid, 1033)
+        self.assertIsNone(lcode)
+        self.assertEqual(lname, "English")
+
+        # 4. Numeric-string language identifier
+        lid, lcode, lname = _normalize_application_info_language("1055", "Turkish")
+        self.assertEqual(lid, 1055)
+        self.assertIsNone(lcode)
+        self.assertEqual(lname, "Turkish")
+
+        # 5. language_id = None
+        lid, lcode, lname = _normalize_application_info_language(None, None)
+        self.assertIsNone(lid)
+        self.assertIsNone(lcode)
+        self.assertEqual(lname, "")
+
+        # 6. Empty string / missing language field
+        lid, lcode, lname = _normalize_application_info_language("   ", "")
+        self.assertIsNone(lid)
+        self.assertIsNone(lcode)
+        self.assertEqual(lname, "")
+
+        # 7. Unexpected language-field types (bool, list, dict, invalid token) -> never fabricate
+        for bad in (True, ["en"], {"id": 1}, "invalid!@#"):
+            lid, lcode, lname = _normalize_application_info_language(bad, None)
+            self.assertIsNone(lid)
+            self.assertIsNone(lcode)
+            self.assertEqual(lname, "")
+
+        # 8. Enum-like object
+        enum_like = types.SimpleNamespace(value="en")
+        lid, lcode, lname = _normalize_application_info_language(enum_like, None)
+        self.assertIsNone(lid)
+        self.assertEqual(lcode, "en")
+        self.assertEqual(lname, "English")
+
+    def test_get_application_info_with_string_language_id_en(self):
+        from unittest import mock
+        from client import RfemClient
+
+        class FakeLiveApp:
+            def __init__(self, **kwargs):
+                pass
+
+            def get_application_info(self):
+                return types.SimpleNamespace(
+                    name="RFEM 6",
+                    type=1,
+                    version="6.16",
+                    full_version="6.16.0006.370",
+                    is_server_instance=False,
+                    language_name="English",
+                    language_id="en",
+                    options=["STEEL_DESIGN"],
+                )
+
+            def close_connection(self):
+                pass
+
+        fake_rfem_pkg = types.ModuleType("dlubal.api.rfem")
+        fake_rfem_pkg.Application = FakeLiveApp
+        fake_api_pkg = types.ModuleType("dlubal.api")
+        fake_api_pkg.rfem = fake_rfem_pkg
+        fake_dlubal_pkg = types.ModuleType("dlubal")
+        fake_dlubal_pkg.api = fake_api_pkg
+
+        client = RfemClient()
+        with mock.patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             mock.patch.dict(sys.modules, {"dlubal": fake_dlubal_pkg, "dlubal.api": fake_api_pkg, "dlubal.api.rfem": fake_rfem_pkg}), \
+             mock.patch.dict(os.environ, {"CEMP_TEST_MOCK_APPLICATION_INFO": "0"}):
+            info = client.get_application_info()
+
+        self.assertEqual(info["name"], "RFEM 6")
+        self.assertEqual(info["full_version"], "6.16.0006.370")
+        self.assertIsNone(info["language_id"])
+        self.assertEqual(info["language_code"], "en")
+        self.assertEqual(info["language_name"], "English")
+
+
 if __name__ == "__main__":
     unittest.main()

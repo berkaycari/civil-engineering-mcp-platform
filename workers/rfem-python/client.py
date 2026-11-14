@@ -366,6 +366,86 @@ def _retry_idempotent_read(
     raise last_exc  # pragma: no cover
 
 
+_LANGUAGE_CODE_NAMES: Dict[str, str] = {
+    "en": "English",
+    "tr": "Turkish",
+    "de": "German",
+    "fr": "French",
+    "es": "Spanish",
+    "cs": "Czech",
+    "pl": "Polish",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "ja": "Japanese",
+    "zh": "Chinese",
+}
+
+_LANGUAGE_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$")
+_INT_STRING_RE = re.compile(r"^[+-]?\d+$")
+
+
+def _normalize_application_type(app_info: Any) -> str:
+    """Safely normalizes Dlubal ApplicationInfo.type (string or protobuf enum int) to string."""
+    raw_type = getattr(app_info, "type", None)
+    if isinstance(raw_type, str):
+        return raw_type.strip() or "RFEM"
+    if isinstance(raw_type, int) and not isinstance(raw_type, bool):
+        desc = getattr(app_info, "DESCRIPTOR", None)
+        if desc is not None:
+            try:
+                enum_val = desc.fields_by_name["type"].enum_type.values_by_number.get(raw_type)
+                if enum_val is not None and isinstance(enum_val.name, str):
+                    return enum_val.name
+            except Exception:
+                pass
+        return str(raw_type)
+    return "RFEM"
+
+
+def _normalize_application_info_language(
+    raw_language_id: Any,
+    raw_language_name: Any = None,
+    *,
+    _depth: int = 0,
+) -> Tuple[Optional[int], Optional[str], str]:
+    """
+    Safely normalizes ApplicationInfo language fields without calling int() blindly.
+
+    Returns (language_id, language_code, language_name):
+      - Numeric IDs (int or numeric string) -> (int_id, None, name)
+      - Language codes (e.g. "en", "tr")    -> (None, code, name)
+      - None / empty / unexpected types     -> (None, None, name) — never fabricates IDs.
+    """
+    lang_name = raw_language_name.strip() if isinstance(raw_language_name, str) else ""
+    lang_id: Optional[int] = None
+    lang_code: Optional[str] = None
+
+    if raw_language_id is None or isinstance(raw_language_id, bool):
+        pass
+    elif isinstance(raw_language_id, int):
+        lang_id = raw_language_id
+    elif isinstance(raw_language_id, str):
+        cleaned = raw_language_id.strip()
+        if cleaned:
+            if _INT_STRING_RE.fullmatch(cleaned):
+                lang_id = int(cleaned)
+            elif _LANGUAGE_CODE_RE.fullmatch(cleaned):
+                lang_code = cleaned
+    elif _depth < 2 and (hasattr(raw_language_id, "value") or hasattr(raw_language_id, "name")):
+        inner = getattr(raw_language_id, "value", None)
+        if inner is None:
+            inner = getattr(raw_language_id, "name", None)
+        if inner is not None and inner is not raw_language_id:
+            return _normalize_application_info_language(inner, raw_language_name, _depth=_depth + 1)
+
+    if not lang_name and lang_code:
+        base_tag = lang_code.split("-")[0].split("_")[0].lower()
+        lang_name = _LANGUAGE_CODE_NAMES.get(base_tag, "")
+
+    return lang_id, lang_code, lang_name
+
+
 def _extract_app_info_dict(app: Any) -> Optional[Dict[str, Any]]:
     """Safely extracts normalized ApplicationInfo dict from a live or mock RFEM Application."""
     test_rfem_ver = os.environ.get("CEMP_TEST_RFEM_VERSION", "").strip()
@@ -379,16 +459,24 @@ def _extract_app_info_dict(app: Any) -> Optional[Dict[str, Any]]:
     if isinstance(raw_info, dict):
         info = dict(raw_info)
     elif raw_info is not None:
-        for field in ("name", "type", "version", "full_version", "language_name"):
+        for field in ("name", "version", "full_version", "language_name"):
             val = getattr(raw_info, field, None)
             if isinstance(val, str):
                 info[field] = val
+        if getattr(raw_info, "type", None) is not None and not type(getattr(raw_info, "type")).__name__.endswith("MagicMock"):
+            info["type"] = _normalize_application_type(raw_info)
         is_srv = getattr(raw_info, "is_server_instance", None)
         if isinstance(is_srv, bool):
             info["is_server_instance"] = is_srv
-        lang_id = getattr(raw_info, "language_id", None)
-        if isinstance(lang_id, int) and not isinstance(lang_id, bool):
-            info["language_id"] = lang_id
+        raw_lid = getattr(raw_info, "language_id", None)
+        raw_lname = info.get("language_name")
+        norm_lid, norm_lcode, norm_lname = _normalize_application_info_language(raw_lid, raw_lname)
+        if norm_lid is not None:
+            info["language_id"] = norm_lid
+        if norm_lcode is not None:
+            info["language_code"] = norm_lcode
+        if norm_lname:
+            info["language_name"] = norm_lname
         opts = getattr(raw_info, "options", None)
         if isinstance(opts, (list, tuple)):
             info["options"] = [str(o) for o in opts]
@@ -1643,16 +1731,24 @@ class RfemClient:
             if hasattr(app_info, "options"):
                 options = [str(opt) for opt in app_info.options]
 
-            return {
-                "name": getattr(app_info, "name", "RFEM 6"),
-                "type": getattr(app_info, "type", "RFEM"),
-                "version": getattr(app_info, "version", "6.16"),
-                "full_version": getattr(app_info, "full_version", ""),
+            norm_lid, norm_lcode, norm_lname = _normalize_application_info_language(
+                getattr(app_info, "language_id", None),
+                getattr(app_info, "language_name", None),
+            )
+
+            out: Dict[str, Any] = {
+                "name": getattr(app_info, "name", "RFEM 6") or "RFEM 6",
+                "type": _normalize_application_type(app_info),
+                "version": getattr(app_info, "version", "6.16") or "",
+                "full_version": getattr(app_info, "full_version", "") or "",
                 "is_server_instance": bool(getattr(app_info, "is_server_instance", False)),
-                "language_name": getattr(app_info, "language_name", ""),
-                "language_id": int(getattr(app_info, "language_id", 0)),
+                "language_name": norm_lname,
+                "language_id": norm_lid,
                 "options": options,
             }
+            if norm_lcode is not None:
+                out["language_code"] = norm_lcode
+            return out
         except RfemClientError:
             raise
         except Exception as exc:
@@ -1664,6 +1760,52 @@ class RfemClient:
             raise RfemClientError(
                 err_code,
                 f"Dlubal get_application_info() call failed: {err_msg}",
+                retryable=False,
+                details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
+            ) from exc
+        finally:
+            _close_rfem_application(app)
+
+    def get_subscription_info(self) -> Dict[str, Any]:
+        """
+        Queries read-only Dlubal subscription/quota metadata (0 Core quota cost).
+        """
+        diag = diagnose_health(self.host, self.port)
+        if diag["status"] != "READY":
+            raise RfemClientError(
+                f"ERR_{diag['status']}",
+                diag.get("details", "RFEM unavailable"),
+                retryable=False,
+                details=diag,
+            )
+
+        app = None
+        try:
+            from dlubal.api.rfem import Application
+
+            app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
+            sub = _retry_idempotent_read(app.get_subscription_info)
+            out: Dict[str, Any] = {}
+            for field in (
+                "api_requests_count",
+                "api_requests_limit",
+                "remaining_requests",
+                "quota_exhausted",
+                "subscription_type",
+                "license_type",
+            ):
+                val = getattr(sub, field, None)
+                if isinstance(val, (int, float, bool, str)):
+                    out[field] = val
+            return out
+        except RfemClientError:
+            raise
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err_code, _, _ = _classify_grpc_or_api_error(exc, phase="read")
+            raise RfemClientError(
+                err_code,
+                f"Dlubal get_subscription_info() call failed: {err_msg}",
                 retryable=False,
                 details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
             ) from exc

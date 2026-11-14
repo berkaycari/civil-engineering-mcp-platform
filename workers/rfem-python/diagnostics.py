@@ -409,10 +409,15 @@ def build_comprehensive_diagnostic_report(
             quota_status = {
                 "probed": True,
                 "status": "AVAILABLE",
-                "meter": client.meter.snapshot(),
             }
-            if isinstance(live_app_info.get("subscription"), dict):
-                quota_status["subscription"] = live_app_info["subscription"]
+            if hasattr(client, "get_subscription_info"):
+                try:
+                    sub_info = client.get_subscription_info()
+                    if isinstance(sub_info, dict):
+                        quota_status["subscription"] = sub_info
+                except Exception as sub_exc:
+                    quota_status["status"] = "SUBSCRIPTION_UNAVAILABLE"
+                    quota_status["error"] = redact_secrets(str(sub_exc))
         except Exception as exc:
             live_probe_error = redact_secrets(str(exc))
             quota_status = {

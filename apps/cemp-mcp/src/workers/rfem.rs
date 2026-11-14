@@ -113,9 +113,14 @@ pub struct RfemApplicationInfoReport {
     /// Whether this RFEM process is running as a headless/server instance.
     pub is_server_instance: bool,
     /// Active UI/API language name (e.g. "English").
+    #[serde(default)]
     pub language_name: String,
-    /// Active UI/API language identifier.
-    pub language_id: i32,
+    /// Numeric active UI/API language identifier when provided by RFEM.
+    #[serde(default)]
+    pub language_id: Option<i32>,
+    /// ISO/BCP-47 language code when RFEM returns a string language code (e.g. "en", "tr").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_code: Option<String>,
     /// Available licensed product options and add-ons.
     #[serde(default)]
     pub options: Vec<String>,
