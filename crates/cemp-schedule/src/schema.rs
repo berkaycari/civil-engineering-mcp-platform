@@ -5,6 +5,8 @@ use crate::calendar::Calendar;
 use crate::constraints::ScheduleConstraint;
 use crate::cost::{CostAccount, ExchangeRateRecord};
 use crate::dependency::Dependency;
+use crate::extraction_provenance::EvidenceReference;
+use crate::ids::SourceDocumentId;
 use crate::project::Project;
 use crate::resource::{Resource, ResourceAssignment};
 use crate::result::ScheduleCalculationResult;
@@ -105,12 +107,17 @@ impl Default for CempRevisionBinding {
     }
 }
 
-/// Extensible source provenance placeholder designed for M7.4 PDF extraction & human review.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Source document & field-level provenance attached to canonical activities extracted
+/// from external documents and reviewed for CEMP scheduling.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceProvenance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_document: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_document_id: Option<SourceDocumentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_document_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_page: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +128,13 @@ pub struct SourceProvenance {
     pub uncertainty_flags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence_note: Option<String>,
+    /// Field-level evidence mapping (`field_name -> Vec<EvidenceReference>`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_provenance: BTreeMap<String, Vec<EvidenceReference>>,
+    /// External pre-calculated schedule/CPM notes preserved strictly as reference context
+    /// (never imported into [`ScheduleCalculationResult`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_reference_notes: Vec<String>,
 }
 
 /// Complete canonical schedule model aggregate.

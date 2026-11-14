@@ -16,8 +16,10 @@
 //!   constraint resolution, and CPM scheduling engine.
 //! - Provides the deterministic M7.3 budget, resource costing, FX conversion,
 //!   multi-level aggregation, and time-phased cash-flow / S-curve engine.
-//! - Does **not** implement PDF extraction/review workflows (M7.4) or Primavera
-//!   XER/PMXML I/O (M7.5–M7.6).
+//! - Provides the M7.4 structured PDF-to-schedule extraction contract, cryptographic
+//!   field-level provenance, human review/approval gates, and deterministic model
+//!   draft materialization.
+//! - Does **not** perform native PDF OCR or Primavera XER/PMXML I/O (M7.5–M7.6).
 
 pub mod activity;
 pub mod analysis;
@@ -32,9 +34,14 @@ pub mod cost_aggregation;
 pub mod cost_analysis;
 pub mod cpm;
 pub mod dependency;
+pub mod extraction;
+pub mod extraction_provenance;
+pub mod extraction_validation;
 pub mod fx;
 pub mod graph;
+pub mod human_review;
 pub mod ids;
+pub mod import_draft;
 pub mod project;
 pub mod resource;
 pub mod resource_cost;
@@ -93,11 +100,41 @@ pub use cpm::{
     DEFAULT_MAX_CRITICAL_PATHS,
 };
 pub use dependency::{Dependency, LagCalendarBasis, RelationshipType};
+pub use extraction::{
+    enforce_json_nesting_depth, proposed_money_to_cost_amount, ExternalCpmReferenceNote,
+    ExtractedActivityDraft, ExtractedCalendarDraft, ExtractedConstraintDraft,
+    ExtractedConstraintScope, ExtractedCostAccountDraft, ExtractedDependencyDraft, ExtractedField,
+    ExtractedProjectDraft, ExtractedResourceAssignmentDraft, ExtractedResourceDraft,
+    ExtractedWbsDraft, ExtractionAlternative, ExtractionBatch, ExtractionDiagnostic,
+    ExtractionError, ExtractionStatus, ProposedDuration, ProposedMoney,
+    EXTRACTION_BATCH_SCHEMA_VERSION, MAX_CONFIDENCE_BPS,
+};
+pub use extraction_provenance::{
+    compute_bytes_sha256, validate_document_display_name, validate_evidence_reference,
+    validate_sha256_hex, validate_source_document, validate_untrusted_text,
+    verify_source_document_bytes, BoundingRegion, EvidenceKind, EvidenceReference,
+    ExtractionLimits, ExtractionProvenanceError, SourceDocumentDescriptor,
+};
+pub use extraction_validation::{
+    validate_extraction_batch, ExtractionIssue, ExtractionIssueSeverity, ExtractionValidationReport,
+};
 pub use fx::{FxConfig, FxConversionRecord, FxConverter, FxError};
 pub use graph::{DagEdge, GraphError, ScheduleDag};
+pub use human_review::{
+    apply_human_review_to_batch, validate_human_review_record, verify_review_batch_bindings,
+    FieldReviewAction, FieldReviewDecision, HumanReviewError, HumanReviewRecord,
+    ReviewApplicationResult, ReviewAuditChange, ReviewDecision, ReviewerIdentity,
+    CURRENT_REVIEW_POLICY_VERSION, HUMAN_REVIEW_SCHEMA_VERSION,
+};
 pub use ids::{
-    ActivityId, CalendarId, ConstraintId, CostAccountId, CriticalPathId, DependencyId, ProjectId,
-    ResourceAssignmentId, ResourceId, ScheduleIdError, WbsId, MAX_SCHEDULE_ID_LENGTH,
+    ActivityId, CalendarId, ConstraintId, CostAccountId, CriticalPathId, DependencyId,
+    ExtractionId, ExtractionItemId, HumanReviewId, ProjectId, ResourceAssignmentId, ResourceId,
+    ReviewerId, ScheduleIdError, SourceDocumentId, WbsId, MAX_SCHEDULE_ID_LENGTH,
+};
+pub use import_draft::{
+    check_schedule_export_eligibility, materialize_extraction_draft, ExportEligibilityReport,
+    ExportEligibilityStatus, MaterializationConfig, MaterializationReport, MaterializationStatus,
+    MaterializedIdMap,
 };
 pub use project::{Project, ScheduleMode};
 pub use resource::{Resource, ResourceAssignment, ResourceType, ResourceUnit};

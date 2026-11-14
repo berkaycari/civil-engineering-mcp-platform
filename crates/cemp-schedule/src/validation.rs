@@ -1739,14 +1739,19 @@ fn validate_resource_assignments(
                 );
             }
             Some(res_unit) => {
-                if &asn.unit_of_measure != res_unit {
+                if crate::resource_cost::traceable_unit_conversion_factor(
+                    &asn.unit_of_measure,
+                    res_unit,
+                )
+                .is_none()
+                {
                     ctx.error(
                         ScheduleEntityKind::ResourceAssignment,
                         Some(aid.clone()),
                         Some("unit_of_measure"),
                         "RESOURCE_UNIT_MISMATCH",
                         format!(
-                            "Assignment unit {:?} does not match resource unit {:?}",
+                            "Assignment unit {:?} is incompatible with resource unit {:?}",
                             asn.unit_of_measure, res_unit
                         ),
                     );

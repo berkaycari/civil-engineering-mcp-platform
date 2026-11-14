@@ -1,9 +1,9 @@
 # M7 Milestone Plan — Primavera P6 Integration & Deterministic CPM Scheduling
 
-**Status:** In Progress (`M7.1`–`M7.3` Completed; `M7.4`–`M7.8` Planned)
-**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md)
+**Status:** In Progress (`M7.1`–`M7.4` Completed; `M7.5`–`M7.8` Planned)
+**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](../architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](../architecture/cemp-schedule-provenance-and-human-review.md)
 **ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md)
+**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md), [M7.4 Acceptance](M7.4-extraction-review-acceptance.md)
 **Prerequisites:** M6.8 completion (`M6.8.6`–`M6.8.7`). Zero dependency on `M8` (Python Engineering Worker Runtime).
 
 ---
@@ -40,15 +40,15 @@
 - **Acceptance Criteria:** Met — see [M7.3 Acceptance Record](M7.3-budget-cashflow-acceptance.md).
 - **Out of Scope:** Earned Value Management (EVM) forecasting indices, resource leveling, historical rate tables, PDF extraction (`M7.4`), XER/PMXML (`M7.5`–`M7.6`), MCP tools (`M7.7`).
 
-### M7.4 — PDF-to-Schedule Extraction Contract, Provenance & Human Review
-- **Objective:** Define the structured extraction contract, source provenance (`pdf_page`, `table_id`, `row_index`), uncertainty reporting, and mandatory Human Review Gate.
-- **Scope:** Ingestion contract for LLM-extracted schedule data, ambiguity/conflict flags (unreadable duration, ambiguous link, missing code, unexplained budget, conflicting dates), preview summary generation, and approval-token enforcement blocking unapproved exports.
+### M7.4 — PDF-to-Schedule Extraction Contract, Provenance & Human Review (**COMPLETED**)
+- **Objective:** Define the structured extraction contract, cryptographic source provenance (`document_sha256`, 1-based `pdf_page`, `table_id`, 1-based `row_index`), uncertainty reporting, controlled canonical draft materialization, and mandatory Human Review Gate.
+- **Scope:** Typed M7.4 IDs, `SourceDocumentDescriptor` & byte SHA-256 verification, `ExtractedField<T>` across all 8 `ExtractionStatus` variants, `ExtractionBatch` (`cemp.schedule.extraction_batch.v1`), `validate_extraction_batch`, non-destructive `apply_human_review_to_batch` (`HumanReviewRecord`), deterministic `materialize_extraction_draft`, M7.3 `Kilograms <-> Tonnes` validation compatibility repair, and `check_schedule_export_eligibility`.
 - **Dependencies:** `M7.1`, `M7.2`, `M7.3`.
-- **Deliverables:** Extraction contract schema, provenance validator, and Human Review Gate state machine in `crates/cemp-schedule`.
-- **Tests:** Missing/ambiguous field detection, conflicting date rejection, export blocked when unapproved/unresolved flags exist, provenance preservation through calculation.
-- **Security Boundaries:** No PDF OCR engine inside `cemp-schedule`; LLM cannot bypass review gate or self-approve deliverables.
-- **Acceptance Criteria:** Unresolved extraction ambiguities deterministically block final export until human review and explicit approval are recorded.
-- **Out of Scope:** Built-in PDF OCR or vision parsing inside Rust core.
+- **Deliverables:** `extraction_provenance`, `extraction`, `extraction_validation`, `human_review`, and `import_draft` modules in `crates/cemp-schedule`.
+- **Tests:** Offline suites covering document hashing, path/depth/bounds rejection, 1-based provenance indices, uncertainty & missing currency blocking, forged self-approval rejection, non-destructive review preservation, staleness detection on model edits, all 6 export gate states, and `kg <-> tonnes` end-to-end validation + costing (`extraction_provenance_tests`, `human_review_and_gate_tests`).
+- **Security Boundaries:** Strict `#[serde(deny_unknown_fields)]` with no approval fields on extraction payloads; bounded JSON depth and collection sizes; no PDF OCR engine or LLM client inside `cemp-schedule`; export blocked on missing, rejected, or stale review signatures.
+- **Acceptance Criteria:** Met — see [M7.4 Acceptance Record](M7.4-extraction-review-acceptance.md).
+- **Out of Scope:** Built-in PDF OCR or vision parsing inside Rust core, Primavera XER/PMXML export (`M7.5`–`M7.6`), MCP tool wiring (`M7.7`).
 
 ### M7.5 — Primavera XER Read Adapter & Schedule Audit
 - **Objective:** Parse Primavera P6 `.xer` files into the Canonical Schedule Model and perform deterministic schedule audits.

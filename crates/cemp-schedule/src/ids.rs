@@ -207,3 +207,38 @@ define_schedule_id!(
     "CriticalPathId",
     "CP"
 );
+
+define_schedule_id!(
+    /// Identifier for a source document supplied for schedule extraction.
+    SourceDocumentId,
+    "SourceDocumentId",
+    "DOC"
+);
+
+define_schedule_id!(
+    /// Identifier for a structured PDF-to-schedule extraction batch.
+    ExtractionId,
+    "ExtractionId",
+    "EXT"
+);
+
+define_schedule_id!(
+    /// Extraction-local stable identifier for a proposed entity within an extraction batch.
+    ExtractionItemId,
+    "ExtractionItemId",
+    "ITEM"
+);
+
+define_schedule_id!(
+    /// Unique identifier for a human review and approval record.
+    HumanReviewId,
+    "HumanReviewId",
+    "REV"
+);
+
+define_schedule_id!(
+    /// Identifier or reference for the human reviewer recording a review decision.
+    ReviewerId,
+    "ReviewerId",
+    "USR"
+);

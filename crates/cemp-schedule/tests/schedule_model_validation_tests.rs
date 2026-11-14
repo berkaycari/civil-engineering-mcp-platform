@@ -903,6 +903,7 @@ fn all_activity_and_constraint_enums_round_trip_and_provenance_preserved() {
             row_index: Some(14),
             uncertainty_flags: vec![],
             confidence_note: Some("Extracted cleanly".to_string()),
+            ..Default::default()
         }),
         adapter_extensions: BTreeMap::new(),
     });
