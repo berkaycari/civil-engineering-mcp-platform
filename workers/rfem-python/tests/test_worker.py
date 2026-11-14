@@ -3318,5 +3318,96 @@ class M681ApplicationInfoLanguageTests(unittest.TestCase):
         self.assertEqual(info["language_name"], "English")
 
 
+class M682LicenseAddonDiscoveryTests(unittest.TestCase):
+    """M6.8.2: Read-only license, subscription, independent add-on discovery, and capability verification."""
+
+    def test_independent_modal_vs_time_history_and_unknown_options(self):
+        from unittest import mock
+        from client import RfemClient
+
+        client = RfemClient()
+        base_app_info = {
+            "name": "RFEM 6.16.0006",
+            "type": "APPLICATION_RFEM",
+            "version": "6.16.0006",
+            "full_version": "6.16.0006.370",
+            "language_name": "English",
+            "language_id": None,
+            "language_code": "en",
+        }
+        sub_info = {
+            "source": "DIRECT_API_SUBSCRIPTION_INFO",
+            "subscription_plan": "Free",
+            "api_requests_count": 187,
+            "api_requests_limit": 500,
+            "remaining_requests": 313,
+            "quota_exhausted": False,
+        }
+
+        with mock.patch.dict(os.environ, {"CEMP_TEST_DLUBAL_API_VERSION": "2.16.6.370"}):
+            # Case A: Modal only -> Time-History UNAVAILABLE
+            res_modal = client.discover_license_and_addons(
+                app_info={**base_app_info, "options": ["MODAL_ANALYSIS"]},
+                subscription_info=sub_info,
+            )
+            self.assertEqual(res_modal["addons"]["modal_analysis"]["status"], "AVAILABLE")
+            self.assertTrue(res_modal["addons"]["modal_analysis"]["entitlement_verified"])
+            self.assertEqual(res_modal["addons"]["time_history_analysis"]["status"], "UNAVAILABLE")
+            self.assertEqual(res_modal["capabilities"]["dynamic_result_extraction"]["status"], "AVAILABLE")
+            self.assertIn(res_modal["capabilities"]["static_analysis"]["status"], ("VERIFIED", "SUPPORTED"))
+
+            # Case B: Time-History only -> Modal UNAVAILABLE
+            res_th = client.discover_license_and_addons(
+                app_info={**base_app_info, "options": ["TIME_HISTORY_ANALYSIS"]},
+                subscription_info=sub_info,
+            )
+            self.assertEqual(res_th["addons"]["modal_analysis"]["status"], "UNAVAILABLE")
+            self.assertEqual(res_th["addons"]["time_history_analysis"]["status"], "AVAILABLE")
+
+            # Case C: Empty options (matches live RFEM 6.16.0006 Free plan) -> dynamic remains UNKNOWN
+            res_empty = client.discover_license_and_addons(
+                app_info={**base_app_info, "options": []},
+                subscription_info=sub_info,
+            )
+            self.assertEqual(res_empty["addons"]["modal_analysis"]["status"], "UNKNOWN")
+            self.assertFalse(res_empty["addons"]["modal_analysis"]["entitlement_verified"])
+            self.assertEqual(res_empty["addons"]["modal_analysis"]["evidence_kind"], "UNVERIFIED")
+            self.assertEqual(res_empty["addons"]["time_history_analysis"]["status"], "UNKNOWN")
+            self.assertEqual(res_empty["capabilities"]["dynamic_result_extraction"]["status"], "UNKNOWN")
+            self.assertIn("subscription_plan=Free", res_empty["verified_facts"])
+            self.assertIn("modal_analysis=UNKNOWN", res_empty["unverified_or_unknown"])
+
+    def test_subscription_probe_error_classification_and_secret_redaction(self):
+        from unittest import mock
+        from client import RfemClient, RfemClientError
+
+        secret = "ak-secret-token-m682-999"
+
+        class FailingSubApp:
+            def __init__(self, **kwargs):
+                pass
+
+            def get_subscription_info(self):
+                raise RuntimeError(f"UNAUTHENTICATED: invalid api key {secret}")
+
+            def close_connection(self):
+                pass
+
+        fake_rfem_pkg = types.ModuleType("dlubal.api.rfem")
+        fake_rfem_pkg.Application = FailingSubApp
+        fake_api_pkg = types.ModuleType("dlubal.api")
+        fake_api_pkg.rfem = fake_rfem_pkg
+        fake_dlubal_pkg = types.ModuleType("dlubal")
+        fake_dlubal_pkg.api = fake_api_pkg
+
+        client = RfemClient()
+        with mock.patch("client.diagnose_health", return_value={"status": "READY", "details": "ok"}), \
+             mock.patch.dict(sys.modules, {"dlubal": fake_dlubal_pkg, "dlubal.api": fake_api_pkg, "dlubal.api.rfem": fake_rfem_pkg}):
+            with self.assertRaises(RfemClientError) as ctx:
+                client.get_subscription_info()
+            self.assertEqual(ctx.exception.code, "ERR_API_AUTH_REJECTED")
+            self.assertNotIn(secret, ctx.exception.message)
+
+
 if __name__ == "__main__":
     unittest.main()

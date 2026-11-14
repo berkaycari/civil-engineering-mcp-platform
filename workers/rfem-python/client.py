@@ -1785,8 +1785,9 @@ class RfemClient:
 
             app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
             sub = _retry_idempotent_read(app.get_subscription_info)
-            out: Dict[str, Any] = {}
+            out: Dict[str, Any] = {"source": "DIRECT_API_SUBSCRIPTION_INFO"}
             for field in (
+                "subscription_plan",
                 "api_requests_count",
                 "api_requests_limit",
                 "remaining_requests",
@@ -1797,6 +1798,17 @@ class RfemClient:
                 val = getattr(sub, field, None)
                 if isinstance(val, (int, float, bool, str)):
                     out[field] = val
+            count = out.get("api_requests_count")
+            limit = out.get("api_requests_limit")
+            if (
+                isinstance(count, int)
+                and not isinstance(count, bool)
+                and isinstance(limit, int)
+                and not isinstance(limit, bool)
+                and limit > 0
+            ):
+                out.setdefault("remaining_requests", max(0, limit - count))
+                out.setdefault("quota_exhausted", count >= limit)
             return out
         except RfemClientError:
             raise
@@ -1811,6 +1823,153 @@ class RfemClient:
             ) from exc
         finally:
             _close_rfem_application(app)
+
+    def discover_license_and_addons(
+        self,
+        *,
+        app_info: Optional[Dict[str, Any]] = None,
+        subscription_info: Optional[Dict[str, Any]] = None,
+        addon_statuses: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Read-only license, subscription, add-on, and capability discovery (0 Core quota cost).
+        Strictly separates direct API-verified facts from unverified/UNKNOWN items and never
+        mutates models or submits solver jobs.
+        """
+        from compatibility import collect_version_inventory, evaluate_compatibility
+
+        if app_info is None or subscription_info is None:
+            diag = diagnose_health(self.host, self.port)
+            if diag["status"] != "READY":
+                raise RfemClientError(
+                    f"ERR_{diag['status']}",
+                    diag.get("details", "RFEM unavailable"),
+                    retryable=False,
+                    details=diag,
+                )
+
+            app = None
+            try:
+                from dlubal.api.rfem import Application
+
+                app = _connect_rfem_application(Application, self.api_key_value, self.host, self.port)
+                if app_info is None:
+                    raw_info = _retry_idempotent_read(app.get_application_info)
+                    norm_lid, norm_lcode, norm_lname = _normalize_application_info_language(
+                        getattr(raw_info, "language_id", None),
+                        getattr(raw_info, "language_name", None),
+                    )
+                    app_info = {
+                        "name": getattr(raw_info, "name", "RFEM 6") or "RFEM 6",
+                        "type": _normalize_application_type(raw_info),
+                        "version": getattr(raw_info, "version", "") or "",
+                        "full_version": getattr(raw_info, "full_version", "") or "",
+                        "is_server_instance": bool(getattr(raw_info, "is_server_instance", False)),
+                        "language_name": norm_lname,
+                        "language_id": norm_lid,
+                        "options": [str(o) for o in getattr(raw_info, "options", [])],
+                    }
+                    if norm_lcode is not None:
+                        app_info["language_code"] = norm_lcode
+
+                if subscription_info is None and hasattr(app, "get_subscription_info"):
+                    try:
+                        sub = _retry_idempotent_read(app.get_subscription_info)
+                        subscription_info = {"source": "DIRECT_API_SUBSCRIPTION_INFO"}
+                        for field in (
+                            "subscription_plan",
+                            "api_requests_count",
+                            "api_requests_limit",
+                            "remaining_requests",
+                            "quota_exhausted",
+                            "subscription_type",
+                            "license_type",
+                        ):
+                            val = getattr(sub, field, None)
+                            if isinstance(val, (int, float, bool, str)):
+                                subscription_info[field] = val
+                        c = subscription_info.get("api_requests_count")
+                        lim = subscription_info.get("api_requests_limit")
+                        if isinstance(c, int) and not isinstance(c, bool) and isinstance(lim, int) and not isinstance(lim, bool) and lim > 0:
+                            subscription_info.setdefault("remaining_requests", max(0, lim - c))
+                            subscription_info.setdefault("quota_exhausted", c >= lim)
+                    except Exception as sub_exc:
+                        subscription_info = {
+                            "source": "DIRECT_API_SUBSCRIPTION_INFO",
+                            "status": "UNAVAILABLE",
+                            "error": redact_secrets(str(sub_exc)),
+                        }
+
+                if addon_statuses is None and hasattr(app, "get_addon_statuses"):
+                    try:
+                        raw_addons = app.get_addon_statuses()
+                        if isinstance(raw_addons, dict):
+                            addon_statuses = raw_addons
+                    except Exception:
+                        addon_statuses = None
+            except RfemClientError:
+                raise
+            except Exception as exc:
+                err_msg = redact_secrets(str(exc))
+                err_code, _, _ = _classify_grpc_or_api_error(exc, phase="read")
+                raise RfemClientError(
+                    err_code,
+                    f"License/add-on discovery failed: {err_msg}",
+                    retryable=False,
+                    details={"exception_type": type(exc).__name__, "grpc_endpoint": f"{self.host}:{self.port}"},
+                ) from exc
+            finally:
+                _close_rfem_application(app)
+
+        inventory = collect_version_inventory(
+            app_info=app_info,
+            addon_statuses=addon_statuses,
+            grpc_endpoint=f"{self.host}:{self.port}",
+            grpc_reachable=True,
+        )
+        compat = evaluate_compatibility(inventory, require_live_rfem=True)
+        caps = compat.capabilities
+
+        addons = {
+            "modal_analysis": {
+                "status": caps["modal_analysis"]["status"],
+                "entitlement_verified": caps["modal_analysis"]["entitlement_verified"],
+                "evidence_kind": caps["modal_analysis"]["evidence_kind"],
+                "detail": caps["modal_analysis"]["detail"],
+            },
+            "time_history_analysis": {
+                "status": caps["time_history_analysis"]["status"],
+                "entitlement_verified": caps["time_history_analysis"]["entitlement_verified"],
+                "evidence_kind": caps["time_history_analysis"]["evidence_kind"],
+                "detail": caps["time_history_analysis"]["detail"],
+            },
+        }
+
+        verified_facts = []
+        unverified_or_unknown = []
+        if subscription_info and "subscription_plan" in subscription_info:
+            verified_facts.append(f"subscription_plan={subscription_info['subscription_plan']}")
+        if subscription_info and "api_requests_count" in subscription_info and "api_requests_limit" in subscription_info:
+            verified_facts.append(
+                f"api_quota={subscription_info['api_requests_count']}/{subscription_info['api_requests_limit']}"
+            )
+        for cap_name, cap_val in caps.items():
+            if cap_val.get("entitlement_verified"):
+                verified_facts.append(f"{cap_name}={cap_val['status']}")
+            else:
+                unverified_or_unknown.append(f"{cap_name}={cap_val['status']}")
+
+        return {
+            "probed": True,
+            "read_only": True,
+            "core_requests_consumed": 0,
+            "subscription": subscription_info or {"status": "UNKNOWN"},
+            "addons": addons,
+            "capabilities": caps,
+            "compatibility": compat.to_dict(),
+            "verified_facts": verified_facts,
+            "unverified_or_unknown": unverified_or_unknown,
+        }
 
     def inspect_model(
         self,

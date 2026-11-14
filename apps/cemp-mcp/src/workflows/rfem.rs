@@ -112,6 +112,8 @@ pub async fn get_rfem_health_workflow(
             api_key_configured: false,
             key_source: "NONE".to_string(),
             details: "RFEM 6 worker requires Windows/x86_64 host platform.".to_string(),
+            compatibility: None,
+            capabilities: None,
         });
     }
 

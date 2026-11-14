@@ -240,7 +240,7 @@ def _has_addon(
         if any(any(kw in opt for kw in option_keywords) for opt in opts_upper):
             return True, "present in ApplicationInfo.options"
         return False, "absent from ApplicationInfo.options"
-    return None, "live ApplicationInfo/add-on status unavailable"
+    return None, "API did not expose add-on entitlement status; remains UNKNOWN"
 
 
 @dataclass
@@ -398,39 +398,68 @@ def evaluate_compatibility(
         overall = CompatibilityStatus.SUPPORTED
 
     base_ok = overall in (CompatibilityStatus.VERIFIED, CompatibilityStatus.SUPPORTED)
-    modal_avail, modal_detail = _has_addon(inventory, "modal_analysis", ("MODAL", "DYNAMIC"))
-    th_avail, th_detail = _has_addon(inventory, "time_history_analysis", ("TIME_HISTORY", "DYNAMIC"))
+    modal_avail, modal_detail = _has_addon(inventory, "modal_analysis", ("MODAL", "MODAL_ANALYSIS"))
+    th_avail, th_detail = _has_addon(inventory, "time_history_analysis", ("TIME_HISTORY", "TIME_HISTORY_ANALYSIS"))
+
+    if modal_avail is True or th_avail is True:
+        dyn_avail: Optional[bool] = True
+        dyn_detail = "At least one dynamic add-on (Modal or Time-History) is verified available"
+    elif modal_avail is False and th_avail is False:
+        dyn_avail = False
+        dyn_detail = "Both Modal and Time-History add-ons are unavailable"
+    else:
+        dyn_avail = None
+        dyn_detail = "Dynamic add-on entitlement is not verified by API; remains UNKNOWN"
+
+    def _cap_status(avail: Optional[bool]) -> str:
+        if not base_ok:
+            return error_code or overall.value
+        if avail is True:
+            return "AVAILABLE"
+        if avail is False:
+            return "UNAVAILABLE"
+        return "UNKNOWN"
 
     capabilities = {
         "static_analysis": {
             "available": base_ok,
             "status": overall.value if base_ok else (error_code or overall.value),
             "requires_addon": False,
+            "entitlement_verified": base_ok,
+            "evidence_kind": "DIRECT_API" if base_ok else "UNVERIFIED",
             "detail": "Base RFEM 6.16 static analysis" if base_ok else reason,
         },
         "surfaces_and_orthotropic": {
             "available": base_ok,
             "status": overall.value if base_ok else (error_code or overall.value),
             "requires_addon": False,
+            "entitlement_verified": base_ok,
+            "evidence_kind": "DIRECT_API" if base_ok else "UNVERIFIED",
             "detail": "2D surfaces, thicknesses, openings, orthotropic timber" if base_ok else reason,
         },
         "modal_analysis": {
             "available": bool(base_ok and modal_avail is True),
-            "status": "AVAILABLE" if (base_ok and modal_avail is True) else ("CONDITIONAL_UNKNOWN" if modal_avail is None else "UNAVAILABLE"),
+            "status": _cap_status(modal_avail),
             "requires_addon": True,
+            "entitlement_verified": modal_avail is not None,
+            "evidence_kind": "DIRECT_API" if modal_avail is not None else "UNVERIFIED",
             "detail": modal_detail,
         },
         "time_history_analysis": {
             "available": bool(base_ok and th_avail is True),
-            "status": "AVAILABLE" if (base_ok and th_avail is True) else ("CONDITIONAL_UNKNOWN" if th_avail is None else "UNAVAILABLE"),
+            "status": _cap_status(th_avail),
             "requires_addon": True,
+            "entitlement_verified": th_avail is not None,
+            "evidence_kind": "DIRECT_API" if th_avail is not None else "UNVERIFIED",
             "detail": th_detail,
         },
         "dynamic_result_extraction": {
-            "available": bool(base_ok and th_avail is True),
-            "status": "AVAILABLE" if (base_ok and th_avail is True) else ("CONDITIONAL_UNKNOWN" if th_avail is None else "UNAVAILABLE"),
+            "available": bool(base_ok and dyn_avail is True),
+            "status": _cap_status(dyn_avail),
             "requires_addon": True,
-            "detail": th_detail,
+            "entitlement_verified": dyn_avail is not None,
+            "evidence_kind": "DIRECT_API" if dyn_avail is not None else "UNVERIFIED",
+            "detail": dyn_detail,
         },
     }
 

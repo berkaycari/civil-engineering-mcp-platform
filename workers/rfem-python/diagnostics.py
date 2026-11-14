@@ -340,6 +340,7 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
     )
     compat_report = evaluate_compatibility(inventory, require_live_rfem=False)
 
+    compat_dict = compat_report.to_dict()
     return {
         "status": status,
         "installed": installed,
@@ -351,7 +352,8 @@ def diagnose_health(host: str = DEFAULT_RFEM_HOST, port: int = DEFAULT_RFEM_PORT
         "key_source": key_source,
         "details": details,
         "version_inventory": inventory.to_dict(),
-        "compatibility": compat_report.to_dict(),
+        "compatibility": compat_dict,
+        "capabilities": compat_dict.get("capabilities", {}),
     }
 
 
@@ -391,6 +393,7 @@ def build_comprehensive_diagnostic_report(
     live_app_info: Optional[Dict[str, Any]] = None
     live_probe_error: Optional[str] = None
     addon_statuses: Optional[Dict[str, Any]] = None
+    license_discovery: Optional[Dict[str, Any]] = None
     quota_status: Dict[str, Any] = {
         "probed": False,
         "status": "NOT_PROBED",
@@ -406,6 +409,7 @@ def build_comprehensive_diagnostic_report(
                 live_app_info.get("addon_statuses")
                 or live_app_info.get("addons")
             )
+            sub_info: Optional[Dict[str, Any]] = None
             quota_status = {
                 "probed": True,
                 "status": "AVAILABLE",
@@ -418,6 +422,12 @@ def build_comprehensive_diagnostic_report(
                 except Exception as sub_exc:
                     quota_status["status"] = "SUBSCRIPTION_UNAVAILABLE"
                     quota_status["error"] = redact_secrets(str(sub_exc))
+            if hasattr(client, "discover_license_and_addons"):
+                license_discovery = client.discover_license_and_addons(
+                    app_info=live_app_info,
+                    subscription_info=sub_info,
+                    addon_statuses=addon_statuses,
+                )
         except Exception as exc:
             live_probe_error = redact_secrets(str(exc))
             quota_status = {
@@ -506,10 +516,20 @@ def build_comprehensive_diagnostic_report(
             "app_info": live_app_info,
             "error": live_probe_error,
         },
-        "license_and_addons": {
-            "probed": addon_statuses is not None,
-            "addon_statuses": addon_statuses if addon_statuses is not None else "NOT_PROBED",
-        },
+        "license_and_addons": (
+            {
+                "probed": True,
+                "subscription": license_discovery.get("subscription"),
+                "addons": license_discovery.get("addons"),
+                "verified_facts": license_discovery.get("verified_facts", []),
+                "unverified_or_unknown": license_discovery.get("unverified_or_unknown", []),
+            }
+            if license_discovery is not None
+            else {
+                "probed": addon_statuses is not None,
+                "addon_statuses": addon_statuses if addon_statuses is not None else "NOT_PROBED",
+            }
+        ),
         "quota_and_subscription": quota_status,
         "compatibility": compat_report.to_dict(),
         "capabilities": compat_report.to_dict().get("capabilities", {}),

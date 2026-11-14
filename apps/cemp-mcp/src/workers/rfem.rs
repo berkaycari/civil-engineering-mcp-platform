@@ -86,6 +86,12 @@ pub struct RfemHealthReport {
     pub key_source: String,
     /// Human-readable diagnostic details and remediation guidance.
     pub details: String,
+    /// Compatibility policy evaluation summary (M6.8/M6.8.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<serde_json::Value>,
+    /// Independent feature-level capability verification (M6.8.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<serde_json::Value>,
 }
 
 /// Parameters for `cemp_rfem_application_info`.
