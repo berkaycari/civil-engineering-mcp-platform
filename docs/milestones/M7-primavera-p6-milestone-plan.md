@@ -1,9 +1,9 @@
 # M7 Milestone Plan — Primavera P6 Integration & Deterministic CPM Scheduling
 
-**Status:** In Progress (`M7.1`–`M7.4` Completed; `M7.5`–`M7.8` Planned)
-**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](../architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](../architecture/cemp-schedule-provenance-and-human-review.md)
+**Status:** In Progress (`M7.1`–`M7.5` Completed; `M7.6`–`M7.8` Planned)
+**Architecture Reference:** [Primavera P6 Integration Architecture](../architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](../architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](../architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](../architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](../architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](../architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](../architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](../architecture/cemp-primavera-xer-mapping.md)
 **ADR Reference:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
-**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md), [M7.4 Acceptance](M7.4-extraction-review-acceptance.md)
+**Acceptance Records:** [M7.1 Acceptance](M7.1-canonical-schedule-domain-acceptance.md), [M7.2 Acceptance](M7.2-calendar-cpm-acceptance.md), [M7.3 Acceptance](M7.3-budget-cashflow-acceptance.md), [M7.4 Acceptance](M7.4-extraction-review-acceptance.md), [M7.5 Acceptance](M7.5-xer-read-adapter-acceptance.md)
 **Prerequisites:** M6.8 completion (`M6.8.6`–`M6.8.7`). Zero dependency on `M8` (Python Engineering Worker Runtime).
 
 ---
@@ -50,15 +50,15 @@
 - **Acceptance Criteria:** Met — see [M7.4 Acceptance Record](M7.4-extraction-review-acceptance.md).
 - **Out of Scope:** Built-in PDF OCR or vision parsing inside Rust core, Primavera XER/PMXML export (`M7.5`–`M7.6`), MCP tool wiring (`M7.7`).
 
-### M7.5 — Primavera XER Read Adapter & Schedule Audit
-- **Objective:** Parse Primavera P6 `.xer` files into the Canonical Schedule Model and perform deterministic schedule audits.
-- **Scope:** Read `PROJECT`, `PROJWBS`, `TASK`, `TASKPRED`, `TASKRSRC`, `CALENDAR`, `UDF` and reference tables; map into canonical entities; audit dangling logic, cycles, negative float, high float, and open-ended activities.
-- **Dependencies:** `M7.1`, `M7.2`, `M7.3`.
-- **Deliverables:** `XerReader` and `ScheduleAuditor` in `crates/cemp-schedule`.
-- **Tests:** Valid XER, malformed XER, missing required tables, missing primary keys, dangling foreign keys, encoding edge cases, audit diagnostic accuracy.
-- **Security Boundaries:** Workspace path containment, bounded file/line size limits, read-only non-destructive parsing.
-- **Acceptance Criteria:** Valid XER files round-trip into canonical models and produce accurate audit diagnostics; malformed/incomplete XERs fail closed with structured errors.
-- **Out of Scope:** XER writing, live P6 database access.
+### M7.5 — Primavera XER Read Adapter & Schedule Audit (**COMPLETED**)
+- **Objective:** Parse Primavera P6 `.xer` files into the Canonical Schedule Model and perform deterministic schedule audits in a dedicated adapter crate (`crates/cemp-primavera`).
+- **Scope:** Strict/diagnostic state-machine XER parser (`ERMHDR`, `%T`, `%F`, `%R`, `%E`), non-lossy encoding checks (`Auto`, `Utf8`, `Utf8BomRequired`, `Windows1252`), security bounds, calendar S-expression parser (`DaysOfWeek` & `Exceptions` without guessed `8h/day` fallbacks), column-order-independent header mapping (`PROJECT`, `PROJWBS`, `TASK`, `TASKPRED`, `CALENDAR`, `RSRC`, `TASKRSRC`, `CURRTYPE`, `UMEASURE`, `RSRCRATE`), multi-project selection & cross-project detection, relational & cycle audit (`XerScheduleAuditReport`), and `XerImportProvenance`.
+- **Dependencies:** `M7.1`, `M7.2`, `M7.3`, `M7.4`.
+- **Deliverables:** `crates/cemp-primavera` crate (`encoding`, `xer_model`, `xer_parser`, `xer_calendar`, `xer_audit`, `xer_provenance`, `xer_mapping`) + offline test suites.
+- **Tests:** Valid XER, malformed XER (`Strict` vs `Diagnostic`), missing required tables, missing primary keys, dangling foreign keys, cycle detection, encoding edge cases, column reordering, multi-project isolation, and 100/1,000/5,000 scale benchmarks (`xer_parser_and_encoding_tests`, `xer_mapping_and_audit_tests`, `xer_scale_performance_tests`).
+- **Security Boundaries:** Bounded file/line/table/row/field size limits, non-lossy transcoding, read-only non-destructive parsing, P6 CPM floats/dates kept out of `ScheduleModel::calculation_results`.
+- **Acceptance Criteria:** Met (offline synthetic verification) — see [M7.5 Acceptance Record](M7.5-xer-read-adapter-acceptance.md).
+- **Out of Scope:** XER/PMXML writing (`M7.6`), MCP tools (`M7.7`), live P6 database access (`M7.8`).
 
 ### M7.6 — Primavera PMXML / XER Export Adapter
 - **Objective:** Implement non-destructive `XER` and `PMXML` export adapters with structural, reference, schema, and SHA-256 integrity checks.

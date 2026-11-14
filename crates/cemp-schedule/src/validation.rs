@@ -1477,59 +1477,69 @@ fn detect_dependency_cycles(
         Visited,
     }
 
-    let mut state: BTreeMap<ActivityId, Color> = BTreeMap::new();
+    let mut state: BTreeMap<&ActivityId, Color> = BTreeMap::new();
     let mut reported_cycles: BTreeSet<Vec<String>> = BTreeSet::new();
 
-    fn dfs(
-        node: &ActivityId,
-        adj: &BTreeMap<ActivityId, BTreeSet<ActivityId>>,
-        state: &mut BTreeMap<ActivityId, Color>,
-        stack: &mut Vec<ActivityId>,
-        reported: &mut BTreeSet<Vec<String>>,
-        ctx: &mut ValidationContext,
-    ) {
-        state.insert(node.clone(), Color::Visiting);
-        stack.push(node.clone());
+    for start_node in adj.keys() {
+        if state.contains_key(start_node) {
+            continue;
+        }
+        let mut path: Vec<&ActivityId> = Vec::new();
+        let initial_neighbors: Vec<&ActivityId> = adj
+            .get(start_node)
+            .map(|set| set.iter().collect())
+            .unwrap_or_default();
+        state.insert(start_node, Color::Visiting);
+        path.push(start_node);
+        let mut work: Vec<(&ActivityId, Vec<&ActivityId>, usize)> =
+            vec![(start_node, initial_neighbors, 0)];
 
-        if let Some(neighbors) = adj.get(node) {
-            for next in neighbors {
-                match state.get(next) {
-                    Some(Color::Visiting) => {
-                        let start_idx = stack.iter().position(|id| id == next).unwrap_or(0);
-                        let cycle: Vec<String> = stack[start_idx..]
-                            .iter()
-                            .map(|id| id.as_str().to_string())
-                            .collect();
-                        let mut canonical_key = cycle.clone();
-                        canonical_key.sort();
-                        if reported.insert(canonical_key) {
-                            ctx.error(
-                                ScheduleEntityKind::Dependency,
-                                Some(next.as_str().to_string()),
-                                Some("predecessor_activity_id"),
-                                "CIRCULAR_DEPENDENCY",
-                                format!(
-                                    "Circular dependency detected: {} -> {}",
-                                    cycle.join(" -> "),
-                                    next
-                                ),
-                            );
-                        }
+        while let Some(frame) = work.last_mut() {
+            let (node, neighbors, idx) = frame;
+            if *idx >= neighbors.len() {
+                let finished = *node;
+                path.pop();
+                state.insert(finished, Color::Visited);
+                work.pop();
+                continue;
+            }
+            let next = neighbors[*idx];
+            *idx += 1;
+
+            match state.get(next) {
+                Some(Color::Visiting) => {
+                    let start_idx = path.iter().position(|&id| id == next).unwrap_or(0);
+                    let cycle: Vec<String> = path[start_idx..]
+                        .iter()
+                        .map(|id| id.as_str().to_string())
+                        .collect();
+                    let mut canonical_key = cycle.clone();
+                    canonical_key.sort();
+                    if reported_cycles.insert(canonical_key) {
+                        ctx.error(
+                            ScheduleEntityKind::Dependency,
+                            Some(next.as_str().to_string()),
+                            Some("predecessor_activity_id"),
+                            "CIRCULAR_DEPENDENCY",
+                            format!(
+                                "Circular dependency detected: {} -> {}",
+                                cycle.join(" -> "),
+                                next
+                            ),
+                        );
                     }
-                    Some(Color::Visited) => {}
-                    None => dfs(next, adj, state, stack, reported, ctx),
+                }
+                Some(Color::Visited) => {}
+                None => {
+                    let next_neighbors: Vec<&ActivityId> = adj
+                        .get(next)
+                        .map(|set| set.iter().collect())
+                        .unwrap_or_default();
+                    state.insert(next, Color::Visiting);
+                    path.push(next);
+                    work.push((next, next_neighbors, 0));
                 }
             }
-        }
-
-        stack.pop();
-        state.insert(node.clone(), Color::Visited);
-    }
-
-    for node in adj.keys() {
-        if !state.contains_key(node) {
-            let mut stack = Vec::new();
-            dfs(node, adj, &mut state, &mut stack, &mut reported_cycles, ctx);
         }
     }
 }

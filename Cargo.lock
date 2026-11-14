@@ -200,6 +200,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cemp-primavera"
+version = "0.1.0"
+dependencies = [
+ "cemp-schedule",
+ "chrono",
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "cemp-project"
 version = "0.1.0"
 dependencies = [
