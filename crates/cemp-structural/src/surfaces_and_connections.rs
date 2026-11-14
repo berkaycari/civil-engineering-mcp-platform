@@ -662,10 +662,37 @@ impl ExtendedStructuralModel {
         }
     }
 
+    /// Returns true if no M6.7+ 2D, orthotropic, semi-rigid, or dynamic extensions are populated.
+    pub fn is_pure_base_1d(&self) -> bool {
+        self.orthotropic_materials.is_empty()
+            && self.surface_thicknesses.is_empty()
+            && self.surfaces.is_empty()
+            && self.line_supports.is_empty()
+            && self.semi_rigid_joints.is_empty()
+            && self.nodal_masses.is_empty()
+            && self.load_to_mass_conversions.is_empty()
+            && self.damping_definitions.is_empty()
+            && self.modal_analysis_settings.is_empty()
+            && self.accelerograms.is_empty()
+            && self.time_history_analysis_settings.is_empty()
+            && self.time_history_cases.is_empty()
+    }
+
     /// Deterministic canonical SHA-256 digest of the complete extended model.
     pub fn canonical_sha256(&self) -> Result<String, String> {
-        let bytes = serde_json::to_vec(self).map_err(|e| {
+        if self.is_pure_base_1d() {
+            return self.base.canonical_sha256();
+        }
+        // Normalize once through a JSON round-trip so `#[serde(flatten)]` / float
+        // representation yields identical bytes before and after disk persistence.
+        let initial_bytes = serde_json::to_vec(self).map_err(|e| {
             format!("Failed to serialize ExtendedStructuralModel for canonical hash: {e}")
+        })?;
+        let normalized: Self = serde_json::from_slice(&initial_bytes).map_err(|e| {
+            format!("Failed to normalize ExtendedStructuralModel for canonical hash: {e}")
+        })?;
+        let bytes = serde_json::to_vec(&normalized).map_err(|e| {
+            format!("Failed to re-serialize ExtendedStructuralModel for canonical hash: {e}")
         })?;
         let mut hasher = Sha256::new();
         hasher.update(&bytes);

@@ -8,6 +8,7 @@ pub mod converter;
 pub mod error;
 pub mod extended_mapping;
 pub mod id_map;
+pub mod provenance_chain;
 pub mod schema;
 pub mod units;
 pub mod validation;
@@ -28,6 +29,12 @@ pub use extended_mapping::{
     DaskOrthotropicMaterialOverride,
 };
 pub use id_map::{DaskEntityIdMap, DaskEntityKind, IdMapEntry};
+pub use provenance_chain::{
+    verify_and_register_dask_workflow_artifacts, verify_dask_cross_artifact_provenance,
+    verify_dask_extended_workflow, DaskCrossArtifactProvenanceBundle,
+    DaskCrossArtifactVerificationReport, DaskWorkflowArtifactPaths,
+    DASK_PROVENANCE_CHAIN_SCHEMA_VERSION,
+};
 pub use schema::{
     DaskAccessOpening, DaskAnalysisSegment, DaskBridgeAssembly, DaskColumnLine, DaskConnectionEdge,
     DaskCoordinates, DaskCutPlane, DaskDesignRelation, DaskDesignRelationBasis,

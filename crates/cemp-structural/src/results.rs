@@ -969,7 +969,11 @@ impl StructuralResultBundle {
     /// Computes a deterministic SHA-256 digest of the canonical serialized bundle JSON.
     pub fn canonical_sha256(&self) -> Result<String, StructuralResultValidationError> {
         self.validate()?;
-        let bytes = serde_json::to_vec(self)
+        let initial_bytes = serde_json::to_vec(self)
+            .map_err(|e| StructuralResultValidationError::Serialization(e.to_string()))?;
+        let normalized: Self = serde_json::from_slice(&initial_bytes)
+            .map_err(|e| StructuralResultValidationError::Serialization(e.to_string()))?;
+        let bytes = serde_json::to_vec(&normalized)
             .map_err(|e| StructuralResultValidationError::Serialization(e.to_string()))?;
         let mut hasher = Sha256::new();
         hasher.update(&bytes);

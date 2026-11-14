@@ -1119,7 +1119,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.7 — DASK Maket end-to-end dynamic workflow
 
-**Status:** **IN PROGRESS** (`M6.7.1`–`M6.7.5` completed; `M6.7.6` planned)
+**Status:** **COMPLETED** (`M6.7.1`–`M6.7.6` completed)
 
 - ##### M6.7.1 — Isolated DASK `engineering-v1` Converter & Unit/CI Foundation (**COMPLETED**)
   - Created isolated `crates/cemp-dask` (`cemp-dask`) supporting DASK `engineering-v1` schema versions `1.0.0`–`1.4.0` without introducing any DASK dependency into `cemp-structural`, `cemp-adapter-api`, or `cemp-project` ([M6.7.1 Acceptance Record](docs/milestones/M6.7.1-dask-converter-acceptance.md)).
@@ -1141,8 +1141,10 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - ##### M6.7.5 — Full DASK-to-`StructuralModel` Mapping (**COMPLETED**)
   - Implemented `crates/cemp-dask/src/extended_mapping.rs` and extended `DaskEntityIdMap` (`OrthotropicMaterial`, `SurfaceThickness`, `StructuralSurface`, `SurfaceOpening`, `NodalSupport`, `LineSupport`, `SemiRigidJoint`, `NodalMass`, `LoadCase`, `LoadCombination`, `LoadToMassConversion`, `DampingDefinition`, `ModalAnalysisSetting`, `Accelerogram`, `TimeHistoryAnalysisSetting`, `TimeHistoryCase`) with strict preservation of M6.7.1 entity IDs ([M6.7.5 Acceptance Record](docs/milestones/M6.7.5-dask-full-mapping-acceptance.md)).
   - Mapped 2D wall panels, gusset plates, and floor plates into `StructuralSurfaceThickness` + `StructuralSurface` (with grain axes and coplanar openings), positive-definite `StructuralOrthotropicMaterial` balsa definitions, base nodal/line supports, incident `StructuralSemiRigidJoint` connectors, tributary `StructuralNodalMass` (`g -> kg` conservation residual `< 1e-12 kg`), Lanczos `StructuralModalAnalysisSettings`, Newmark-Beta `StructuralTimeHistoryAnalysisSettings`, and `KYH1`/`KYH2` `AccelerationTimeHistory` excitations (`g₀ -> m/s²`), verified read-only across `PANEL-SIM`, `Ikili_Yarik_R02`, and `Orgu_Avlu_R04` (`116` surfaces).
-- ##### M6.7.6 — End-to-End DASK Verification, Dynamic `EngineeringChecked` & Cross-Artifact Provenance (**Planned**)
-  - Extend M6.6 verification (`cemp_structural_verify`) for 2D/orthotropic/modal/time-history checks without relaxing static safety gates, link DASK model, Excel quantities, AutoCAD DXF/DWG outputs, and RFEM results under a unified revision & SHA-256 provenance manifest, and run end-to-end live verification.
+- ##### M6.7.6 — End-to-End DASK Verification, Dynamic `EngineeringChecked` & Cross-Artifact Provenance (**COMPLETED**)
+  - Upgraded MCP `cemp_structural_verify` (`apps/cemp-mcp/src/workflows/verification.rs`, `apps/cemp-mcp/src/lib.rs`) to accept `extended_model` / `extended_model_file` and `dynamic_result_bundle` / `dynamic_result_bundle_file`, routing cleanly across `verify_structural_engineering`, `verify_extended_structural_engineering`, and `verify_dynamic_structural_engineering` (`CHK-01`..`CHK-15`) plus extended/dynamic `freshness_against_previous` validation ([M6.7.6 Acceptance Record](docs/milestones/M6.7.6-dask-e2e-verification-acceptance.md)).
+  - Added `crates/cemp-dask/src/provenance_chain.rs` (`verify_dask_extended_workflow`, `verify_and_register_dask_workflow_artifacts`, `verify_dask_cross_artifact_provenance`) binding DASK source JSON, `ExtendedStructuralModel`, `DaskEntityIdMap`, Excel schedule (`.xlsx`), AutoCAD drawing (`.dxf`/`.dwg`), RFEM static and dynamic result bundles, `StructuralVerificationReport`, and `ArtifactManifest` under a unified `project_id`, `project_revision`, and SHA-256 digest chain.
+  - Hardened canonical SHA-256 JSON normalization on `ExtendedStructuralModel`, `StructuralResultBundle`, and `StructuralDynamicResultBundle` plus base material shear/yield & Timoshenko shear area propagation in `extended_mapping.rs` so DASK calibrated models promote deterministically to Level 7 `EngineeringChecked` while unmeasured/uncalibrated models (including read-only `Orgu_Avlu_R04_Model.json`) and tampered/stale-revision artifacts fail closed.
 
 #### M6.8 — Packaging, compatibility and reliability acceptance
 

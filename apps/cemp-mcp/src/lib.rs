@@ -670,7 +670,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_structural_verify",
-        description = "Read-only deterministic engineering verification workflow evaluating 12 structural, physical, provenance, and freshness checks and enforcing the strict Level 7 EngineeringChecked promotion gate."
+        description = "Read-only deterministic engineering verification workflow evaluating 1D static, 2D surface/orthotropic, and dynamic modal/time-history checks (CHK-01..CHK-15), provenance, and freshness while enforcing the strict Level 7 EngineeringChecked promotion gate."
     )]
     pub async fn cemp_structural_verify(
         &self,

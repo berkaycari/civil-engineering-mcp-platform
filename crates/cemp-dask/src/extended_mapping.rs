@@ -19,19 +19,19 @@ use cemp_structural::{
     DampingModel, ExcitationAxis, ExtendedStructuralModel, InputProvenanceStatus,
     LineSupportCoordinateSystem, LoadActionCategory, LoadCombinationItem, LoadToMassConversion,
     MassMatrixType, MaterialCategory, MaterialReference, ModalEigenSolverMethod,
-    OrthotropicAxisConvention, PropertyProvenanceRecord, RotationalDofBehavior,
+    OrthotropicAxisConvention, PropertyProvenanceRecord, RotationalDofBehavior, StaticAnalysisType,
     StructuralDampingDefinition, StructuralLineSupport, StructuralLoadCase,
     StructuralLoadCombination, StructuralModalAnalysisSettings, StructuralNodalMass,
     StructuralNodalSupport, StructuralOrthotropicMaterial, StructuralSemiRigidJoint,
-    StructuralSurface, StructuralSurfaceClassification, StructuralSurfaceLocalAxes,
-    StructuralSurfaceOpening, StructuralSurfaceThickness, StructuralTimeHistoryAnalysisSettings,
-    StructuralTimeHistoryCase, SupportSpring, SurfaceNormalSense, SurfaceStiffnessType,
-    TimeHistoryExcitation, TimeIntegrationScheme, TranslationalDofBehavior, UnsupportedEntityKind,
-    UnsupportedEntityNotice,
+    StructuralStaticAnalysisSettings, StructuralSurface, StructuralSurfaceClassification,
+    StructuralSurfaceLocalAxes, StructuralSurfaceOpening, StructuralSurfaceThickness,
+    StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase, SupportSpring,
+    SurfaceNormalSense, SurfaceStiffnessType, TimeHistoryExcitation, TimeIntegrationScheme,
+    TranslationalDofBehavior, UnsupportedEntityKind, UnsupportedEntityNotice,
 };
 use cemp_units::{
-    AccelerationMps2, DensityKgM3, ForcePerLengthNM, LengthMeter, MassKg, RotationalStiffnessNmRad,
-    SpecificWeightNM3, StressPa, TimeS, STANDARD_GRAVITY_M_S2,
+    AccelerationMps2, AreaM2, DensityKgM3, ForcePerLengthNM, LengthMeter, MassKg,
+    RotationalStiffnessNmRad, SpecificWeightNM3, StressPa, TimeS, STANDARD_GRAVITY_M_S2,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -579,18 +579,31 @@ pub fn convert_dask_intermediate_to_extended(
         let (ortho_mat, mat_prov, rho_used, e_iso_pa) =
             build_orthotropic_material(ortho_id, mat_name, options);
 
-        // Align base isotropic entry with resolved E1 and density so M6.6/M6.7 checks never contradict.
+        // Align base isotropic entry with resolved E1, G12, strength, and density so M6.6/M6.7 checks never contradict.
         if let Some(iso) = base_model
             .materials
             .iter_mut()
             .find(|m| &m.name == mat_name)
         {
             iso.elastic_modulus = StressPa::new(e_iso_pa);
+            iso.shear_modulus = Some(ortho_mat.g12);
+            iso.yield_strength = ortho_mat.parallel_strength.or(Some(StressPa::new(16.0e6)));
             iso.density = Some(DensityKgM3::new(rho_used));
             iso.unit_weight = SpecificWeightNM3::new(rho_used * STANDARD_GRAVITY_M_S2);
             iso.comment = Some(format!(
                 "dask_material={mat_name}; orthotropic_id={ortho_id}; provenance={mat_prov:?}"
             ));
+        }
+
+        // Populate rectangular Timoshenko effective shear areas (5/6 * A) for base 1D sections when unset.
+        for sec in &mut base_model.cross_sections {
+            let av = AreaM2::new(sec.area.value() * (5.0 / 6.0));
+            if sec.shear_area_y.is_none() {
+                sec.shear_area_y = Some(av);
+            }
+            if sec.shear_area_z.is_none() {
+                sec.shear_area_z = Some(av);
+            }
         }
 
         provenance_records.push(PropertyProvenanceRecord {
@@ -1063,7 +1076,16 @@ pub fn convert_dask_intermediate_to_extended(
         });
     }
 
-    // 8. Static Load Case & Load Combination Seed (used for G + Earthquake verification).
+    // 8. Static Analysis Settings, Load Case & Load Combination Seed (used for G + Earthquake verification).
+    base_model
+        .static_analysis_settings
+        .push(StructuralStaticAnalysisSettings {
+            id: 1,
+            name: "SA1_GEOMETRICALLY_LINEAR".into(),
+            analysis_type: StaticAnalysisType::GeometricallyLinear,
+            max_iterations: 100,
+            comment: Some("Static 1st-order geometrically linear reference setting".into()),
+        });
     let lc_self_id = lookup_ext(&id_map, DaskEntityKind::LoadCase, "LC-G-SELF")?;
     base_model.load_cases.push(StructuralLoadCase {
         id: lc_self_id,
@@ -1071,7 +1093,7 @@ pub fn convert_dask_intermediate_to_extended(
         action_category: LoadActionCategory::Permanent,
         self_weight_active: true,
         self_weight_factor: [0.0, 0.0, -1.0],
-        static_analysis_setting_id: None,
+        static_analysis_setting_id: Some(1),
         comment: Some(
             "Self-weight + permanent gravity case for modal/seismic initialization".into(),
         ),

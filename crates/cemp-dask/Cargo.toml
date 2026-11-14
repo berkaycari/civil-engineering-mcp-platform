@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+cemp-project = { path = "../cemp-project" }
 cemp-structural = { path = "../cemp-structural" }
 cemp-units = { path = "../cemp-units" }
 hex = { workspace = true }
@@ -14,4 +15,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+cemp-adapter-api = { path = "../cemp-adapter-api" }
+uuid = { workspace = true }
 

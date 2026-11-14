@@ -1,0 +1,1036 @@
+use cemp_adapter_api::VerificationLevel;
+use cemp_dask::{
+    parse_and_convert_dask_to_extended_str, verify_and_register_dask_workflow_artifacts,
+    verify_dask_cross_artifact_provenance, verify_dask_extended_workflow, DaskAccelerogramInput,
+    DaskEntityKind, DaskExtendedConversionOptions, DaskJointStiffnessOverride,
+    DaskOrthotropicMaterialOverride, DaskWorkflowArtifactPaths,
+};
+use cemp_project::manifest::ArtifactManifest;
+use cemp_project::{Project, UnitSystemPreset};
+use cemp_structural::results::{
+    StructuralLoadingMetadata, StructuralMemberInternalForce, StructuralNodalDisplacement,
+    StructuralResultSource, StructuralSupportReaction,
+};
+use cemp_structural::{
+    AccelerationUnitTag, CheckStatus, ExcitationAxis, GateStatus, InputProvenanceStatus,
+    SolverExecutionEvidence, SolverLifecycleState, StructuralDynamicResultBundle,
+    StructuralDynamicResultSet, StructuralModalModeResult, StructuralModalResultSet,
+    StructuralModel, StructuralResultBundle, StructuralResultSet, StructuralTimeHistoryResultSet,
+    SupportReactionConvention, TimeHistoryPeakResponse, VerificationEvidenceContext,
+    STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION,
+};
+use cemp_units::{Angle, AngularFrequencyRadS, Force, FrequencyHz, Length, MassKg, Moment, TimeS};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn calibrated_dask_1_3_json(wall_approved: bool) -> String {
+    let approval = if wall_approved {
+        json!({"status": "approved", "recordId": "REC-TEST"})
+    } else {
+        json!(null)
+    };
+    let continuity = if wall_approved {
+        "tested-splice-continuity"
+    } else {
+        "geometric-only"
+    };
+    json!({
+        "schemaVersion": "1.3.0",
+        "version": "1",
+        "projectId": "DASK-E2E-SYNTH",
+        "alternativeId": "ALT-A",
+        "scenarioId": "R04-E2E",
+        "track": "structural",
+        "scope": "Synthetic M6.7.6 end-to-end calibrated tower fixture",
+        "units": { "length": "mm", "mass": "g", "angle": "deg" },
+        "coordinates": {
+            "handedness": "right",
+            "vertical": "+Z",
+            "origin": [0, 0, 0],
+            "datum": "table-top"
+        },
+        "provenance": {
+            "adapter": "unit-test",
+            "source": "synthetic-e2e-fixture",
+            "date": "2026-11-14",
+            "limitations": []
+        },
+        "levels": [
+            { "id": "L0", "index": 0, "name": "Base", "zMm": 0, "axisZMm": 0 },
+            { "id": "L1", "index": 1, "name": "Level 1", "zMm": 100, "axisZMm": 100 }
+        ],
+        "nodes": [
+            { "id": "N00", "position": [0, 0, 0] },
+            { "id": "N10", "position": [100, 0, 0] },
+            { "id": "N11", "position": [100, 100, 0] },
+            { "id": "N01", "position": [0, 100, 0] },
+            { "id": "T00", "position": [0, 0, 100] },
+            { "id": "T10", "position": [100, 0, 100] },
+            { "id": "T11", "position": [100, 100, 100] },
+            { "id": "T01", "position": [0, 100, 100] },
+            { "id": "O1", "position": [30, 30, 100] },
+            { "id": "O2", "position": [70, 30, 100] },
+            { "id": "O3", "position": [70, 70, 100] },
+            { "id": "O4", "position": [30, 70, 100] }
+        ],
+        "sections": [
+            { "id": "S6", "shape": "rectangle", "breadthMm": 6, "depthMm": 6, "material": "balsa" }
+        ],
+        "columnLines": [
+            { "id": "CL-00", "tower": "A", "partIds": ["C01"] },
+            { "id": "CL-10", "tower": "A", "partIds": ["C02"] },
+            { "id": "CL-11", "tower": "A", "partIds": ["C03"] },
+            { "id": "CL-01", "tower": "A", "partIds": ["C04"] }
+        ],
+        "parts": [
+            {
+                "id": "C01",
+                "kind": "rod",
+                "role": "column",
+                "tower": "A",
+                "columnLineId": "CL-00",
+                "levelRange": [0, 1],
+                "nodeA": "N00",
+                "nodeB": "T00",
+                "sectionId": "S6",
+                "sectionRotationDeg": 0,
+                "cutLengthMm": 100,
+                "stockId": "STK-ROD",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "C02",
+                "kind": "rod",
+                "role": "column",
+                "tower": "A",
+                "columnLineId": "CL-10",
+                "levelRange": [0, 1],
+                "nodeA": "N10",
+                "nodeB": "T10",
+                "sectionId": "S6",
+                "sectionRotationDeg": 0,
+                "cutLengthMm": 100,
+                "stockId": "STK-ROD",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "C03",
+                "kind": "rod",
+                "role": "column",
+                "tower": "A",
+                "columnLineId": "CL-11",
+                "levelRange": [0, 1],
+                "nodeA": "N11",
+                "nodeB": "T11",
+                "sectionId": "S6",
+                "sectionRotationDeg": 0,
+                "cutLengthMm": 100,
+                "stockId": "STK-ROD",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "C04",
+                "kind": "rod",
+                "role": "column",
+                "tower": "A",
+                "columnLineId": "CL-01",
+                "levelRange": [0, 1],
+                "nodeA": "N01",
+                "nodeB": "T01",
+                "sectionId": "S6",
+                "sectionRotationDeg": 0,
+                "cutLengthMm": 100,
+                "stockId": "STK-ROD",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "BASE-SILL",
+                "kind": "rod",
+                "role": "beam",
+                "tower": "A",
+                "levelRange": [0, 0],
+                "nodeA": "N00",
+                "nodeB": "N10",
+                "sectionId": "S6",
+                "sectionRotationDeg": 0,
+                "cutLengthMm": 100,
+                "stockId": "STK-ROD",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "WALL-W1",
+                "kind": "panel",
+                "role": "wall",
+                "tower": "A",
+                "levelRange": [0, 1],
+                "polygonNodeIds": ["N00", "N10", "T10", "T00"],
+                "thicknessMm": 3,
+                "localAxes": { "u": [1, 0, 0], "v": [0, 0, 1], "n": [0, -1, 0] },
+                "grainDirection": [0, 0, 1],
+                "endMemberIds": ["C01", "C02"],
+                "connectionEdges": [{ "edgeIndex": 0, "jointId": "J-BASE" }],
+                "stockId": "STK-SHEET",
+                "mass": { "lowG": 4.5, "highG": 4.5, "basis": "measured", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "GUSSET-G1",
+                "kind": "panel",
+                "role": "gusset",
+                "tower": "A",
+                "levelRange": [1, 1],
+                "polygonNodeIds": ["N00", "N10", "T00"],
+                "thicknessMm": 3,
+                "localAxes": { "u": [1, 0, 0], "v": [0, 0, 1], "n": [0, -1, 0] },
+                "grainDirection": [1, 0, 0],
+                "endMemberIds": ["C01"],
+                "connectionEdges": [],
+                "stockId": "STK-SHEET",
+                "mass": { "lowG": 1.0, "highG": 1.0, "basis": "measured", "recordId": "REC-MASS" },
+                "jointId": "J-TOP",
+                "side": "positive"
+            }
+        ],
+        "joints": [
+            {
+                "id": "J-BASE",
+                "kind": "panel-edge",
+                "nodeIds": ["N00"],
+                "partIds": ["C01", "WALL-W1"],
+                "behaviorRecordIds": ["REC-JOINT"],
+                "adhesiveMass": { "lowG": 0.2, "highG": 0.2, "basis": "measured", "recordId": "REC-MASS" },
+                "detail": "Column-to-panel edge splice"
+            },
+            {
+                "id": "J-TOP",
+                "kind": "column-splice",
+                "nodeIds": ["T00"],
+                "partIds": ["C01", "GUSSET-G1"],
+                "behaviorRecordIds": ["REC-JOINT"],
+                "adhesiveMass": { "lowG": 0.2, "highG": 0.2, "basis": "measured", "recordId": "REC-MASS" },
+                "detail": "Top gusset connection"
+            }
+        ],
+        "stocks": [
+            {
+                "id": "STK-ROD",
+                "kind": "rod",
+                "lengthMm": 1000,
+                "widthMm": 6,
+                "thicknessMm": 6,
+                "mass": { "lowG": 5.0, "highG": 7.0, "basis": "estimated", "recordId": "REC-MASS" }
+            },
+            {
+                "id": "STK-SHEET",
+                "kind": "sheet",
+                "lengthMm": 1000,
+                "widthMm": 100,
+                "thicknessMm": 3,
+                "mass": { "lowG": 40.0, "highG": 50.0, "basis": "estimated", "recordId": "REC-MASS" }
+            }
+        ],
+        "inputRecords": [
+            {
+                "id": "REC-MASS",
+                "kind": "measurement",
+                "source": "Precision scale log",
+                "date": "2026-11-14",
+                "unit": "g",
+                "value": 6.0,
+                "basis": "measured"
+            },
+            {
+                "id": "REC-JOINT",
+                "kind": "measurement",
+                "source": "Coupon joint test",
+                "date": "2026-11-14",
+                "unit": "N*m/rad",
+                "value": 32.5,
+                "basis": "measured"
+            }
+        ],
+        "analysisSegments": [],
+        "wallAssemblies": [
+            {
+                "id": "WA-1",
+                "tower": "A",
+                "partIds": ["WALL-W1"],
+                "spliceJointIds": ["J-BASE"],
+                "continuityBasis": continuity,
+                "jointApproval": approval
+            }
+        ],
+        "floorPlates": [
+            {
+                "id": "FP-L1",
+                "levelId": "L1",
+                "role": "tower",
+                "groupId": "A",
+                "polygonNodeIds": ["T00", "T10", "T11", "T01"],
+                "boundaryMemberIds": ["C01", "C02", "C03", "C04"],
+                "boundaryBasis": "outer-face",
+                "checks": {}
+            }
+        ],
+        "geometryDetails": {
+            "coverage": { "roof": "complete" },
+            "hardware": [
+                {
+                    "id": "ROOF-WEIGHT",
+                    "role": "weight-rod",
+                    "tower": "A",
+                    "levelId": "L1",
+                    "center": [50, 50, 100],
+                    "sizeMm": [80, 10, 10],
+                    "axes": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+                }
+            ],
+            "bridges": [],
+            "openings": [
+                {
+                    "id": "OP-HOLE-L1",
+                    "floorPlateId": "FP-L1",
+                    "a": [30, 30, 100],
+                    "b": [70, 30, 100],
+                    "heightMm": 40
+                }
+            ]
+        }
+    })
+    .to_string()
+}
+
+fn calibrated_options() -> DaskExtendedConversionOptions {
+    let mut orthos = BTreeMap::new();
+    orthos.insert(
+        "balsa".to_string(),
+        DaskOrthotropicMaterialOverride {
+            e1_pa: 3.5e9,
+            e2_pa: 1.75e8,
+            e3_pa: Some(9.5e7),
+            g12_pa: 1.9e8,
+            g13_pa: Some(1.7e8),
+            g23_pa: Some(5.0e7),
+            nu12: 0.29,
+            nu13: Some(0.27),
+            nu23: Some(0.24),
+            density_kg_m3: 155.0,
+            parallel_strength_pa: Some(1.6e7),
+            perpendicular_strength_pa: Some(1.2e6),
+            shear_strength_pa: Some(2.5e6),
+            provenance: InputProvenanceStatus::Measured,
+            source_reference: Some("coupon-lab:BALSA-2026".into()),
+        },
+    );
+
+    let mut joint_ov = BTreeMap::new();
+    joint_ov.insert(
+        "J-BASE".to_string(),
+        DaskJointStiffnessOverride {
+            rotational_stiffness_nm_rad: 32.5,
+            axial_translational_stiffness_n_m: Some(1.2e5),
+            provenance: InputProvenanceStatus::Measured,
+            source_reference: Some("coupon-lab:JOINT-BASE".into()),
+        },
+    );
+    joint_ov.insert(
+        "J-TOP".to_string(),
+        DaskJointStiffnessOverride {
+            rotational_stiffness_nm_rad: 28.0,
+            axial_translational_stiffness_n_m: None,
+            provenance: InputProvenanceStatus::Measured,
+            source_reference: Some("coupon-lab:JOINT-TOP".into()),
+        },
+    );
+
+    let mut hw_mass = BTreeMap::new();
+    hw_mass.insert(
+        "ROOF-WEIGHT".to_string(),
+        (0.250, InputProvenanceStatus::Measured),
+    );
+
+    let mut floor_mass = BTreeMap::new();
+    floor_mass.insert(
+        "FP-L1".to_string(),
+        (0.005, InputProvenanceStatus::Measured),
+    );
+
+    let mut coplanar_openings = BTreeMap::new();
+    coplanar_openings.insert(
+        "OP-HOLE-L1".to_string(),
+        vec![
+            "O1".to_string(),
+            "O2".to_string(),
+            "O3".to_string(),
+            "O4".to_string(),
+        ],
+    );
+
+    DaskExtendedConversionOptions {
+        orthotropic_materials: orthos,
+        floor_plate_thickness_m: Some(0.003),
+        floor_plate_thickness_provenance: InputProvenanceStatus::Measured,
+        part_mass_overrides_kg: floor_mass,
+        hardware_mass_overrides_kg: hw_mass,
+        joint_stiffness_overrides: joint_ov,
+        damping_ratio: 0.02,
+        damping_provenance: InputProvenanceStatus::Measured,
+        integration_time_step_s: 0.005,
+        kyh1: Some(DaskAccelerogramInput {
+            name: "KYH1".into(),
+            dt_s: 0.01,
+            values: vec![0.0, 0.15, 0.42, -0.31, 0.08, 0.0],
+            unit: AccelerationUnitTag::StandardGravityG,
+            direction: ExcitationAxis::GlobalX,
+            scale_factor: 1.0,
+            provenance: InputProvenanceStatus::Measured,
+            source_reference: Some("DASK-2026:KYH1.txt".into()),
+        }),
+        kyh2: Some(DaskAccelerogramInput {
+            name: "KYH2".into(),
+            dt_s: 0.01,
+            values: vec![0.0, -0.12, 0.35, 0.22, -0.05, 0.0],
+            unit: AccelerationUnitTag::StandardGravityG,
+            direction: ExcitationAxis::GlobalY,
+            scale_factor: 1.0,
+            provenance: InputProvenanceStatus::Measured,
+            source_reference: Some("DASK-2026:KYH2.txt".into()),
+        }),
+        coplanar_opening_polygons: coplanar_openings,
+        ..DaskExtendedConversionOptions::default()
+    }
+}
+
+fn self_weight_wrench(model: &StructuralModel) -> ([f64; 3], [f64; 3]) {
+    let lc = &model.load_cases[0];
+    let node_map: BTreeMap<u32, _> = model.nodes.iter().map(|n| (n.id, n)).collect();
+    let line_map: BTreeMap<u32, _> = model.lines.iter().map(|l| (l.id, l)).collect();
+    let mat_map: BTreeMap<u32, _> = model.materials.iter().map(|m| (m.id, m)).collect();
+    let sec_map: BTreeMap<u32, _> = model.cross_sections.iter().map(|s| (s.id, s)).collect();
+
+    let mut total_f = [0.0_f64; 3];
+    let mut total_m = [0.0_f64; 3];
+    if lc.self_weight_active {
+        for member in &model.members {
+            let line = line_map[&member.line_id];
+            let sec = sec_map[&member.section_id];
+            let mat = mat_map[&sec.material_id];
+            let weight_per_len = mat.unit_weight.value() * sec.area.value();
+            for pair in line.node_ids.windows(2) {
+                let a = node_map[&pair[0]];
+                let b = node_map[&pair[1]];
+                let dx = b.x.value() - a.x.value();
+                let dy = b.y.value() - a.y.value();
+                let dz = b.z.value() - a.z.value();
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                let mid = [
+                    0.5 * (a.x.value() + b.x.value()),
+                    0.5 * (a.y.value() + b.y.value()),
+                    0.5 * (a.z.value() + b.z.value()),
+                ];
+                let f = [
+                    weight_per_len * len * lc.self_weight_factor[0],
+                    weight_per_len * len * lc.self_weight_factor[1],
+                    weight_per_len * len * lc.self_weight_factor[2],
+                ];
+                total_f[0] += f[0];
+                total_f[1] += f[1];
+                total_f[2] += f[2];
+                total_m[0] += mid[1] * f[2] - mid[2] * f[1];
+                total_m[1] += mid[2] * f[0] - mid[0] * f[2];
+                total_m[2] += mid[0] * f[1] - mid[1] * f[0];
+            }
+        }
+    }
+    (total_f, total_m)
+}
+
+fn synthetic_matching_static_results(
+    converted: &cemp_dask::DaskExtendedConversionResult,
+    project: &Project,
+) -> StructuralResultBundle {
+    let base = &converted.extended_model.base;
+    let lc_self = &base.load_cases[0];
+    let co1 = &base.load_combinations[0];
+    let co2 = &base.load_combinations[1];
+    let origin_node_id = converted
+        .entity_id_map
+        .get_cemp_id(DaskEntityKind::Node, "N00")
+        .expect("N00 cemp id");
+    let top_node_id = converted
+        .entity_id_map
+        .get_cemp_id(DaskEntityKind::Node, "T00")
+        .expect("T00 cemp id");
+    let sample_member_id = base.members[0].id;
+
+    // N00 sits at [0, 0, 0], so r x R = 0 and pure moment matches applied wrench moment exactly.
+    let (f, m) = self_weight_wrench(base);
+
+    let make_reaction = |loading: &str| StructuralSupportReaction {
+        loading: loading.to_string(),
+        node_id: origin_node_id,
+        coordinate_system: "global_xyz".to_string(),
+        tag: None,
+        r_x: Force::newtons(f[0]),
+        r_y: Force::newtons(f[1]),
+        r_z: Force::newtons(f[2]),
+        m_x: Moment::newton_meters(m[0]),
+        m_y: Moment::newton_meters(m[1]),
+        m_z: Moment::newton_meters(m[2]),
+    };
+
+    let make_disp = |loading: &str| StructuralNodalDisplacement {
+        loading: loading.to_string(),
+        node_id: top_node_id,
+        coordinate_system: "global_xyz".to_string(),
+        tag: None,
+        u_x: Length::meters(0.0),
+        u_y: Length::meters(0.0),
+        u_z: Length::meters(-0.0001),
+        phi_x: Angle::radians(0.0),
+        phi_y: Angle::radians(0.0),
+        phi_z: Angle::radians(0.0),
+    };
+
+    let make_force = |loading: &str| StructuralMemberInternalForce {
+        loading: loading.to_string(),
+        member_id: sample_member_id,
+        station_index: 0,
+        location_x: Length::meters(0.0),
+        axes_system: "principal".to_string(),
+        tag: None,
+        n: Force::newtons(f[2] / 4.0),
+        v_y: Force::newtons(0.0),
+        v_z: Force::newtons(0.0),
+        m_t: Some(Moment::newton_meters(0.0)),
+        m_y: Moment::newton_meters(0.0),
+        m_z: Moment::newton_meters(0.0),
+    };
+
+    let set = StructuralResultSet {
+        schema_version: "cemp.structural.results.v1".to_string(),
+        source: StructuralResultSource {
+            application: "RFEM 6".to_string(),
+            application_version: Some("6.16.0006".to_string()),
+            api_version: Some("rfem-grpc-6.16".to_string()),
+            model_name: base.metadata.model_name.clone(),
+            model_id: base.metadata.model_id.clone(),
+            extraction_timestamp_utc: Some("2026-11-14T10:20:00Z".to_string()),
+        },
+        unit_metadata: BTreeMap::new(),
+        loading_catalog: vec![
+            StructuralLoadingMetadata {
+                loading: "LC1".to_string(),
+                loading_type: Some("load_case".to_string()),
+                loading_id: Some(lc_self.id),
+                loading_name: Some(lc_self.name.clone()),
+            },
+            StructuralLoadingMetadata {
+                loading: "CO1".to_string(),
+                loading_type: Some("load_combination".to_string()),
+                loading_id: Some(co1.id),
+                loading_name: Some(co1.name.clone()),
+            },
+            StructuralLoadingMetadata {
+                loading: "CO2".to_string(),
+                loading_type: Some("load_combination".to_string()),
+                loading_id: Some(co2.id),
+                loading_name: Some(co2.name.clone()),
+            },
+        ],
+        nodal_displacements: vec![make_disp("LC1"), make_disp("CO1"), make_disp("CO2")],
+        support_reactions: vec![
+            make_reaction("LC1"),
+            make_reaction("CO1"),
+            make_reaction("CO2"),
+        ],
+        member_internal_forces: vec![make_force("LC1"), make_force("CO1"), make_force("CO2")],
+        warnings: vec![],
+    };
+    StructuralResultBundle::build_si(set, Some(project.id.clone()), Some(project.revision))
+        .expect("build static result bundle")
+}
+
+fn synthetic_matching_dynamic_results(
+    converted: &cemp_dask::DaskExtendedConversionResult,
+    project: &Project,
+    ext_sha: &str,
+) -> StructuralDynamicResultBundle {
+    let ext = &converted.extended_model;
+    let modal_setting = &ext.modal_analysis_settings[0];
+    let modal_id = modal_setting.id;
+    let mode_count = modal_setting.mode_count.max(1);
+    let top_node_id = converted
+        .entity_id_map
+        .get_cemp_id(DaskEntityKind::Node, "T00")
+        .expect("T00 cemp id");
+
+    let th_results: Vec<StructuralTimeHistoryResultSet> = ext
+        .time_history_cases
+        .iter()
+        .enumerate()
+        .map(|(idx, th_case)| StructuralTimeHistoryResultSet {
+            time_history_case_id: th_case.id,
+            nodal_peaks: vec![TimeHistoryPeakResponse {
+                time_history_case_id: th_case.id,
+                node_id: top_node_id,
+                peak_time_u_x: TimeS::new(0.02),
+                peak_time_u_y: TimeS::new(0.02),
+                peak_time_u_z: TimeS::new(0.02),
+                max_abs_displacement_x: Length::meters(0.002 + 0.001 * idx as f64),
+                max_abs_displacement_y: Length::meters(0.001 + 0.0015 * idx as f64),
+                max_abs_displacement_z: Length::meters(0.0001),
+                max_abs_velocity_x: None,
+                max_abs_velocity_y: None,
+                max_abs_velocity_z: None,
+                max_abs_acceleration_x: None,
+                max_abs_acceleration_y: None,
+                max_abs_acceleration_z: None,
+                min_displacement_x: None,
+                max_displacement_x: None,
+                min_displacement_y: None,
+                max_displacement_y: None,
+                min_displacement_z: None,
+                max_displacement_z: None,
+            }],
+            step_series: vec![],
+        })
+        .collect();
+
+    let dyn_set = StructuralDynamicResultSet {
+        schema_version: STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION.to_string(),
+        source: StructuralResultSource {
+            application: "RFEM 6".to_string(),
+            application_version: Some("6.16.0006".to_string()),
+            api_version: Some("rfem-grpc-6.16".to_string()),
+            model_name: ext.base.metadata.model_name.clone(),
+            model_id: ext.base.metadata.model_id.clone(),
+            extraction_timestamp_utc: Some("2026-11-14T10:21:00Z".to_string()),
+        },
+        modal_results: vec![StructuralModalResultSet {
+            modal_setting_id: modal_id,
+            total_participating_mass_x: Some(MassKg::new(converted.summary.total_source_mass_kg)),
+            total_participating_mass_y: Some(MassKg::new(converted.summary.total_source_mass_kg)),
+            total_participating_mass_z: Some(MassKg::new(converted.summary.total_source_mass_kg)),
+            modes: (1..=mode_count)
+                .map(|m| {
+                    let freq = 10.0 * (m as f64);
+                    let frac_x = 0.94 / (mode_count as f64);
+                    let frac_y = 0.92 / (mode_count as f64);
+                    let frac_z = 0.15 / (mode_count as f64);
+                    StructuralModalModeResult {
+                        modal_setting_id: modal_id,
+                        mode_number: m,
+                        frequency: FrequencyHz::new(freq),
+                        period: TimeS::new(1.0 / freq),
+                        angular_frequency: AngularFrequencyRadS::new(
+                            2.0 * std::f64::consts::PI * freq,
+                        ),
+                        effective_mass_factor_x: frac_x,
+                        effective_mass_factor_y: frac_y,
+                        effective_mass_factor_z: frac_z,
+                        cumulative_mass_factor_x: frac_x * (m as f64),
+                        cumulative_mass_factor_y: frac_y * (m as f64),
+                        cumulative_mass_factor_z: frac_z * (m as f64),
+                    }
+                })
+                .collect(),
+        }],
+        time_history_results: th_results,
+        warnings: vec![],
+    };
+
+    StructuralDynamicResultBundle::build_si(
+        dyn_set,
+        Some(project.id.clone()),
+        Some(project.revision),
+        Some(ext_sha.to_string()),
+    )
+    .expect("build dynamic result bundle")
+}
+
+fn fresh_workspace(suffix: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "cemp_dask_m676_{suffix}_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&dir).expect("create temp workspace");
+    dir
+}
+
+#[test]
+fn test_e2e_calibrated_dask_workflow_promotes_level7_and_verifies_cross_artifact_provenance() {
+    let raw_dask = calibrated_dask_1_3_json(true);
+    let converted = parse_and_convert_dask_to_extended_str(&raw_dask, &calibrated_options())
+        .expect("calibrated conversion");
+
+    let ext_sha = converted
+        .extended_model
+        .canonical_sha256()
+        .expect("extended canonical sha256");
+
+    let workspace = fresh_workspace("calibrated");
+    let project = Project::new("DASK E2E Calibrated Tower", UnitSystemPreset::SiMKn);
+    let static_bundle = synthetic_matching_static_results(&converted, &project);
+    let static_sha = static_bundle
+        .canonical_sha256()
+        .expect("static canonical sha256");
+    let dyn_bundle = synthetic_matching_dynamic_results(&converted, &project, &ext_sha);
+
+    let ctx = VerificationEvidenceContext {
+        project_id: Some(project.id.clone()),
+        project_revision: Some(project.revision),
+        expected_model_sha256: Some(ext_sha.clone()),
+        baseline_level: VerificationLevel::WorkflowVerified,
+        reaction_convention: SupportReactionConvention::ActionOnSupport,
+        solver_evidence: Some(SolverExecutionEvidence {
+            solver_run_id: "rfem-dask-e2e-01".into(),
+            application: "RFEM 6".into(),
+            application_version: Some("6.16.0006".into()),
+            lifecycle_state: SolverLifecycleState::Completed,
+            is_fake_solver: false,
+            has_results: true,
+            solved_model_sha256: ext_sha.clone(),
+            result_bundle_sha256: Some(static_sha),
+            result_archive_path: Some("results/rfem_static.json".into()),
+            manifest_integrity_valid: Some(true),
+            manifest_freshness_current: Some(true),
+            executed_at_utc: Some("2026-11-14T10:21:30Z".into()),
+        }),
+        ..VerificationEvidenceContext::default()
+    };
+
+    let report =
+        verify_dask_extended_workflow(&converted, Some(&static_bundle), Some(&dyn_bundle), &ctx);
+    assert_eq!(
+        report.promotion.gate_status,
+        GateStatus::Promoted,
+        "Expected Promoted Level 7, got diagnostics: {:#?}",
+        report
+            .checks
+            .iter()
+            .filter(|c| c.status != CheckStatus::Pass && c.status != CheckStatus::NotApplicable)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        report.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked
+    );
+
+    // Persist cross-discipline artifacts under unified workspace & manifest
+    fs::create_dir_all(workspace.join("results")).expect("mkdir results");
+    fs::write(workspace.join("dask_model.json"), &raw_dask).expect("write dask_model.json");
+    fs::write(
+        workspace.join("extended_model.json"),
+        serde_json::to_string_pretty(&converted.extended_model).unwrap(),
+    )
+    .expect("write extended_model.json");
+    fs::write(
+        workspace.join("entity_id_map.json"),
+        serde_json::to_string_pretty(&converted.entity_id_map).unwrap(),
+    )
+    .expect("write entity_id_map.json");
+    // Realistic binary stub bytes for Excel schedule & DXF CAD sheet linked in the manifest
+    fs::write(
+        workspace.join("quantities.xlsx"),
+        b"PK\x03\x04cemp-dask-e2e-schedule-v1",
+    )
+    .expect("write quantities.xlsx");
+    fs::write(
+        workspace.join("drawing.dxf"),
+        b"  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nEOF\n",
+    )
+    .expect("write drawing.dxf");
+    fs::write(
+        workspace.join("results/rfem_static.json"),
+        serde_json::to_string_pretty(&static_bundle).unwrap(),
+    )
+    .expect("write rfem_static.json");
+    fs::write(
+        workspace.join("results/rfem_dynamic.json"),
+        serde_json::to_string_pretty(&dyn_bundle).unwrap(),
+    )
+    .expect("write rfem_dynamic.json");
+    fs::write(
+        workspace.join("results/verification_report.json"),
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .expect("write verification_report.json");
+
+    let mut manifest = ArtifactManifest::new(project.id.clone(), project.revision);
+    let paths = DaskWorkflowArtifactPaths {
+        dask_source_rel_path: "dask_model.json".into(),
+        extended_model_rel_path: "extended_model.json".into(),
+        entity_id_map_rel_path: "entity_id_map.json".into(),
+        excel_schedule_rel_path: Some("quantities.xlsx".into()),
+        autocad_drawing_rel_path: Some("drawing.dxf".into()),
+        rfem_static_results_rel_path: Some("results/rfem_static.json".into()),
+        rfem_dynamic_results_rel_path: Some("results/rfem_dynamic.json".into()),
+        verification_report_rel_path: Some("results/verification_report.json".into()),
+    };
+
+    let provenance_bundle = verify_and_register_dask_workflow_artifacts(
+        &workspace,
+        &project,
+        &mut manifest,
+        &converted,
+        &paths,
+    )
+    .expect("register cross-artifact provenance chain");
+
+    let check =
+        verify_dask_cross_artifact_provenance(&workspace, &project, &manifest, &provenance_bundle);
+    assert!(
+        check.all_valid,
+        "Expected all cross-artifact checks valid, failures: {:?}",
+        check.failures
+    );
+    assert!(check.manifest_all_valid);
+    for expected_tag in [
+        "dask_source_sha256_verified",
+        "extended_model_canonical_sha256_verified",
+        "entity_id_map_canonical_sha256_verified",
+        "excel_schedule_sha256_verified",
+        "autocad_drawing_sha256_verified",
+        "rfem_static_results_verified",
+        "rfem_dynamic_results_verified",
+        "verification_report_verified",
+    ] {
+        assert!(
+            check.checks_passed.iter().any(|c| c == expected_tag),
+            "Missing check tag '{expected_tag}' in {:?}",
+            check.checks_passed
+        );
+    }
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn test_e2e_default_unmeasured_dask_workflow_blocks_level7_promotion() {
+    let raw_dask = calibrated_dask_1_3_json(false);
+    // Supply only geometric opening polygon mapping while leaving all material, joint, damping,
+    // mass, and KYH properties strictly uncalibrated/default (Unknown / Assumed).
+    let mut coplanar_openings = BTreeMap::new();
+    coplanar_openings.insert(
+        "OP-HOLE-L1".to_string(),
+        vec![
+            "O1".to_string(),
+            "O2".to_string(),
+            "O3".to_string(),
+            "O4".to_string(),
+        ],
+    );
+    let uncalibrated_opts = DaskExtendedConversionOptions {
+        coplanar_opening_polygons: coplanar_openings,
+        ..DaskExtendedConversionOptions::default()
+    };
+    let converted = parse_and_convert_dask_to_extended_str(&raw_dask, &uncalibrated_opts)
+        .expect("default conversion succeeds safely");
+
+    let ext_sha = converted
+        .extended_model
+        .canonical_sha256()
+        .expect("extended sha");
+    let project = Project::new("DASK Unmeasured Tower", UnitSystemPreset::SiMKn);
+    let static_bundle = synthetic_matching_static_results(&converted, &project);
+    let static_sha = static_bundle.canonical_sha256().expect("static sha");
+    let dyn_bundle = synthetic_matching_dynamic_results(&converted, &project, &ext_sha);
+
+    let ctx = VerificationEvidenceContext {
+        project_id: Some(project.id.clone()),
+        project_revision: Some(project.revision),
+        expected_model_sha256: Some(ext_sha.clone()),
+        baseline_level: VerificationLevel::WorkflowVerified,
+        reaction_convention: SupportReactionConvention::ActionOnSupport,
+        solver_evidence: Some(SolverExecutionEvidence {
+            solver_run_id: "rfem-dask-unmeasured-01".into(),
+            application: "RFEM 6".into(),
+            application_version: Some("6.16.0006".into()),
+            lifecycle_state: SolverLifecycleState::Completed,
+            is_fake_solver: false,
+            has_results: true,
+            solved_model_sha256: ext_sha,
+            result_bundle_sha256: Some(static_sha),
+            result_archive_path: None,
+            manifest_integrity_valid: Some(true),
+            manifest_freshness_current: Some(true),
+            executed_at_utc: Some("2026-11-14T10:22:00Z".into()),
+        }),
+        ..VerificationEvidenceContext::default()
+    };
+
+    let report =
+        verify_dask_extended_workflow(&converted, Some(&static_bundle), Some(&dyn_bundle), &ctx);
+    assert_ne!(
+        report.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked,
+        "Unmeasured DASK model must NEVER promote to Level 7 EngineeringChecked"
+    );
+    assert_eq!(
+        report.promotion.gate_status,
+        GateStatus::Blocked,
+        "Unmeasured checks: {:#?}",
+        report
+            .checks
+            .iter()
+            .filter(|c| c.status == CheckStatus::Fail || c.status == CheckStatus::Blocked)
+            .collect::<Vec<_>>()
+    );
+    assert!(report.input_provenance_summary.critical_unknown_count >= 1);
+}
+
+#[test]
+fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
+    let raw_dask = calibrated_dask_1_3_json(true);
+    let converted = parse_and_convert_dask_to_extended_str(&raw_dask, &calibrated_options())
+        .expect("calibrated conversion");
+    let ext_sha = converted.extended_model.canonical_sha256().unwrap();
+
+    let workspace = fresh_workspace("tamper");
+    let project = Project::new("DASK Tamper Check", UnitSystemPreset::SiMKn);
+    let static_bundle = synthetic_matching_static_results(&converted, &project);
+    let dyn_bundle = synthetic_matching_dynamic_results(&converted, &project, &ext_sha);
+
+    fs::create_dir_all(workspace.join("results")).unwrap();
+    fs::write(workspace.join("dask_model.json"), &raw_dask).unwrap();
+    fs::write(
+        workspace.join("extended_model.json"),
+        serde_json::to_string_pretty(&converted.extended_model).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("entity_id_map.json"),
+        serde_json::to_string_pretty(&converted.entity_id_map).unwrap(),
+    )
+    .unwrap();
+    let original_xlsx = b"PK\x03\x04cemp-dask-original-schedule".to_vec();
+    let original_dxf = b"  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nEOF\n".to_vec();
+    fs::write(workspace.join("quantities.xlsx"), &original_xlsx).unwrap();
+    fs::write(workspace.join("drawing.dxf"), &original_dxf).unwrap();
+    fs::write(
+        workspace.join("results/rfem_static.json"),
+        serde_json::to_string_pretty(&static_bundle).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("results/rfem_dynamic.json"),
+        serde_json::to_string_pretty(&dyn_bundle).unwrap(),
+    )
+    .unwrap();
+
+    let mut manifest = ArtifactManifest::new(project.id.clone(), project.revision);
+    let paths = DaskWorkflowArtifactPaths {
+        dask_source_rel_path: "dask_model.json".into(),
+        extended_model_rel_path: "extended_model.json".into(),
+        entity_id_map_rel_path: "entity_id_map.json".into(),
+        excel_schedule_rel_path: Some("quantities.xlsx".into()),
+        autocad_drawing_rel_path: Some("drawing.dxf".into()),
+        rfem_static_results_rel_path: Some("results/rfem_static.json".into()),
+        rfem_dynamic_results_rel_path: Some("results/rfem_dynamic.json".into()),
+        verification_report_rel_path: None,
+    };
+
+    let bundle = verify_and_register_dask_workflow_artifacts(
+        &workspace,
+        &project,
+        &mut manifest,
+        &converted,
+        &paths,
+    )
+    .expect("initial registration succeeds");
+
+    // 1. Tamper Excel schedule bytes
+    fs::write(
+        workspace.join("quantities.xlsx"),
+        b"PK\x03\x04TAMPERED-SCHEDULE",
+    )
+    .unwrap();
+    let xlsx_tamper =
+        verify_dask_cross_artifact_provenance(&workspace, &project, &manifest, &bundle);
+    assert!(!xlsx_tamper.all_valid);
+    assert!(!xlsx_tamper.manifest_all_valid);
+    assert!(xlsx_tamper
+        .failures
+        .iter()
+        .any(|f| f.contains("Excel artifact 'quantities.xlsx' SHA-256 drifted")));
+
+    // 2. Restore Excel, tamper AutoCAD DXF bytes
+    fs::write(workspace.join("quantities.xlsx"), &original_xlsx).unwrap();
+    fs::write(workspace.join("drawing.dxf"), b"TAMPERED-DXF").unwrap();
+    let dxf_tamper =
+        verify_dask_cross_artifact_provenance(&workspace, &project, &manifest, &bundle);
+    assert!(!dxf_tamper.all_valid);
+    assert!(!dxf_tamper.manifest_all_valid);
+    assert!(dxf_tamper
+        .failures
+        .iter()
+        .any(|f| f.contains("AutoCAD artifact 'drawing.dxf' SHA-256 drifted")));
+
+    // 3. Restore AutoCAD, bump project revision without regenerating bundle
+    fs::write(workspace.join("drawing.dxf"), &original_dxf).unwrap();
+    let mut bumped_project = project.clone();
+    bumped_project.revision += 1;
+    let rev_drift =
+        verify_dask_cross_artifact_provenance(&workspace, &bumped_project, &manifest, &bundle);
+    assert!(!rev_drift.all_valid);
+    assert!(
+        rev_drift
+            .failures
+            .iter()
+            .any(|f| f.contains("Provenance bundle") && f.contains("does not match project")),
+        "Unexpected revision drift failures: {:?}",
+        rev_drift.failures
+    );
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn test_e2e_real_dask_r04_read_only_blocks_level7_when_uncalibrated() {
+    let r04_path = Path::new(
+        r"C:\Users\Berkay\Desktop\dask yarışma\02_Gelistirme\12_Orgu_Avlu\R04\Orgu_Avlu_R04_Model.json",
+    );
+    if !r04_path.exists() {
+        eprintln!(
+            "Skipping read-only R04 E2E check because '{}' does not exist in this environment",
+            r04_path.display()
+        );
+        return;
+    }
+
+    let raw = fs::read_to_string(r04_path).expect("read R04 read-only");
+    let converted =
+        parse_and_convert_dask_to_extended_str(&raw, &DaskExtendedConversionOptions::default())
+            .expect("convert R04 extended");
+    let ext_sha = converted
+        .extended_model
+        .canonical_sha256()
+        .expect("R04 extended canonical sha");
+
+    let ctx = VerificationEvidenceContext {
+        expected_model_sha256: Some(ext_sha),
+        baseline_level: VerificationLevel::WorkflowVerified,
+        ..VerificationEvidenceContext::default()
+    };
+
+    let report = verify_dask_extended_workflow(&converted, None, None, &ctx);
+    assert!(
+        matches!(
+            report.promotion.gate_status,
+            GateStatus::Blocked | GateStatus::Failed
+        ),
+        "Real R04 without calibrated geometry/openings/materials must never promote (got {:?})",
+        report.promotion.gate_status
+    );
+    assert_ne!(
+        report.promotion.achieved_level,
+        VerificationLevel::EngineeringChecked
+    );
+    assert!(report.input_provenance_summary.critical_unknown_count >= 1);
+    assert!(!report.unsupported_findings.is_empty());
+    assert!(report.checks.iter().any(|c| {
+        c.check_id == "CHK-15-DYNAMIC-MODEL-AND-RESULTS" && c.status == CheckStatus::Blocked
+    }));
+}

@@ -119,6 +119,8 @@ dependencies = [
 name = "cemp-dask"
 version = "0.1.0"
 dependencies = [
+ "cemp-adapter-api",
+ "cemp-project",
  "cemp-structural",
  "cemp-units",
  "hex",
@@ -127,6 +129,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]

@@ -495,6 +495,10 @@ async fn test_mcp_cemp_structural_verify_read_only_promotion_and_tamper_detectio
         manifest_file: Some("manifest.json".to_string()),
         previous_report: None,
         previous_report_file: None,
+        extended_model: None,
+        extended_model_file: None,
+        dynamic_result_bundle: None,
+        dynamic_result_bundle_file: None,
         context: VerificationEvidenceContext {
             baseline_level: VerificationLevel::WorkflowVerified,
             reaction_convention: SupportReactionConvention::ActionOnSupport,
@@ -552,6 +556,10 @@ async fn test_mcp_cemp_structural_verify_read_only_promotion_and_tamper_detectio
         manifest_file: None,
         previous_report: Some(parsed.report.clone()),
         previous_report_file: None,
+        extended_model: None,
+        extended_model_file: None,
+        dynamic_result_bundle: None,
+        dynamic_result_bundle_file: None,
         context: VerificationEvidenceContext::default(),
     };
     let inline_args = serde_json::to_value(&inline_params)?
@@ -631,6 +639,379 @@ async fn test_mcp_cemp_structural_verify_read_only_promotion_and_tamper_detectio
         .find(|c| c.check_id == "CHK-10-SOLVER-AND-RESULTS")
         .unwrap();
     assert_eq!(chk10.status, CheckStatus::Fail);
+
+    let _ = client.cancel().await?;
+    server_handle.await??;
+    let _ = fs::remove_dir_all(&test_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_mcp_cemp_structural_verify_extended_and_dynamic_checks(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use cemp_structural::{
+        AccelerationTimeHistory, ConnectionModelKind, DampingModel, ExcitationAxis,
+        ExtendedStructuralModel, InputProvenanceStatus, LoadToMassConversion, MassMatrixType,
+        MaterialReference, ModalEigenSolverMethod, OrthotropicAxisConvention,
+        RotationalDofBehavior, StructuralDampingDefinition, StructuralDynamicResultBundle,
+        StructuralDynamicResultSet, StructuralModalAnalysisSettings, StructuralModalModeResult,
+        StructuralModalResultSet, StructuralNodalMass, StructuralOrthotropicMaterial,
+        StructuralSemiRigidJoint, StructuralSurface, StructuralSurfaceClassification,
+        StructuralSurfaceLocalAxes, StructuralSurfaceThickness,
+        StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase,
+        StructuralTimeHistoryResultSet, SurfaceStiffnessType, TimeHistoryExcitation,
+        TimeHistoryPeakResponse, TimeIntegrationScheme, TranslationalDofBehavior,
+        STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION,
+    };
+    use cemp_units::{
+        AngularFrequencyRadS, DensityKgM3, FrequencyHz, LengthMeter, MassKg,
+        RotationalStiffnessNmRad, SpecificWeightNM3, TimeS,
+    };
+
+    let test_dir = fresh_test_dir("m676_dynamic");
+    let project = Project::new("M676 Dynamic Verify", UnitSystemPreset::SiMKn);
+    let base_model = synthetic_portal_model();
+    let static_results = synthetic_portal_results(&project.id, project.revision);
+
+    let mut ext = ExtendedStructuralModel::from_base(base_model);
+    ext.orthotropic_materials
+        .push(StructuralOrthotropicMaterial {
+            id: 1,
+            name: "Measured_Balsa_Ortho".to_string(),
+            category: MaterialCategory::Timber,
+            e1: Stress::pascals(3.5e9),
+            e2: Stress::pascals(1.75e8),
+            e3: Some(Stress::pascals(9.5e7)),
+            g12: Stress::pascals(1.9e8),
+            g13: Some(Stress::pascals(1.7e8)),
+            g23: Some(Stress::pascals(5.0e7)),
+            nu12: 0.29,
+            nu13: Some(0.27),
+            nu23: Some(0.24),
+            unit_weight: SpecificWeightNM3::new(1520.0),
+            density: Some(DensityKgM3::new(155.0)),
+            fiber_axis_convention: OrthotropicAxisConvention::LocalX,
+            parallel_strength: None,
+            perpendicular_strength: None,
+            shear_strength: None,
+            provenance: Some(InputProvenanceStatus::Measured),
+            comment: None,
+        });
+    ext.surface_thicknesses.push(StructuralSurfaceThickness {
+        id: 1,
+        name: "Balsa_3mm".to_string(),
+        thickness: LengthMeter::new(0.003),
+        material: MaterialReference::Orthotropic(1),
+        orthotropic_rotation_rad: 0.0,
+        comment: None,
+    });
+    ext.surfaces.push(StructuralSurface {
+        id: 1,
+        name: "PortalShearWall".to_string(),
+        surface_type: SurfaceStiffnessType::Standard,
+        classification: StructuralSurfaceClassification::WallPanel,
+        thickness_id: 1,
+        boundary_node_ids: vec![1, 4, 3, 2],
+        boundary_line_ids: vec![],
+        openings: vec![],
+        local_axes: StructuralSurfaceLocalAxes::default(),
+        diaphragm_rigid_in_plane: false,
+        planarity_tolerance_m: LengthMeter::new(1.0e-3),
+        comment: None,
+    });
+    ext.semi_rigid_joints.push(StructuralSemiRigidJoint {
+        id: 1,
+        name: "ColumnTopJoint".to_string(),
+        node_id: 2,
+        connected_member_ids: vec![1],
+        connected_surface_ids: vec![1],
+        connection_kind: ConnectionModelKind::SemiRigid,
+        translation_x: TranslationalDofBehavior::Fixed,
+        translation_y: TranslationalDofBehavior::Fixed,
+        translation_z: TranslationalDofBehavior::Fixed,
+        rotation_x: RotationalDofBehavior::Spring(RotationalStiffnessNmRad::new(25.0)),
+        rotation_y: RotationalDofBehavior::Spring(RotationalStiffnessNmRad::new(25.0)),
+        rotation_z: RotationalDofBehavior::Fixed,
+        provenance: InputProvenanceStatus::Measured,
+        comment: None,
+    });
+    ext.nodal_masses.push(StructuralNodalMass {
+        id: 1,
+        name: "RoofMass_N2".to_string(),
+        node_id: 2,
+        mass_x: MassKg::new(0.25),
+        mass_y: MassKg::new(0.25),
+        mass_z: MassKg::new(0.25),
+        inertia_xx_kg_m2: None,
+        inertia_yy_kg_m2: None,
+        inertia_zz_kg_m2: None,
+        provenance: InputProvenanceStatus::Measured,
+        comment: None,
+    });
+    ext.load_to_mass_conversions.push(LoadToMassConversion {
+        id: 1,
+        name: "DL_to_Mass".to_string(),
+        load_case_id: 1,
+        factor: 1.0,
+        mass_directions: [true, true, true],
+        comment: None,
+    });
+    ext.damping_definitions.push(StructuralDampingDefinition {
+        id: 1,
+        name: "Measured_2pct".to_string(),
+        model: DampingModel::ConstantModalDamping {
+            damping_ratio: 0.02,
+        },
+        provenance: InputProvenanceStatus::Measured,
+        comment: None,
+    });
+    ext.modal_analysis_settings
+        .push(StructuralModalAnalysisSettings {
+            id: 1,
+            name: "Modal_1".to_string(),
+            mode_count: 1,
+            mass_matrix_type: MassMatrixType::DiagonalLumped,
+            eigen_solver: ModalEigenSolverMethod::Lanczos,
+            neglect_masses_in_z: false,
+            target_cumulative_mass_ratio: Some(0.90),
+            comment: None,
+        });
+    let kyh1 = AccelerationTimeHistory::from_uniform_g0(
+        1,
+        "KYH1",
+        TimeS::new(0.01),
+        &[0.0, 0.25, -0.15, 0.0],
+        InputProvenanceStatus::Measured,
+        Some("DASK:KYH1".to_string()),
+    )?;
+    ext.accelerograms.push(kyh1);
+    ext.time_history_analysis_settings
+        .push(StructuralTimeHistoryAnalysisSettings {
+            id: 1,
+            name: "TH_Newmark".to_string(),
+            integration_scheme: TimeIntegrationScheme::NewmarkBeta {
+                gamma: 0.5,
+                beta: 0.25,
+            },
+            time_step: TimeS::new(0.005),
+            duration: TimeS::new(0.03),
+            output_interval_steps: 1,
+            damping_id: 1,
+            modal_analysis_setting_id: Some(1),
+            comment: None,
+        });
+    ext.time_history_cases.push(StructuralTimeHistoryCase {
+        id: 1,
+        name: "TH-KYH1".to_string(),
+        analysis_setting_id: 1,
+        excitations: vec![TimeHistoryExcitation {
+            accelerogram_id: 1,
+            direction: ExcitationAxis::GlobalX,
+            scale_factor: 1.0,
+            arrival_time_offset: TimeS::new(0.0),
+        }],
+        initial_load_case_id: Some(1),
+        load_to_mass_conversion_ids: vec![1],
+        comment: None,
+    });
+
+    ext.validate()?;
+    let ext_hash = ext.canonical_sha256()?;
+    let static_hash = static_results.canonical_sha256()?;
+
+    let dyn_set = StructuralDynamicResultSet {
+        schema_version: STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION.to_string(),
+        source: static_results.result_set.source.clone(),
+        modal_results: vec![StructuralModalResultSet {
+            modal_setting_id: 1,
+            total_participating_mass_x: Some(MassKg::new(0.25)),
+            total_participating_mass_y: Some(MassKg::new(0.25)),
+            total_participating_mass_z: Some(MassKg::new(0.25)),
+            modes: vec![StructuralModalModeResult {
+                modal_setting_id: 1,
+                mode_number: 1,
+                frequency: FrequencyHz::new(10.0),
+                period: TimeS::new(0.1),
+                angular_frequency: AngularFrequencyRadS::new(2.0 * std::f64::consts::PI * 10.0),
+                effective_mass_factor_x: 0.94,
+                effective_mass_factor_y: 0.92,
+                effective_mass_factor_z: 0.10,
+                cumulative_mass_factor_x: 0.94,
+                cumulative_mass_factor_y: 0.92,
+                cumulative_mass_factor_z: 0.10,
+            }],
+        }],
+        time_history_results: vec![StructuralTimeHistoryResultSet {
+            time_history_case_id: 1,
+            nodal_peaks: vec![TimeHistoryPeakResponse {
+                time_history_case_id: 1,
+                node_id: 2,
+                peak_time_u_x: TimeS::new(0.02),
+                peak_time_u_y: TimeS::new(0.02),
+                peak_time_u_z: TimeS::new(0.02),
+                max_abs_displacement_x: LengthMeter::new(0.004),
+                max_abs_displacement_y: LengthMeter::new(0.001),
+                max_abs_displacement_z: LengthMeter::new(0.0002),
+                max_abs_velocity_x: None,
+                max_abs_velocity_y: None,
+                max_abs_velocity_z: None,
+                max_abs_acceleration_x: None,
+                max_abs_acceleration_y: None,
+                max_abs_acceleration_z: None,
+                min_displacement_x: None,
+                max_displacement_x: None,
+                min_displacement_y: None,
+                max_displacement_y: None,
+                min_displacement_z: None,
+                max_displacement_z: None,
+            }],
+            step_series: vec![],
+        }],
+        warnings: vec![],
+    };
+    let dyn_bundle = StructuralDynamicResultBundle::build_si(
+        dyn_set.clone(),
+        Some(project.id.clone()),
+        Some(project.revision),
+        Some(ext_hash.clone()),
+    )?;
+
+    fs::write(
+        test_dir.join("cemp_project.json"),
+        serde_json::to_string_pretty(&project)?,
+    )?;
+    fs::write(
+        test_dir.join("extended_model.json"),
+        serde_json::to_string_pretty(&ext)?,
+    )?;
+    fs::write(
+        test_dir.join("results.json"),
+        serde_json::to_string_pretty(&static_results)?,
+    )?;
+    fs::write(
+        test_dir.join("dynamic_results.json"),
+        serde_json::to_string_pretty(&dyn_bundle)?,
+    )?;
+
+    let mut manifest = ArtifactManifest::new(project.id.clone(), project.revision);
+    manifest.add_artifact_from_file(
+        &test_dir,
+        "extended_model.json",
+        ArtifactType::MetadataJson,
+    )?;
+    manifest.add_artifact_from_file(&test_dir, "results.json", ArtifactType::MetadataJson)?;
+    manifest.add_artifact_from_file(
+        &test_dir,
+        "dynamic_results.json",
+        ArtifactType::MetadataJson,
+    )?;
+    fs::write(
+        test_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+
+    let (server_transport, client_transport) = tokio::io::duplex(65_536);
+    let server = CempServer::new(test_dir.clone());
+    let server_handle = tokio::spawn(async move {
+        let service = server.serve(server_transport).await?;
+        service.waiting().await?;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    });
+    let client = TestClientHandler.serve(client_transport).await?;
+
+    let verify_params = StructuralVerifyParams {
+        extended_model_file: Some("extended_model.json".to_string()),
+        result_bundle_file: Some("results.json".to_string()),
+        dynamic_result_bundle_file: Some("dynamic_results.json".to_string()),
+        project_file: Some("cemp_project.json".to_string()),
+        manifest_file: Some("manifest.json".to_string()),
+        context: VerificationEvidenceContext {
+            baseline_level: VerificationLevel::WorkflowVerified,
+            reaction_convention: SupportReactionConvention::ActionOnSupport,
+            solver_evidence: Some(SolverExecutionEvidence {
+                solver_run_id: "rfem-m676-run".to_string(),
+                application: "RFEM 6".to_string(),
+                application_version: Some("6.16.0006".to_string()),
+                lifecycle_state: SolverLifecycleState::Completed,
+                is_fake_solver: false,
+                has_results: true,
+                solved_model_sha256: ext_hash.clone(),
+                result_bundle_sha256: Some(static_hash),
+                result_archive_path: Some("results.json".to_string()),
+                manifest_integrity_valid: None,
+                manifest_freshness_current: None,
+                executed_at_utc: Some("2026-11-14T08:00:00Z".to_string()),
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let args = serde_json::to_value(&verify_params)?
+        .as_object()
+        .cloned()
+        .unwrap();
+    let res = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_structural_verify".into(),
+            arguments: Some(args),
+        })
+        .await?;
+    assert_eq!(res.is_error, Some(false));
+    let tool_report: StructuralVerifyToolReport =
+        serde_json::from_str(&res.content[0].as_text().unwrap().text)?;
+    assert!(tool_report.report.promotion.promoted_to_engineering_checked);
+    assert_eq!(
+        tool_report.report.promotion.gate_status,
+        GateStatus::Promoted
+    );
+    assert_eq!(tool_report.report.checks.len(), 15);
+    assert_eq!(
+        tool_report
+            .report
+            .checks
+            .iter()
+            .find(|c| c.check_id == "CHK-15-DYNAMIC-MODEL-AND-RESULTS")
+            .unwrap()
+            .status,
+        CheckStatus::Pass
+    );
+
+    // Check freshness against previous_report using extended SHA-256 directly
+    let mut fresh_params = verify_params.clone();
+    fresh_params.previous_report = Some(tool_report.report.clone());
+    let fresh_report = run_structural_verification_workflow(&test_dir, &fresh_params)?;
+    assert!(fresh_report.freshness_against_previous.unwrap().is_fresh);
+
+    // Low cumulative modal mass participation (<90%) fails CHK-15 and blocks Level 7
+    let mut low_mass_set = dyn_set;
+    low_mass_set.modal_results[0].modes[0].cumulative_mass_factor_x = 0.65;
+    low_mass_set.modal_results[0].modes[0].cumulative_mass_factor_y = 0.60;
+    let bad_dyn = StructuralDynamicResultBundle::build_si(
+        low_mass_set,
+        Some(project.id.clone()),
+        Some(project.revision),
+        Some(ext_hash),
+    )?;
+    let mut blocked_params = verify_params;
+    blocked_params.dynamic_result_bundle_file = None;
+    blocked_params.dynamic_result_bundle = Some(bad_dyn);
+    let blocked_report = run_structural_verification_workflow(&test_dir, &blocked_params)?;
+    assert!(
+        !blocked_report
+            .report
+            .promotion
+            .promoted_to_engineering_checked
+    );
+    assert_eq!(
+        blocked_report
+            .report
+            .checks
+            .iter()
+            .find(|c| c.check_id == "CHK-15-DYNAMIC-MODEL-AND-RESULTS")
+            .unwrap()
+            .status,
+        CheckStatus::Fail
+    );
 
     let _ = client.cancel().await?;
     server_handle.await??;

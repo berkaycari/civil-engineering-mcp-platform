@@ -908,7 +908,25 @@ impl StructuralDynamicResultBundle {
     pub fn compute_canonical_sha256(&self) -> Result<String, DynamicResultValidationError> {
         let mut normalized = self.clone();
         normalized.canonical_sha256.clear();
-        let bytes = serde_json::to_vec(&normalized).map_err(|e| {
+        // Normalize once through JSON round-trip so floats/optional metadata hash
+        // identically in memory and after disk deserialization.
+        let initial_bytes = serde_json::to_vec(&normalized).map_err(|e| {
+            DynamicResultValidationError::UnitConversion {
+                entity: "dynamic_result_bundle",
+                key: "canonical_sha256".to_string(),
+                field: "json",
+                reason: e.to_string(),
+            }
+        })?;
+        let roundtrip: Self = serde_json::from_slice(&initial_bytes).map_err(|e| {
+            DynamicResultValidationError::UnitConversion {
+                entity: "dynamic_result_bundle",
+                key: "canonical_sha256".to_string(),
+                field: "json",
+                reason: e.to_string(),
+            }
+        })?;
+        let bytes = serde_json::to_vec(&roundtrip).map_err(|e| {
             DynamicResultValidationError::UnitConversion {
                 entity: "dynamic_result_bundle",
                 key: "canonical_sha256".to_string(),
