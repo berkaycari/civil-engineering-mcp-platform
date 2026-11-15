@@ -12,12 +12,12 @@ use crate::dynamic::{
 };
 use crate::verification::InputProvenanceStatus;
 use crate::{
-    HingeRelease, MaterialCategory, StructuralModel, StructuralModelSummary, StructuralNode,
-    StructuralValidationError, SupportSpring,
+    MaterialCategory, StructuralModel, StructuralModelSummary, StructuralNode,
+    StructuralValidationError,
 };
 use cemp_units::{
-    DensityKgM3, ForcePerLengthNM, LengthMeter, RotationalStiffnessNmRad, SpecificWeightNM3,
-    StressPa, UnitError,
+    AngleRad, DensityKgM3, FiniteFactor, LengthMeter, RotationalStiffnessNmRad, SpecificWeightNM3,
+    StressPa, TranslationalStiffnessNM,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -176,13 +176,13 @@ pub struct StructuralOrthotropicMaterial {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub g23: Option<StressPa>,
     /// Major in-plane Poisson's ratio ν12.
-    pub nu12: f64,
+    pub nu12: FiniteFactor,
     /// Out-of-plane Poisson's ratio ν13.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nu13: Option<f64>,
+    pub nu13: Option<FiniteFactor>,
     /// Out-of-plane Poisson's ratio ν23.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nu23: Option<f64>,
+    pub nu23: Option<FiniteFactor>,
     /// Specific weight γ in N/m³.
     pub unit_weight: SpecificWeightNM3,
     /// Mass density ρ in kg/m³.
@@ -275,27 +275,28 @@ impl StructuralOrthotropicMaterial {
             }
         }
 
-        if !self.nu12.is_finite() {
+        let nu12 = self.nu12.value();
+        if !nu12.is_finite() {
             return Err(StructuralValidationError::NonFiniteValue {
                 entity: "orthotropic_material",
                 id: self.id,
                 field: "nu12",
             });
         }
-        let nu21 = self.nu12 * (e2 / e1);
-        if 1.0 - self.nu12 * nu21 <= 0.0 {
+        let nu21 = nu12 * (e2 / e1);
+        if 1.0 - nu12 * nu21 <= 0.0 {
             return Err(StructuralValidationError::InvalidGeometry {
                 entity: "orthotropic_material",
                 id: self.id,
                 reason: format!(
                     "In-plane Poisson's ratio ν12={} violates positive-definiteness (1 - ν12*ν21 <= 0 with E1={}, E2={})",
-                    self.nu12, e1, e2
+                    nu12, e1, e2
                 ),
             });
         }
 
         if let Some(nu13) = self.nu13 {
-            if !nu13.is_finite() {
+            if !nu13.value().is_finite() {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "orthotropic_material",
                     id: self.id,
@@ -304,7 +305,7 @@ impl StructuralOrthotropicMaterial {
             }
         }
         if let Some(nu23) = self.nu23 {
-            if !nu23.is_finite() {
+            if !nu23.value().is_finite() {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "orthotropic_material",
                     id: self.id,
@@ -314,6 +315,8 @@ impl StructuralOrthotropicMaterial {
         }
 
         if let (Some(e3), Some(nu13), Some(nu23)) = (e3_val, self.nu13, self.nu23) {
+            let nu13 = nu13.value();
+            let nu23 = nu23.value();
             let nu31 = nu13 * (e3 / e1);
             let nu32 = nu23 * (e3 / e2);
             if 1.0 - nu13 * nu31 <= 0.0 || 1.0 - nu23 * nu32 <= 0.0 {
@@ -323,7 +326,7 @@ impl StructuralOrthotropicMaterial {
                     reason: "Out-of-plane Poisson ratio exceeds thermodynamic positive-definiteness bound".to_string(),
                 });
             }
-            let det = 1.0 - self.nu12 * nu21 - nu23 * nu32 - nu13 * nu31 - 2.0 * nu21 * nu32 * nu13;
+            let det = 1.0 - nu12 * nu21 - nu23 * nu32 - nu13 * nu31 - 2.0 * nu21 * nu32 * nu13;
             if det <= 0.0 {
                 return Err(StructuralValidationError::InvalidGeometry {
                     entity: "orthotropic_material",
@@ -373,9 +376,12 @@ pub struct StructuralSurfaceThickness {
     pub name: String,
     pub thickness: LengthMeter,
     pub material: MaterialReference,
-    /// Rotation angle in radians applied to orthotropic material axes relative to surface local X.
-    #[serde(default)]
-    pub orthotropic_rotation_rad: f64,
+    /// Rotation angle applied to orthotropic material axes relative to surface local X.
+    #[serde(
+        default = "crate::typed_serde::zero_angle",
+        deserialize_with = "crate::typed_serde::de_quantity_or_f64"
+    )]
+    pub orthotropic_rotation_rad: AngleRad,
     /// Optional provenance status of the thickness measurement or assumption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<InputProvenanceStatus>,
@@ -422,16 +428,21 @@ pub enum SurfaceNormalSense {
     AutoRightHandRule,
     PositiveZ,
     NegativeZ,
+    /// Normalized dimensionless spatial normal vector `[nx, ny, nz]`.
     CustomVector([f64; 3]),
 }
 
 /// Explicit local axis orientation specification for a 2D surface.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralSurfaceLocalAxes {
+    /// Optional dimensionless local X direction vector `[dx, dy, dz]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit_x_axis: Option<[f64; 3]>,
-    #[serde(default)]
-    pub local_rotation_rad: f64,
+    #[serde(
+        default = "crate::typed_serde::zero_angle",
+        deserialize_with = "crate::typed_serde::de_quantity_or_f64"
+    )]
+    pub local_rotation_rad: AngleRad,
     #[serde(default)]
     pub normal_sense: SurfaceNormalSense,
 }
@@ -440,7 +451,7 @@ impl Default for StructuralSurfaceLocalAxes {
     fn default() -> Self {
         Self {
             explicit_x_axis: None,
-            local_rotation_rad: 0.0,
+            local_rotation_rad: AngleRad::new(0.0),
             normal_sense: SurfaceNormalSense::AutoRightHandRule,
         }
     }
@@ -552,44 +563,39 @@ impl StructuralSurface {
 }
 
 /// Dimension-safe translational DOF restraint or elastic spring in SI `N/m`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
 pub enum TranslationalDofBehavior {
     Fixed,
     Free,
-    Spring(ForcePerLengthNM),
+    Spring(TranslationalStiffnessNM),
 }
 
-impl TranslationalDofBehavior {
-    pub fn try_from_support_spring(spring: SupportSpring) -> Result<Self, UnitError> {
-        match spring {
-            SupportSpring::Fixed => Ok(Self::Fixed),
-            SupportSpring::Free => Ok(Self::Free),
-            SupportSpring::Spring(k) => {
-                if !k.is_finite() || k <= 0.0 {
-                    return Err(UnitError::NegativeValue(k));
-                }
-                Ok(Self::Spring(ForcePerLengthNM::try_new(k)?))
-            }
+impl<'de> Deserialize<'de> for TranslationalDofBehavior {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
+        enum Raw {
+            Fixed,
+            Free,
+            Spring(
+                #[serde(deserialize_with = "crate::typed_serde::de_quantity_or_f64")]
+                TranslationalStiffnessNM,
+            ),
         }
-    }
-
-    pub fn try_from_hinge_release(hinge: HingeRelease) -> Result<Self, UnitError> {
-        match hinge {
-            HingeRelease::Fixed => Ok(Self::Fixed),
-            HingeRelease::Free => Ok(Self::Free),
-            HingeRelease::Spring(k) => {
-                if !k.is_finite() || k <= 0.0 {
-                    return Err(UnitError::NegativeValue(k));
-                }
-                Ok(Self::Spring(ForcePerLengthNM::try_new(k)?))
-            }
+        match Raw::deserialize(deserializer)? {
+            Raw::Fixed => Ok(Self::Fixed),
+            Raw::Free => Ok(Self::Free),
+            Raw::Spring(k) => Ok(Self::Spring(k)),
         }
     }
 }
 
 /// Dimension-safe rotational DOF restraint or elastic spring in SI `N·m/rad`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
 pub enum RotationalDofBehavior {
     Fixed,
@@ -597,30 +603,25 @@ pub enum RotationalDofBehavior {
     Spring(RotationalStiffnessNmRad),
 }
 
-impl RotationalDofBehavior {
-    pub fn try_from_support_spring(spring: SupportSpring) -> Result<Self, UnitError> {
-        match spring {
-            SupportSpring::Fixed => Ok(Self::Fixed),
-            SupportSpring::Free => Ok(Self::Free),
-            SupportSpring::Spring(k) => {
-                if !k.is_finite() || k <= 0.0 {
-                    return Err(UnitError::NegativeValue(k));
-                }
-                Ok(Self::Spring(RotationalStiffnessNmRad::try_new(k)?))
-            }
+impl<'de> Deserialize<'de> for RotationalDofBehavior {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
+        enum Raw {
+            Fixed,
+            Free,
+            Spring(
+                #[serde(deserialize_with = "crate::typed_serde::de_quantity_or_f64")]
+                RotationalStiffnessNmRad,
+            ),
         }
-    }
-
-    pub fn try_from_hinge_release(hinge: HingeRelease) -> Result<Self, UnitError> {
-        match hinge {
-            HingeRelease::Fixed => Ok(Self::Fixed),
-            HingeRelease::Free => Ok(Self::Free),
-            HingeRelease::Spring(k) => {
-                if !k.is_finite() || k <= 0.0 {
-                    return Err(UnitError::NegativeValue(k));
-                }
-                Ok(Self::Spring(RotationalStiffnessNmRad::try_new(k)?))
-            }
+        match Raw::deserialize(deserializer)? {
+            Raw::Fixed => Ok(Self::Fixed),
+            Raw::Free => Ok(Self::Free),
+            Raw::Spring(k) => Ok(Self::Spring(k)),
         }
     }
 }
@@ -1218,7 +1219,7 @@ impl ExtendedStructuralModel {
     }
 }
 
-fn validate_dof_set(
+pub(crate) fn validate_dof_set(
     entity: &'static str,
     id: u32,
     trans: [TranslationalDofBehavior; 3],

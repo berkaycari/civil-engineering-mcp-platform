@@ -8,8 +8,8 @@
 //! dimensionless numbers across solver and MCP boundaries.
 
 use cemp_units::{
-    AreaM2, DensityKgM3, ForceN, ForcePerLengthNM, LengthMeter, MomentNm, SecondMomentOfAreaM4,
-    SpecificWeightNM3, StressPa,
+    AngleRad, AreaM2, DensityKgM3, FiniteFactor, ForceN, ForcePerLengthNM, LengthMeter, MomentNm,
+    PoissonRatio, SecondMomentOfAreaM4, SpecificWeightNM3, StressPa, ThermalExpansionPerK,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ pub mod dynamic_results;
 pub mod results;
 pub mod solver;
 pub mod surfaces_and_connections;
+pub mod typed_serde;
 pub mod verification;
 pub use dynamic::{
     validate_dynamic_definitions, AccelerationSample, AccelerationTimeHistory, AccelerationUnitTag,
@@ -212,7 +213,11 @@ pub struct StructuralMember {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_hinge_id: Option<u32>,
     /// Member rotation angle around longitudinal axis in radians.
-    pub rotation_angle_rad: f64,
+    #[serde(
+        default = "crate::typed_serde::zero_angle",
+        deserialize_with = "crate::typed_serde::de_quantity_or_f64"
+    )]
+    pub rotation_angle_rad: AngleRad,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
@@ -240,16 +245,20 @@ pub struct StructuralMaterial {
     /// Shear modulus G.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shear_modulus: Option<StressPa>,
-    /// Poisson's ratio ν.
-    pub poisson_ratio: f64,
+    /// Validated Poisson's ratio ν in (-1.0, 0.5).
+    pub poisson_ratio: PoissonRatio,
     /// Specific weight γ in N/m³.
     pub unit_weight: SpecificWeightNM3,
     /// Mass density ρ in kg/m³.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub density: Option<DensityKgM3>,
     /// Thermal expansion coefficient α (1/K).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thermal_expansion_coefficient: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub thermal_expansion_coefficient: Option<ThermalExpansionPerK>,
     /// Yield strength fy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yield_strength: Option<StressPa>,
@@ -285,49 +294,33 @@ pub struct StructuralCrossSection {
     pub comment: Option<String>,
 }
 
-/// Support restraint condition for translational or rotational degrees of freedom.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
-pub enum SupportSpring {
-    Fixed,
-    Free,
-    Spring(f64),
-}
-
-/// Nodal boundary support definitions.
+/// Nodal boundary support definitions with dimension-separated translational (`N/m`)
+/// and rotational (`N·m/rad`) spring stiffnesses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralNodalSupport {
     pub id: u32,
     pub node_ids: Vec<u32>,
-    pub translation_x: SupportSpring,
-    pub translation_y: SupportSpring,
-    pub translation_z: SupportSpring,
-    pub rotation_x: SupportSpring,
-    pub rotation_y: SupportSpring,
-    pub rotation_z: SupportSpring,
+    pub translation_x: TranslationalDofBehavior,
+    pub translation_y: TranslationalDofBehavior,
+    pub translation_z: TranslationalDofBehavior,
+    pub rotation_x: RotationalDofBehavior,
+    pub rotation_y: RotationalDofBehavior,
+    pub rotation_z: RotationalDofBehavior,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
 
-/// Member end release condition.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "type", content = "stiffness")]
-pub enum HingeRelease {
-    Fixed,
-    Free,
-    Spring(f64),
-}
-
-/// Member start/end hinge releases.
+/// Member start/end hinge releases with dimension-separated translational (`N/m`)
+/// and rotational (`N·m/rad`) release stiffnesses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralMemberHinge {
     pub id: u32,
-    pub axial_x: HingeRelease,
-    pub shear_y: HingeRelease,
-    pub shear_z: HingeRelease,
-    pub torsion_x: HingeRelease,
-    pub bending_y: HingeRelease,
-    pub bending_z: HingeRelease,
+    pub axial_x: TranslationalDofBehavior,
+    pub shear_y: TranslationalDofBehavior,
+    pub shear_z: TranslationalDofBehavior,
+    pub torsion_x: RotationalDofBehavior,
+    pub bending_y: RotationalDofBehavior,
+    pub bending_z: RotationalDofBehavior,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
@@ -353,8 +346,8 @@ pub struct StructuralLoadCase {
     pub name: String,
     pub action_category: LoadActionCategory,
     pub self_weight_active: bool,
-    /// Acceleration multiplier vector for self-weight (e.g. [0.0, 0.0, -1.0]).
-    pub self_weight_factor: [f64; 3],
+    /// Acceleration multiplier vector for self-weight (e.g. [0.0, 0.0, -1.0] as dimensionless gravity factors).
+    pub self_weight_factor: [FiniteFactor; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub static_analysis_setting_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -376,7 +369,8 @@ pub enum CombinationType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LoadCombinationItem {
     pub load_case_id: u32,
-    pub factor: f64,
+    /// Dimensionless load combination multiplier.
+    pub factor: FiniteFactor,
 }
 
 /// A structural load combination.
@@ -612,15 +606,22 @@ impl StructuralModel {
                     field: "elastic_modulus",
                 });
             }
-            if !mat.poisson_ratio.is_finite()
-                || mat.poisson_ratio <= -1.0
-                || mat.poisson_ratio >= 0.5
-            {
+            let nu = mat.poisson_ratio.value();
+            if !nu.is_finite() || nu <= -1.0 || nu >= 0.5 {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "material",
                     id: mat.id,
                     field: "poisson_ratio",
                 });
+            }
+            if let Some(alpha) = &mat.thermal_expansion_coefficient {
+                if !alpha.is_finite() {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "material",
+                        id: mat.id,
+                        field: "thermal_expansion_coefficient",
+                    });
+                }
             }
             if !mat.unit_weight.is_finite() || mat.unit_weight.value() <= 0.0 {
                 return Err(StructuralValidationError::NonFiniteValue {
@@ -741,25 +742,36 @@ impl StructuralModel {
                     id: hinge.id,
                 });
             }
-            let check_hinge_release =
-                |rel: HingeRelease, field: &'static str| -> Result<(), StructuralValidationError> {
-                    if let HingeRelease::Spring(k) = rel {
-                        if !k.is_finite() || k <= 0.0 {
-                            return Err(StructuralValidationError::NonFiniteValue {
-                                entity: "member_hinge",
-                                id: hinge.id,
-                                field,
-                            });
-                        }
+            for (rel, field) in [
+                (hinge.axial_x, "axial_x"),
+                (hinge.shear_y, "shear_y"),
+                (hinge.shear_z, "shear_z"),
+            ] {
+                if let TranslationalDofBehavior::Spring(k) = rel {
+                    if !k.is_finite() || k.value() <= 0.0 {
+                        return Err(StructuralValidationError::NonFiniteValue {
+                            entity: "member_hinge",
+                            id: hinge.id,
+                            field,
+                        });
                     }
-                    Ok(())
-                };
-            check_hinge_release(hinge.axial_x, "axial_x")?;
-            check_hinge_release(hinge.shear_y, "shear_y")?;
-            check_hinge_release(hinge.shear_z, "shear_z")?;
-            check_hinge_release(hinge.torsion_x, "torsion_x")?;
-            check_hinge_release(hinge.bending_y, "bending_y")?;
-            check_hinge_release(hinge.bending_z, "bending_z")?;
+                }
+            }
+            for (rel, field) in [
+                (hinge.torsion_x, "torsion_x"),
+                (hinge.bending_y, "bending_y"),
+                (hinge.bending_z, "bending_z"),
+            ] {
+                if let RotationalDofBehavior::Spring(k) = rel {
+                    if !k.is_finite() || k.value() <= 0.0 {
+                        return Err(StructuralValidationError::NonFiniteValue {
+                            entity: "member_hinge",
+                            id: hinge.id,
+                            field,
+                        });
+                    }
+                }
+            }
         }
 
         // 6. Validate Members
@@ -842,25 +854,12 @@ impl StructuralModel {
                     });
                 }
             }
-            let check_support_spring =
-                |sp: SupportSpring, field: &'static str| -> Result<(), StructuralValidationError> {
-                    if let SupportSpring::Spring(k) = sp {
-                        if !k.is_finite() || k <= 0.0 {
-                            return Err(StructuralValidationError::NonFiniteValue {
-                                entity: "nodal_support",
-                                id: sup.id,
-                                field,
-                            });
-                        }
-                    }
-                    Ok(())
-                };
-            check_support_spring(sup.translation_x, "translation_x")?;
-            check_support_spring(sup.translation_y, "translation_y")?;
-            check_support_spring(sup.translation_z, "translation_z")?;
-            check_support_spring(sup.rotation_x, "rotation_x")?;
-            check_support_spring(sup.rotation_y, "rotation_y")?;
-            check_support_spring(sup.rotation_z, "rotation_z")?;
+            crate::surfaces_and_connections::validate_dof_set(
+                "nodal_support",
+                sup.id,
+                [sup.translation_x, sup.translation_y, sup.translation_z],
+                [sup.rotation_x, sup.rotation_y, sup.rotation_z],
+            )?;
         }
 
         // 8. Validate Static Analysis Settings
@@ -893,8 +892,8 @@ impl StructuralModel {
                     });
                 }
             }
-            for (idx, &factor) in lc.self_weight_factor.iter().enumerate() {
-                if !factor.is_finite() {
+            for (idx, factor) in lc.self_weight_factor.iter().enumerate() {
+                if !factor.value().is_finite() {
                     return Err(StructuralValidationError::NonFiniteValue {
                         entity: "load_case",
                         id: lc.id,
@@ -933,7 +932,7 @@ impl StructuralModel {
                         target_id: item.load_case_id,
                     });
                 }
-                if !item.factor.is_finite() {
+                if !item.factor.value().is_finite() {
                     return Err(StructuralValidationError::NonFiniteValue {
                         entity: "load_combination",
                         id: combo.id,

@@ -3,23 +3,21 @@
 
 use crate::workers::audit::{WorkerAuditEvent, WorkerAuditEventKind, WorkerAuditLog};
 use crate::workers::registry::{ResolvedWorkerLaunchSpec, WorkerRegistry, WorkerRegistryError};
+use cemp_adapter_api::supervision::{
+    read_bounded_line, BoundedLineRead, BoundedStderrBuffer, MAX_STDERR_LINE_BYTES,
+};
 use cemp_adapter_api::{
     prepare_std_command, ProcessContainmentGuard, ProtocolValidationError, ShutdownRequestPayload,
     WorkerMessage, WorkerMessageEnvelope,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-
-/// Maximum length in bytes of a single captured stderr diagnostic line.
-const MAX_STDERR_LINE_BYTES: usize = 4096;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerProcessError {
@@ -71,7 +69,7 @@ pub struct ManagedWorkerProcess {
     stdout_rx: mpsc::Receiver<StdoutFrameEvent>,
     stdout_task: Option<JoinHandle<()>>,
     stderr_task: Option<JoinHandle<()>>,
-    stderr_buffer: Arc<Mutex<VecDeque<String>>>,
+    stderr_buffer: BoundedStderrBuffer,
     reaped_status: Option<WorkerExitStatus>,
     audit_log: WorkerAuditLog,
 }
@@ -211,7 +209,10 @@ impl ManagedWorkerProcess {
         });
 
         let max_stderr_lines = launch_spec.max_stderr_lines;
-        let stderr_buffer = Arc::new(Mutex::new(VecDeque::with_capacity(max_stderr_lines)));
+        let stderr_buffer = BoundedStderrBuffer::new(
+            max_stderr_lines,
+            max_stderr_lines.saturating_mul(MAX_STDERR_LINE_BYTES),
+        );
         let stderr_buf_clone = stderr_buffer.clone();
 
         let stderr_task = tokio::spawn(async move {
@@ -220,27 +221,11 @@ impl ManagedWorkerProcess {
                 match read_bounded_line(&mut reader, MAX_STDERR_LINE_BYTES).await {
                     Ok(BoundedLineRead::Eof) | Err(_) => break,
                     Ok(BoundedLineRead::Line(bytes)) => {
-                        let text = String::from_utf8_lossy(&bytes)
-                            .trim_end_matches(['\r', '\n'])
-                            .to_string();
-                        if !text.is_empty() {
-                            if let Ok(mut guard) = stderr_buf_clone.lock() {
-                                if guard.len() >= max_stderr_lines {
-                                    guard.pop_front();
-                                }
-                                guard.push_back(text);
-                            }
-                        }
+                        let text = String::from_utf8_lossy(&bytes);
+                        stderr_buf_clone.push_raw_line(&text);
                     }
                     Ok(BoundedLineRead::Oversized(len)) => {
-                        if let Ok(mut guard) = stderr_buf_clone.lock() {
-                            if guard.len() >= max_stderr_lines {
-                                guard.pop_front();
-                            }
-                            guard.push_back(format!(
-                                "[stderr line truncated: {len} bytes exceeded {MAX_STDERR_LINE_BYTES}]"
-                            ));
-                        }
+                        stderr_buf_clone.mark_oversized_line(len);
                     }
                 }
             }
@@ -279,10 +264,7 @@ impl ManagedWorkerProcess {
 
     /// Returns a snapshot of captured stderr lines (ring-buffered).
     pub fn stderr_tail(&self) -> Vec<String> {
-        match self.stderr_buffer.lock() {
-            Ok(guard) => guard.iter().cloned().collect(),
-            Err(_) => Vec::new(),
-        }
+        self.stderr_buffer.tail()
     }
 
     /// Serializes and writes a single JSON Lines message envelope to the worker's stdin.
@@ -466,67 +448,6 @@ impl ManagedWorkerProcess {
         }
         if let Some(handle) = self.stderr_task.take() {
             let _ = tokio::time::timeout(Duration::from_millis(250), handle).await;
-        }
-    }
-}
-
-enum BoundedLineRead {
-    Line(Vec<u8>),
-    Oversized(usize),
-    Eof,
-}
-
-/// Reads a single `\n`-terminated line from `reader`, capping allocation at `max_bytes + 1`.
-/// If a line exceeds `max_bytes`, drains the remainder of the line without buffering it
-/// and returns `BoundedLineRead::Oversized(total_bytes_in_line)`.
-async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> std::io::Result<BoundedLineRead> {
-    let mut accumulated = Vec::new();
-    let mut total_bytes = 0usize;
-    let mut oversized = false;
-
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if total_bytes == 0 {
-                return Ok(BoundedLineRead::Eof);
-            }
-            if oversized {
-                return Ok(BoundedLineRead::Oversized(total_bytes));
-            }
-            return Ok(BoundedLineRead::Line(accumulated));
-        }
-
-        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk_len = newline_pos + 1;
-            total_bytes = total_bytes.saturating_add(chunk_len);
-            if !oversized {
-                if total_bytes <= max_bytes {
-                    accumulated.extend_from_slice(&available[..chunk_len]);
-                } else {
-                    oversized = true;
-                    accumulated.clear();
-                }
-            }
-            reader.consume(chunk_len);
-            if oversized {
-                return Ok(BoundedLineRead::Oversized(total_bytes));
-            }
-            return Ok(BoundedLineRead::Line(accumulated));
-        } else {
-            let chunk_len = available.len();
-            total_bytes = total_bytes.saturating_add(chunk_len);
-            if !oversized {
-                if total_bytes <= max_bytes {
-                    accumulated.extend_from_slice(available);
-                } else {
-                    oversized = true;
-                    accumulated.clear();
-                }
-            }
-            reader.consume(chunk_len);
         }
     }
 }

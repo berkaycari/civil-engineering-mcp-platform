@@ -751,6 +751,7 @@ The active flagship model in `C:\Users\Berkay\Desktop\dask yarışma` is **11 Ö
 ---
 
 ### Phase ID: `H2`
+- **Status:** `Completed` (2026-11-15 — see [H2 Acceptance Record](docs/milestones/H2-canonical-core-units-ipc-worker-convergence-acceptance.md))
 - **Title:** Canonical Core Unification, Units Parity, Large-Payload IPC Transport & Worker Convergence
 - **Objective:** Eliminate domain/runtime duplication, close unit/precision holes, and unlock multi-megabyte model/drawing transfer over bounded stdio IPC.
 - **Problems Addressed:** `CORE-001`, `CORE-004`, `UNIT-001`, `UNIT-002`, `UNIT-003`, `CORE-002` (M4 vs M8 supervisor unification), `RFEM-003` (runtime convergence), `DASK-002` (shared file-ref IPC infrastructure)
@@ -929,3 +930,4 @@ flowchart TD
 | 2026-11-15 | **Pass 1 — Audit A** | `ece0f604739c4b442678f0ff7cf6c4a21be62286` | Completed Core Platform & Architecture audit (crates, M1–M8 matrix, 10-Q canonical model, units/precision, security/trust boundaries, 39-tool MCP inventory, M8 Python runtime, CI/cross-platform matrix); recorded initial Findings `CORE-001..004`, `UNIT-001..003`, `SEC-001..003`, `PY-001`, `PLAT-001`, `MCP-001`. |
 | 2026-11-15 | **Pass 2 — Audit B** | `ece0f604739c4b442678f0ff7cf6c4a21be62286` | Completed Application Integrations (AutoCAD, Excel, RFEM 6, SAP2000, Primavera P6 + PDF-to-Schedule), Reference Repo evaluations (`U-C4N/Autocad-MCP`, `fcocarrascob/Skills_SAP`), Consolidated MCP Tool Catalog + Discovery architecture (Sections 4–6); appended Findings `ACAD-001..002`, `EXCEL-001`, `RFEM-001..003`, `SAP-001`, `P6-001..002`, `MCP-002`. |
 | 2026-11-15 | **Pass 3 — Audit C** | `ece0f604739c4b442678f0ff7cf6c4a21be62286` | Completed strictly read-only DASK Project Readiness Audit (`C:\Users\Berkay\Desktop\dask yarışma`: `Orgu_Avlu_R04_Model.json`, `Orgu_Avlu_R04.xlsx`, `Pafta.dxf`, `mcp_config.json`), appended Findings `DASK-001..006` (29 total findings), synthesized final Executive Summary, Acceptance Matrix, dependency-ordered `H1..H8` Hardening Roadmap, Critical Path Mermaid DAG, and Complete Registers. |
+| 2026-11-15 | **H2 Execution** | Post-`H1` (`461fb352`) | Completed `H2` (Canonical Core Unification, Units Parity, `cemp.worker.ipc` v1.1 Large-Payload File-Ref Transport, and M4/M8/RFEM-003 Worker Supervision Convergence). Recorded verification evidence in [H2 Acceptance Record](docs/milestones/H2-canonical-core-units-ipc-worker-convergence-acceptance.md). |

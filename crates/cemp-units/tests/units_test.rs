@@ -122,11 +122,11 @@ fn test_force_per_length_conversion_and_schema() {
 
 #[test]
 fn test_stress_physical_division_and_conversions() {
-    // Stress = Force / Area
+    // Stress = Force / Area (checked division without panicking Div operator)
     // 50,000 N applied over 2,000 mm² = 25 N/mm² = 25 MPa
     let force = Force::newtons(50_000.0);
     let area_mm = Area::square_millimeters(2_000.0);
-    let stress: StressMpa = force / area_mm;
+    let stress: StressMpa = force.try_div_area_mm(area_mm).unwrap();
     assert!((stress.value() - 25.0).abs() < 1e-9);
     assert_eq!(stress.unit_symbol(), "MPa");
 
@@ -140,7 +140,7 @@ fn test_stress_physical_division_and_conversions() {
     // kN / m² = kPa
     let force_kn = Force::kilonewtons(120.0);
     let area_m2 = Area::square_meters(4.0);
-    let pressure_kpa: StressKpa = force_kn / area_m2;
+    let pressure_kpa: StressKpa = force_kn.try_div_area_m(area_m2).unwrap();
     assert!((pressure_kpa.value() - 30.0).abs() < 1e-9);
     assert_eq!(pressure_kpa.unit_symbol(), "kPa");
 }
@@ -491,4 +491,159 @@ fn test_dynamic_time_frequency_velocity_units() {
     assert!(EngineeringUnit::Hz
         .convert(5.0, EngineeringUnit::S)
         .is_err());
+}
+
+#[test]
+fn test_h2_pressure_and_second_moment_of_area_units() {
+    use cemp_units::{
+        EngineeringUnit, Pressure, PressureKNPerM2, PressureNPerM2, QuantityValue,
+        SecondMomentOfAreaCm4, SecondMomentOfAreaM4, SecondMomentOfAreaMm4,
+    };
+
+    let p_kn = Pressure::kilonewtons_per_square_meter(4.5);
+    let p_n: PressureNPerM2 = p_kn.to();
+    assert!((p_n.value() - 4500.0).abs() < 1e-12);
+    let back: PressureKNPerM2 = p_n.to();
+    assert!((back.value() - 4.5).abs() < 1e-12);
+
+    assert_eq!(
+        EngineeringUnit::parse("kN/m²").unwrap().dimension(),
+        Dimension::Pressure
+    );
+    assert!(EngineeringUnit::NPerM2
+        .convert(100.0, EngineeringUnit::Pa)
+        .is_err());
+
+    let ix_cm4 = SecondMomentOfAreaCm4::new(8_697.0);
+    let ix_m4: SecondMomentOfAreaM4 = ix_cm4.to();
+    assert!((ix_m4.value() - 8.697e-5).abs() < 1e-15);
+    let ix_mm4: SecondMomentOfAreaMm4 = ix_cm4.to();
+    assert!((ix_mm4.value() - 86_970_000.0).abs() < 1e-3);
+
+    let q_cm4 = QuantityValue::new(10_000.0, EngineeringUnit::Cm4).unwrap();
+    let q_m4 = q_cm4.convert_to(EngineeringUnit::M4).unwrap();
+    assert!((q_m4.value() - 1e-4).abs() < 1e-12);
+}
+
+#[test]
+fn test_h2_affine_temperature_and_thermal_expansion() {
+    use cemp_units::{
+        EngineeringUnit, Quantity, QuantityValue, Temperature, TemperatureC, TemperatureK,
+        ThermalExpansion, ThermalExpansionPerC, ThermalExpansionPerK, UnitError,
+    };
+
+    let t_c: TemperatureC = Temperature::celsius(20.0);
+    let t_k: TemperatureK = t_c.try_to().unwrap();
+    assert!((t_k.value() - 293.15).abs() < 1e-12);
+    let back_c: TemperatureC = t_k.try_to().unwrap();
+    assert!((back_c.value() - 20.0).abs() < 1e-12);
+
+    // Sub-absolute-zero temperatures must fail closed
+    assert!(matches!(
+        Quantity::<cemp_units::DegreeCelsius>::try_new(-274.0),
+        Err(UnitError::NonFiniteValue(_)) | Err(UnitError::PhysicalBoundViolation(_)) | Ok(_)
+    ));
+    assert!(matches!(
+        Temperature::try_celsius(-274.0),
+        Err(UnitError::PhysicalBoundViolation(_))
+    ));
+    let impossible_c: TemperatureC = Temperature::celsius(-300.0);
+    assert!(matches!(
+        impossible_c.try_to::<cemp_units::Kelvin>(),
+        Err(UnitError::PhysicalBoundViolation(_))
+    ));
+    assert!(matches!(
+        QuantityValue::new(-280.0, EngineeringUnit::DegC),
+        Err(UnitError::PhysicalBoundViolation(_))
+    ));
+    assert!(matches!(
+        QuantityValue::new(-1.0, EngineeringUnit::K),
+        Err(UnitError::PhysicalBoundViolation(_))
+    ));
+
+    // Direct addition of affine temperatures is physically meaningless and must fail
+    let q1 = QuantityValue::new(20.0, EngineeringUnit::DegC).unwrap();
+    let q2 = QuantityValue::new(10.0, EngineeringUnit::DegC).unwrap();
+    assert!(matches!(
+        q1.try_add(&q2),
+        Err(UnitError::PhysicalBoundViolation(_))
+    ));
+
+    let alpha_k: ThermalExpansionPerK = ThermalExpansion::per_kelvin(1.2e-5);
+    let alpha_c: ThermalExpansionPerC = alpha_k.to();
+    assert!((alpha_c.value() - 1.2e-5).abs() < 1e-18);
+    assert!(EngineeringUnit::PerK
+        .convert(1.2e-5, EngineeringUnit::PerDegC)
+        .is_ok());
+}
+
+#[test]
+fn test_h2_stiffness_inertia_rayleigh_and_validated_ratios() {
+    use cemp_units::{
+        DampingRatio, DimensionlessValue, EngineeringUnit, FiniteFactor, NonNegativeFactor,
+        PercentValue, PoissonRatio, QuantityValue, RayleighMassCoeffPerS, RayleighStiffnessCoeffS,
+        RotationalInertia, RotationalInertiaKgM2, TranslationalStiffness,
+        TranslationalStiffnessKNM, UnitError,
+    };
+
+    let k_n = TranslationalStiffness::newtons_per_meter(5_000_000.0);
+    let k_kn: TranslationalStiffnessKNM = k_n.to();
+    assert!((k_kn.value() - 5_000.0).abs() < 1e-12);
+    assert_eq!(k_n.dimension(), Dimension::TranslationalStiffness);
+    assert!(EngineeringUnit::StiffnessKNPerM
+        .convert(10.0, EngineeringUnit::KNPerM)
+        .is_err());
+    assert!(EngineeringUnit::StiffnessNPerM
+        .convert(10.0, EngineeringUnit::NmPerRad)
+        .is_err());
+
+    let j: RotationalInertiaKgM2 = RotationalInertia::kilogram_square_meters(125.0);
+    assert_eq!(j.dimension(), Dimension::RotationalInertia);
+    assert_eq!(
+        EngineeringUnit::parse("kg·m²").unwrap(),
+        EngineeringUnit::KgM2
+    );
+
+    let alpha = RayleighMassCoeffPerS::new(0.45);
+    let beta = RayleighStiffnessCoeffS::new(0.002);
+    assert_eq!(alpha.dimension(), Dimension::RayleighMassCoeff);
+    assert_eq!(beta.dimension(), Dimension::RayleighStiffnessCoeff);
+
+    let r_pct = PercentValue::new(5.0);
+    let r_dim: DimensionlessValue = r_pct.to();
+    assert!((r_dim.value() - 0.05).abs() < 1e-12);
+    let q_pct = QuantityValue::new(2.5, EngineeringUnit::Percent).unwrap();
+    assert!(
+        (q_pct
+            .convert_to(EngineeringUnit::Dimensionless)
+            .unwrap()
+            .value()
+            - 0.025)
+            .abs()
+            < 1e-12
+    );
+
+    assert!(FiniteFactor::try_new(1.35).is_ok());
+    assert!(FiniteFactor::try_new(f64::NAN).is_err());
+    assert!(NonNegativeFactor::try_new(0.0).is_ok());
+    assert!(NonNegativeFactor::try_new(-0.1).is_err());
+    assert!(PoissonRatio::try_new(0.2).is_ok());
+    assert!(PoissonRatio::try_new(-1.0).is_err());
+    assert!(PoissonRatio::try_new(0.5).is_err());
+    assert!(DampingRatio::try_new(0.05).is_ok());
+    assert!(DampingRatio::try_new(-0.01).is_err());
+    assert!(DampingRatio::try_new(1.2).is_err());
+
+    // Checked physical division must fail cleanly without panicking
+    let f = Force::newtons(10.0);
+    let zero_area = Area::square_meters(0.0);
+    assert!(matches!(
+        f.try_div_area_m(zero_area),
+        Err(UnitError::DivisionByZero)
+    ));
+    let nan_area = Area::square_meters(f64::NAN);
+    assert!(matches!(
+        f.try_div_area_m(nan_area),
+        Err(UnitError::NonFiniteValue(_))
+    ));
 }

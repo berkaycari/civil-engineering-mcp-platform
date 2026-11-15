@@ -334,20 +334,21 @@ pub struct AnalysisLoadingFactor {
     pub factor: f64,
 }
 
-/// Cryptographically sealed RFEM/solver analysis provenance evidence for Level 7 gating.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Cryptographically sealed vendor-neutral analysis provenance evidence for Level 7 gating.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct AnalysisProvenanceEvidence {
     pub schema_version: String,
     pub project_id: String,
     pub manifest_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_manifest_sha256: Option<String>,
-    pub rfem_model_name: String,
-    pub rfem_model_guid: String,
+    pub solver_name: String,
+    pub solver_version: String,
+    pub api_version: String,
+    pub model_name: String,
+    pub model_guid: String,
     pub model_revision: u64,
     pub model_sha256: String,
-    pub rfem_version: String,
-    pub dlubal_api_version: String,
     pub analysis_id: String,
     pub executed_at: String,
     #[serde(default)]
@@ -363,22 +364,182 @@ pub struct AnalysisProvenanceEvidence {
     pub result_bundle_sha256: String,
     pub source: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub solver_extensions: BTreeMap<String, serde_json::Value>,
     pub record_sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnalysisProvenanceEvidenceCompat {
+    pub schema_version: String,
+    pub project_id: String,
+    pub manifest_sha256: String,
+    #[serde(default)]
+    pub expected_manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub solver_name: Option<String>,
+    #[serde(default)]
+    pub solver_version: Option<String>,
+    #[serde(default)]
+    pub api_version: Option<String>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub model_guid: Option<String>,
+    // Legacy v1 RFEM aliases
+    #[serde(default)]
+    pub rfem_model_name: Option<String>,
+    #[serde(default)]
+    pub rfem_model_guid: Option<String>,
+    #[serde(default)]
+    pub rfem_version: Option<String>,
+    #[serde(default)]
+    pub dlubal_api_version: Option<String>,
+    pub model_revision: u64,
+    pub model_sha256: String,
+    pub analysis_id: String,
+    pub executed_at: String,
+    #[serde(default)]
+    pub load_case_ids: Vec<u32>,
+    #[serde(default)]
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub loading_factors: BTreeMap<String, Vec<AnalysisLoadingFactor>>,
+    pub analysis_type: String,
+    pub solver_status: String,
+    #[serde(default)]
+    pub result_units: BTreeMap<String, String>,
+    pub result_bundle_sha256: String,
+    pub source: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub solver_extensions: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub record_sha256: String,
+}
+
+impl<'de> Deserialize<'de> for AnalysisProvenanceEvidence {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = AnalysisProvenanceEvidenceCompat::deserialize(deserializer)?;
+        let used_legacy = raw.rfem_model_name.is_some()
+            || raw.rfem_model_guid.is_some()
+            || raw.rfem_version.is_some()
+            || raw.dlubal_api_version.is_some();
+        Ok(Self {
+            schema_version: raw.schema_version.clone(),
+            project_id: raw.project_id,
+            manifest_sha256: raw.manifest_sha256,
+            expected_manifest_sha256: raw.expected_manifest_sha256,
+            solver_name: raw.solver_name.unwrap_or_else(|| {
+                if used_legacy || raw.schema_version == "cemp.analysis.provenance.v1" {
+                    "Dlubal RFEM".to_string()
+                } else {
+                    "UNKNOWN".to_string()
+                }
+            }),
+            solver_version: raw
+                .solver_version
+                .or(raw.rfem_version)
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            api_version: raw
+                .api_version
+                .or(raw.dlubal_api_version)
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            model_name: raw
+                .model_name
+                .or(raw.rfem_model_name)
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            model_guid: raw
+                .model_guid
+                .or(raw.rfem_model_guid)
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            model_revision: raw.model_revision,
+            model_sha256: raw.model_sha256,
+            analysis_id: raw.analysis_id,
+            executed_at: raw.executed_at,
+            load_case_ids: raw.load_case_ids,
+            load_combination_ids: raw.load_combination_ids,
+            loading_factors: raw.loading_factors,
+            analysis_type: raw.analysis_type,
+            solver_status: raw.solver_status,
+            result_units: raw.result_units,
+            result_bundle_sha256: raw.result_bundle_sha256,
+            source: raw.source,
+            created_at: raw.created_at,
+            solver_extensions: raw.solver_extensions,
+            record_sha256: raw.record_sha256,
+        })
+    }
 }
 
 impl AnalysisProvenanceEvidence {
     pub fn compute_record_sha256(&self) -> Result<String, serde_json::Error> {
+        if self.schema_version == "cemp.analysis.provenance.v1" && self.solver_extensions.is_empty()
+        {
+            #[derive(Serialize)]
+            struct LegacyV1CanonicalPayload<'a> {
+                schema_version: &'a str,
+                project_id: &'a str,
+                manifest_sha256: &'a str,
+                rfem_model_name: &'a str,
+                rfem_model_guid: &'a str,
+                model_revision: u64,
+                model_sha256: &'a str,
+                rfem_version: &'a str,
+                dlubal_api_version: &'a str,
+                analysis_id: &'a str,
+                executed_at: &'a str,
+                load_case_ids: &'a [u32],
+                load_combination_ids: &'a [u32],
+                loading_factors: &'a BTreeMap<String, Vec<AnalysisLoadingFactor>>,
+                analysis_type: &'a str,
+                solver_status: &'a str,
+                result_units: &'a BTreeMap<String, String>,
+                result_bundle_sha256: &'a str,
+                source: &'a str,
+                created_at: &'a str,
+            }
+            let payload = LegacyV1CanonicalPayload {
+                schema_version: &self.schema_version,
+                project_id: &self.project_id,
+                manifest_sha256: &self.manifest_sha256,
+                rfem_model_name: &self.model_name,
+                rfem_model_guid: &self.model_guid,
+                model_revision: self.model_revision,
+                model_sha256: &self.model_sha256,
+                rfem_version: &self.solver_version,
+                dlubal_api_version: &self.api_version,
+                analysis_id: &self.analysis_id,
+                executed_at: &self.executed_at,
+                load_case_ids: &self.load_case_ids,
+                load_combination_ids: &self.load_combination_ids,
+                loading_factors: &self.loading_factors,
+                analysis_type: &self.analysis_type,
+                solver_status: &self.solver_status,
+                result_units: &self.result_units,
+                result_bundle_sha256: &self.result_bundle_sha256,
+                source: &self.source,
+                created_at: &self.created_at,
+            };
+            let bytes = serde_json::to_vec(&payload)?;
+            return Ok(hex::encode(Sha256::digest(&bytes)));
+        }
+
         #[derive(Serialize)]
-        struct CanonicalPayload<'a> {
+        struct CanonicalPayloadV2<'a> {
             schema_version: &'a str,
             project_id: &'a str,
             manifest_sha256: &'a str,
-            rfem_model_name: &'a str,
-            rfem_model_guid: &'a str,
+            solver_name: &'a str,
+            solver_version: &'a str,
+            api_version: &'a str,
+            model_name: &'a str,
+            model_guid: &'a str,
             model_revision: u64,
             model_sha256: &'a str,
-            rfem_version: &'a str,
-            dlubal_api_version: &'a str,
             analysis_id: &'a str,
             executed_at: &'a str,
             load_case_ids: &'a [u32],
@@ -390,17 +551,19 @@ impl AnalysisProvenanceEvidence {
             result_bundle_sha256: &'a str,
             source: &'a str,
             created_at: &'a str,
+            solver_extensions: &'a BTreeMap<String, serde_json::Value>,
         }
-        let payload = CanonicalPayload {
+        let payload = CanonicalPayloadV2 {
             schema_version: &self.schema_version,
             project_id: &self.project_id,
             manifest_sha256: &self.manifest_sha256,
-            rfem_model_name: &self.rfem_model_name,
-            rfem_model_guid: &self.rfem_model_guid,
+            solver_name: &self.solver_name,
+            solver_version: &self.solver_version,
+            api_version: &self.api_version,
+            model_name: &self.model_name,
+            model_guid: &self.model_guid,
             model_revision: self.model_revision,
             model_sha256: &self.model_sha256,
-            rfem_version: &self.rfem_version,
-            dlubal_api_version: &self.dlubal_api_version,
             analysis_id: &self.analysis_id,
             executed_at: &self.executed_at,
             load_case_ids: &self.load_case_ids,
@@ -412,6 +575,7 @@ impl AnalysisProvenanceEvidence {
             result_bundle_sha256: &self.result_bundle_sha256,
             source: &self.source,
             created_at: &self.created_at,
+            solver_extensions: &self.solver_extensions,
         };
         let bytes = serde_json::to_vec(&payload)?;
         Ok(hex::encode(Sha256::digest(&bytes)))
@@ -1273,7 +1437,8 @@ fn check_materials(
         if !mat.elastic_modulus.is_finite() || mat.elastic_modulus.value() <= 0.0 {
             failures.push(format!("Material {} has invalid E", mat.id));
         }
-        if !mat.poisson_ratio.is_finite() || mat.poisson_ratio <= -1.0 || mat.poisson_ratio >= 0.5 {
+        let nu = mat.poisson_ratio.value();
+        if !nu.is_finite() || nu <= -1.0 || nu >= 0.5 {
             failures.push(format!("Material {} has invalid Poisson ratio", mat.id));
         }
         if !mat.unit_weight.is_finite() || mat.unit_weight.value() <= 0.0 {
@@ -1291,8 +1456,7 @@ fn check_materials(
                     ortho_by_mat.get(&mat.id),
                     Some(MaterialConstitutiveModel::Orthotropic { .. })
                 ) {
-                    let expected_g =
-                        mat.elastic_modulus.value() / (2.0 * (1.0 + mat.poisson_ratio));
+                    let expected_g = mat.elastic_modulus.value() / (2.0 * (1.0 + nu));
                     let rel_diff = (g.value() - expected_g).abs() / expected_g.max(1.0);
                     if rel_diff > tol.material_elastic_rel_tol {
                         failures.push(format!(
@@ -1628,14 +1792,6 @@ fn check_cross_sections(
     )
 }
 
-fn is_restrained(spring: crate::SupportSpring) -> bool {
-    match spring {
-        crate::SupportSpring::Fixed => true,
-        crate::SupportSpring::Free => false,
-        crate::SupportSpring::Spring(k) => k.is_finite() && k > 0.0,
-    }
-}
-
 fn is_translational_restrained(beh: TranslationalDofBehavior) -> bool {
     match beh {
         TranslationalDofBehavior::Fixed => true,
@@ -1695,12 +1851,12 @@ fn check_supports(
             }
             all_supported_node_ids.insert(nid);
         }
-        tx |= is_restrained(sup.translation_x);
-        ty |= is_restrained(sup.translation_y);
-        tz |= is_restrained(sup.translation_z);
-        rx |= is_restrained(sup.rotation_x);
-        ry |= is_restrained(sup.rotation_y);
-        rz |= is_restrained(sup.rotation_z);
+        tx |= is_translational_restrained(sup.translation_x);
+        ty |= is_translational_restrained(sup.translation_y);
+        tz |= is_translational_restrained(sup.translation_z);
+        rx |= is_rotational_restrained(sup.rotation_x);
+        ry |= is_rotational_restrained(sup.rotation_y);
+        rz |= is_rotational_restrained(sup.rotation_z);
     }
 
     if let Some(extended) = ext {
@@ -1907,27 +2063,33 @@ fn check_hinges_and_connections(
             .end_hinge_id
             .and_then(|id| hinge_map.get(&id).copied());
         if let (Some(sh), Some(eh)) = (start, end) {
-            if sh.axial_x == crate::HingeRelease::Free && eh.axial_x == crate::HingeRelease::Free {
+            if sh.axial_x == TranslationalDofBehavior::Free
+                && eh.axial_x == TranslationalDofBehavior::Free
+            {
                 failures.push(format!(
                     "Member {} releases axial_x at both ends (axial mechanism)",
                     member.id
                 ));
             }
-            if sh.torsion_x == crate::HingeRelease::Free
-                && eh.torsion_x == crate::HingeRelease::Free
+            if sh.torsion_x == RotationalDofBehavior::Free
+                && eh.torsion_x == RotationalDofBehavior::Free
             {
                 failures.push(format!(
                     "Member {} releases torsion_x at both ends (torsional spin mechanism)",
                     member.id
                 ));
             }
-            if sh.shear_y == crate::HingeRelease::Free && eh.shear_y == crate::HingeRelease::Free {
+            if sh.shear_y == TranslationalDofBehavior::Free
+                && eh.shear_y == TranslationalDofBehavior::Free
+            {
                 failures.push(format!(
                     "Member {} releases shear_y at both ends",
                     member.id
                 ));
             }
-            if sh.shear_z == crate::HingeRelease::Free && eh.shear_z == crate::HingeRelease::Free {
+            if sh.shear_z == TranslationalDofBehavior::Free
+                && eh.shear_z == TranslationalDofBehavior::Free
+            {
                 failures.push(format!(
                     "Member {} releases shear_z at both ends",
                     member.id
@@ -2066,9 +2228,9 @@ fn check_load_cases_and_combinations(
         let has_nf = model.nodal_forces.iter().any(|f| f.load_case_id == lc.id);
         let has_nm = model.nodal_moments.iter().any(|m| m.load_case_id == lc.id);
         let has_ml = model.member_loads.iter().any(|l| l.load_case_id == lc.id);
-        let sw_mag = (lc.self_weight_factor[0].powi(2)
-            + lc.self_weight_factor[1].powi(2)
-            + lc.self_weight_factor[2].powi(2))
+        let sw_mag = (lc.self_weight_factor[0].value().powi(2)
+            + lc.self_weight_factor[1].value().powi(2)
+            + lc.self_weight_factor[2].value().powi(2))
         .sqrt();
         if lc.self_weight_active && sw_mag <= 1.0e-9 {
             failures.push(format!(
@@ -2899,9 +3061,9 @@ fn compute_load_case_wrench(
                         0.5 * (a.z.value() + b.z.value()),
                     ];
                     let f = [
-                        weight_per_len * len * lc.self_weight_factor[0],
-                        weight_per_len * len * lc.self_weight_factor[1],
-                        weight_per_len * len * lc.self_weight_factor[2],
+                        weight_per_len * len * lc.self_weight_factor[0].value(),
+                        weight_per_len * len * lc.self_weight_factor[1].value(),
+                        weight_per_len * len * lc.self_weight_factor[2].value(),
                     ];
                     w.add_point_force(mid, f);
                 }
@@ -2950,7 +3112,7 @@ fn compute_load_case_wrench(
                     ml.direction,
                     p1,
                     p2,
-                    member.rotation_angle_rad,
+                    member.rotation_angle_rad.value(),
                     &model.metadata.coordinate_system,
                 ) {
                     let mid = [
@@ -3041,7 +3203,7 @@ fn verify_equilibrium_and_superposition(
         let mut all_linear = true;
         for item in &combo.items {
             if let Some(w) = lc_wrenches.get(&item.load_case_id) {
-                combo_wrench.add_scaled(w, item.factor);
+                combo_wrench.add_scaled(w, item.factor.value());
             }
             if let Some(lc) = model.load_cases.iter().find(|l| l.id == item.load_case_id) {
                 if let Some(sid) = lc.static_analysis_setting_id {
@@ -3202,12 +3364,13 @@ fn check_combination_superposition(
                 .iter()
                 .find(|r| r.tag.is_none() && r.loading == *lc_key && r.node_id == node_id)
             {
-                expected_f[0] += item.factor * lc_row.r_x.value();
-                expected_f[1] += item.factor * lc_row.r_y.value();
-                expected_f[2] += item.factor * lc_row.r_z.value();
-                expected_m[0] += item.factor * lc_row.m_x.value();
-                expected_m[1] += item.factor * lc_row.m_y.value();
-                expected_m[2] += item.factor * lc_row.m_z.value();
+                let f = item.factor.value();
+                expected_f[0] += f * lc_row.r_x.value();
+                expected_f[1] += f * lc_row.r_y.value();
+                expected_f[2] += f * lc_row.r_z.value();
+                expected_m[0] += f * lc_row.m_x.value();
+                expected_m[1] += f * lc_row.m_y.value();
+                expected_m[2] += f * lc_row.m_z.value();
             }
         }
         let actual_f = [co_row.r_x.value(), co_row.r_y.value(), co_row.r_z.value()];
@@ -3261,9 +3424,10 @@ fn check_combination_superposition(
                 .iter()
                 .find(|d| d.tag.is_none() && d.loading == *lc_key && d.node_id == node_id)
             {
-                expected_u[0] += item.factor * lc_disp.u_x.value();
-                expected_u[1] += item.factor * lc_disp.u_y.value();
-                expected_u[2] += item.factor * lc_disp.u_z.value();
+                let f = item.factor.value();
+                expected_u[0] += f * lc_disp.u_x.value();
+                expected_u[1] += f * lc_disp.u_y.value();
+                expected_u[2] += f * lc_disp.u_z.value();
             } else {
                 complete = false;
                 break;
@@ -4433,15 +4597,16 @@ fn check_dynamic_model_and_results(
                     }
                     if let Some(last) = mset.modes.last() {
                         if let Some(target) = setting.target_cumulative_mass_ratio {
-                            if last.cumulative_mass_factor_x < target
-                                && last.cumulative_mass_factor_y < target
+                            let target_v = target.value();
+                            if last.cumulative_mass_factor_x < target_v
+                                && last.cumulative_mass_factor_y < target_v
                             {
                                 failures.push(format!(
                                     "Modal setting {} horizontal cumulative mass ratio ({:.3}, {:.3}) below target {:.3}",
                                     setting.id,
                                     last.cumulative_mass_factor_x,
                                     last.cumulative_mass_factor_y,
-                                    target
+                                    target_v
                                 ));
                             }
                         }
@@ -4760,17 +4925,24 @@ fn check_analysis_provenance_integrity(
         );
     }
 
-    if ap.rfem_version.trim().is_empty() || ap.rfem_version.eq_ignore_ascii_case("UNKNOWN") {
+    if ap.solver_name.trim().is_empty() || ap.solver_name.eq_ignore_ascii_case("UNKNOWN") {
         failures.push(format!(
-            "Analysis provenance rfem_version is '{}' (unverified RFEM version cannot pass Level 7)",
-            ap.rfem_version
+            "Analysis provenance solver_name is '{}' (unverified solver identity cannot pass Level 7)",
+            ap.solver_name
         ));
     }
 
-    if ap.rfem_model_guid.trim().is_empty() || ap.rfem_model_guid.eq_ignore_ascii_case("UNKNOWN") {
+    if ap.solver_version.trim().is_empty() || ap.solver_version.eq_ignore_ascii_case("UNKNOWN") {
         failures.push(format!(
-            "Analysis provenance rfem_model_guid is '{}' (unverified RFEM model GUID cannot pass Level 7)",
-            ap.rfem_model_guid
+            "Analysis provenance solver_version is '{}' (unverified solver version cannot pass Level 7)",
+            ap.solver_version
+        ));
+    }
+
+    if ap.model_guid.trim().is_empty() || ap.model_guid.eq_ignore_ascii_case("UNKNOWN") {
+        failures.push(format!(
+            "Analysis provenance model_guid is '{}' (unverified solver model GUID cannot pass Level 7)",
+            ap.model_guid
         ));
     }
 
@@ -4808,9 +4980,10 @@ fn check_analysis_provenance_integrity(
         reference_id: ap.analysis_id.clone(),
         sha256: Some(ap.record_sha256.clone()),
         detail: format!(
-            "rfem_model='{}', rfem_version='{}', solver_status='{}', load_cases={:?}, load_combinations={:?}",
-            ap.rfem_model_name,
-            ap.rfem_version,
+            "solver='{}', model='{}', solver_version='{}', solver_status='{}', load_cases={:?}, load_combinations={:?}",
+            ap.solver_name,
+            ap.model_name,
+            ap.solver_version,
             ap.solver_status,
             ap.load_case_ids,
             ap.load_combination_ids

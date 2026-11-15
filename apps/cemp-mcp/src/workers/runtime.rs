@@ -9,6 +9,9 @@ use crate::workers::process::{
 use crate::workers::registry::{
     RegisteredWorkerSpec, WorkerRegistry, WorkerRegistryError, MAX_OPERATION_TIMEOUT_MS,
 };
+use cemp_adapter_api::transport::{
+    ArtifactStagingConfig, ArtifactTransportError, ArtifactTransportSession,
+};
 use cemp_adapter_api::{
     negotiate_capabilities, negotiate_protocol_version, permission_scope_satisfies,
     validate_identifier, CancellationRequestPayload, CapabilityContract, HandshakeRejectionPayload,
@@ -17,7 +20,7 @@ use cemp_adapter_api::{
     PermissionContext, PermissionScope, ProtocolValidationError, ProtocolVersion,
     ProtocolVersionRange, StructuredWorkerError, VerificationLevel, VersionedOperationRequest,
     WorkerDescriptor, WorkerHealthStatus, WorkerIdentityMismatchDetails, WorkerMessage,
-    WorkerMessageEnvelope,
+    WorkerMessageEnvelope, FEATURE_ARTIFACT_TRANSPORT_V1,
 };
 use cemp_project::Project;
 use serde::{Deserialize, Serialize};
@@ -36,77 +39,10 @@ fn next_correlation_id(prefix: &str) -> String {
 }
 
 // -----------------------------------------------------------------------------
-// 5.4 Worker Lifecycle State Machine
+// 5.4 Worker Lifecycle State Machine (converged in cemp-adapter-api)
 // -----------------------------------------------------------------------------
 
-/// Deterministic lifecycle state of a managed worker in the host runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkerLifecycleState {
-    Unavailable,
-    Stopped,
-    Starting,
-    Handshaking,
-    Ready,
-    Busy,
-    Stopping,
-    Crashed,
-    Faulted,
-    ReconciliationRequired,
-}
-
-impl WorkerLifecycleState {
-    /// Returns true if transitioning from `self` to `next` is valid in the state machine.
-    pub fn can_transition_to(self, next: Self) -> bool {
-        if self == next {
-            return true;
-        }
-        matches!(
-            (self, next),
-            (
-                Self::Stopped,
-                Self::Starting | Self::Unavailable | Self::Faulted
-            ) | (Self::Unavailable, Self::Starting | Self::Stopped)
-                | (
-                    Self::Starting,
-                    Self::Handshaking | Self::Faulted | Self::Crashed | Self::Unavailable
-                )
-                | (
-                    Self::Handshaking,
-                    Self::Ready | Self::Faulted | Self::Crashed | Self::Stopping
-                )
-                | (
-                    Self::Ready,
-                    Self::Busy
-                        | Self::Stopping
-                        | Self::Crashed
-                        | Self::Faulted
-                        | Self::ReconciliationRequired
-                )
-                | (
-                    Self::Busy,
-                    Self::Ready
-                        | Self::ReconciliationRequired
-                        | Self::Crashed
-                        | Self::Faulted
-                        | Self::Stopping
-                )
-                | (
-                    Self::ReconciliationRequired,
-                    Self::Ready | Self::Stopping | Self::Crashed | Self::Faulted | Self::Stopped
-                )
-                | (
-                    Self::Crashed,
-                    Self::Starting | Self::Faulted | Self::Stopped | Self::ReconciliationRequired
-                )
-                | (Self::Faulted, Self::Stopped)
-                | (
-                    Self::Stopping,
-                    Self::Stopped | Self::Faulted | Self::Crashed
-                )
-        )
-    }
-}
+pub use cemp_adapter_api::supervision::WorkerLifecycleState;
 
 // -----------------------------------------------------------------------------
 // Runtime Errors
@@ -219,6 +155,9 @@ pub enum WorkerRuntimeError {
         worker_id: String,
         max_restarts: u32,
     },
+
+    #[error("Artifact file transport error: {0}")]
+    ArtifactTransport(#[from] ArtifactTransportError),
 }
 
 // -----------------------------------------------------------------------------
@@ -376,6 +315,7 @@ impl WorkerRuntime {
                 "cancel.v1".to_string(),
                 "progress.v1".to_string(),
                 "reconcile.v1".to_string(),
+                FEATURE_ARTIFACT_TRANSPORT_V1.to_string(),
             ],
             slots,
             operation_ledger: BTreeMap::new(),
@@ -1141,7 +1081,7 @@ impl WorkerRuntime {
         }
 
         // Verify worker state and capability contract
-        let (capability, cancellation_grace_ms, max_frame_bytes) = {
+        let (capability, cancellation_grace_ms, max_frame_bytes, negotiated_minor) = {
             let slot = self
                 .slots
                 .get_mut(&request.worker_id)
@@ -1184,6 +1124,10 @@ impl WorkerRuntime {
                 cap,
                 slot.spec.cancellation_grace_timeout_ms,
                 slot.negotiated_max_frame_bytes,
+                slot.negotiated_version
+                    .as_ref()
+                    .map(|v| v.minor)
+                    .unwrap_or(0),
             )
         };
 
@@ -1230,6 +1174,61 @@ impl WorkerRuntime {
         }
 
         let corr_id = next_correlation_id("corr-op");
+        let payload_bytes = serde_json::to_vec(&request.payload)
+            .map_err(|e| ProtocolValidationError::MalformedJson(e.to_string()))?;
+        let staging_cfg = ArtifactStagingConfig::default();
+        let offload_threshold = staging_cfg
+            .inline_offload_threshold_bytes
+            .min(max_frame_bytes / 2);
+
+        let mut transport_session = if negotiated_minor >= 1 {
+            let staging_root = self
+                .workspace_dir
+                .as_deref()
+                .map(|d| d.join(".cemp-staging"))
+                .unwrap_or_else(|| std::env::temp_dir().join("cemp-worker-staging"));
+            Some(ArtifactTransportSession::create(
+                &staging_root,
+                &request.operation_id,
+                staging_cfg,
+            )?)
+        } else {
+            None
+        };
+
+        let (inline_payload, artifact_root_str, input_artifacts, output_slots) =
+            if let Some(session) = transport_session.as_mut() {
+                let slot = session.authorize_output_slot(
+                    "response_payload",
+                    "response.json",
+                    "application/json",
+                    None,
+                )?;
+                let in_refs = if payload_bytes.len() > offload_threshold {
+                    vec![session.stage_input_bytes(
+                        "request_payload",
+                        "request.json",
+                        "application/json",
+                        &payload_bytes,
+                    )?]
+                } else {
+                    Vec::new()
+                };
+                let inline = if in_refs.is_empty() {
+                    request.payload.clone()
+                } else {
+                    serde_json::json!({})
+                };
+                (
+                    inline,
+                    Some(session.artifact_root().to_string_lossy().into_owned()),
+                    in_refs,
+                    vec![slot],
+                )
+            } else {
+                (request.payload.clone(), None, Vec::new(), Vec::new())
+            };
+
         let op_envelope = WorkerMessageEnvelope::new(
             &corr_id,
             Some(request.operation_id.clone()),
@@ -1241,7 +1240,10 @@ impl WorkerRuntime {
                     timeout_ms: request.timeout_ms,
                     cancellation_grace_ms,
                 },
-                payload: request.payload.clone(),
+                payload: inline_payload,
+                artifact_root: artifact_root_str,
+                input_artifacts,
+                output_slots,
             }),
         );
 
@@ -1392,6 +1394,72 @@ impl WorkerRuntime {
                                 }
                             }
 
+                            let mut resolved_data = resp.data;
+                            if !resp.output_artifacts.is_empty() {
+                                if negotiated_minor < 1 {
+                                    return self
+                                        .abort_on_protocol_violation(
+                                            &request.worker_id,
+                                            &request.operation_id,
+                                            &corr_id,
+                                            &capability,
+                                            WorkerRuntimeError::Protocol(
+                                                ProtocolValidationError::InvalidOperationResponse(
+                                                    "v1.0 worker emitted output_artifacts".into(),
+                                                ),
+                                            ),
+                                        )
+                                        .await;
+                                }
+                                let verified_bytes = match transport_session
+                                    .as_ref()
+                                    .ok_or_else(|| {
+                                        ProtocolValidationError::InvalidOperationResponse(
+                                            "output_artifacts received without active staging session"
+                                                .into(),
+                                        )
+                                    })
+                                    .map_err(WorkerRuntimeError::Protocol)
+                                    .and_then(|sess| {
+                                        sess.read_verified_output_bytes(&resp.output_artifacts[0])
+                                            .map_err(WorkerRuntimeError::ArtifactTransport)
+                                    }) {
+                                    Ok(bytes) => bytes,
+                                    Err(err) => {
+                                        return self
+                                            .abort_on_protocol_violation(
+                                                &request.worker_id,
+                                                &request.operation_id,
+                                                &corr_id,
+                                                &capability,
+                                                err,
+                                            )
+                                            .await;
+                                    }
+                                };
+                                match serde_json::from_slice::<serde_json::Value>(&verified_bytes) {
+                                    Ok(v) => resolved_data = Some(v),
+                                    Err(e) => {
+                                        return self
+                                            .abort_on_protocol_violation(
+                                                &request.worker_id,
+                                                &request.operation_id,
+                                                &corr_id,
+                                                &capability,
+                                                WorkerRuntimeError::Protocol(
+                                                    ProtocolValidationError::MalformedJson(
+                                                        e.to_string(),
+                                                    ),
+                                                ),
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                            if let Some(session) = transport_session.take() {
+                                let _ = session.cleanup();
+                            }
+
                             let slot = self.slots.get_mut(&request.worker_id).unwrap();
                             let re_req = resp.state.requires_reconciliation();
                             if re_req {
@@ -1435,7 +1503,7 @@ impl WorkerRuntime {
                                 correlation_id: corr_id,
                                 capability_id: request.capability_id,
                                 state: resp.state,
-                                data: resp.data,
+                                data: resolved_data,
                                 error: resp.error,
                                 warnings: resp.warnings,
                                 progress_events,

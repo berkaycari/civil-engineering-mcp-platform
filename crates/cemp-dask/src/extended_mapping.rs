@@ -26,13 +26,14 @@ use cemp_structural::{
     StructuralNodalSupport, StructuralOrthotropicMaterial, StructuralSemiRigidJoint,
     StructuralStaticAnalysisSettings, StructuralSurface, StructuralSurfaceClassification,
     StructuralSurfaceLocalAxes, StructuralSurfaceOpening, StructuralSurfaceThickness,
-    StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase, SupportSpring,
-    SurfaceNormalSense, SurfaceStiffnessType, TimeHistoryExcitation, TimeIntegrationScheme,
-    TranslationalDofBehavior, UnsupportedEntityKind, UnsupportedEntityNotice,
+    StructuralTimeHistoryAnalysisSettings, StructuralTimeHistoryCase, SurfaceNormalSense,
+    SurfaceStiffnessType, TimeHistoryExcitation, TimeIntegrationScheme, TranslationalDofBehavior,
+    UnsupportedEntityKind, UnsupportedEntityNotice,
 };
 use cemp_units::{
-    AccelerationMps2, AreaM2, DensityKgM3, ForcePerLengthNM, LengthMeter, MassKg,
-    RotationalStiffnessNmRad, SpecificWeightNM3, StressPa, TimeS, STANDARD_GRAVITY_M_S2,
+    AccelerationMps2, AngleRad, AreaM2, DampingRatio, DensityKgM3, FiniteFactor, LengthMeter,
+    MassKg, NonNegativeFactor, RotationalStiffnessNmRad, SpecificWeightNM3, StressPa, TimeS,
+    TranslationalStiffnessNM, STANDARD_GRAVITY_M_S2,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -683,7 +684,7 @@ pub fn convert_dask_intermediate_to_extended(
                 name: format!("DASK Panel {t_mm:.3} mm Orthotropic"),
                 thickness: LengthMeter::new(t_mm / 1000.0),
                 material: MaterialReference::Orthotropic(primary_ortho_id),
-                orthotropic_rotation_rad: 0.0,
+                orthotropic_rotation_rad: AngleRad::new(0.0),
                 provenance: Some(InputProvenanceStatus::Measured),
                 comment: Some(format!("dask_thickness_key={key}")),
             });
@@ -696,7 +697,7 @@ pub fn convert_dask_intermediate_to_extended(
                 ),
                 thickness: LengthMeter::new(floor_plate_thickness_m),
                 material: MaterialReference::Orthotropic(primary_ortho_id),
-                orthotropic_rotation_rad: 0.0,
+                orthotropic_rotation_rad: AngleRad::new(0.0),
                 provenance: Some(floor_thickness_status),
                 comment: Some(format!(
                     "dask_thickness_key={key}; source={floor_thickness_source}; provenance={floor_thickness_status:?}"
@@ -863,7 +864,7 @@ pub fn convert_dask_intermediate_to_extended(
             openings: coplanar_openings,
             local_axes: StructuralSurfaceLocalAxes {
                 explicit_x_axis: Some([1.0, 0.0, 0.0]),
-                local_rotation_rad: 0.0,
+                local_rotation_rad: AngleRad::new(0.0),
                 normal_sense: SurfaceNormalSense::PositiveZ,
             },
             diaphragm_rigid_in_plane: false,
@@ -915,12 +916,12 @@ pub fn convert_dask_intermediate_to_extended(
         base_model.nodal_supports.push(StructuralNodalSupport {
             id: sup_id,
             node_ids: base_node_ids.iter().copied().collect(),
-            translation_x: SupportSpring::Fixed,
-            translation_y: SupportSpring::Fixed,
-            translation_z: SupportSpring::Fixed,
-            rotation_x: SupportSpring::Fixed,
-            rotation_y: SupportSpring::Fixed,
-            rotation_z: SupportSpring::Fixed,
+            translation_x: TranslationalDofBehavior::Fixed,
+            translation_y: TranslationalDofBehavior::Fixed,
+            translation_z: TranslationalDofBehavior::Fixed,
+            rotation_x: RotationalDofBehavior::Fixed,
+            rotation_y: RotationalDofBehavior::Fixed,
+            rotation_z: RotationalDofBehavior::Fixed,
             comment: Some(format!(
                 "Shaking-table fixed base nodes at z={min_z_m:.4} m +/- {:.1e} m",
                 options.base_elevation_tolerance_m
@@ -984,7 +985,7 @@ pub fn convert_dask_intermediate_to_extended(
             };
 
         let trans_behavior = match axial_k {
-            Some(k) => TranslationalDofBehavior::Spring(ForcePerLengthNM::new(k)),
+            Some(k) => TranslationalDofBehavior::Spring(TranslationalStiffnessNM::new(k)),
             None => TranslationalDofBehavior::Fixed,
         };
         semi_rigid_joints.push(StructuralSemiRigidJoint {
@@ -1104,7 +1105,11 @@ pub fn convert_dask_intermediate_to_extended(
         name: "G_SELF_WEIGHT".into(),
         action_category: LoadActionCategory::Permanent,
         self_weight_active: true,
-        self_weight_factor: [0.0, 0.0, -1.0],
+        self_weight_factor: [
+            FiniteFactor::from_finite_unchecked(0.0),
+            FiniteFactor::from_finite_unchecked(0.0),
+            FiniteFactor::from_finite_unchecked(-1.0),
+        ],
         static_analysis_setting_id: Some(1),
         comment: Some(
             "Self-weight + permanent gravity case for modal/seismic initialization".into(),
@@ -1125,7 +1130,7 @@ pub fn convert_dask_intermediate_to_extended(
             combination_type: CombinationType::Sls,
             items: vec![LoadCombinationItem {
                 load_case_id: lc_self_id,
-                factor: 1.0,
+                factor: FiniteFactor::from_finite_unchecked(1.0),
             }],
             comment: Some("Nominal gravity check combination".into()),
         });
@@ -1137,7 +1142,7 @@ pub fn convert_dask_intermediate_to_extended(
             combination_type: CombinationType::Seismic,
             items: vec![LoadCombinationItem {
                 load_case_id: lc_self_id,
-                factor: 1.0,
+                factor: FiniteFactor::from_finite_unchecked(1.0),
             }],
             comment: Some("Base gravity state paired with KYH1/KYH2 dynamic excitations".into()),
         });
@@ -1189,7 +1194,12 @@ pub fn convert_dask_intermediate_to_extended(
         id: ltm_id,
         name: "1.0 * G_SELF -> Mass XYZ".into(),
         load_case_id: lc_self_id,
-        factor: 1.0,
+        factor: NonNegativeFactor::try_new(1.0).map_err(|e| DaskError::InvalidValue {
+            entity: "load_to_mass_conversion",
+            id: "LTM-G-SELF".into(),
+            field: "factor".into(),
+            reason: e.to_string(),
+        })?,
         mass_directions: [true, true, true],
         comment: Some("Consistent mass direction mapping".into()),
     }];
@@ -1200,6 +1210,13 @@ pub fn convert_dask_intermediate_to_extended(
         DaskEntityKind::DampingDefinition,
         "DAMP-TIMBER-2PCT",
     )?;
+    let validated_damping =
+        DampingRatio::try_new(options.damping_ratio).map_err(|e| DaskError::InvalidValue {
+            entity: "damping_definition",
+            id: "DAMP-TIMBER-2PCT".into(),
+            field: "damping_ratio".into(),
+            reason: e.to_string(),
+        })?;
     let damping_definitions = vec![StructuralDampingDefinition {
         id: damp_id,
         name: format!(
@@ -1207,7 +1224,7 @@ pub fn convert_dask_intermediate_to_extended(
             options.damping_ratio * 100.0
         ),
         model: DampingModel::ConstantModalDamping {
-            damping_ratio: options.damping_ratio,
+            damping_ratio: validated_damping,
         },
         provenance: options.damping_provenance,
         comment: Some("Constant modal damping ratio for time-history/modal representation".into()),
@@ -1223,6 +1240,13 @@ pub fn convert_dask_intermediate_to_extended(
     });
 
     let modal_id = lookup_ext(&id_map, DaskEntityKind::ModalAnalysisSetting, "MODAL-DASK")?;
+    let validated_target_mass = NonNegativeFactor::try_new(options.target_cumulative_mass_ratio)
+        .map_err(|e| DaskError::InvalidValue {
+            entity: "modal_analysis_settings",
+            id: "MODAL-DASK".into(),
+            field: "target_cumulative_mass_ratio".into(),
+            reason: e.to_string(),
+        })?;
     let modal_analysis_settings = vec![StructuralModalAnalysisSettings {
         id: modal_id,
         name: "MODAL-DASK-EIGEN".into(),
@@ -1230,7 +1254,7 @@ pub fn convert_dask_intermediate_to_extended(
         mass_matrix_type: MassMatrixType::DiagonalLumped,
         eigen_solver: ModalEigenSolverMethod::Lanczos,
         neglect_masses_in_z: false,
-        target_cumulative_mass_ratio: Some(options.target_cumulative_mass_ratio),
+        target_cumulative_mass_ratio: Some(validated_target_mass),
         comment: Some(
             "Lanczos modal eigensolver >= 90% cumulative mass participation target".into(),
         ),
@@ -1326,7 +1350,14 @@ pub fn convert_dask_intermediate_to_extended(
             excitations: vec![TimeHistoryExcitation {
                 accelerogram_id: kyh1_id,
                 direction: kyh1_dir,
-                scale_factor: kyh1_scale,
+                scale_factor: FiniteFactor::try_new(kyh1_scale).map_err(|e| {
+                    DaskError::InvalidValue {
+                        entity: "time_history_case",
+                        id: "TH-KYH1".into(),
+                        field: "scale_factor".into(),
+                        reason: e.to_string(),
+                    }
+                })?,
                 arrival_time_offset: TimeS::new(0.0),
             }],
             initial_load_case_id: Some(lc_self_id),
@@ -1340,7 +1371,14 @@ pub fn convert_dask_intermediate_to_extended(
             excitations: vec![TimeHistoryExcitation {
                 accelerogram_id: kyh2_id,
                 direction: kyh2_dir,
-                scale_factor: kyh2_scale,
+                scale_factor: FiniteFactor::try_new(kyh2_scale).map_err(|e| {
+                    DaskError::InvalidValue {
+                        entity: "time_history_case",
+                        id: "TH-KYH2".into(),
+                        field: "scale_factor".into(),
+                        reason: e.to_string(),
+                    }
+                })?,
                 arrival_time_offset: TimeS::new(0.0),
             }],
             initial_load_case_id: Some(lc_self_id),
@@ -1640,9 +1678,9 @@ fn build_orthotropic_material(
                 g12: StressPa::new(ov.g12_pa),
                 g13: ov.g13_pa.map(StressPa::new),
                 g23: ov.g23_pa.map(StressPa::new),
-                nu12: ov.nu12,
-                nu13: ov.nu13,
-                nu23: ov.nu23,
+                nu12: FiniteFactor::from_finite_unchecked(ov.nu12),
+                nu13: ov.nu13.map(FiniteFactor::from_finite_unchecked),
+                nu23: ov.nu23.map(FiniteFactor::from_finite_unchecked),
                 unit_weight: SpecificWeightNM3::new(gamma),
                 density: Some(DensityKgM3::new(ov.density_kg_m3)),
                 fiber_axis_convention: OrthotropicAxisConvention::LocalX,
@@ -1676,9 +1714,9 @@ fn build_orthotropic_material(
             g12: StressPa::new(1.8e8),
             g13: Some(StressPa::new(1.6e8)),
             g23: Some(StressPa::new(4.5e7)),
-            nu12: 0.30,
-            nu13: Some(0.28),
-            nu23: Some(0.24),
+            nu12: FiniteFactor::from_finite_unchecked(0.30),
+            nu13: Some(FiniteFactor::from_finite_unchecked(0.28)),
+            nu23: Some(FiniteFactor::from_finite_unchecked(0.24)),
             unit_weight: SpecificWeightNM3::new(rho * STANDARD_GRAVITY_M_S2),
             density: Some(DensityKgM3::new(rho)),
             fiber_axis_convention: OrthotropicAxisConvention::LocalX,
@@ -1739,7 +1777,7 @@ fn build_panel_surface(
         openings: vec![],
         local_axes: StructuralSurfaceLocalAxes {
             explicit_x_axis: explicit_x,
-            local_rotation_rad: 0.0,
+            local_rotation_rad: AngleRad::new(0.0),
             normal_sense,
         },
         diaphragm_rigid_in_plane,

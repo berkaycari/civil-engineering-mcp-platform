@@ -1,13 +1,24 @@
-"""Implementation of cemp.worker.ipc v1.0 protocol framing for Python workers."""
+"""Implementation of cemp.worker.ipc v1.0/v1.1 protocol framing for Python workers."""
 
+import hashlib
 import json
+import math
+import os
+import re
+import stat
 import sys
+import tempfile
 from typing import Any, Dict, List, Optional
 
 PROTOCOL_ID = "cemp.worker.ipc"
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 0
+PROTOCOL_MINOR = 1
+FEATURE_ARTIFACT_TRANSPORT_V1 = "cemp.artifact_transport.v1"
 DEFAULT_MAX_FRAME_BYTES = 1024 * 1024
+DEFAULT_MAX_TRANSPORT_ARTIFACT_BYTES = 64 * 1024 * 1024
+
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 WORKER_ID = "cemp-rfem"
 IMPLEMENTATION_VERSION = "0.1.0"
@@ -188,9 +199,16 @@ def make_envelope(
     return env
 
 
-def send_frame(envelope: Dict[str, Any], out_stream=sys.stdout) -> None:
+def send_frame(
+    envelope: Dict[str, Any],
+    out_stream=sys.stdout,
+    max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES,
+) -> None:
     """Serializes envelope to a single JSON line and flushes stdout."""
-    line = json.dumps(envelope, ensure_ascii=True)
+    line = json.dumps(envelope, ensure_ascii=True, allow_nan=False)
+    encoded_len = len(line.encode("utf-8")) + 1
+    if encoded_len > max_frame_bytes:
+        raise ValueError(f"Outgoing frame length {encoded_len} exceeds maximum allowed {max_frame_bytes}")
     out_stream.write(line + "\n")
     out_stream.flush()
 
@@ -200,4 +218,194 @@ def parse_frame(line: str, max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES) -> Di
     raw_bytes = line.encode("utf-8")
     if len(raw_bytes) > max_frame_bytes:
         raise ValueError(f"Frame length {len(raw_bytes)} exceeds maximum allowed {max_frame_bytes}")
-    return json.loads(line)
+    return json.loads(
+        line,
+        parse_constant=lambda c: (_ for _ in ()).throw(
+            ValueError(f"Non-standard JSON constant '{c}' rejected")
+        ),
+    )
+
+
+def _is_reparse_or_symlink(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool(file_attrs & reparse_flag)
+
+
+def validate_safe_relative_artifact_path(rel: Any) -> str:
+    if not isinstance(rel, str) or not rel.strip() or "\0" in rel:
+        raise ValueError("artifact relative_path must be a non-empty string without NUL bytes")
+    if rel.startswith("/") or rel.startswith("\\") or ":" in rel:
+        raise ValueError(f"artifact relative_path '{rel}' must be strictly relative without drive prefix")
+    for seg in re.split(r"[/\\]", rel):
+        if not seg or seg in (".", ".."):
+            raise ValueError(f"artifact relative_path '{rel}' contains disallowed segment '{seg}'")
+    return rel
+
+
+def resolve_contained_artifact_path(
+    artifact_root: str,
+    relative_path: str,
+    *,
+    create_parents: bool = False,
+) -> str:
+    if not isinstance(artifact_root, str) or not artifact_root.strip():
+        raise ValueError("artifact_root must be provided as a non-empty path")
+    validate_safe_relative_artifact_path(relative_path)
+    if not os.path.exists(artifact_root):
+        raise ValueError(f"artifact_root '{artifact_root}' does not exist")
+    if _is_reparse_or_symlink(artifact_root):
+        raise ValueError("artifact_root cannot be a symlink or reparse point")
+    if not os.path.isdir(artifact_root):
+        raise ValueError("artifact_root must be a directory")
+
+    canonical_root = os.path.realpath(artifact_root)
+    segments = re.split(r"[/\\]", relative_path)
+    cur = artifact_root
+    for idx, seg in enumerate(segments):
+        cur = os.path.join(cur, seg)
+        is_last = idx == len(segments) - 1
+        if os.path.exists(cur) or _is_reparse_or_symlink(cur):
+            if _is_reparse_or_symlink(cur):
+                raise ValueError(f"artifact path segment '{seg}' is a symlink or junction (forbidden)")
+            if not is_last and not os.path.isdir(cur):
+                raise ValueError(f"artifact parent segment '{seg}' is not a directory")
+        elif not is_last:
+            if not create_parents:
+                raise ValueError(f"artifact parent directory for '{relative_path}' does not exist")
+            os.mkdir(cur)
+
+    resolved = os.path.realpath(cur)
+    if os.path.commonpath([canonical_root, resolved]) != canonical_root:
+        raise ValueError(f"artifact path '{relative_path}' escapes artifact_root")
+    return cur
+
+
+def _check_finite_json(value: Any, *, max_depth: int = 64, _depth: int = 0) -> None:
+    if _depth > max_depth:
+        raise ValueError(f"JSON nesting depth exceeds maximum allowed ({max_depth})")
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Non-finite floating-point value (NaN or Infinity) is forbidden")
+    elif isinstance(value, list):
+        for item in value:
+            _check_finite_json(item, max_depth=max_depth, _depth=_depth + 1)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise ValueError("JSON object keys must be strings")
+            _check_finite_json(v, max_depth=max_depth, _depth=_depth + 1)
+
+
+def load_input_artifact_json(
+    artifact_root: str,
+    ref: Any,
+    *,
+    expected_operation_id: str,
+    max_bytes: int = DEFAULT_MAX_TRANSPORT_ARTIFACT_BYTES,
+) -> Any:
+    if not isinstance(ref, dict):
+        raise ValueError("input artifact reference must be a JSON object")
+    aid = ref.get("artifact_id")
+    if not isinstance(aid, str) or not _IDENTIFIER_RE.match(aid):
+        raise ValueError("Invalid artifact_id")
+    req_op_id = ref.get("request_operation_id")
+    if not isinstance(req_op_id, str) or not _IDENTIFIER_RE.match(req_op_id):
+        raise ValueError("Invalid request_operation_id")
+    if req_op_id != expected_operation_id:
+        raise ValueError(
+            f"input artifact operation mismatch: expected '{expected_operation_id}', got '{req_op_id}'"
+        )
+    if ref.get("direction") != "host_input_to_worker":
+        raise ValueError(f"unexpected input artifact direction '{ref.get('direction')}'")
+    byte_length = ref.get("byte_length")
+    if isinstance(byte_length, bool) or not isinstance(byte_length, int) or byte_length <= 0:
+        raise ValueError("input artifact byte_length must be a positive integer")
+    if byte_length > max_bytes:
+        raise ValueError(f"input artifact byte_length ({byte_length}) exceeds max ({max_bytes})")
+    digest = ref.get("sha256")
+    if not isinstance(digest, str) or not _SHA256_HEX_RE.match(digest):
+        raise ValueError("invalid sha256 digest in input artifact")
+    target = resolve_contained_artifact_path(artifact_root, ref.get("relative_path"), create_parents=False)
+    if _is_reparse_or_symlink(target) or not os.path.isfile(target):
+        raise ValueError("input artifact target must be a regular non-symlink file")
+    st = os.lstat(target)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        raise ValueError("input artifact target exceeds size limit or is not regular")
+    with open(target, "rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) != byte_length:
+        raise ValueError(f"input artifact byte_length mismatch: expected {byte_length}, actual {len(raw)}")
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != digest:
+        raise ValueError(f"input artifact sha256 mismatch: expected {digest}, actual {actual_sha}")
+    parsed = json.loads(
+        raw.decode("utf-8"),
+        parse_constant=lambda c: (_ for _ in ()).throw(
+            ValueError(f"Non-standard JSON constant '{c}' rejected")
+        ),
+    )
+    _check_finite_json(parsed)
+    return parsed
+
+
+def write_output_artifact_json(
+    artifact_root: str,
+    slot: Any,
+    value: Any,
+    *,
+    operation_id: str,
+    max_bytes: int = DEFAULT_MAX_TRANSPORT_ARTIFACT_BYTES,
+) -> Dict[str, Any]:
+    if not isinstance(slot, dict):
+        raise ValueError("output slot must be a JSON object")
+    artifact_id = slot.get("artifact_id")
+    if not isinstance(artifact_id, str) or not _IDENTIFIER_RE.match(artifact_id):
+        raise ValueError("Invalid artifact_id in output slot")
+    media_type = slot.get("media_type")
+    if not isinstance(media_type, str) or not media_type.strip() or len(media_type) > 128:
+        raise ValueError("output slot media_type must be a bounded non-empty string")
+    slot_max = slot.get("max_byte_length")
+    if isinstance(slot_max, bool) or not isinstance(slot_max, int) or slot_max <= 0:
+        raise ValueError("output slot max_byte_length must be a positive integer")
+    rel_path = validate_safe_relative_artifact_path(slot.get("relative_path"))
+    _check_finite_json(value)
+    raw = json.dumps(value, ensure_ascii=True, allow_nan=False).encode("utf-8")
+    limit = min(slot_max, max_bytes)
+    if len(raw) > limit:
+        raise ValueError(
+            f"output artifact '{artifact_id}' byte size ({len(raw)}) exceeds slot limit ({limit})"
+        )
+
+    target = resolve_contained_artifact_path(artifact_root, rel_path, create_parents=True)
+    parent = os.path.dirname(target)
+    fd, tmp_path = tempfile.mkstemp(prefix=".cemp-rfem-out-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+    return {
+        "artifact_id": artifact_id,
+        "media_type": media_type,
+        "relative_path": rel_path,
+        "byte_length": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "direction": "worker_output_to_host",
+        "request_operation_id": operation_id,
+    }

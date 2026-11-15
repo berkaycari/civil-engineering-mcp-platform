@@ -336,47 +336,38 @@ pub enum WorkerRestartPolicy {
 }
 
 impl WorkerRestartPolicy {
+    /// Converts M4 registry restart policy into the canonical converged `cemp-adapter-api` policy.
+    pub fn to_converged_policy(self) -> cemp_adapter_api::supervision::WorkerRestartPolicy {
+        match self {
+            Self::Never => cemp_adapter_api::supervision::WorkerRestartPolicy::Never,
+            Self::Bounded {
+                max_restarts,
+                initial_backoff_ms,
+                max_backoff_ms,
+            } => cemp_adapter_api::supervision::WorkerRestartPolicy::Bounded {
+                max_restarts,
+                initial_backoff_ms,
+                max_backoff_ms,
+            },
+        }
+    }
+
     pub fn validate(self) -> Result<(), WorkerRegistryError> {
-        if let Self::Bounded {
-            max_restarts,
-            initial_backoff_ms,
-            max_backoff_ms,
-        } = self
-        {
+        if let Self::Bounded { max_restarts, .. } = self {
             if max_restarts == 0 || max_restarts > MAX_ALLOWED_RESTART_ATTEMPTS {
                 return Err(WorkerRegistryError::InvalidResourcePolicy(format!(
                     "max_restarts ({max_restarts}) must be between 1 and {MAX_ALLOWED_RESTART_ATTEMPTS}"
                 )));
             }
-            if initial_backoff_ms == 0
-                || initial_backoff_ms > max_backoff_ms
-                || max_backoff_ms > 30_000
-            {
-                return Err(WorkerRegistryError::InvalidResourcePolicy(
-                    "invalid restart backoff bounds".into(),
-                ));
-            }
         }
-        Ok(())
+        self.to_converged_policy()
+            .validate()
+            .map_err(WorkerRegistryError::InvalidResourcePolicy)
     }
 
     /// Computes deterministic exponential backoff in milliseconds for `attempt` (1-indexed).
     pub fn backoff_ms_for_attempt(self, attempt: u32) -> Option<u64> {
-        match self {
-            Self::Never => None,
-            Self::Bounded {
-                max_restarts,
-                initial_backoff_ms,
-                max_backoff_ms,
-            } => {
-                if attempt == 0 || attempt > max_restarts {
-                    return None;
-                }
-                let shift = (attempt - 1).min(10);
-                let scaled = initial_backoff_ms.saturating_mul(1u64 << shift);
-                Some(scaled.min(max_backoff_ms))
-            }
-        }
+        self.to_converged_policy().backoff_ms_for_attempt(attempt)
     }
 }
 

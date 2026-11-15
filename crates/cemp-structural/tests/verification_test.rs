@@ -5,21 +5,21 @@ use cemp_structural::results::{
 };
 use cemp_structural::{
     verify_structural_engineering, CheckStatus, CombinationType, ConnectionClassification,
-    ConnectionEnd, ConnectionStiffnessSpec, DeclaredResultUnits, GateStatus, HingeRelease,
+    ConnectionEnd, ConnectionStiffnessSpec, DeclaredResultUnits, GateStatus,
     HumanEngineeringReview, InputProvenanceStatus, LineType, LoadActionCategory,
     LoadCombinationItem, LoadDirection, LoadingVerificationSpec, MaterialCategory,
-    MaterialConstitutiveModel, MemberType, PropertyProvenanceRecord, SolverExecutionEvidence,
-    SolverLifecycleState, StaticAnalysisType, StructuralCrossSection, StructuralLoadCase,
-    StructuralLoadCombination, StructuralMaterial, StructuralMember, StructuralMemberHinge,
-    StructuralMemberUniformLoad, StructuralModel, StructuralModelMetadata, StructuralNodalForce,
-    StructuralNodalSupport, StructuralNode, StructuralResultBundle, StructuralResultSet,
-    StructuralStaticAnalysisSettings, StructuralVerificationReport, SupportReactionConvention,
-    UnitVerificationSpec, UnsupportedEntityKind, UnsupportedEntityNotice,
-    VerificationEvidenceContext,
+    MaterialConstitutiveModel, MemberType, PropertyProvenanceRecord, RotationalDofBehavior,
+    SolverExecutionEvidence, SolverLifecycleState, StaticAnalysisType, StructuralCrossSection,
+    StructuralLoadCase, StructuralLoadCombination, StructuralMaterial, StructuralMember,
+    StructuralMemberHinge, StructuralMemberUniformLoad, StructuralModel, StructuralModelMetadata,
+    StructuralNodalForce, StructuralNodalSupport, StructuralNode, StructuralResultBundle,
+    StructuralResultSet, StructuralStaticAnalysisSettings, StructuralVerificationReport,
+    SupportReactionConvention, TranslationalDofBehavior, UnitVerificationSpec,
+    UnsupportedEntityKind, UnsupportedEntityNotice, VerificationEvidenceContext,
 };
 use cemp_units::{
-    Angle, Area, Density, EngineeringUnit, Force, ForcePerLength, Length, Moment,
-    SecondMomentOfArea, SpecificWeight, Stress,
+    Angle, Area, Density, EngineeringUnit, FiniteFactor, Force, ForcePerLength, Length, Moment,
+    PoissonRatio, SecondMomentOfArea, SpecificWeight, Stress, ThermalExpansion,
 };
 
 fn portal_frame_model() -> StructuralModel {
@@ -97,10 +97,10 @@ fn portal_frame_model() -> StructuralModel {
             category: MaterialCategory::Steel,
             elastic_modulus: Stress::pascals(210.0e9),
             shear_modulus: Some(Stress::pascals(80.769e9)),
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::try_new(0.3).unwrap(),
             unit_weight: SpecificWeight::newton_per_cubic_meter(78_500.0),
             density: Some(Density::kilogram_per_cubic_meter(7850.0)),
-            thermal_expansion_coefficient: Some(1.2e-5),
+            thermal_expansion_coefficient: Some(ThermalExpansion::per_kelvin(1.2e-5)),
             yield_strength: Some(Stress::pascals(235.0e6)),
             ultimate_strength: Some(Stress::pascals(360.0e6)),
             comment: None,
@@ -120,12 +120,12 @@ fn portal_frame_model() -> StructuralModel {
         }],
         member_hinges: vec![StructuralMemberHinge {
             id: 1,
-            axial_x: HingeRelease::Fixed,
-            shear_y: HingeRelease::Fixed,
-            shear_z: HingeRelease::Fixed,
-            torsion_x: HingeRelease::Fixed,
-            bending_y: HingeRelease::Free,
-            bending_z: HingeRelease::Fixed,
+            axial_x: TranslationalDofBehavior::Fixed,
+            shear_y: TranslationalDofBehavior::Fixed,
+            shear_z: TranslationalDofBehavior::Fixed,
+            torsion_x: RotationalDofBehavior::Fixed,
+            bending_y: RotationalDofBehavior::Free,
+            bending_z: RotationalDofBehavior::Fixed,
             comment: Some("Pinned Moment Release".to_string()),
         }],
         members: vec![
@@ -136,7 +136,7 @@ fn portal_frame_model() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
             StructuralMember {
@@ -146,7 +146,7 @@ fn portal_frame_model() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
             StructuralMember {
@@ -156,19 +156,19 @@ fn portal_frame_model() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
         ],
         nodal_supports: vec![StructuralNodalSupport {
             id: 1,
             node_ids: vec![1, 4],
-            translation_x: cemp_structural::SupportSpring::Fixed,
-            translation_y: cemp_structural::SupportSpring::Fixed,
-            translation_z: cemp_structural::SupportSpring::Fixed,
-            rotation_x: cemp_structural::SupportSpring::Fixed,
-            rotation_y: cemp_structural::SupportSpring::Fixed,
-            rotation_z: cemp_structural::SupportSpring::Fixed,
+            translation_x: TranslationalDofBehavior::Fixed,
+            translation_y: TranslationalDofBehavior::Fixed,
+            translation_z: TranslationalDofBehavior::Fixed,
+            rotation_x: RotationalDofBehavior::Fixed,
+            rotation_y: RotationalDofBehavior::Fixed,
+            rotation_z: RotationalDofBehavior::Fixed,
             comment: None,
         }],
         static_analysis_settings: vec![StructuralStaticAnalysisSettings {
@@ -184,7 +184,11 @@ fn portal_frame_model() -> StructuralModel {
                 name: "Self-weight".to_string(),
                 action_category: LoadActionCategory::Permanent,
                 self_weight_active: true,
-                self_weight_factor: [0.0, 0.0, -1.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(-1.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -193,7 +197,11 @@ fn portal_frame_model() -> StructuralModel {
                 name: "Wind + Beam UDL".to_string(),
                 action_category: LoadActionCategory::Variable,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -205,11 +213,11 @@ fn portal_frame_model() -> StructuralModel {
             items: vec![
                 LoadCombinationItem {
                     load_case_id: 1,
-                    factor: 1.35,
+                    factor: FiniteFactor::try_new(1.35).unwrap(),
                 },
                 LoadCombinationItem {
                     load_case_id: 2,
-                    factor: 1.50,
+                    factor: FiniteFactor::try_new(1.50).unwrap(),
                 },
             ],
             comment: None,
@@ -643,9 +651,9 @@ fn test_missing_supports_and_collinear_spin_instability_rejected() {
 
     // Collinear pinned supports along X axis with free rotations allow 3D rigid spin.
     let mut spin = portal_frame_model();
-    spin.nodal_supports[0].rotation_x = cemp_structural::SupportSpring::Free;
-    spin.nodal_supports[0].rotation_y = cemp_structural::SupportSpring::Free;
-    spin.nodal_supports[0].rotation_z = cemp_structural::SupportSpring::Free;
+    spin.nodal_supports[0].rotation_x = RotationalDofBehavior::Free;
+    spin.nodal_supports[0].rotation_y = RotationalDofBehavior::Free;
+    spin.nodal_supports[0].rotation_z = RotationalDofBehavior::Free;
     let ctx_spin = valid_context(&spin, &bundle);
     let rep_spin = verify_structural_engineering(&spin, Some(&bundle), &ctx_spin);
     assert_eq!(
@@ -663,7 +671,11 @@ fn test_incomplete_load_cases_and_missing_combinations_blocked_or_failed() {
         name: "Empty Snow".to_string(),
         action_category: LoadActionCategory::Snow,
         self_weight_active: false,
-        self_weight_factor: [0.0, 0.0, 0.0],
+        self_weight_factor: [
+            FiniteFactor::try_new(0.0).unwrap(),
+            FiniteFactor::try_new(0.0).unwrap(),
+            FiniteFactor::try_new(0.0).unwrap(),
+        ],
         static_analysis_setting_id: Some(1),
         comment: None,
     });
@@ -913,12 +925,12 @@ fn test_generic_dask_compatible_multi_finding_diagnostics_without_silent_discard
     model.nodal_supports = vec![StructuralNodalSupport {
         id: 1,
         node_ids: vec![1],
-        translation_x: cemp_structural::SupportSpring::Fixed,
-        translation_y: cemp_structural::SupportSpring::Fixed,
-        translation_z: cemp_structural::SupportSpring::Free,
-        rotation_x: cemp_structural::SupportSpring::Free,
-        rotation_y: cemp_structural::SupportSpring::Free,
-        rotation_z: cemp_structural::SupportSpring::Free,
+        translation_x: TranslationalDofBehavior::Fixed,
+        translation_y: TranslationalDofBehavior::Fixed,
+        translation_z: TranslationalDofBehavior::Free,
+        rotation_x: RotationalDofBehavior::Free,
+        rotation_y: RotationalDofBehavior::Free,
+        rotation_z: RotationalDofBehavior::Free,
         comment: None,
     }];
 

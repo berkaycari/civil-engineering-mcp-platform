@@ -1,7 +1,7 @@
 use cemp_structural::*;
 use cemp_units::{
-    Area, Density, Force, ForcePerLength, Length, Moment, SecondMomentOfArea, SpecificWeight,
-    Stress,
+    Angle, Area, Density, FiniteFactor, Force, ForcePerLength, Length, Moment, PoissonRatio,
+    SecondMomentOfArea, SpecificWeight, Stress, ThermalExpansion, TranslationalStiffness,
 };
 
 fn create_valid_test_model() -> StructuralModel {
@@ -75,10 +75,10 @@ fn create_valid_test_model() -> StructuralModel {
             category: MaterialCategory::Steel,
             elastic_modulus: Stress::pascals(2.1e11),
             shear_modulus: Some(Stress::pascals(8.1e10)),
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::try_new(0.3).unwrap(),
             unit_weight: SpecificWeight::newton_per_cubic_meter(78500.0),
             density: Some(Density::kilogram_per_cubic_meter(7850.0)),
-            thermal_expansion_coefficient: Some(1.2e-5),
+            thermal_expansion_coefficient: Some(ThermalExpansion::per_kelvin(1.2e-5)),
             yield_strength: Some(Stress::pascals(2.35e8)),
             ultimate_strength: Some(Stress::pascals(3.6e8)),
             comment: None,
@@ -98,12 +98,12 @@ fn create_valid_test_model() -> StructuralModel {
         }],
         member_hinges: vec![StructuralMemberHinge {
             id: 1,
-            axial_x: HingeRelease::Fixed,
-            shear_y: HingeRelease::Fixed,
-            shear_z: HingeRelease::Fixed,
-            torsion_x: HingeRelease::Fixed,
-            bending_y: HingeRelease::Free,
-            bending_z: HingeRelease::Free,
+            axial_x: TranslationalDofBehavior::Fixed,
+            shear_y: TranslationalDofBehavior::Fixed,
+            shear_z: TranslationalDofBehavior::Fixed,
+            torsion_x: RotationalDofBehavior::Fixed,
+            bending_y: RotationalDofBehavior::Free,
+            bending_z: RotationalDofBehavior::Free,
             comment: None,
         }],
         members: vec![
@@ -114,7 +114,7 @@ fn create_valid_test_model() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
             StructuralMember {
@@ -124,7 +124,7 @@ fn create_valid_test_model() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: Some(1),
                 end_hinge_id: Some(1),
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
             StructuralMember {
@@ -134,7 +134,7 @@ fn create_valid_test_model() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
         ],
@@ -142,23 +142,23 @@ fn create_valid_test_model() -> StructuralModel {
             StructuralNodalSupport {
                 id: 1,
                 node_ids: vec![1],
-                translation_x: SupportSpring::Fixed,
-                translation_y: SupportSpring::Fixed,
-                translation_z: SupportSpring::Fixed,
-                rotation_x: SupportSpring::Fixed,
-                rotation_y: SupportSpring::Fixed,
-                rotation_z: SupportSpring::Fixed,
+                translation_x: TranslationalDofBehavior::Fixed,
+                translation_y: TranslationalDofBehavior::Fixed,
+                translation_z: TranslationalDofBehavior::Fixed,
+                rotation_x: RotationalDofBehavior::Fixed,
+                rotation_y: RotationalDofBehavior::Fixed,
+                rotation_z: RotationalDofBehavior::Fixed,
                 comment: None,
             },
             StructuralNodalSupport {
                 id: 2,
                 node_ids: vec![4],
-                translation_x: SupportSpring::Fixed,
-                translation_y: SupportSpring::Fixed,
-                translation_z: SupportSpring::Fixed,
-                rotation_x: SupportSpring::Fixed,
-                rotation_y: SupportSpring::Fixed,
-                rotation_z: SupportSpring::Fixed,
+                translation_x: TranslationalDofBehavior::Fixed,
+                translation_y: TranslationalDofBehavior::Fixed,
+                translation_z: TranslationalDofBehavior::Fixed,
+                rotation_x: RotationalDofBehavior::Fixed,
+                rotation_y: RotationalDofBehavior::Fixed,
+                rotation_z: RotationalDofBehavior::Fixed,
                 comment: None,
             },
         ],
@@ -175,7 +175,11 @@ fn create_valid_test_model() -> StructuralModel {
                 name: "Self-weight".to_string(),
                 action_category: LoadActionCategory::Permanent,
                 self_weight_active: true,
-                self_weight_factor: [0.0, 0.0, -1.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(-1.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -184,7 +188,11 @@ fn create_valid_test_model() -> StructuralModel {
                 name: "Imposed Load".to_string(),
                 action_category: LoadActionCategory::Variable,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -196,11 +204,11 @@ fn create_valid_test_model() -> StructuralModel {
             items: vec![
                 LoadCombinationItem {
                     load_case_id: 1,
-                    factor: 1.35,
+                    factor: FiniteFactor::try_new(1.35).unwrap(),
                 },
                 LoadCombinationItem {
                     load_case_id: 2,
-                    factor: 1.5,
+                    factor: FiniteFactor::try_new(1.5).unwrap(),
                 },
             ],
             comment: None,
@@ -331,8 +339,9 @@ fn test_invalid_material_properties_rejected() {
     );
 
     // 2. Unphysical Poisson ratio
+    assert!(PoissonRatio::try_new(0.6).is_err());
     let mut m2 = create_valid_test_model();
-    m2.materials[0].poisson_ratio = 0.6; // Exceeds upper limit 0.5
+    m2.materials[0].poisson_ratio = PoissonRatio::from_valid_unchecked(0.6); // Exceeds upper limit 0.5
     assert_eq!(
         m2.validate().unwrap_err(),
         StructuralValidationError::NonFiniteValue {
@@ -425,7 +434,8 @@ fn test_empty_support_nodes_rejected() {
 #[test]
 fn test_invalid_support_spring_rejected() {
     let mut model = create_valid_test_model();
-    model.nodal_supports[0].translation_x = SupportSpring::Spring(-100.0);
+    model.nodal_supports[0].translation_x =
+        TranslationalDofBehavior::Spring(TranslationalStiffness::newtons_per_meter(-100.0));
     assert_eq!(
         model.validate().unwrap_err(),
         StructuralValidationError::NonFiniteValue {
@@ -439,7 +449,9 @@ fn test_invalid_support_spring_rejected() {
 #[test]
 fn test_invalid_hinge_spring_rejected() {
     let mut model = create_valid_test_model();
-    model.member_hinges[0].bending_y = HingeRelease::Spring(0.0);
+    model.member_hinges[0].bending_y = RotationalDofBehavior::Spring(
+        cemp_units::RotationalStiffness::newton_meters_per_radian(0.0),
+    );
     assert_eq!(
         model.validate().unwrap_err(),
         StructuralValidationError::NonFiniteValue {
@@ -599,4 +611,105 @@ fn test_static_load_duplicate_id_rejected() {
             id: 1,
         }
     );
+}
+
+#[test]
+fn test_unit002_typed_quantity_and_legacy_scalar_deserialization() {
+    // 1. Member accepts both typed {value, unit} JSON and legacy bare float, plus default 0 rad.
+    let typed_member: StructuralMember = serde_json::from_str(
+        r#"{
+            "id": 10,
+            "line_id": 1,
+            "member_type": "beam",
+            "section_id": 1,
+            "rotation_angle_rad": {"value": 0.25, "unit": "rad"}
+        }"#,
+    )
+    .unwrap();
+    assert!((typed_member.rotation_angle_rad.value() - 0.25).abs() < 1e-12);
+
+    let legacy_member: StructuralMember = serde_json::from_str(
+        r#"{
+            "id": 11,
+            "line_id": 1,
+            "member_type": "column",
+            "section_id": 1,
+            "rotation_angle_rad": 0.5
+        }"#,
+    )
+    .unwrap();
+    assert!((legacy_member.rotation_angle_rad.value() - 0.5).abs() < 1e-12);
+
+    let default_member: StructuralMember = serde_json::from_str(
+        r#"{
+            "id": 12,
+            "line_id": 1,
+            "member_type": "column",
+            "section_id": 1
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(default_member.rotation_angle_rad.value(), 0.0);
+
+    // 2. Translational & Rotational DOF behaviors accept both bare float and typed {value, unit}.
+    let legacy_t: TranslationalDofBehavior =
+        serde_json::from_str(r#"{"type": "spring", "stiffness": 1250.0}"#).unwrap();
+    let typed_t: TranslationalDofBehavior = serde_json::from_str(
+        r#"{"type": "spring", "stiffness": {"value": 1250.0, "unit": "N/m"}}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_t, typed_t);
+
+    let legacy_r: RotationalDofBehavior =
+        serde_json::from_str(r#"{"type": "spring", "stiffness": 420.0}"#).unwrap();
+    let typed_r: RotationalDofBehavior = serde_json::from_str(
+        r#"{"type": "spring", "stiffness": {"value": 420.0, "unit": "N·m/rad"}}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_r, typed_r);
+
+    // 3. Rayleigh damping and nodal inertia accept both legacy floats and typed Quantity JSON.
+    let legacy_damping: DampingModel = serde_json::from_str(
+        r#"{"model_kind": "rayleigh_damping", "alpha_mass_coeff": 0.35, "beta_stiffness_coeff": 0.002}"#,
+    )
+    .unwrap();
+    let typed_damping: DampingModel = serde_json::from_str(
+        r#"{"model_kind": "rayleigh_damping", "alpha_mass_coeff": {"value": 0.35, "unit": "1/s"}, "beta_stiffness_coeff": {"value": 0.002, "unit": "s"}}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_damping, typed_damping);
+}
+
+#[test]
+fn test_unit002_negative_boundary_and_serde_validation() {
+    // Poisson's ratio physical bounds (-1.0 < nu < 0.5)
+    assert!(cemp_units::PoissonRatio::try_new(-1.0).is_err());
+    assert!(cemp_units::PoissonRatio::try_new(0.5).is_err());
+    assert!(cemp_units::PoissonRatio::try_new(f64::NAN).is_err());
+
+    let bad_mat_json = serde_json::from_str::<StructuralMaterial>(
+        r#"{
+            "id": 1,
+            "name": "BadPoisson",
+            "category": "steel",
+            "elastic_modulus": {"value": 2.1e11, "unit": "Pa"},
+            "poisson_ratio": 0.55,
+            "unit_weight": {"value": 78500.0, "unit": "N/m³"}
+        }"#,
+    );
+    assert!(bad_mat_json.is_err());
+
+    // DampingRatio bounds (0.0 <= zeta < 1.0)
+    assert!(cemp_units::DampingRatio::try_new(-0.01).is_err());
+    assert!(cemp_units::DampingRatio::try_new(1.0).is_err());
+    let bad_damping_json = serde_json::from_str::<DampingModel>(
+        r#"{"model_kind": "constant_modal_damping", "damping_ratio": 1.05}"#,
+    );
+    assert!(bad_damping_json.is_err());
+
+    // NonNegativeFactor rejects negative mass conversion factors
+    let bad_mass_conv = serde_json::from_str::<LoadToMassConversion>(
+        r#"{"id": 1, "name": "Bad", "load_case_id": 1, "factor": -0.25, "mass_directions": [true, true, false]}"#,
+    );
+    assert!(bad_mass_conv.is_err());
 }

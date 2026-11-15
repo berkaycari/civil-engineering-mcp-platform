@@ -128,8 +128,21 @@ impl Div<f64> for Vector2 {
     fn div(self, rhs: f64) -> Self::Output {
         assert!(rhs != 0.0, "Vector division by zero");
         Vector2 {
-            dx: self.dx / rhs,
-            dy: self.dy / rhs,
+            dx: self.dx.try_div_scalar(rhs).expect("valid non-zero divisor"),
+            dy: self.dy.try_div_scalar(rhs).expect("valid non-zero divisor"),
         }
+    }
+}
+
+impl Vector2 {
+    /// Checked fallible scalar division returning `GeometryError` on zero or non-finite inputs.
+    pub fn try_div_scalar(self, rhs: f64) -> Result<Self, GeometryError> {
+        let map_err = |err| match err {
+            cemp_units::UnitError::NonFiniteValue(v) => GeometryError::NonFiniteValue(v),
+            _ => GeometryError::ZeroVectorNormalization,
+        };
+        let dx = self.dx.try_div_scalar(rhs).map_err(map_err)?;
+        let dy = self.dy.try_div_scalar(rhs).map_err(map_err)?;
+        Ok(Self { dx, dy })
     }
 }

@@ -3,16 +3,18 @@
 //! Strictly for protocol and runtime testing; never exposes arbitrary command or script execution.
 
 use cemp_adapter_api::{
-    ApplicationTarget, CancellationAckPayload, CapabilityContract, HealthResponsePayload,
-    IdempotencyClassification, OperationProgressPayload, OperationState,
-    OperationStatusResponsePayload, PermissionScope, PlatformConstraint, ProtocolVersion,
-    ProtocolVersionRange, RetryClassification, ShutdownAckPayload, StructuredWorkerError,
-    VerificationLevel, VersionedOperationResponse, WorkerDescriptor, WorkerHealthStatus,
-    WorkerHelloPayload, WorkerMessage, WorkerMessageEnvelope, WorkerRuntime,
+    ApplicationTarget, ArtifactFileRef, ArtifactTransportDirection, CancellationAckPayload,
+    CapabilityContract, HealthResponsePayload, IdempotencyClassification, OperationProgressPayload,
+    OperationState, OperationStatusResponsePayload, PermissionScope, PlatformConstraint,
+    ProtocolVersion, ProtocolVersionRange, RetryClassification, ShutdownAckPayload,
+    StructuredWorkerError, VerificationLevel, VersionedOperationResponse, WorkerDescriptor,
+    WorkerHealthStatus, WorkerHelloPayload, WorkerMessage, WorkerMessageEnvelope, WorkerRuntime,
     WorkerStartupRequirements, DEFAULT_MAX_IPC_FRAME_BYTES,
 };
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::time::Duration;
 
 fn default_test_capabilities() -> Vec<CapabilityContract> {
@@ -317,6 +319,21 @@ fn main() -> io::Result<()> {
                     send_envelope(&mut stdout, &env)?;
                     continue;
                 }
+                "v1_0_only" => {
+                    let mut desc = build_descriptor(&worker_id);
+                    desc.protocol_range = ProtocolVersionRange::new(1, 0, 0);
+                    let mut env = WorkerMessageEnvelope::new(
+                        incoming.correlation_id,
+                        None,
+                        WorkerMessage::WorkerHello(WorkerHelloPayload {
+                            descriptor: desc,
+                            required_features: Vec::new(),
+                        }),
+                    );
+                    env.protocol_version = ProtocolVersion::new(1, 0);
+                    send_envelope(&mut stdout, &env)?;
+                    continue;
+                }
                 _ => {
                     let desc = build_descriptor(&worker_id);
                     let env = WorkerMessageEnvelope::new(
@@ -355,8 +372,20 @@ fn main() -> io::Result<()> {
                     .operation_id
                     .clone()
                     .unwrap_or_else(|| "missing-op".into());
-                let action = req
-                    .payload
+                let effective_payload = if let (Some(root), Some(in_ref)) =
+                    (req.artifact_root.as_deref(), req.input_artifacts.first())
+                {
+                    let bytes = std::fs::read(Path::new(root).join(&in_ref.relative_path))?;
+                    serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("failed to parse staged input artifact: {e}"),
+                        )
+                    })?
+                } else {
+                    req.payload.clone()
+                };
+                let action = effective_payload
                     .get("behavior")
                     .and_then(|v| v.as_str())
                     .unwrap_or("normal");
@@ -387,6 +416,7 @@ fn main() -> io::Result<()> {
                                 warnings: Vec::new(),
                                 verification_level: VerificationLevel::ContractVerified,
                                 evidence_sha256: None,
+                                output_artifacts: Vec::new(),
                             }),
                         );
                         send_envelope(&mut stdout, &env)?;
@@ -403,6 +433,7 @@ fn main() -> io::Result<()> {
                                 warnings: Vec::new(),
                                 verification_level: VerificationLevel::ContractVerified,
                                 evidence_sha256: None,
+                                output_artifacts: Vec::new(),
                             }),
                         );
                         send_envelope(&mut stdout, &env)?;
@@ -423,6 +454,7 @@ fn main() -> io::Result<()> {
                                 warnings: vec!["Check input parameters".into()],
                                 verification_level: VerificationLevel::ApiSuccess,
                                 evidence_sha256: None,
+                                output_artifacts: Vec::new(),
                             }),
                         );
                         recorded_ops.insert(
@@ -547,13 +579,45 @@ fn main() -> io::Result<()> {
                                 warnings: Vec::new(),
                                 verification_level: VerificationLevel::ContractVerified,
                                 evidence_sha256: None,
+                                output_artifacts: Vec::new(),
                             }),
                         );
                         send_envelope(&mut stdout, &env)?;
                     }
+                    "corrupt_output_artifact" => {
+                        if let (Some(root), Some(slot)) =
+                            (req.artifact_root.as_deref(), req.output_slots.first())
+                        {
+                            let out_bytes = br#"{"corrupt":true}"#;
+                            std::fs::write(Path::new(root).join(&slot.relative_path), out_bytes)?;
+                            let artifact_ref = ArtifactFileRef {
+                                artifact_id: slot.artifact_id.clone(),
+                                media_type: slot.media_type.clone(),
+                                relative_path: slot.relative_path.clone(),
+                                byte_length: out_bytes.len() as u64,
+                                sha256: "0".repeat(64),
+                                direction: ArtifactTransportDirection::WorkerOutputToHost,
+                                request_operation_id: op_id.clone(),
+                            };
+                            let env = WorkerMessageEnvelope::new(
+                                incoming.correlation_id,
+                                Some(op_id),
+                                WorkerMessage::OperationResponse(VersionedOperationResponse {
+                                    capability_id: req.capability_id,
+                                    state: OperationState::Succeeded,
+                                    data: None,
+                                    error: None,
+                                    warnings: Vec::new(),
+                                    verification_level: VerificationLevel::ContractVerified,
+                                    evidence_sha256: None,
+                                    output_artifacts: vec![artifact_ref],
+                                }),
+                            );
+                            send_envelope(&mut stdout, &env)?;
+                        }
+                    }
                     _ => {
-                        if req
-                            .payload
+                        if effective_payload
                             .get("emit_progress")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false)
@@ -589,19 +653,50 @@ fn main() -> io::Result<()> {
                             },
                         );
 
+                        let response_json = serde_json::json!({
+                            "echo": effective_payload,
+                        });
+                        let response_bytes = serde_json::to_vec(&response_json)
+                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                        let offload_response = (!req.input_artifacts.is_empty()
+                            || response_bytes.len() > 64 * 1024)
+                            && req.artifact_root.is_some()
+                            && !req.output_slots.is_empty();
+
+                        let (data, output_artifacts) = if offload_response {
+                            let root = req.artifact_root.as_deref().unwrap();
+                            let slot = &req.output_slots[0];
+                            std::fs::write(
+                                Path::new(root).join(&slot.relative_path),
+                                &response_bytes,
+                            )?;
+                            let digest = hex::encode(Sha256::digest(&response_bytes));
+                            let artifact_ref = ArtifactFileRef {
+                                artifact_id: slot.artifact_id.clone(),
+                                media_type: slot.media_type.clone(),
+                                relative_path: slot.relative_path.clone(),
+                                byte_length: response_bytes.len() as u64,
+                                sha256: digest,
+                                direction: ArtifactTransportDirection::WorkerOutputToHost,
+                                request_operation_id: op_id.clone(),
+                            };
+                            (None, vec![artifact_ref])
+                        } else {
+                            (Some(response_json), Vec::new())
+                        };
+
                         let env = WorkerMessageEnvelope::new(
                             incoming.correlation_id,
                             Some(op_id),
                             WorkerMessage::OperationResponse(VersionedOperationResponse {
                                 capability_id: req.capability_id,
                                 state: OperationState::Succeeded,
-                                data: Some(serde_json::json!({
-                                    "echo": req.payload,
-                                })),
+                                data,
                                 error: None,
                                 warnings: Vec::new(),
                                 verification_level: VerificationLevel::ContractVerified,
                                 evidence_sha256: evidence,
+                                output_artifacts,
                             }),
                         );
                         send_envelope(&mut stdout, &env)?;

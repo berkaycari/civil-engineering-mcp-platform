@@ -5,8 +5,9 @@ use cemp_structural::results::{
 };
 use cemp_structural::*;
 use cemp_units::{
-    Angle, Area, Density, Force, ForcePerLength, Length, Meter, Moment, NewtonMeterPerRadian,
-    NewtonPerMeter, RotationalStiffness, SecondMomentOfArea, SpecificWeight, Stress,
+    Angle, Area, Density, FiniteFactor, Force, Length, Meter, Moment, NewtonMeterPerRadian,
+    PoissonRatio, RotationalStiffness, SecondMomentOfArea, SpecificWeight, Stress,
+    ThermalExpansion, TranslationalStiffness,
 };
 
 fn base_portal_frame_1d() -> StructuralModel {
@@ -82,10 +83,10 @@ fn base_portal_frame_1d() -> StructuralModel {
             category: MaterialCategory::Steel,
             elastic_modulus: Stress::pascals(2.1e11),
             shear_modulus: Some(Stress::pascals(8.076923e10)),
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::try_new(0.3).unwrap(),
             unit_weight: SpecificWeight::newton_per_cubic_meter(78_500.0),
             density: Some(Density::kilogram_per_cubic_meter(8_004.767)),
-            thermal_expansion_coefficient: Some(1.2e-5),
+            thermal_expansion_coefficient: Some(ThermalExpansion::per_kelvin(1.2e-5)),
             yield_strength: Some(Stress::pascals(2.35e8)),
             ultimate_strength: Some(Stress::pascals(3.6e8)),
             comment: None,
@@ -109,7 +110,7 @@ fn base_portal_frame_1d() -> StructuralModel {
                 line_id: 1,
                 section_id: 1,
                 member_type: MemberType::Column,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 start_hinge_id: None,
                 end_hinge_id: None,
                 comment: None,
@@ -119,7 +120,7 @@ fn base_portal_frame_1d() -> StructuralModel {
                 line_id: 2,
                 section_id: 1,
                 member_type: MemberType::Beam,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 start_hinge_id: None,
                 end_hinge_id: None,
                 comment: None,
@@ -129,7 +130,7 @@ fn base_portal_frame_1d() -> StructuralModel {
                 line_id: 3,
                 section_id: 1,
                 member_type: MemberType::Column,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 start_hinge_id: None,
                 end_hinge_id: None,
                 comment: None,
@@ -138,12 +139,12 @@ fn base_portal_frame_1d() -> StructuralModel {
         nodal_supports: vec![StructuralNodalSupport {
             id: 1,
             node_ids: vec![1, 4],
-            translation_x: SupportSpring::Fixed,
-            translation_y: SupportSpring::Fixed,
-            translation_z: SupportSpring::Fixed,
-            rotation_x: SupportSpring::Fixed,
-            rotation_y: SupportSpring::Fixed,
-            rotation_z: SupportSpring::Fixed,
+            translation_x: TranslationalDofBehavior::Fixed,
+            translation_y: TranslationalDofBehavior::Fixed,
+            translation_z: TranslationalDofBehavior::Fixed,
+            rotation_x: RotationalDofBehavior::Fixed,
+            rotation_y: RotationalDofBehavior::Fixed,
+            rotation_z: RotationalDofBehavior::Fixed,
             comment: None,
         }],
         member_hinges: Vec::new(),
@@ -153,7 +154,11 @@ fn base_portal_frame_1d() -> StructuralModel {
                 name: "Self-Weight".to_string(),
                 action_category: LoadActionCategory::Permanent,
                 self_weight_active: true,
-                self_weight_factor: [0.0, 0.0, -1.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(-1.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -162,7 +167,11 @@ fn base_portal_frame_1d() -> StructuralModel {
                 name: "Lateral Wind".to_string(),
                 action_category: LoadActionCategory::Wind,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -174,11 +183,11 @@ fn base_portal_frame_1d() -> StructuralModel {
             items: vec![
                 LoadCombinationItem {
                     load_case_id: 1,
-                    factor: 1.35,
+                    factor: FiniteFactor::try_new(1.35).unwrap(),
                 },
                 LoadCombinationItem {
                     load_case_id: 2,
-                    factor: 1.50,
+                    factor: FiniteFactor::try_new(1.50).unwrap(),
                 },
             ],
             comment: None,
@@ -215,9 +224,9 @@ fn valid_balsa_orthotropic(provenance: InputProvenanceStatus) -> StructuralOrtho
         g12: Stress::pascals(1.5e8),
         g13: Some(Stress::pascals(1.1e8)),
         g23: Some(Stress::pascals(3.5e7)),
-        nu12: 0.25,
-        nu13: Some(0.30),
-        nu23: Some(0.20),
+        nu12: FiniteFactor::try_new(0.25).unwrap(),
+        nu13: Some(FiniteFactor::try_new(0.30).unwrap()),
+        nu23: Some(FiniteFactor::try_new(0.20).unwrap()),
         unit_weight: SpecificWeight::newton_per_cubic_meter(1_569.064),
         density: Some(Density::kilogram_per_cubic_meter(160.0)),
         fiber_axis_convention: OrthotropicAxisConvention::LocalX,
@@ -476,7 +485,7 @@ fn attach_valid_wall_panel_and_opening(ext: &mut ExtendedStructuralModel) {
         name: "Balsa-3mm".to_string(),
         thickness: Length::millimeters(3.0).to::<Meter>(),
         material: MaterialReference::Orthotropic(101),
-        orthotropic_rotation_rad: 0.0,
+        orthotropic_rotation_rad: Angle::radians(0.0),
         provenance: Some(InputProvenanceStatus::Measured),
         comment: None,
     });
@@ -553,14 +562,14 @@ fn test_orthotropic_material_thermodynamic_and_axis_validation() {
     valid.validate().expect("valid 3D balsa orthotropic");
 
     let mut invalid_nu = valid.clone();
-    invalid_nu.nu12 = 5.5;
+    invalid_nu.nu12 = FiniteFactor::try_new(5.5).unwrap();
     // E2/E1 * nu12^2 = 0.04 * 30.25 = 1.21 >= 1 => unstable
     assert!(invalid_nu.validate().is_err());
 
     let mut invalid_3d_det = valid.clone();
-    invalid_3d_det.nu12 = -2.0;
-    invalid_3d_det.nu13 = Some(6.0);
-    invalid_3d_det.nu23 = Some(1.4);
+    invalid_3d_det.nu12 = FiniteFactor::try_new(-2.0).unwrap();
+    invalid_3d_det.nu13 = Some(FiniteFactor::try_new(6.0).unwrap());
+    invalid_3d_det.nu23 = Some(FiniteFactor::try_new(1.4).unwrap());
     assert!(invalid_3d_det.validate().is_err());
 
     let mut zero_vec = valid.clone();
@@ -588,9 +597,9 @@ fn test_2d_surface_opening_line_support_and_semi_rigid_joint_validation() {
         line_ids: vec![4],
         translation_x: TranslationalDofBehavior::Fixed,
         translation_y: TranslationalDofBehavior::Fixed,
-        translation_z: TranslationalDofBehavior::Spring(
-            ForcePerLength::kilonewtons_per_meter(250.0).to::<NewtonPerMeter>(),
-        ),
+        translation_z: TranslationalDofBehavior::Spring(TranslationalStiffness::newtons_per_meter(
+            250_000.0,
+        )),
         rotation_x: RotationalDofBehavior::Free,
         rotation_y: RotationalDofBehavior::Spring(
             RotationalStiffness::kilonewton_meters_per_radian(12.5).to::<NewtonMeterPerRadian>(),

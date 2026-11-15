@@ -2080,26 +2080,13 @@ pub fn rfem_m6_1_capabilities() -> Vec<CapabilityContract> {
     rfem_capabilities()
 }
 
-/// Helper to locate the compatible Python interpreter for RFEM 6.
-pub fn locate_rfem_python_exe() -> Option<PathBuf> {
-    if let Some(path_str) = std::env::var_os("CEMP_RFEM_PYTHON_EXE") {
-        let p = PathBuf::from(path_str);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-
-    let candidates = [
+/// Collects known Dlubal RFEM 6 vendor Python candidate paths on Windows (zero unscoped `PATH` fallback).
+pub fn rfem_vendor_python_candidates() -> Vec<PathBuf> {
+    let mut candidates = vec![
         PathBuf::from(DEFAULT_RFEM_6_16_PYTHON_EXE),
         PathBuf::from(DEFAULT_PROGRAMFILES_RFEM_PYTHON_EXE),
         PathBuf::from(r"C:\Program Files\Dlubal\RFEM 6\bin\python.exe"),
     ];
-
-    for cand in candidates {
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
 
     if cfg!(windows) {
         for letter in 'C'..='Z' {
@@ -2121,52 +2108,114 @@ pub fn locate_rfem_python_exe() -> Option<PathBuf> {
                     names.sort();
                     names.reverse();
                     for name in names {
-                        let py = vendor_dir.join(&name).join("bin").join("python.exe");
-                        if py.is_file() {
-                            return Some(py);
-                        }
+                        candidates.push(vendor_dir.join(&name).join("bin").join("python.exe"));
                     }
                 }
             }
         }
     }
 
-    // Fallback: check if python / python3 is on PATH
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for name in &["python.exe", "python3.exe", "python3", "python"] {
-                let cand = dir.join(name);
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
+    candidates
+}
+
+/// Resolves and validates the RFEM 6 Python runtime under M8 `InterpreterDiscovery::discover_vendor_only`
+/// security controls (no unscoped `PATH` lookup, gated by `allow_vendor_runtime`, rejects shells/WindowsApps/`..`).
+pub async fn discover_rfem_python_runtime(
+    allow_vendor_runtime: bool,
+    explicit_override: Option<PathBuf>,
+    worker_root_override: Option<PathBuf>,
+) -> cemp_python_runtime::PythonRuntimeInfo {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let worker_root = worker_root_override.unwrap_or_else(|| {
+        manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|root| root.join("workers").join("python-runtime"))
+            .unwrap_or_else(|| PathBuf::from("workers/python-runtime"))
+    });
+    let mut cfg = cemp_python_runtime::PythonRuntimeConfig::for_worker_root(worker_root);
+    cfg.allow_vendor_runtime = allow_vendor_runtime;
+    cfg.vendor_interpreters = rfem_vendor_python_candidates();
+    cfg.explicit_interpreter = explicit_override.or_else(|| {
+        std::env::var_os("CEMP_RFEM_PYTHON_EXE")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
+    cemp_python_runtime::InterpreterDiscovery::discover_vendor_only(&cfg).await
+}
+
+/// Helper to locate the compatible Python interpreter for RFEM 6 (RFEM-003).
+///
+/// Only accepts an explicit `CEMP_RFEM_PYTHON_EXE` override or an approved Dlubal RFEM
+/// vendor path, each validated through M8's `validate_candidate_executable_path`.
+/// Never falls back to unscoped `PATH` scanning.
+pub fn locate_rfem_python_exe() -> Option<PathBuf> {
+    if let Some(path_str) = std::env::var_os("CEMP_RFEM_PYTHON_EXE") {
+        let p = PathBuf::from(path_str);
+        if let Ok(validated) =
+            cemp_python_runtime::discovery::validate_candidate_executable_path(&p)
+        {
+            return Some(validated);
+        }
+        return None;
+    }
+
+    for cand in rfem_vendor_python_candidates() {
+        if let Ok(validated) =
+            cemp_python_runtime::discovery::validate_candidate_executable_path(&cand)
+        {
+            return Some(validated);
         }
     }
 
     None
 }
 
-/// Helper to locate the `cemp_rfem_worker.py` script.
+fn validate_contained_python_script(
+    script_path: &Path,
+    expected_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if script_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(script_path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(script_path).ok()?;
+    if let Some(root) = expected_root {
+        let root_canon = std::fs::canonicalize(root).ok()?;
+        if !canonical.starts_with(&root_canon) {
+            return None;
+        }
+    }
+    Some(canonical)
+}
+
+/// Helper to locate the `cemp_rfem_worker.py` script with symlink/containment validation.
 pub fn locate_rfem_worker_script() -> Option<PathBuf> {
     if let Some(path_str) = std::env::var_os("CEMP_RFEM_WORKER_SCRIPT") {
         let p = PathBuf::from(path_str);
-        if p.is_file() {
-            return Some(p);
-        }
+        return validate_contained_python_script(&p, p.parent());
     }
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        let cand = repo_root.join("workers/rfem-python/cemp_rfem_worker.py");
-        if cand.is_file() {
-            return Some(cand);
+        let script_root = repo_root.join("workers/rfem-python");
+        let cand = script_root.join("cemp_rfem_worker.py");
+        if let Some(validated) = validate_contained_python_script(&cand, Some(&script_root)) {
+            return Some(validated);
         }
     }
 
     if let Ok(cwd) = std::env::current_dir() {
-        let cand = cwd.join("workers/rfem-python/cemp_rfem_worker.py");
-        if cand.is_file() {
-            return Some(cand);
+        let script_root = cwd.join("workers/rfem-python");
+        let cand = script_root.join("cemp_rfem_worker.py");
+        if let Some(validated) = validate_contained_python_script(&cand, Some(&script_root)) {
+            return Some(validated);
         }
     }
 
@@ -2184,7 +2233,11 @@ pub fn build_rfem_worker_spec(
         worker_id: RFEM_WORKER_ID.to_string(),
         display_name: "CEMP RFEM 6 Python Worker".to_string(),
         executable_path: python_exe.into(),
-        fixed_args: vec!["-u".to_string(), script_path.to_string_lossy().to_string()],
+        fixed_args: vec![
+            "-I".to_string(),
+            "-u".to_string(),
+            script_path.to_string_lossy().to_string(),
+        ],
         working_directory: working_directory.into(),
         runtime: WorkerRuntime::Python,
         target: ApplicationTarget::Rfem {

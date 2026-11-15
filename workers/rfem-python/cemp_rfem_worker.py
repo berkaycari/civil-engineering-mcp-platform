@@ -5,11 +5,12 @@ Communicates with CEMP MCP host over stdio using cemp.worker.ipc v1.0.
 Strictly non-mutating and read-only.
 """
 
+import json
 import os
 import sys
 
-# Ensure local worker directory is in sys.path
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Ensure local worker directory is in sys.path (safe under Python -I isolated mode)
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
@@ -17,11 +18,14 @@ from client import RfemClient, RfemClientError
 from diagnostics import diagnose_health, redact_secrets
 from protocol import (
     DEFAULT_MAX_FRAME_BYTES,
+    PROTOCOL_MINOR,
     WORKER_ID,
     build_worker_descriptor,
+    load_input_artifact_json,
     make_envelope,
     parse_frame,
     send_frame,
+    write_output_artifact_json,
 )
 
 
@@ -367,13 +371,16 @@ def run_worker_loop():
     sys.stderr.write(f"[{WORKER_ID}] starting worker process (pid={os.getpid()})\n")
     sys.stderr.flush()
 
+    negotiated_max_frame = DEFAULT_MAX_FRAME_BYTES
+    negotiated_minor = PROTOCOL_MINOR
+
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
 
         try:
-            envelope = parse_frame(line, DEFAULT_MAX_FRAME_BYTES)
+            envelope = parse_frame(line, negotiated_max_frame)
         except Exception as exc:
             sys.stderr.write(f"[{WORKER_ID}] malformed frame rejected: {exc}\n")
             sys.stderr.flush()
@@ -400,6 +407,11 @@ def run_worker_loop():
         if kind == "host_handshake":
             sys.stderr.write(f"[{WORKER_ID}] received host_handshake (corr={corr_id})\n")
             sys.stderr.flush()
+            host_max = int(body.get("max_frame_bytes") or DEFAULT_MAX_FRAME_BYTES)
+            negotiated_max_frame = min(DEFAULT_MAX_FRAME_BYTES, max(4096, host_max))
+            host_range = body.get("host_protocol_range")
+            if isinstance(host_range, dict):
+                negotiated_minor = min(PROTOCOL_MINOR, int(host_range.get("max_minor", 0)))
             hello_body = {
                 "descriptor": build_worker_descriptor(),
                 "required_features": [],
@@ -411,10 +423,13 @@ def run_worker_loop():
                     "body": hello_body,
                 },
             )
-            send_frame(resp_env)
+            send_frame(resp_env, max_frame_bytes=negotiated_max_frame)
 
         elif kind == "host_handshake_response":
-            sys.stderr.write(f"[{WORKER_ID}] handshake confirmed by host\n")
+            neg_ver = body.get("negotiated_version")
+            if isinstance(neg_ver, dict) and isinstance(neg_ver.get("minor"), int):
+                negotiated_minor = min(PROTOCOL_MINOR, int(neg_ver["minor"]))
+            sys.stderr.write(f"[{WORKER_ID}] handshake confirmed by host (minor={negotiated_minor})\n")
             sys.stderr.flush()
 
         elif kind == "health_query":
@@ -443,19 +458,110 @@ def run_worker_loop():
         elif kind == "operation_request":
             cap_id = body.get("capability_id", "")
             payload = body.get("payload", {}) or {}
+            artifact_root = body.get("artifact_root")
+            input_artifacts = body.get("input_artifacts") or []
+            output_slots = body.get("output_slots") or []
             sys.stderr.write(f"[{WORKER_ID}] executing op={op_id} cap={cap_id}\n")
             sys.stderr.flush()
 
-            state, data, error, vlevel = handle_operation(cap_id, payload)
-            resp_body = {
-                "capability_id": cap_id,
-                "state": state,
-                "verification_level": vlevel,
-            }
-            if data is not None:
-                resp_body["data"] = data
-            if error is not None:
-                resp_body["error"] = error
+            transport_error = None
+            if (input_artifacts or output_slots) and negotiated_minor < 1:
+                transport_error = {
+                    "code": "ERR_PROTOCOL_VALIDATION",
+                    "message": "Artifact file transport requires cemp.worker.ipc v1.1+",
+                    "retryable": False,
+                }
+            elif (input_artifacts or output_slots) and (
+                not isinstance(artifact_root, str) or not artifact_root.strip()
+            ):
+                transport_error = {
+                    "code": "ERR_PROTOCOL_VALIDATION",
+                    "message": "artifact_root must be provided when input_artifacts or output_slots are specified",
+                    "retryable": False,
+                }
+            elif input_artifacts:
+                if not isinstance(op_id, str) or not op_id:
+                    transport_error = {
+                        "code": "ERR_PROTOCOL_VALIDATION",
+                        "message": "operation_id must be present on envelope for artifact transport",
+                        "retryable": False,
+                    }
+                else:
+                    try:
+                        loaded_payload = load_input_artifact_json(
+                            artifact_root,
+                            input_artifacts[0],
+                            expected_operation_id=op_id,
+                        )
+                        if isinstance(loaded_payload, dict):
+                            payload = loaded_payload
+                    except ValueError as exc:
+                        transport_error = {
+                            "code": "ERR_ARTIFACT_TRANSPORT_INVALID",
+                            "message": str(exc),
+                            "retryable": False,
+                        }
+
+            if transport_error is not None:
+                resp_body = {
+                    "capability_id": cap_id,
+                    "state": "failed",
+                    "verification_level": "Documented",
+                    "error": transport_error,
+                }
+            else:
+                state, data, error, vlevel = handle_operation(cap_id, payload)
+                resp_body = {
+                    "capability_id": cap_id,
+                    "state": state,
+                    "verification_level": vlevel,
+                }
+                if data is not None:
+                    resp_body["data"] = data
+                if error is not None:
+                    resp_body["error"] = error
+
+                preview_env = make_envelope(
+                    correlation_id=corr_id,
+                    operation_id=op_id,
+                    message={"kind": "operation_response", "body": resp_body},
+                )
+                encoded_len = len(
+                    json.dumps(preview_env, ensure_ascii=True, allow_nan=False).encode("utf-8")
+                ) + 1
+                offload_threshold = max(4096, negotiated_max_frame // 2)
+                if data is not None and encoded_len > offload_threshold:
+                    if negotiated_minor >= 1 and output_slots and isinstance(op_id, str) and op_id:
+                        try:
+                            out_ref = write_output_artifact_json(
+                                artifact_root,
+                                output_slots[0],
+                                data,
+                                operation_id=op_id,
+                            )
+                            resp_body.pop("data", None)
+                            resp_body["output_artifacts"] = [out_ref]
+                        except ValueError as exc:
+                            resp_body.pop("data", None)
+                            resp_body["state"] = "failed"
+                            resp_body["verification_level"] = "Called"
+                            resp_body["error"] = {
+                                "code": "ERR_ARTIFACT_TRANSPORT_INVALID",
+                                "message": str(exc),
+                                "retryable": False,
+                            }
+                    elif encoded_len > negotiated_max_frame:
+                        resp_body.pop("data", None)
+                        resp_body["state"] = "failed"
+                        resp_body["verification_level"] = "Called"
+                        resp_body["error"] = {
+                            "code": "ERR_FRAME_LIMIT_EXCEEDED",
+                            "message": (
+                                f"Operation response frame ({encoded_len} bytes) exceeds "
+                                f"negotiated max_frame_bytes ({negotiated_max_frame}) without authorized output slot"
+                            ),
+                            "retryable": False,
+                        }
 
             resp_env = make_envelope(
                 correlation_id=corr_id,
@@ -465,7 +571,7 @@ def run_worker_loop():
                     "body": resp_body,
                 },
             )
-            send_frame(resp_env)
+            send_frame(resp_env, max_frame_bytes=negotiated_max_frame)
 
         elif kind == "shutdown_request":
             sys.stderr.write(f"[{WORKER_ID}] received shutdown_request, acknowledging and exiting\n")

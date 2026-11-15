@@ -5,9 +5,10 @@ use cemp_structural::results::{
 };
 use cemp_structural::*;
 use cemp_units::{
-    Acceleration, AccelerationMps2, Angle, Area, Density, Force, Frequency, Length, Mass, Meter,
-    Moment, Second, SecondMomentOfArea, SpecificWeight, Stress, Time, Velocity,
-    STANDARD_GRAVITY_M_S2,
+    Acceleration, AccelerationMps2, Angle, Area, DampingRatio, Density, FiniteFactor, Force,
+    Frequency, Length, Mass, Meter, Moment, NonNegativeFactor, PoissonRatio, RayleighMassCoeffPerS,
+    RayleighStiffnessCoeffS, RotationalInertia, Second, SecondMomentOfArea, SpecificWeight, Stress,
+    ThermalExpansion, Time, Velocity, STANDARD_GRAVITY_M_S2,
 };
 use std::collections::BTreeMap;
 
@@ -83,10 +84,10 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
             category: MaterialCategory::Steel,
             elastic_modulus: Stress::pascals(2.1e11),
             shear_modulus: Some(Stress::pascals(8.076923e10)),
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::try_new(0.3).unwrap(),
             unit_weight: SpecificWeight::newton_per_cubic_meter(78_500.0),
             density: Some(Density::kilogram_per_cubic_meter(8_004.767)),
-            thermal_expansion_coefficient: Some(1.2e-5),
+            thermal_expansion_coefficient: Some(ThermalExpansion::per_kelvin(1.2e-5)),
             yield_strength: Some(Stress::pascals(2.35e8)),
             ultimate_strength: Some(Stress::pascals(3.6e8)),
             comment: None,
@@ -110,7 +111,7 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
                 line_id: 1,
                 section_id: 1,
                 member_type: MemberType::Column,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 start_hinge_id: None,
                 end_hinge_id: None,
                 comment: None,
@@ -120,7 +121,7 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
                 line_id: 2,
                 section_id: 1,
                 member_type: MemberType::Beam,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 start_hinge_id: None,
                 end_hinge_id: None,
                 comment: None,
@@ -130,7 +131,7 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
                 line_id: 3,
                 section_id: 1,
                 member_type: MemberType::Column,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 start_hinge_id: None,
                 end_hinge_id: None,
                 comment: None,
@@ -139,12 +140,12 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
         nodal_supports: vec![StructuralNodalSupport {
             id: 1,
             node_ids: vec![1, 4],
-            translation_x: SupportSpring::Fixed,
-            translation_y: SupportSpring::Fixed,
-            translation_z: SupportSpring::Fixed,
-            rotation_x: SupportSpring::Fixed,
-            rotation_y: SupportSpring::Fixed,
-            rotation_z: SupportSpring::Fixed,
+            translation_x: TranslationalDofBehavior::Fixed,
+            translation_y: TranslationalDofBehavior::Fixed,
+            translation_z: TranslationalDofBehavior::Fixed,
+            rotation_x: RotationalDofBehavior::Fixed,
+            rotation_y: RotationalDofBehavior::Fixed,
+            rotation_z: RotationalDofBehavior::Fixed,
             comment: None,
         }],
         member_hinges: Vec::new(),
@@ -161,7 +162,11 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
                 name: "Self-Weight".to_string(),
                 action_category: LoadActionCategory::Permanent,
                 self_weight_active: true,
-                self_weight_factor: [0.0, 0.0, -1.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(-1.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -170,7 +175,11 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
                 name: "Lateral Wind".to_string(),
                 action_category: LoadActionCategory::Wind,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -182,11 +191,11 @@ fn base_frame_for_dynamic() -> ExtendedStructuralModel {
             items: vec![
                 LoadCombinationItem {
                     load_case_id: 1,
-                    factor: 1.35,
+                    factor: FiniteFactor::try_new(1.35).unwrap(),
                 },
                 LoadCombinationItem {
                     load_case_id: 2,
-                    factor: 1.50,
+                    factor: FiniteFactor::try_new(1.50).unwrap(),
                 },
             ],
             comment: None,
@@ -217,9 +226,9 @@ fn attach_valid_dynamic_definitions(
         mass_x: Mass::kilograms(1_500.0),
         mass_y: Mass::kilograms(1_500.0),
         mass_z: Mass::kilograms(1_500.0),
-        inertia_xx_kg_m2: Some(120.0),
-        inertia_yy_kg_m2: Some(120.0),
-        inertia_zz_kg_m2: Some(180.0),
+        inertia_xx_kg_m2: Some(RotationalInertia::kilogram_square_meters(120.0)),
+        inertia_yy_kg_m2: Some(RotationalInertia::kilogram_square_meters(120.0)),
+        inertia_zz_kg_m2: Some(RotationalInertia::kilogram_square_meters(180.0)),
         provenance,
         comment: None,
     });
@@ -227,7 +236,7 @@ fn attach_valid_dynamic_definitions(
         id: 1,
         name: "100% Permanent Load".to_string(),
         load_case_id: 1,
-        factor: 1.0,
+        factor: NonNegativeFactor::try_new(1.0).unwrap(),
         mass_directions: [true, true, false],
         comment: None,
     });
@@ -235,8 +244,8 @@ fn attach_valid_dynamic_definitions(
         id: 1,
         name: "2% Rayleigh".to_string(),
         model: DampingModel::RayleighDamping {
-            alpha_mass_coeff: 0.42,
-            beta_stiffness_coeff: 0.0005,
+            alpha_mass_coeff: RayleighMassCoeffPerS::new(0.42),
+            beta_stiffness_coeff: RayleighStiffnessCoeffS::new(0.0005),
             reference_frequencies_hz: Some([Frequency::hertz(2.5), Frequency::hertz(10.0)]),
         },
         provenance,
@@ -250,7 +259,7 @@ fn attach_valid_dynamic_definitions(
             mass_matrix_type: MassMatrixType::DiagonalLumped,
             eigen_solver: ModalEigenSolverMethod::Lanczos,
             neglect_masses_in_z: false,
-            target_cumulative_mass_ratio: Some(0.90),
+            target_cumulative_mass_ratio: Some(NonNegativeFactor::try_new(0.90).unwrap()),
             comment: None,
         });
     let mut th = AccelerationTimeHistory::from_uniform_g0(
@@ -290,7 +299,7 @@ fn attach_valid_dynamic_definitions(
         excitations: vec![TimeHistoryExcitation {
             accelerogram_id: 1,
             direction: ExcitationAxis::GlobalX,
-            scale_factor: 1.0,
+            scale_factor: FiniteFactor::try_new(1.0).unwrap(),
             arrival_time_offset: Time::seconds(0.0),
         }],
         initial_load_case_id: Some(1),
@@ -653,28 +662,27 @@ fn test_accelerogram_g0_conversion_validation_and_hash() {
 #[test]
 fn test_damping_and_integration_scheme_validation() {
     let rayleigh = DampingModel::RayleighDamping {
-        alpha_mass_coeff: 0.40,
-        beta_stiffness_coeff: 0.0005,
+        alpha_mass_coeff: RayleighMassCoeffPerS::new(0.40),
+        beta_stiffness_coeff: RayleighStiffnessCoeffS::new(0.0005),
         reference_frequencies_hz: Some([Frequency::hertz(2.0), Frequency::hertz(10.0)]),
     };
     rayleigh.validate(1).expect("valid rayleigh");
     assert!(rayleigh.rayleigh_ratio_at(Frequency::hertz(2.0)).unwrap() > 0.01);
 
-    let bad_zeta = DampingModel::ConstantModalDamping { damping_ratio: 1.0 };
-    assert!(bad_zeta.validate(2).is_err());
+    assert!(DampingRatio::try_new(1.0).is_err());
 
     let zero_rayleigh = DampingModel::RayleighDamping {
-        alpha_mass_coeff: 0.0,
-        beta_stiffness_coeff: 0.0,
+        alpha_mass_coeff: RayleighMassCoeffPerS::new(0.0),
+        beta_stiffness_coeff: RayleighStiffnessCoeffS::new(0.0),
         reference_frequencies_hz: None,
     };
     assert!(zero_rayleigh.validate(3).is_err());
 
     let mut bad_per_mode = BTreeMap::new();
-    bad_per_mode.insert(0, 0.02);
+    bad_per_mode.insert(0, DampingRatio::try_new(0.02).unwrap());
     assert!(DampingModel::PerModeDamping {
         mode_damping_ratios: bad_per_mode,
-        default_ratio: 0.02,
+        default_ratio: DampingRatio::try_new(0.02).unwrap(),
     }
     .validate(4)
     .is_err());

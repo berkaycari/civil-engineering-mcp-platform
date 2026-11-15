@@ -178,6 +178,9 @@ pub struct PythonRuntimeConfig {
     /// `cemp_python_worker/...`) to expected lowercase hex digests.
     #[serde(default)]
     pub expected_worker_sha256: Option<BTreeMap<String, String>>,
+    /// Optional workspace-contained root directory used for v1.1 artifact-file reference transport.
+    #[serde(default)]
+    pub artifact_staging_root: Option<PathBuf>,
 }
 
 impl Default for PythonRuntimeConfig {
@@ -210,6 +213,7 @@ impl PythonRuntimeConfig {
             allow_execution: true,
             limits: PythonWorkerLimits::default(),
             expected_worker_sha256: None,
+            artifact_staging_root: None,
         }
     }
 
@@ -394,6 +398,30 @@ impl InterpreterDiscovery {
     /// Discovers candidates in deterministic precedence order, probes each safely with `-I`,
     /// and selects the first matching interpreter in the configured version range.
     pub async fn discover(config: &PythonRuntimeConfig) -> PythonRuntimeInfo {
+        let candidates = Self::collect_candidates(config);
+        Self::discover_with_candidates(config, candidates, true).await
+    }
+
+    /// Discovers ONLY explicit or approved vendor interpreters (without system `PATH` fallback).
+    /// Fails closed if `config.allow_vendor_runtime == false` and no explicit interpreter is set.
+    pub async fn discover_vendor_only(config: &PythonRuntimeConfig) -> PythonRuntimeInfo {
+        let mut candidates = Vec::new();
+        if let Some(explicit) = &config.explicit_interpreter {
+            candidates.push((explicit.clone(), PythonRuntimeProfile::ExplicitProject));
+        }
+        if config.allow_vendor_runtime {
+            for vendor_exe in &config.vendor_interpreters {
+                candidates.push((vendor_exe.clone(), PythonRuntimeProfile::VendorProvided));
+            }
+        }
+        Self::discover_with_candidates(config, candidates, false).await
+    }
+
+    async fn discover_with_candidates(
+        config: &PythonRuntimeConfig,
+        candidates: Vec<(PathBuf, PythonRuntimeProfile)>,
+        require_python_worker_tree: bool,
+    ) -> PythonRuntimeInfo {
         let supported_range = format!(
             ">={}, <{}",
             config.min_version, config.max_version_exclusive
@@ -493,31 +521,32 @@ impl InterpreterDiscovery {
                     discovery_diagnostics: diagnostics,
                 };
             }
-            if let Err(err) = crate::verify_worker_tree_containment(
-                &config.worker_root,
-                config.expected_worker_sha256.as_ref(),
-            ) {
-                diagnostics.push(PythonWorkerDiagnostic::new(
-                    err.code,
-                    PythonDiagnosticSeverity::Error,
-                    err.message,
-                ));
-                return PythonRuntimeInfo {
-                    available: false,
-                    selected_interpreter: None,
-                    worker_root_exists: false,
-                    worker_root: Some(root_canon.display().to_string()),
-                    protocol_version: PYTHON_WORKER_PROTOCOL_VERSION.to_string(),
-                    ipc_protocol: CEMP_WORKER_PROTOCOL_ID.to_string(),
-                    execution_enabled: config.allow_execution,
-                    supported_version_range: supported_range,
-                    candidates_checked: reports,
-                    discovery_diagnostics: diagnostics,
-                };
+            if require_python_worker_tree || worker_root_exists {
+                if let Err(err) = crate::verify_worker_tree_containment(
+                    &config.worker_root,
+                    config.expected_worker_sha256.as_ref(),
+                ) {
+                    diagnostics.push(PythonWorkerDiagnostic::new(
+                        err.code,
+                        PythonDiagnosticSeverity::Error,
+                        err.message,
+                    ));
+                    return PythonRuntimeInfo {
+                        available: false,
+                        selected_interpreter: None,
+                        worker_root_exists: false,
+                        worker_root: Some(root_canon.display().to_string()),
+                        protocol_version: PYTHON_WORKER_PROTOCOL_VERSION.to_string(),
+                        ipc_protocol: CEMP_WORKER_PROTOCOL_ID.to_string(),
+                        execution_enabled: config.allow_execution,
+                        supported_version_range: supported_range,
+                        candidates_checked: reports,
+                        discovery_diagnostics: diagnostics,
+                    };
+                }
             }
         }
 
-        let candidates = Self::collect_candidates(config);
         let mut seen_canonical = HashSet::new();
         let mut selected: Option<PythonInterpreter> = None;
 

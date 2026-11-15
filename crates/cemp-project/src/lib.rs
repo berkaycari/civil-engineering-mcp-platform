@@ -3,12 +3,20 @@
 //! Core engineering project identity, simple revision management, unit system presets,
 //! and artifact manifest verification.
 
+pub mod cross_artifact;
 pub mod manifest;
 pub mod security;
 
+pub use cross_artifact::{
+    sha256_workspace_file_safe, CanonicalEntityIdMap, CrossArtifactChainVerificationReport,
+    CrossArtifactEntityIdMap, CrossArtifactNode, CrossArtifactProvenanceChain, GenericIdMapEntry,
+    CROSS_ARTIFACT_CHAIN_SCHEMA_VERSION,
+};
 pub use manifest::{
-    ArtifactEntry, ArtifactFreshness, ArtifactIntegrity, ArtifactManifest, ArtifactType,
-    ArtifactVerificationItem, ManifestError, ManifestVerificationReport,
+    AnalysisProvenanceRecord, AnalysisRecordVerification, ArtifactEntry, ArtifactFreshness,
+    ArtifactIntegrity, ArtifactManifest, ArtifactType, ArtifactVerificationItem,
+    LoadingFactorEntry, ManifestError, ManifestVerificationReport, StaleAnalysisNotice,
+    ANALYSIS_PROVENANCE_SCHEMA_VERSION, LEGACY_RFEM_PROVENANCE_SCHEMA_VERSION_V1,
 };
 pub use security::{
     acquire_advisory_lock, constant_time_eq, get_approval_signing_key, hmac_sha256,

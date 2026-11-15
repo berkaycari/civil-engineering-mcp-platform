@@ -7,14 +7,16 @@ use cemp_structural::{
     verify_structural_engineering, AnalysisLoadingFactor, AnalysisProvenanceEvidence, CheckStatus,
     CombinationType, GateStatus, HumanEngineeringReview, LineType, LoadActionCategory,
     LoadCombinationItem, LoadingVerificationSpec, MaterialCategory, MemberType,
-    SolverExecutionEvidence, SolverLifecycleState, StaticAnalysisType, StructuralCrossSection,
-    StructuralLoadCase, StructuralLoadCombination, StructuralMaterial, StructuralMember,
-    StructuralModel, StructuralModelMetadata, StructuralNodalForce, StructuralNodalSupport,
-    StructuralNode, StructuralResultBundle, StructuralResultSet, StructuralStaticAnalysisSettings,
-    SupportReactionConvention, SupportSpring, UnitVerificationSpec, VerificationEvidenceContext,
+    RotationalDofBehavior, SolverExecutionEvidence, SolverLifecycleState, StaticAnalysisType,
+    StructuralCrossSection, StructuralLoadCase, StructuralLoadCombination, StructuralMaterial,
+    StructuralMember, StructuralModel, StructuralModelMetadata, StructuralNodalForce,
+    StructuralNodalSupport, StructuralNode, StructuralResultBundle, StructuralResultSet,
+    StructuralStaticAnalysisSettings, SupportReactionConvention, TranslationalDofBehavior,
+    UnitVerificationSpec, VerificationEvidenceContext,
 };
 use cemp_units::{
-    Angle, Area, Density, Force, Length, Moment, SecondMomentOfArea, SpecificWeight, Stress,
+    Angle, Area, Density, FiniteFactor, Force, Length, Moment, PoissonRatio, SecondMomentOfArea,
+    SpecificWeight, Stress, ThermalExpansion,
 };
 use std::collections::BTreeMap;
 
@@ -59,10 +61,10 @@ fn cantilever_model() -> StructuralModel {
             category: MaterialCategory::Steel,
             elastic_modulus: Stress::pascals(2.1e11),
             shear_modulus: Some(Stress::pascals(2.1e11 / (2.0 * 1.3))),
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::from_valid_unchecked(0.3),
             unit_weight: SpecificWeight::newton_per_cubic_meter(78_500.0),
             density: Some(Density::kilogram_per_cubic_meter(78_500.0 / 9.80665)),
-            thermal_expansion_coefficient: Some(1.2e-5),
+            thermal_expansion_coefficient: Some(ThermalExpansion::per_kelvin(1.2e-5)),
             yield_strength: Some(Stress::pascals(235.0e6)),
             ultimate_strength: Some(Stress::pascals(360.0e6)),
             comment: None,
@@ -87,18 +89,18 @@ fn cantilever_model() -> StructuralModel {
             section_id: 1,
             start_hinge_id: None,
             end_hinge_id: None,
-            rotation_angle_rad: 0.0,
+            rotation_angle_rad: Angle::radians(0.0),
             comment: None,
         }],
         nodal_supports: vec![StructuralNodalSupport {
             id: 1,
             node_ids: vec![1],
-            translation_x: SupportSpring::Fixed,
-            translation_y: SupportSpring::Fixed,
-            translation_z: SupportSpring::Fixed,
-            rotation_x: SupportSpring::Fixed,
-            rotation_y: SupportSpring::Fixed,
-            rotation_z: SupportSpring::Fixed,
+            translation_x: TranslationalDofBehavior::Fixed,
+            translation_y: TranslationalDofBehavior::Fixed,
+            translation_z: TranslationalDofBehavior::Fixed,
+            rotation_x: RotationalDofBehavior::Fixed,
+            rotation_y: RotationalDofBehavior::Fixed,
+            rotation_z: RotationalDofBehavior::Fixed,
             comment: None,
         }],
         member_hinges: Vec::new(),
@@ -115,7 +117,11 @@ fn cantilever_model() -> StructuralModel {
                 name: "LC1 Vertical".into(),
                 action_category: LoadActionCategory::Permanent,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::from_finite_unchecked(0.0),
+                    FiniteFactor::from_finite_unchecked(0.0),
+                    FiniteFactor::from_finite_unchecked(0.0),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -124,7 +130,11 @@ fn cantilever_model() -> StructuralModel {
                 name: "LC2 Axial".into(),
                 action_category: LoadActionCategory::Variable,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::from_finite_unchecked(0.0),
+                    FiniteFactor::from_finite_unchecked(0.0),
+                    FiniteFactor::from_finite_unchecked(0.0),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -136,11 +146,11 @@ fn cantilever_model() -> StructuralModel {
             items: vec![
                 LoadCombinationItem {
                     load_case_id: 1,
-                    factor: 1.35,
+                    factor: FiniteFactor::from_finite_unchecked(1.35),
                 },
                 LoadCombinationItem {
                     load_case_id: 2,
-                    factor: 1.50,
+                    factor: FiniteFactor::from_finite_unchecked(1.50),
                 },
             ],
             comment: None,
@@ -313,16 +323,17 @@ fn valid_provenance(
     result_units.insert("moment".to_string(), "N·m".to_string());
 
     let mut ev = AnalysisProvenanceEvidence {
-        schema_version: "cemp.analysis.provenance.v1".to_string(),
+        schema_version: "cemp.analysis.provenance.v2".to_string(),
         project_id: "proj-m686".to_string(),
         manifest_sha256: manifest_sha.clone(),
         expected_manifest_sha256: Some(manifest_sha),
-        rfem_model_name: "CEMP_M686_CANTILEVER".to_string(),
-        rfem_model_guid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+        solver_name: "Dlubal RFEM".to_string(),
+        solver_version: "6.16.6.370".to_string(),
+        api_version: "2.16.6.370".to_string(),
+        model_name: "CEMP_M686_CANTILEVER".to_string(),
+        model_guid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
         model_revision: 1,
         model_sha256: model_sha,
-        rfem_version: "6.16.6.370".to_string(),
-        dlubal_api_version: "2.16.6.370".to_string(),
         analysis_id: "ana-001".to_string(),
         executed_at: "2026-11-14T16:00:00Z".to_string(),
         load_case_ids: vec![1, 2],
@@ -334,6 +345,7 @@ fn valid_provenance(
         result_bundle_sha256: bundle_sha,
         source: "rfem-6-live".to_string(),
         created_at: "2026-11-14T16:00:01Z".to_string(),
+        solver_extensions: BTreeMap::new(),
         record_sha256: String::new(),
     };
     ev.record_sha256 = ev.compute_record_sha256().expect("record sha");
@@ -518,7 +530,7 @@ fn test_wrong_result_units_and_unknown_rfem_fields_block_level7() {
 
     let mut ctx_unknown = valid_context(&model, &bundle);
     let ap_unknown = ctx_unknown.analysis_provenance.as_mut().unwrap();
-    ap_unknown.rfem_model_guid = "UNKNOWN".to_string();
+    ap_unknown.model_guid = "UNKNOWN".to_string();
     ap_unknown.record_sha256 = ap_unknown.compute_record_sha256().unwrap();
 
     let report_unknown = verify_structural_engineering(&model, Some(&bundle), &ctx_unknown);

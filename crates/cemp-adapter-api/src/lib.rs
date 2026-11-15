@@ -17,12 +17,16 @@
 
 pub mod containment;
 pub mod protocol;
+pub mod supervision;
+pub mod transport;
 
 pub use containment::{prepare_std_command, ProcessContainmentGuard};
 pub use protocol::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use supervision::*;
 use thiserror::Error;
+pub use transport::*;
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum AdapterError {

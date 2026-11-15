@@ -7,7 +7,11 @@
 
 use crate::verification::InputProvenanceStatus;
 use crate::{StructuralLoadCase, StructuralNode, StructuralValidationError};
-use cemp_units::{AccelerationMps2, FrequencyHz, MassKg, TimeS, STANDARD_GRAVITY_M_S2};
+use cemp_units::{
+    AccelerationMps2, DampingRatio, FiniteFactor, FrequencyHz, MassKg, NonNegativeFactor,
+    RayleighMassCoeffPerS, RayleighStiffnessCoeffS, RotationalInertiaKgM2, TimeS,
+    STANDARD_GRAVITY_M_S2,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,12 +26,24 @@ pub struct StructuralNodalMass {
     pub mass_x: MassKg,
     pub mass_y: MassKg,
     pub mass_z: MassKg,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inertia_xx_kg_m2: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inertia_yy_kg_m2: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inertia_zz_kg_m2: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub inertia_xx_kg_m2: Option<RotationalInertiaKgM2>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub inertia_yy_kg_m2: Option<RotationalInertiaKgM2>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub inertia_zz_kg_m2: Option<RotationalInertiaKgM2>,
     pub provenance: InputProvenanceStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
@@ -39,8 +55,8 @@ pub struct LoadToMassConversion {
     pub id: u32,
     pub name: String,
     pub load_case_id: u32,
-    /// Combination multiplier (e.g. `1.0` for dead load, `0.3` for imposed load).
-    pub factor: f64,
+    /// Non-negative dimensionless combination multiplier (e.g. `1.0` for dead load, `0.3` for imposed load).
+    pub factor: NonNegativeFactor,
     /// Active mass conversion axes `[X, Y, Z]`.
     pub mass_directions: [bool; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,18 +68,20 @@ pub struct LoadToMassConversion {
 #[serde(rename_all = "snake_case", tag = "model_kind")]
 pub enum DampingModel {
     /// Uniform viscous damping ratio ζ applied to every mode (e.g. `0.02` = 2%).
-    ConstantModalDamping { damping_ratio: f64 },
+    ConstantModalDamping { damping_ratio: DampingRatio },
     /// Rayleigh proportional damping `C = alpha * M + beta * K`.
     RayleighDamping {
-        alpha_mass_coeff: f64,
-        beta_stiffness_coeff: f64,
+        #[serde(deserialize_with = "crate::typed_serde::de_quantity_or_f64")]
+        alpha_mass_coeff: RayleighMassCoeffPerS,
+        #[serde(deserialize_with = "crate::typed_serde::de_quantity_or_f64")]
+        beta_stiffness_coeff: RayleighStiffnessCoeffS,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference_frequencies_hz: Option<[FrequencyHz; 2]>,
     },
     /// Mode-by-mode damping ratio map (`1`-based mode number -> ζ_i).
     PerModeDamping {
-        mode_damping_ratios: BTreeMap<u32, f64>,
-        default_ratio: f64,
+        mode_damping_ratios: BTreeMap<u32, DampingRatio>,
+        default_ratio: DampingRatio,
     },
 }
 
@@ -83,27 +101,29 @@ impl DampingModel {
             return None;
         }
         let omega = 2.0 * std::f64::consts::PI * freq.value();
-        Some(alpha_mass_coeff / (2.0 * omega) + 0.5 * beta_stiffness_coeff * omega)
+        Some(alpha_mass_coeff.value() / (2.0 * omega) + 0.5 * beta_stiffness_coeff.value() * omega)
     }
 
     pub fn validate(&self, id: u32) -> Result<(), StructuralValidationError> {
-        let check_zeta = |z: f64, field: &'static str| -> Result<(), StructuralValidationError> {
-            if !z.is_finite() {
-                return Err(StructuralValidationError::NonFiniteValue {
-                    entity: "damping_definition",
-                    id,
-                    field,
-                });
-            }
-            if !(0.0..1.0).contains(&z) {
-                return Err(StructuralValidationError::InvalidGeometry {
-                    entity: "damping_definition",
-                    id,
-                    reason: format!("Damping ratio {field}={z} must lie within [0.0, 1.0)"),
-                });
-            }
-            Ok(())
-        };
+        let check_zeta =
+            |z: DampingRatio, field: &'static str| -> Result<(), StructuralValidationError> {
+                let zv = z.value();
+                if !zv.is_finite() {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "damping_definition",
+                        id,
+                        field,
+                    });
+                }
+                if !(0.0..1.0).contains(&zv) {
+                    return Err(StructuralValidationError::InvalidGeometry {
+                        entity: "damping_definition",
+                        id,
+                        reason: format!("Damping ratio {field}={zv} must lie within [0.0, 1.0)"),
+                    });
+                }
+                Ok(())
+            };
 
         match self {
             Self::ConstantModalDamping { damping_ratio } => {
@@ -114,24 +134,23 @@ impl DampingModel {
                 beta_stiffness_coeff,
                 reference_frequencies_hz,
             } => {
-                if !alpha_mass_coeff.is_finite() {
+                let a = alpha_mass_coeff.value();
+                let b = beta_stiffness_coeff.value();
+                if !a.is_finite() {
                     return Err(StructuralValidationError::NonFiniteValue {
                         entity: "damping_definition",
                         id,
                         field: "alpha_mass_coeff",
                     });
                 }
-                if !beta_stiffness_coeff.is_finite() {
+                if !b.is_finite() {
                     return Err(StructuralValidationError::NonFiniteValue {
                         entity: "damping_definition",
                         id,
                         field: "beta_stiffness_coeff",
                     });
                 }
-                if *alpha_mass_coeff < 0.0
-                    || *beta_stiffness_coeff < 0.0
-                    || (*alpha_mass_coeff == 0.0 && *beta_stiffness_coeff == 0.0)
-                {
+                if a < 0.0 || b < 0.0 || (a == 0.0 && b == 0.0) {
                     return Err(StructuralValidationError::InvalidGeometry {
                         entity: "damping_definition",
                         id,
@@ -227,9 +246,9 @@ pub struct StructuralModalAnalysisSettings {
     pub eigen_solver: ModalEigenSolverMethod,
     #[serde(default)]
     pub neglect_masses_in_z: bool,
-    /// Minimum cumulative effective modal mass ratio target (e.g. `0.90`).
+    /// Dimensionless minimum cumulative effective modal mass ratio target (e.g. `0.90`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_cumulative_mass_ratio: Option<f64>,
+    pub target_cumulative_mass_ratio: Option<NonNegativeFactor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
@@ -241,6 +260,7 @@ pub enum ExcitationAxis {
     GlobalX,
     GlobalY,
     GlobalZ,
+    /// Dimensionless spatial unit direction vector `[dx, dy, dz]` (must be non-zero).
     ArbitraryVector([f64; 3]),
 }
 
@@ -455,6 +475,9 @@ impl AccelerationTimeHistory {
 }
 
 /// Time integration scheme for linear/modal dynamic response analysis.
+///
+/// Numerical algorithm parameters (`gamma`, `beta`, `alpha`) are intentionally stored as
+/// dimensionless integrator scalars governed by unconditional-stability inequalities.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "scheme")]
 pub enum TimeIntegrationScheme {
@@ -554,7 +577,8 @@ pub struct StructuralTimeHistoryAnalysisSettings {
 pub struct TimeHistoryExcitation {
     pub accelerogram_id: u32,
     pub direction: ExcitationAxis,
-    pub scale_factor: f64,
+    /// Dimensionless amplitude scale multiplier for the referenced accelerogram.
+    pub scale_factor: FiniteFactor,
     pub arrival_time_offset: TimeS,
 }
 
@@ -631,19 +655,20 @@ pub fn validate_dynamic_definitions(
             (nm.inertia_zz_kg_m2, "inertia_zz_kg_m2"),
         ] {
             if let Some(j) = opt {
-                if !j.is_finite() {
+                let jv = j.value();
+                if !jv.is_finite() {
                     return Err(StructuralValidationError::NonFiniteValue {
                         entity: "nodal_mass",
                         id: nm.id,
                         field,
                     });
                 }
-                if j < 0.0 {
+                if jv < 0.0 {
                     return Err(StructuralValidationError::InvalidGeometry {
                         entity: "nodal_mass",
                         id: nm.id,
                         reason: format!(
-                            "Nodal rotational inertia {field} cannot be negative ({j})"
+                            "Nodal rotational inertia {field} cannot be negative ({jv} kg·m²)"
                         ),
                     });
                 }
@@ -667,7 +692,7 @@ pub fn validate_dynamic_definitions(
                 target_id: ltm.load_case_id,
             });
         }
-        if !ltm.factor.is_finite() {
+        if !ltm.factor.value().is_finite() {
             return Err(StructuralValidationError::NonFiniteValue {
                 entity: "load_to_mass_conversion",
                 id: ltm.id,
@@ -724,20 +749,19 @@ pub fn validate_dynamic_definitions(
             });
         }
         if let Some(ratio) = modal.target_cumulative_mass_ratio {
-            if !ratio.is_finite() {
+            let r = ratio.value();
+            if !r.is_finite() {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "modal_analysis_settings",
                     id: modal.id,
                     field: "target_cumulative_mass_ratio",
                 });
             }
-            if !(0.0 < ratio && ratio <= 1.0) {
+            if !(0.0 < r && r <= 1.0) {
                 return Err(StructuralValidationError::InvalidGeometry {
                     entity: "modal_analysis_settings",
                     id: modal.id,
-                    reason: format!(
-                        "target_cumulative_mass_ratio must be in (0.0, 1.0], got {ratio}"
-                    ),
+                    reason: format!("target_cumulative_mass_ratio must be in (0.0, 1.0], got {r}"),
                 });
             }
         }
@@ -859,7 +883,7 @@ pub fn validate_dynamic_definitions(
                     target_id: exc.accelerogram_id,
                 });
             }
-            if !exc.scale_factor.is_finite() {
+            if !exc.scale_factor.value().is_finite() {
                 return Err(StructuralValidationError::NonFiniteValue {
                     entity: "time_history_case",
                     id: thc.id,

@@ -1,8 +1,9 @@
-"""Stdio NDJSON worker host loop implementing cemp.worker.ipc v1.0 and cemp.python.worker.v1."""
+"""Stdio NDJSON worker host loop implementing cemp.worker.ipc v1.0/v1.1 and cemp.python.worker.v1."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -12,7 +13,9 @@ from .protocol import (
     IPC_PROTOCOL_MINOR,
     PYTHON_WORKER_PROTOCOL_VERSION,
     build_python_worker_response,
+    check_artifact_json_safety,
     check_json_bounds,
+    load_input_artifact_json,
     log_stderr,
     make_diagnostic,
     make_ipc_envelope,
@@ -20,6 +23,7 @@ from .protocol import (
     redact_secrets,
     send_ipc_frame,
     validate_python_worker_request,
+    write_output_artifact_json,
 )
 from .registry import (
     WORKER_ID_CORE,
@@ -34,6 +38,8 @@ def execute_python_operation(
     worker_id: str,
     capability_id: str,
     raw_payload: Any,
+    *,
+    allow_large_collections: bool = False,
 ) -> tuple[str, Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
     """Executes a registered operation inside cemp.python.worker.v1 contract.
 
@@ -71,7 +77,10 @@ def execute_python_operation(
 
     try:
         result_body, diagnostics, provenance, verification_state = handler(inner_payload)
-        check_json_bounds(result_body)
+        if allow_large_collections:
+            check_artifact_json_safety(result_body)
+        else:
+            check_json_bounds(result_body)
         resp_obj = build_python_worker_response(
             request_id=request_id,
             operation_id=operation_id,
@@ -134,6 +143,7 @@ def run_worker_loop(
     stdin = in_stream if in_stream is not None else sys.stdin
     stdout = out_stream if out_stream is not None else sys.stdout
     negotiated_max_frame = DEFAULT_MAX_FRAME_BYTES
+    negotiated_minor = IPC_PROTOCOL_MINOR
 
     log_stderr(f"starting worker_id={worker_id} python={sys.version.split()[0]}")
 
@@ -184,6 +194,9 @@ def run_worker_loop(
         if kind == "host_handshake":
             host_max = int(body.get("max_frame_bytes") or DEFAULT_MAX_FRAME_BYTES)
             negotiated_max_frame = min(DEFAULT_MAX_FRAME_BYTES, max(4096, host_max))
+            host_range = body.get("host_protocol_range")
+            if isinstance(host_range, dict):
+                negotiated_minor = min(IPC_PROTOCOL_MINOR, int(host_range.get("max_minor", 0)))
             descriptor = build_worker_descriptor(worker_id)
             hello_ext = {
                 PYTHON_WORKER_PROTOCOL_VERSION: build_python_handshake_info(worker_id),
@@ -203,8 +216,11 @@ def run_worker_loop(
             continue
 
         if kind == "host_handshake_response":
+            neg_ver = body.get("negotiated_version")
+            if isinstance(neg_ver, dict) and isinstance(neg_ver.get("minor"), int):
+                negotiated_minor = min(IPC_PROTOCOL_MINOR, int(neg_ver["minor"]))
             log_stderr(
-                f"handshake accepted by host for worker_id={worker_id} protocol={IPC_PROTOCOL_MAJOR}.{IPC_PROTOCOL_MINOR}"
+                f"handshake accepted by host for worker_id={worker_id} protocol={IPC_PROTOCOL_MAJOR}.{negotiated_minor}"
             )
             continue
 
@@ -233,16 +249,127 @@ def run_worker_loop(
         if kind == "operation_request":
             cap_id = str(body.get("capability_id") or "")
             payload = body.get("payload")
-            state, data, err, ver_level = execute_python_operation(worker_id, cap_id, payload)
-            resp_body: Dict[str, Any] = {
-                "capability_id": cap_id,
-                "state": state,
-                "verification_level": ver_level,
-            }
-            if data is not None:
-                resp_body["data"] = data
-            if err is not None:
-                resp_body["error"] = err
+            artifact_root = body.get("artifact_root")
+            input_artifacts = body.get("input_artifacts") or []
+            output_slots = body.get("output_slots") or []
+
+            transport_error: Optional[Dict[str, Any]] = None
+            if (input_artifacts or output_slots) and negotiated_minor < 1:
+                transport_error = {
+                    "code": "ERR_PROTOCOL_VALIDATION",
+                    "message": "Artifact file transport requires cemp.worker.ipc v1.1+",
+                    "retryable": False,
+                }
+            elif (input_artifacts or output_slots) and (
+                not isinstance(artifact_root, str) or not artifact_root.strip()
+            ):
+                transport_error = {
+                    "code": "ERR_PROTOCOL_VALIDATION",
+                    "message": "artifact_root must be provided when input_artifacts or output_slots are specified",
+                    "retryable": False,
+                }
+            elif input_artifacts:
+                if not isinstance(op_id, str) or not op_id:
+                    transport_error = {
+                        "code": "ERR_PROTOCOL_VALIDATION",
+                        "message": "operation_id must be present on envelope for artifact transport",
+                        "retryable": False,
+                    }
+                else:
+                    try:
+                        loaded_req = None
+                        loaded_inner = None
+                        for in_ref in input_artifacts:
+                            loaded = load_input_artifact_json(
+                                artifact_root,
+                                in_ref,
+                                expected_operation_id=op_id,
+                            )
+                            aid = in_ref.get("artifact_id")
+                            if aid == "request_payload" or loaded_req is None:
+                                if aid == "inner_payload":
+                                    loaded_inner = loaded
+                                else:
+                                    loaded_req = loaded
+                        if loaded_req is not None:
+                            payload = loaded_req
+                        if loaded_inner is not None and isinstance(payload, dict):
+                            payload = dict(payload)
+                            payload["payload"] = loaded_inner
+                    except ValueError as exc:
+                        transport_error = {
+                            "code": "ERR_ARTIFACT_TRANSPORT_INVALID",
+                            "message": redact_secrets(str(exc)),
+                            "retryable": False,
+                        }
+
+            if transport_error is not None:
+                resp_body = {
+                    "capability_id": cap_id,
+                    "state": "failed",
+                    "verification_level": "Documented",
+                    "error": transport_error,
+                }
+            else:
+                allow_large = bool(input_artifacts or output_slots) and negotiated_minor >= 1
+                state, data, err, ver_level = execute_python_operation(
+                    worker_id,
+                    cap_id,
+                    payload,
+                    allow_large_collections=allow_large,
+                )
+                resp_body = {
+                    "capability_id": cap_id,
+                    "state": state,
+                    "verification_level": ver_level,
+                }
+                if data is not None:
+                    resp_body["data"] = data
+                if err is not None:
+                    resp_body["error"] = err
+
+                env_preview = make_ipc_envelope(
+                    corr_id,
+                    {"kind": "operation_response", "body": resp_body},
+                    operation_id=op_id,
+                )
+                encoded_len = len(
+                    json.dumps(env_preview, ensure_ascii=True, allow_nan=False).encode("utf-8")
+                ) + 1
+                offload_threshold = max(4096, negotiated_max_frame // 2)
+                if data is not None and encoded_len > offload_threshold:
+                    if negotiated_minor >= 1 and output_slots and isinstance(op_id, str) and op_id:
+                        try:
+                            out_ref = write_output_artifact_json(
+                                artifact_root,
+                                output_slots[0],
+                                data,
+                                operation_id=op_id,
+                            )
+                            resp_body.pop("data", None)
+                            resp_body["output_artifacts"] = [out_ref]
+                        except ValueError as exc:
+                            resp_body.pop("data", None)
+                            resp_body["state"] = "failed"
+                            resp_body["verification_level"] = "Called"
+                            resp_body["error"] = {
+                                "code": "ERR_ARTIFACT_TRANSPORT_INVALID",
+                                "message": redact_secrets(str(exc)),
+                                "retryable": False,
+                            }
+                    elif encoded_len > negotiated_max_frame:
+                        resp_body.pop("data", None)
+                        resp_body["state"] = "failed"
+                        resp_body["verification_level"] = "Called"
+                        resp_body["error"] = {
+                            "code": "ERR_FRAME_LIMIT_EXCEEDED",
+                            "message": (
+                                f"Operation response frame ({encoded_len} bytes) exceeds "
+                                f"negotiated max_frame_bytes ({negotiated_max_frame}) without authorized output slot"
+                            ),
+                            "retryable": False,
+                        }
+
             env = make_ipc_envelope(
                 corr_id,
                 {

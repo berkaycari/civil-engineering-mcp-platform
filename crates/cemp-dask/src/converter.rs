@@ -15,7 +15,7 @@ use cemp_structural::{
     StructuralModelMetadata, StructuralNode, UnsupportedEntityKind, UnsupportedEntityNotice,
 };
 use cemp_units::{
-    AngleDeg, AngleRad, AreaM2, DensityKgM3, LengthMeter, LengthMm, MassG, MassKg,
+    AngleDeg, AngleRad, AreaM2, DensityKgM3, LengthMeter, LengthMm, MassG, MassKg, PoissonRatio,
     SecondMomentOfAreaM4, SpecificWeightNM3, StressPa, VolumeM3,
 };
 use serde::{Deserialize, Serialize};
@@ -456,7 +456,7 @@ pub fn convert_dask_to_cemp(
             category,
             elastic_modulus: StressPa::new(3.0e9),
             shear_modulus: None,
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::from_valid_unchecked(0.3),
             unit_weight: SpecificWeightNM3::new(1_500.0),
             density: Some(DensityKgM3::new(150.0)),
             thermal_expansion_coefficient: None,
@@ -636,7 +636,7 @@ pub fn convert_dask_to_cemp(
                     section_id: sec_cemp,
                     start_hinge_id: None,
                     end_hinge_id: None,
-                    rotation_angle_rad: rot_rad.map_or(0.0, |r| r.value()),
+                    rotation_angle_rad: rot_rad.unwrap_or_else(|| AngleRad::new(0.0)),
                     comment: Some(format!("dask_id={} role={}", part.id, part.role)),
                 });
 

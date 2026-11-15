@@ -45,8 +45,14 @@ pub enum ManifestError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArtifactType {
     DrawingDxf,
+    DrawingDwg,
     ScheduleXlsx,
+    ScheduleXer,
+    SchedulePmxml,
     ModelSdb,
+    ModelRf6,
+    AnalysisResultJson,
+    ScientificResultJson,
     ReportPdf,
     MetadataJson,
     Other,
@@ -66,7 +72,11 @@ pub struct ArtifactEntry {
     pub source_revision: u64,
 }
 
-pub const ANALYSIS_PROVENANCE_SCHEMA_VERSION: &str = "cemp.analysis.provenance.v1";
+/// Legacy v1 RFEM-specific provenance schema identifier preserved for backward verification.
+pub const LEGACY_RFEM_PROVENANCE_SCHEMA_VERSION_V1: &str = "cemp.analysis.provenance.v1";
+
+/// Canonical vendor-neutral analysis provenance schema identifier.
+pub const ANALYSIS_PROVENANCE_SCHEMA_VERSION: &str = "cemp.analysis.provenance.v2";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadingFactorEntry {
@@ -74,18 +84,20 @@ pub struct LoadingFactorEntry {
     pub factor: f64,
 }
 
-/// Immutable, cryptographically hashed provenance record for a structural analysis run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Immutable, cryptographically hashed vendor-neutral provenance record for a structural or
+/// scientific analysis run.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AnalysisProvenanceRecord {
     pub schema_version: String,
     pub project_id: String,
     pub manifest_sha256: String,
-    pub rfem_model_name: String,
-    pub rfem_model_guid: String,
+    pub solver_name: String,
+    pub solver_version: String,
+    pub api_version: String,
+    pub model_name: String,
+    pub model_guid: String,
     pub model_revision: u64,
     pub model_sha256: String,
-    pub rfem_version: String,
-    pub dlubal_api_version: String,
     pub analysis_id: String,
     pub executed_at: String,
     pub load_case_ids: Vec<u32>,
@@ -99,23 +111,206 @@ pub struct AnalysisProvenanceRecord {
     pub result_bundle_sha256: String,
     pub source: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub solver_extensions: BTreeMap<String, serde_json::Value>,
     pub record_sha256: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct AnalysisProvenanceRecordSerdeCompat {
+    pub schema_version: String,
+    pub project_id: String,
+    pub manifest_sha256: String,
+    #[serde(default)]
+    pub solver_name: Option<String>,
+    #[serde(default)]
+    pub solver_version: Option<String>,
+    #[serde(default)]
+    pub api_version: Option<String>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub model_guid: Option<String>,
+    // Legacy v1 RFEM-specific aliases
+    #[serde(default)]
+    pub rfem_model_name: Option<String>,
+    #[serde(default)]
+    pub rfem_model_guid: Option<String>,
+    #[serde(default)]
+    pub rfem_version: Option<String>,
+    #[serde(default)]
+    pub dlubal_api_version: Option<String>,
+    pub model_revision: u64,
+    pub model_sha256: String,
+    pub analysis_id: String,
+    pub executed_at: String,
+    #[serde(default)]
+    pub load_case_ids: Vec<u32>,
+    #[serde(default)]
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub loading_factors: BTreeMap<String, Vec<LoadingFactorEntry>>,
+    pub analysis_type: String,
+    pub solver_status: String,
+    #[serde(default)]
+    pub result_units: BTreeMap<String, String>,
+    pub result_bundle_sha256: String,
+    pub source: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub solver_extensions: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub record_sha256: String,
+}
+
+impl<'de> Deserialize<'de> for AnalysisProvenanceRecord {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = AnalysisProvenanceRecordSerdeCompat::deserialize(deserializer)?;
+        let used_legacy_rfem = raw.rfem_model_name.is_some()
+            || raw.rfem_model_guid.is_some()
+            || raw.rfem_version.is_some()
+            || raw.dlubal_api_version.is_some();
+
+        let solver_name = raw.solver_name.unwrap_or_else(|| {
+            if used_legacy_rfem || raw.schema_version == LEGACY_RFEM_PROVENANCE_SCHEMA_VERSION_V1 {
+                "Dlubal RFEM".to_string()
+            } else {
+                "UNKNOWN".to_string()
+            }
+        });
+        let solver_version = raw
+            .solver_version
+            .or(raw.rfem_version)
+            .unwrap_or_else(|| "UNKNOWN".to_string());
+        let api_version = raw
+            .api_version
+            .or(raw.dlubal_api_version)
+            .unwrap_or_else(|| "UNKNOWN".to_string());
+        let model_name = raw
+            .model_name
+            .or(raw.rfem_model_name)
+            .unwrap_or_else(|| "UNKNOWN".to_string());
+        let model_guid = raw
+            .model_guid
+            .or(raw.rfem_model_guid)
+            .unwrap_or_else(|| "UNKNOWN".to_string());
+
+        Ok(Self {
+            schema_version: raw.schema_version,
+            project_id: raw.project_id,
+            manifest_sha256: raw.manifest_sha256,
+            solver_name,
+            solver_version,
+            api_version,
+            model_name,
+            model_guid,
+            model_revision: raw.model_revision,
+            model_sha256: raw.model_sha256,
+            analysis_id: raw.analysis_id,
+            executed_at: raw.executed_at,
+            load_case_ids: raw.load_case_ids,
+            load_combination_ids: raw.load_combination_ids,
+            loading_factors: raw.loading_factors,
+            analysis_type: raw.analysis_type,
+            solver_status: raw.solver_status,
+            result_units: raw.result_units,
+            result_bundle_sha256: raw.result_bundle_sha256,
+            source: raw.source,
+            created_at: raw.created_at,
+            solver_extensions: raw.solver_extensions,
+            record_sha256: raw.record_sha256,
+        })
+    }
+}
+
 impl AnalysisProvenanceRecord {
+    /// Validates every declared unit string in `result_units` against [`cemp_units::EngineeringUnit`].
+    pub fn validate_result_units(&self) -> Result<(), ManifestError> {
+        for (quantity, unit_label) in &self.result_units {
+            cemp_units::EngineeringUnit::parse(unit_label).ok_or_else(|| {
+                ManifestError::IntegrityMismatch(format!(
+                    "Unrecognized unit '{}' for analysis result quantity '{}'",
+                    unit_label, quantity
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
     /// Computes canonical SHA-256 over all immutable provenance fields (excluding `record_sha256`).
+    ///
+    /// Preserves exact v1 hash layout for `cemp.analysis.provenance.v1` RFEM records so archived
+    /// v1 golden fixtures verify deterministically, and uses the vendor-neutral v2 payload layout
+    /// for `cemp.analysis.provenance.v2` and all multi-solver records.
     pub fn compute_record_sha256(&self) -> Result<String, ManifestError> {
+        if self.schema_version == LEGACY_RFEM_PROVENANCE_SCHEMA_VERSION_V1
+            && self.solver_extensions.is_empty()
+        {
+            #[derive(Serialize)]
+            struct LegacyV1CanonicalPayload<'a> {
+                schema_version: &'a str,
+                project_id: &'a str,
+                manifest_sha256: &'a str,
+                rfem_model_name: &'a str,
+                rfem_model_guid: &'a str,
+                model_revision: u64,
+                model_sha256: &'a str,
+                rfem_version: &'a str,
+                dlubal_api_version: &'a str,
+                analysis_id: &'a str,
+                executed_at: &'a str,
+                load_case_ids: &'a [u32],
+                load_combination_ids: &'a [u32],
+                loading_factors: &'a BTreeMap<String, Vec<LoadingFactorEntry>>,
+                analysis_type: &'a str,
+                solver_status: &'a str,
+                result_units: &'a BTreeMap<String, String>,
+                result_bundle_sha256: &'a str,
+                source: &'a str,
+                created_at: &'a str,
+            }
+
+            let payload = LegacyV1CanonicalPayload {
+                schema_version: &self.schema_version,
+                project_id: &self.project_id,
+                manifest_sha256: &self.manifest_sha256,
+                rfem_model_name: &self.model_name,
+                rfem_model_guid: &self.model_guid,
+                model_revision: self.model_revision,
+                model_sha256: &self.model_sha256,
+                rfem_version: &self.solver_version,
+                dlubal_api_version: &self.api_version,
+                analysis_id: &self.analysis_id,
+                executed_at: &self.executed_at,
+                load_case_ids: &self.load_case_ids,
+                load_combination_ids: &self.load_combination_ids,
+                loading_factors: &self.loading_factors,
+                analysis_type: &self.analysis_type,
+                solver_status: &self.solver_status,
+                result_units: &self.result_units,
+                result_bundle_sha256: &self.result_bundle_sha256,
+                source: &self.source,
+                created_at: &self.created_at,
+            };
+            let bytes = serde_json::to_vec(&payload)?;
+            return Ok(hex::encode(Sha256::digest(&bytes)));
+        }
+
         #[derive(Serialize)]
-        struct CanonicalPayload<'a> {
+        struct CanonicalPayloadV2<'a> {
             schema_version: &'a str,
             project_id: &'a str,
             manifest_sha256: &'a str,
-            rfem_model_name: &'a str,
-            rfem_model_guid: &'a str,
+            solver_name: &'a str,
+            solver_version: &'a str,
+            api_version: &'a str,
+            model_name: &'a str,
+            model_guid: &'a str,
             model_revision: u64,
             model_sha256: &'a str,
-            rfem_version: &'a str,
-            dlubal_api_version: &'a str,
             analysis_id: &'a str,
             executed_at: &'a str,
             load_case_ids: &'a [u32],
@@ -127,18 +322,20 @@ impl AnalysisProvenanceRecord {
             result_bundle_sha256: &'a str,
             source: &'a str,
             created_at: &'a str,
+            solver_extensions: &'a BTreeMap<String, serde_json::Value>,
         }
 
-        let payload = CanonicalPayload {
+        let payload = CanonicalPayloadV2 {
             schema_version: &self.schema_version,
             project_id: &self.project_id,
             manifest_sha256: &self.manifest_sha256,
-            rfem_model_name: &self.rfem_model_name,
-            rfem_model_guid: &self.rfem_model_guid,
+            solver_name: &self.solver_name,
+            solver_version: &self.solver_version,
+            api_version: &self.api_version,
+            model_name: &self.model_name,
+            model_guid: &self.model_guid,
             model_revision: self.model_revision,
             model_sha256: &self.model_sha256,
-            rfem_version: &self.rfem_version,
-            dlubal_api_version: &self.dlubal_api_version,
             analysis_id: &self.analysis_id,
             executed_at: &self.executed_at,
             load_case_ids: &self.load_case_ids,
@@ -150,6 +347,7 @@ impl AnalysisProvenanceRecord {
             result_bundle_sha256: &self.result_bundle_sha256,
             source: &self.source,
             created_at: &self.created_at,
+            solver_extensions: &self.solver_extensions,
         };
         let bytes = serde_json::to_vec(&payload)?;
         Ok(hex::encode(Sha256::digest(&bytes)))

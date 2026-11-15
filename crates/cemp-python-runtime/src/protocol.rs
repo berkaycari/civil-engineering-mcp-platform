@@ -298,20 +298,33 @@ pub fn check_json_bounds(
     value: &Value,
     limits: &PythonWorkerLimits,
 ) -> Result<(), PythonRuntimeError> {
-    check_json_bounds_inner(value, limits, 0)
+    check_json_bounds_with_limits(
+        value,
+        limits.max_json_depth,
+        limits.max_string_len,
+        limits.max_collection_len,
+        0,
+    )
 }
 
-fn check_json_bounds_inner(
+/// Enforces JSON nesting depth without the inline collection/string cap (for v1.1 offloaded artifacts).
+pub fn check_json_depth_only(value: &Value, max_depth: usize) -> Result<(), PythonRuntimeError> {
+    check_json_bounds_with_limits(value, max_depth, usize::MAX, usize::MAX, 0)
+}
+
+fn check_json_bounds_with_limits(
     value: &Value,
-    limits: &PythonWorkerLimits,
+    max_json_depth: usize,
+    max_string_len: usize,
+    max_collection_len: usize,
     depth: usize,
 ) -> Result<(), PythonRuntimeError> {
-    if depth > limits.max_json_depth {
+    if depth > max_json_depth {
         return Err(PythonRuntimeError::new(
             codes::ERR_PYTHON_REQUEST_INVALID,
             format!(
                 "JSON nesting depth exceeds maximum allowed ({})",
-                limits.max_json_depth
+                max_json_depth
             ),
             false,
             None,
@@ -320,13 +333,13 @@ fn check_json_bounds_inner(
 
     match value {
         Value::String(s) => {
-            if s.len() > limits.max_string_len {
+            if s.len() > max_string_len {
                 return Err(PythonRuntimeError::new(
                     codes::ERR_PYTHON_REQUEST_INVALID,
                     format!(
                         "JSON string length ({}) exceeds maximum ({})",
                         s.len(),
-                        limits.max_string_len
+                        max_string_len
                     ),
                     false,
                     None,
@@ -334,37 +347,43 @@ fn check_json_bounds_inner(
             }
         }
         Value::Array(items) => {
-            if items.len() > limits.max_collection_len {
+            if items.len() > max_collection_len {
                 return Err(PythonRuntimeError::new(
                     codes::ERR_PYTHON_REQUEST_INVALID,
                     format!(
                         "JSON array length ({}) exceeds maximum ({})",
                         items.len(),
-                        limits.max_collection_len
+                        max_collection_len
                     ),
                     false,
                     None,
                 ));
             }
             for item in items {
-                check_json_bounds_inner(item, limits, depth + 1)?;
+                check_json_bounds_with_limits(
+                    item,
+                    max_json_depth,
+                    max_string_len,
+                    max_collection_len,
+                    depth + 1,
+                )?;
             }
         }
         Value::Object(map) => {
-            if map.len() > limits.max_collection_len {
+            if map.len() > max_collection_len {
                 return Err(PythonRuntimeError::new(
                     codes::ERR_PYTHON_REQUEST_INVALID,
                     format!(
                         "JSON object field count ({}) exceeds maximum ({})",
                         map.len(),
-                        limits.max_collection_len
+                        max_collection_len
                     ),
                     false,
                     None,
                 ));
             }
             for (k, v) in map {
-                if k.len() > limits.max_string_len {
+                if k.len() > max_string_len {
                     return Err(PythonRuntimeError::new(
                         codes::ERR_PYTHON_REQUEST_INVALID,
                         "JSON object key exceeds maximum string length",
@@ -372,7 +391,13 @@ fn check_json_bounds_inner(
                         None,
                     ));
                 }
-                check_json_bounds_inner(v, limits, depth + 1)?;
+                check_json_bounds_with_limits(
+                    v,
+                    max_json_depth,
+                    max_string_len,
+                    max_collection_len,
+                    depth + 1,
+                )?;
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}

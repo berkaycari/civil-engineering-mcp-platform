@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::marker::PhantomData;
-use std::ops::{Add, Div, Mul, Sub};
+use std::ops::{Add, Mul, Sub};
 use thiserror::Error;
 
 pub mod engineering;
@@ -36,6 +36,8 @@ pub enum UnitError {
     ArithmeticOverflow,
     #[error("quantity arithmetic underflowed to zero")]
     ArithmeticUnderflow,
+    #[error("physical or mathematical bound violation: {0}")]
+    PhysicalBoundViolation(String),
 }
 
 /// Runtime representation of physical dimension for serialization and reflection.
@@ -49,15 +51,23 @@ pub enum Dimension {
     ForcePerLength,
     Moment,
     Stress,
+    Pressure,
     SecondMomentOfArea,
     SpecificWeight,
     Density,
     Angle,
     Acceleration,
+    TranslationalStiffness,
     RotationalStiffness,
+    RotationalInertia,
+    Temperature,
+    ThermalExpansion,
+    RayleighMassCoeff,
+    RayleighStiffnessCoeff,
     Time,
     Frequency,
     Velocity,
+    Dimensionless,
 }
 
 /// Marker trait representing a physical dimension at compile time.
@@ -253,13 +263,109 @@ impl PhysicalDimension for VelocityDimension {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PressureDimension;
+impl PhysicalDimension for PressureDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Pressure
+    }
+    fn dimension_name() -> &'static str {
+        "Pressure"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TemperatureDimension;
+impl PhysicalDimension for TemperatureDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Temperature
+    }
+    fn dimension_name() -> &'static str {
+        "Temperature"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ThermalExpansionDimension;
+impl PhysicalDimension for ThermalExpansionDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::ThermalExpansion
+    }
+    fn dimension_name() -> &'static str {
+        "ThermalExpansion"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TranslationalStiffnessDimension;
+impl PhysicalDimension for TranslationalStiffnessDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::TranslationalStiffness
+    }
+    fn dimension_name() -> &'static str {
+        "TranslationalStiffness"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RotationalInertiaDimension;
+impl PhysicalDimension for RotationalInertiaDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::RotationalInertia
+    }
+    fn dimension_name() -> &'static str {
+        "RotationalInertia"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RayleighMassCoeffDimension;
+impl PhysicalDimension for RayleighMassCoeffDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::RayleighMassCoeff
+    }
+    fn dimension_name() -> &'static str {
+        "RayleighMassCoeff"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RayleighStiffnessCoeffDimension;
+impl PhysicalDimension for RayleighStiffnessCoeffDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::RayleighStiffnessCoeff
+    }
+    fn dimension_name() -> &'static str {
+        "RayleighStiffnessCoeff"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DimensionlessDimension;
+impl PhysicalDimension for DimensionlessDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::Dimensionless
+    }
+    fn dimension_name() -> &'static str {
+        "Dimensionless"
+    }
+}
+
 /// Marker trait for an engineering unit bound to a specific compile-time PhysicalDimension.
 pub trait Unit: Copy + Clone + PartialEq + fmt::Debug + 'static {
     type Dimension: PhysicalDimension;
 
     fn symbol() -> &'static str;
-    /// Multiplier to convert 1 unit into the base SI unit (m, N, Pa, etc.)
+    /// Multiplier to convert 1 unit into the base SI unit (m, N, Pa, K, etc.)
     fn to_base_factor() -> f64;
+    /// Additive offset to base SI unit for affine scales such as °C -> K (+273.15).
+    fn to_base_offset() -> f64 {
+        0.0
+    }
+    /// True if this unit uses an affine scale (such as absolute temperature in °C vs K).
+    fn is_affine() -> bool {
+        false
+    }
     fn dimension() -> Dimension {
         Self::Dimension::dimension_type()
     }
@@ -843,10 +949,217 @@ impl Unit for MillimeterPerSecond {
 }
 
 // -----------------------------------------------------------------------------
+// Pressure / Area Load Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewtonPerSquareMeter;
+impl Unit for NewtonPerSquareMeter {
+    type Dimension = PressureDimension;
+    fn symbol() -> &'static str {
+        "N/m²"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KilonewtonPerSquareMeter;
+impl Unit for KilonewtonPerSquareMeter {
+    type Dimension = PressureDimension;
+    fn symbol() -> &'static str {
+        "kN/m²"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Temperature & Thermal Expansion Units
+// -----------------------------------------------------------------------------
+
+/// Absolute thermodynamic zero offset between Celsius and Kelvin (`0 °C = 273.15 K`).
+pub const CELSIUS_TO_KELVIN_OFFSET: f64 = 273.15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kelvin;
+impl Unit for Kelvin {
+    type Dimension = TemperatureDimension;
+    fn symbol() -> &'static str {
+        "K"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+    fn is_affine() -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DegreeCelsius;
+impl Unit for DegreeCelsius {
+    type Dimension = TemperatureDimension;
+    fn symbol() -> &'static str {
+        "°C"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+    fn to_base_offset() -> f64 {
+        CELSIUS_TO_KELVIN_OFFSET
+    }
+    fn is_affine() -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerKelvin;
+impl Unit for PerKelvin {
+    type Dimension = ThermalExpansionDimension;
+    fn symbol() -> &'static str {
+        "1/K"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerDegreeCelsius;
+impl Unit for PerDegreeCelsius {
+    type Dimension = ThermalExpansionDimension;
+    fn symbol() -> &'static str {
+        "1/°C"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Translational Stiffness Units (distinct from line ForcePerLength)
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StiffnessNewtonPerMeter;
+impl Unit for StiffnessNewtonPerMeter {
+    type Dimension = TranslationalStiffnessDimension;
+    fn symbol() -> &'static str {
+        "N/m"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StiffnessKilonewtonPerMeter;
+impl Unit for StiffnessKilonewtonPerMeter {
+    type Dimension = TranslationalStiffnessDimension;
+    fn symbol() -> &'static str {
+        "kN/m"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Rotational Inertia & Rayleigh Damping Coefficients & Dimensionless Units
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KilogramSquareMeter;
+impl Unit for KilogramSquareMeter {
+    type Dimension = RotationalInertiaDimension;
+    fn symbol() -> &'static str {
+        "kg·m²"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RayleighMassPerSecond;
+impl Unit for RayleighMassPerSecond {
+    type Dimension = RayleighMassCoeffDimension;
+    fn symbol() -> &'static str {
+        "1/s"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RayleighStiffnessSecond;
+impl Unit for RayleighStiffnessSecond {
+    type Dimension = RayleighStiffnessCoeffDimension;
+    fn symbol() -> &'static str {
+        "s"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DimensionlessRatio;
+impl Unit for DimensionlessRatio {
+    type Dimension = DimensionlessDimension;
+    fn symbol() -> &'static str {
+        "1"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PercentRatio;
+impl Unit for PercentRatio {
+    type Dimension = DimensionlessDimension;
+    fn symbol() -> &'static str {
+        "%"
+    }
+    fn to_base_factor() -> f64 {
+        0.01
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Generic Quantity Type
 // -----------------------------------------------------------------------------
 
 /// A dimension-safe physical quantity with an explicit unit.
+///
+/// Compile-time dimensional isolation guarantees incompatible units cannot be added or mixed:
+///
+/// ```compile_fail
+/// use cemp_units::{Force, Length};
+/// let _ = Length::meters(1.0) + Force::newtons(1.0);
+/// ```
+///
+/// Panicking raw `/` operators on `Quantity` are disallowed; use [`Quantity::try_div`] or
+/// [`Quantity::try_div_scalar`] instead:
+///
+/// ```compile_fail
+/// use cemp_units::Length;
+/// let _ = Length::meters(2.0) / Length::meters(1.0);
+/// ```
+///
+/// Translational spring stiffness (`N/m`) cannot be accidentally combined with distributed line
+/// load (`N/m`):
+///
+/// ```compile_fail
+/// use cemp_units::{ForcePerLength, TranslationalStiffness};
+/// let _ = TranslationalStiffness::newtons_per_meter(100.0) + ForcePerLength::newtons_per_meter(10.0);
+/// ```
 #[derive(Clone, Copy, PartialEq)]
 pub struct Quantity<U: Unit> {
     value: f64,
@@ -961,7 +1274,18 @@ impl<U: Unit> Quantity<U> {
         if !self.value.is_finite() {
             return Err(UnitError::NonFiniteValue(self.value));
         }
-        let target_value = self.value * U::to_base_factor() / Target::to_base_factor();
+        let target_value = if U::is_affine() || Target::is_affine() {
+            let base = self.value * U::to_base_factor() + U::to_base_offset();
+            if U::dimension() == Dimension::Temperature && base < 0.0 {
+                return Err(UnitError::PhysicalBoundViolation(format!(
+                    "Absolute temperature {} K is below absolute zero (0 K)",
+                    base
+                )));
+            }
+            (base - Target::to_base_offset()) / Target::to_base_factor()
+        } else {
+            self.value * U::to_base_factor() / Target::to_base_factor()
+        };
         Quantity::try_new(target_value).map_err(|error| match error {
             UnitError::NonFiniteValue(_) => UnitError::NonFiniteConversion,
             other => other,
@@ -1034,23 +1358,10 @@ impl<U: Unit> Mul<Quantity<U>> for f64 {
     }
 }
 
-impl<U: Unit> Div<f64> for Quantity<U> {
-    type Output = Self;
-    fn div(self, rhs: f64) -> Self::Output {
-        assert!(rhs != 0.0, "Physical quantity division by zero");
-        Self::new(self.value / rhs)
-    }
-}
+// Note: panicking `std::ops::Div` implementations were removed in H2 (UNIT-001).
+// Use fallible `try_div_scalar`, `try_div`, `try_div_area_mm`, or `try_div_area_m` instead.
 
-impl<U: Unit> Div for Quantity<U> {
-    type Output = f64;
-    fn div(self, rhs: Self) -> Self::Output {
-        assert!(rhs.value != 0.0, "Physical quantity division by zero");
-        self.value / rhs.value
-    }
-}
-
-// Cross-dimensional physical multiplication and division
+// Cross-dimensional physical multiplication
 impl Mul<Quantity<Meter>> for Quantity<Meter> {
     type Output = Quantity<SquareMeter>;
     fn mul(self, rhs: Quantity<Meter>) -> Self::Output {
@@ -1135,30 +1446,7 @@ impl Mul<Quantity<Newton>> for Quantity<Millimeter> {
     }
 }
 
-impl Div<Quantity<SquareMillimeter>> for Quantity<Newton> {
-    type Output = Quantity<MegaPascal>;
-    fn div(self, rhs: Quantity<SquareMillimeter>) -> Self::Output {
-        assert!(rhs.value != 0.0, "Division by zero in stress calculation");
-        // 1 N / mm² = 1 MPa
-        Quantity::new(self.value / rhs.value)
-    }
-}
-
-impl Div<Quantity<SquareMeter>> for Quantity<Newton> {
-    type Output = Quantity<Pascal>;
-    fn div(self, rhs: Quantity<SquareMeter>) -> Self::Output {
-        assert!(rhs.value != 0.0, "Division by zero in stress calculation");
-        Quantity::new(self.value / rhs.value)
-    }
-}
-
-impl Div<Quantity<SquareMeter>> for Quantity<Kilonewton> {
-    type Output = Quantity<KiloPascal>;
-    fn div(self, rhs: Quantity<SquareMeter>) -> Self::Output {
-        assert!(rhs.value != 0.0, "Division by zero in stress calculation");
-        Quantity::new(self.value / rhs.value)
-    }
-}
+// Note: panicking Force / Area `Div` impls removed in H2 (UNIT-001); use `try_div_area_mm` / `try_div_area_m`.
 
 fn checked_product(left: f64, right: f64) -> Result<f64, UnitError> {
     if !left.is_finite() {
@@ -1614,5 +1902,223 @@ impl Velocity {
     }
     pub const fn millimeters_per_second(v: f64) -> VelocityMmps {
         VelocityMmps::new(v)
+    }
+}
+
+// H2 (UNIT-001) Additional Typed Quantities & Validated Dimensionless Scalars
+pub type PressureNPerM2 = Quantity<NewtonPerSquareMeter>;
+pub type PressureKNPerM2 = Quantity<KilonewtonPerSquareMeter>;
+pub type TemperatureK = Quantity<Kelvin>;
+pub type TemperatureC = Quantity<DegreeCelsius>;
+pub type ThermalExpansionPerK = Quantity<PerKelvin>;
+pub type ThermalExpansionPerC = Quantity<PerDegreeCelsius>;
+pub type TranslationalStiffnessNM = Quantity<StiffnessNewtonPerMeter>;
+pub type TranslationalStiffnessKNM = Quantity<StiffnessKilonewtonPerMeter>;
+pub type RotationalInertiaKgM2 = Quantity<KilogramSquareMeter>;
+pub type RayleighMassCoeffPerS = Quantity<RayleighMassPerSecond>;
+pub type RayleighStiffnessCoeffS = Quantity<RayleighStiffnessSecond>;
+pub type DimensionlessValue = Quantity<DimensionlessRatio>;
+pub type PercentValue = Quantity<PercentRatio>;
+
+pub struct Pressure;
+impl Pressure {
+    pub const fn newtons_per_square_meter(v: f64) -> PressureNPerM2 {
+        PressureNPerM2::new(v)
+    }
+    pub const fn kilonewtons_per_square_meter(v: f64) -> PressureKNPerM2 {
+        PressureKNPerM2::new(v)
+    }
+}
+
+pub struct Temperature;
+impl Temperature {
+    pub fn try_kelvin(v: f64) -> Result<TemperatureK, UnitError> {
+        if !v.is_finite() {
+            return Err(UnitError::NonFiniteValue(v));
+        }
+        if v < 0.0 {
+            return Err(UnitError::PhysicalBoundViolation(format!(
+                "Kelvin temperature {} cannot be below 0 K",
+                v
+            )));
+        }
+        Ok(TemperatureK::new(v))
+    }
+
+    pub fn try_celsius(v: f64) -> Result<TemperatureC, UnitError> {
+        if !v.is_finite() {
+            return Err(UnitError::NonFiniteValue(v));
+        }
+        if v + CELSIUS_TO_KELVIN_OFFSET < 0.0 {
+            return Err(UnitError::PhysicalBoundViolation(format!(
+                "Celsius temperature {} °C cannot be below absolute zero (-273.15 °C)",
+                v
+            )));
+        }
+        Ok(TemperatureC::new(v))
+    }
+
+    pub const fn kelvin(v: f64) -> TemperatureK {
+        TemperatureK::new(v)
+    }
+
+    pub const fn celsius(v: f64) -> TemperatureC {
+        TemperatureC::new(v)
+    }
+}
+
+pub struct ThermalExpansion;
+impl ThermalExpansion {
+    pub const fn per_kelvin(v: f64) -> ThermalExpansionPerK {
+        ThermalExpansionPerK::new(v)
+    }
+    pub const fn per_celsius(v: f64) -> ThermalExpansionPerC {
+        ThermalExpansionPerC::new(v)
+    }
+}
+
+pub struct TranslationalStiffness;
+impl TranslationalStiffness {
+    pub const fn newtons_per_meter(v: f64) -> TranslationalStiffnessNM {
+        TranslationalStiffnessNM::new(v)
+    }
+    pub const fn kilonewtons_per_meter(v: f64) -> TranslationalStiffnessKNM {
+        TranslationalStiffnessKNM::new(v)
+    }
+}
+
+pub struct RotationalInertia;
+impl RotationalInertia {
+    pub const fn kilogram_square_meters(v: f64) -> RotationalInertiaKgM2 {
+        RotationalInertiaKgM2::new(v)
+    }
+}
+
+/// Validated finite dimensionless multiplier / scaling factor (rejects NaN/Inf).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct FiniteFactor(f64);
+
+impl FiniteFactor {
+    pub fn try_new(v: f64) -> Result<Self, UnitError> {
+        if !v.is_finite() {
+            return Err(UnitError::NonFiniteValue(v));
+        }
+        Ok(Self(v))
+    }
+    pub const fn from_finite_unchecked(v: f64) -> Self {
+        Self(v)
+    }
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for FiniteFactor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = f64::deserialize(deserializer)?;
+        Self::try_new(v).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Validated non-negative dimensionless scalar (`>= 0.0`, finite).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct NonNegativeFactor(f64);
+
+impl NonNegativeFactor {
+    pub fn try_new(v: f64) -> Result<Self, UnitError> {
+        if !v.is_finite() {
+            return Err(UnitError::NonFiniteValue(v));
+        }
+        if v < 0.0 {
+            return Err(UnitError::NegativeValue(v));
+        }
+        Ok(Self(v))
+    }
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for NonNegativeFactor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = f64::deserialize(deserializer)?;
+        Self::try_new(v).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Validated isotropic Poisson's ratio (`-1.0 < nu < 0.5`, finite).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct PoissonRatio(f64);
+
+impl PoissonRatio {
+    pub fn try_new(v: f64) -> Result<Self, UnitError> {
+        if !v.is_finite() {
+            return Err(UnitError::NonFiniteValue(v));
+        }
+        if v <= -1.0 || v >= 0.5 {
+            return Err(UnitError::PhysicalBoundViolation(format!(
+                "Isotropic Poisson's ratio {} must satisfy -1.0 < nu < 0.5",
+                v
+            )));
+        }
+        Ok(Self(v))
+    }
+    pub const fn from_valid_unchecked(v: f64) -> Self {
+        Self(v)
+    }
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for PoissonRatio {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = f64::deserialize(deserializer)?;
+        Self::try_new(v).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Validated critical viscous damping ratio (`0.0 <= zeta < 1.0`, finite).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct DampingRatio(f64);
+
+impl DampingRatio {
+    pub fn try_new(v: f64) -> Result<Self, UnitError> {
+        if !v.is_finite() {
+            return Err(UnitError::NonFiniteValue(v));
+        }
+        if !(0.0..1.0).contains(&v) {
+            return Err(UnitError::PhysicalBoundViolation(format!(
+                "Viscous damping ratio {} must satisfy 0.0 <= zeta < 1.0",
+                v
+            )));
+        }
+        Ok(Self(v))
+    }
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for DampingRatio {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = f64::deserialize(deserializer)?;
+        Self::try_new(v).map_err(serde::de::Error::custom)
     }
 }

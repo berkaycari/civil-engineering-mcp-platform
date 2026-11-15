@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -26,11 +28,15 @@ from cemp_python_worker.probe import collect_probe_info  # noqa: E402
 from cemp_python_worker.protocol import (  # noqa: E402
     ALLOWED_VERIFICATION_STATES,
     DEFAULT_MAX_FRAME_BYTES,
+    FEATURE_ARTIFACT_TRANSPORT_V1,
+    IPC_PROTOCOL_MINOR,
     PYTHON_WORKER_PROTOCOL_VERSION,
     build_python_worker_response,
+    load_input_artifact_json,
     make_diagnostic,
     make_ipc_envelope,
     parse_ipc_frame,
+    write_output_artifact_json,
 )
 from cemp_python_worker.registry import (  # noqa: E402
     OP_RUNTIME_CAPABILITIES,
@@ -467,6 +473,275 @@ class TestPythonWorkerRuntime(unittest.TestCase):
 
         # Verify math.isnan safety in protocol layer
         self.assertFalse(math.isnan(1.0))
+
+    def test_25_v1_1_handshake_negotiates_artifact_transport(self) -> None:
+        self.assertEqual(IPC_PROTOCOL_MINOR, 1)
+        desc = build_worker_descriptor(WORKER_ID_CORE)
+        self.assertEqual(desc["protocol_range"]["min_minor"], 0)
+        self.assertEqual(desc["protocol_range"]["max_minor"], 1)
+        self.assertEqual(FEATURE_ARTIFACT_TRANSPORT_V1, "cemp.artifact_transport.v1")
+
+        hs = make_ipc_envelope(
+            "corr-v11-hs",
+            {
+                "kind": "host_handshake",
+                "body": {
+                    "host_id": "cemp-test-host",
+                    "host_protocol_range": {
+                        "protocol_id": "cemp.worker.ipc",
+                        "major": 1,
+                        "min_minor": 0,
+                        "max_minor": 1,
+                    },
+                    "required_features": [],
+                    "supported_features": [FEATURE_ARTIFACT_TRANSPORT_V1],
+                    "max_frame_bytes": DEFAULT_MAX_FRAME_BYTES,
+                },
+            },
+        )
+        sd = make_ipc_envelope(
+            "corr-v11-sd",
+            {"kind": "shutdown_request", "body": {"reason": "done", "grace_period_ms": 1000}},
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", str(WORKER_ROOT / "run_worker.py"), "--worker-id", WORKER_ID_CORE],
+            input=json.dumps(hs) + "\n" + json.dumps(sd) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}")
+        lines = [parse_ipc_frame(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(lines[0]["message"]["kind"], "worker_hello")
+        self.assertEqual(lines[0]["protocol_version"]["minor"], 1)
+
+    def test_26_v1_1_roundtrips_6mb_input_and_output_artifact_while_keeping_frames_small(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            op_id = "op-py-6mb-01"
+            in_dir = Path(td) / "in"
+            in_dir.mkdir(parents=True, exist_ok=True)
+            # Construct > 5.5 MiB JSON object (exceeding 1 MiB IPC frame limit and 4096 inline array cap)
+            big_items = [i * 1.25 for i in range(600_000)]
+            big_obj = {"series": big_items, "tag": "A" * 2048}
+            raw_in = json.dumps(big_obj, ensure_ascii=True, allow_nan=False).encode("utf-8")
+            self.assertGreater(len(raw_in), 5 * 1024 * 1024)
+            in_path = in_dir / "payload.json"
+            in_path.write_bytes(raw_in)
+
+            in_ref = {
+                "artifact_id": "in-payload",
+                "media_type": "application/json",
+                "relative_path": "in/payload.json",
+                "byte_length": len(raw_in),
+                "sha256": hashlib.sha256(raw_in).hexdigest(),
+                "direction": "host_input_to_worker",
+                "request_operation_id": op_id,
+            }
+            loaded = load_input_artifact_json(td, in_ref, expected_operation_id=op_id)
+            self.assertEqual(len(loaded["series"]), 600_000)
+
+            out_slot = {
+                "artifact_id": "out-result",
+                "media_type": "application/json",
+                "relative_path": "out/result.json",
+                "max_byte_length": 16 * 1024 * 1024,
+            }
+            out_ref = write_output_artifact_json(td, out_slot, loaded, operation_id=op_id)
+            self.assertEqual(out_ref["byte_length"], len(raw_in))
+            self.assertEqual(out_ref["sha256"], in_ref["sha256"])
+
+            # Control envelope stays << 4 KiB
+            control_frame = json.dumps(
+                make_ipc_envelope(
+                    "corr-small",
+                    {
+                        "kind": "operation_response",
+                        "body": {
+                            "capability_id": "cemp.runtime.health.v1",
+                            "state": "succeeded",
+                            "verification_level": "ContractVerified",
+                            "output_artifacts": [out_ref],
+                        },
+                    },
+                    operation_id=op_id,
+                )
+            )
+            self.assertLess(len(control_frame.encode("utf-8")), 4096)
+
+            # Live subprocess reads input_artifacts and returns succeeded response
+            req_small = {
+                "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                "request_id": "req-art-in-1",
+                "operation_id": MODEL_ID_RECTANGULAR_SECTION,
+                "payload": {
+                    "width": {"value": "400", "unit": "mm"},
+                    "height": {"value": "800", "unit": "mm"},
+                    "output_length_unit": "mm",
+                },
+            }
+            req_bytes = json.dumps(req_small, ensure_ascii=True).encode("utf-8")
+            (in_dir / "rect.json").write_bytes(req_bytes)
+            live_reqs = [
+                make_ipc_envelope(
+                    "c-hs",
+                    {
+                        "kind": "host_handshake",
+                        "body": {
+                            "host_id": "cemp-test-host",
+                            "host_protocol_range": {
+                                "protocol_id": "cemp.worker.ipc",
+                                "major": 1,
+                                "min_minor": 0,
+                                "max_minor": 1,
+                            },
+                            "required_features": [],
+                            "supported_features": [FEATURE_ARTIFACT_TRANSPORT_V1],
+                            "max_frame_bytes": DEFAULT_MAX_FRAME_BYTES,
+                        },
+                    },
+                ),
+                make_ipc_envelope(
+                    "c-op",
+                    {
+                        "kind": "operation_request",
+                        "body": {
+                            "capability_id": MODEL_ID_RECTANGULAR_SECTION,
+                            "operation_context": {},
+                            "permission_context": {"granted_scope": "ReadOnly", "approved": False},
+                            "deadline": {"timeout_ms": 5000, "cancellation_grace_ms": 500},
+                            "payload": {},
+                            "artifact_root": td,
+                            "input_artifacts": [
+                                {
+                                    "artifact_id": "rect-in",
+                                    "media_type": "application/json",
+                                    "relative_path": "in/rect.json",
+                                    "byte_length": len(req_bytes),
+                                    "sha256": hashlib.sha256(req_bytes).hexdigest(),
+                                    "direction": "host_input_to_worker",
+                                    "request_operation_id": "op-live-rect",
+                                }
+                            ],
+                            "output_slots": [
+                                {
+                                    "artifact_id": "primary_response",
+                                    "media_type": "application/json",
+                                    "relative_path": "out/primary_response.json",
+                                    "max_byte_length": 4 * 1024 * 1024,
+                                }
+                            ],
+                        },
+                    },
+                    operation_id="op-live-rect",
+                ),
+                make_ipc_envelope(
+                    "c-sd",
+                    {"kind": "shutdown_request", "body": {"reason": "done", "grace_period_ms": 1000}},
+                ),
+            ]
+            proc = subprocess.run(
+                [sys.executable, "-I", str(WORKER_ROOT / "run_worker.py"), "--worker-id", WORKER_ID_CORE],
+                input="\n".join(json.dumps(e) for e in live_reqs) + "\n",
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}")
+            parsed_lines = [parse_ipc_frame(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+            self.assertEqual(parsed_lines[1]["message"]["kind"], "operation_response")
+            self.assertEqual(parsed_lines[1]["message"]["body"]["state"], "succeeded")
+
+    def test_27_v1_1_rejects_traversal_and_hash_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            op_id = "op-sec-py"
+            in_dir = Path(td) / "in"
+            in_dir.mkdir(parents=True, exist_ok=True)
+            data = b'{"x": 1}'
+            (in_dir / "ok.json").write_bytes(data)
+
+            # Wrong hash rejected
+            bad_hash_ref = {
+                "artifact_id": "a1",
+                "media_type": "application/json",
+                "relative_path": "in/ok.json",
+                "byte_length": len(data),
+                "sha256": "0" * 64,
+                "direction": "host_input_to_worker",
+                "request_operation_id": op_id,
+            }
+            with self.assertRaises(ValueError):
+                load_input_artifact_json(td, bad_hash_ref, expected_operation_id=op_id)
+
+            # Path traversal rejected
+            trav_ref = dict(bad_hash_ref)
+            trav_ref["relative_path"] = "../escape.json"
+            trav_ref["sha256"] = hashlib.sha256(data).hexdigest()
+            with self.assertRaises(ValueError):
+                load_input_artifact_json(td, trav_ref, expected_operation_id=op_id)
+
+            # Wrong operation_id rejected
+            wrong_op = dict(bad_hash_ref)
+            wrong_op["sha256"] = hashlib.sha256(data).hexdigest()
+            wrong_op["request_operation_id"] = "op-other"
+            with self.assertRaises(ValueError):
+                load_input_artifact_json(td, wrong_op, expected_operation_id=op_id)
+
+    def test_28_v1_0_compat_client_receives_inline_response_without_output_artifacts(self) -> None:
+        hs_v10 = make_ipc_envelope(
+            "c-hs-10",
+            {
+                "kind": "host_handshake",
+                "body": {
+                    "host_id": "cemp-legacy-v10",
+                    "host_protocol_range": {
+                        "protocol_id": "cemp.worker.ipc",
+                        "major": 1,
+                        "min_minor": 0,
+                        "max_minor": 0,
+                    },
+                    "required_features": [],
+                    "max_frame_bytes": DEFAULT_MAX_FRAME_BYTES,
+                },
+            },
+        )
+        op_req = make_ipc_envelope(
+            "c-op-10",
+            {
+                "kind": "operation_request",
+                "body": {
+                    "capability_id": OP_RUNTIME_HEALTH,
+                    "operation_context": {},
+                    "permission_context": {"granted_scope": "ReadOnly", "approved": False},
+                    "deadline": {"timeout_ms": 5000, "cancellation_grace_ms": 500},
+                    "payload": {
+                        "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                        "request_id": "req-v10-1",
+                        "operation_id": OP_RUNTIME_HEALTH,
+                        "payload": {},
+                    },
+                },
+            },
+            operation_id="op-v10-health",
+        )
+        sd = make_ipc_envelope(
+            "c-sd-10",
+            {"kind": "shutdown_request", "body": {"reason": "done", "grace_period_ms": 1000}},
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", str(WORKER_ROOT / "run_worker.py"), "--worker-id", WORKER_ID_CORE],
+            input="\n".join([json.dumps(hs_v10), json.dumps(op_req), json.dumps(sd)]) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}")
+        parsed = [parse_ipc_frame(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+        op_body = parsed[1]["message"]["body"]
+        self.assertEqual(op_body["state"], "succeeded")
+        self.assertNotIn("output_artifacts", op_body)
 
 
 if __name__ == "__main__":

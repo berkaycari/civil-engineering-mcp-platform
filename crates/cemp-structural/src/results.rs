@@ -184,12 +184,24 @@ pub struct StructuralResultSummary {
     pub distinct_nodes_with_displacements: usize,
     pub distinct_supported_nodes_with_reactions: usize,
     pub distinct_members_with_internal_forces: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_abs_displacement_magnitude_m: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_abs_support_reaction_z_n: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_abs_moment_y_nm: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub max_abs_displacement_magnitude_m: Option<LengthMeter>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub max_abs_support_reaction_z_n: Option<ForceN>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::typed_serde::de_opt_quantity_or_f64"
+    )]
+    pub max_abs_moment_y_nm: Option<MomentNm>,
 }
 
 /// Validated `EngineeringTable` trio produced from a [`StructuralResultSet`].
@@ -551,9 +563,9 @@ impl StructuralResultSet {
             distinct_nodes_with_displacements: disp_nodes.len(),
             distinct_supported_nodes_with_reactions: react_nodes.len(),
             distinct_members_with_internal_forces: members.len(),
-            max_abs_displacement_magnitude_m: max_u,
-            max_abs_support_reaction_z_n: max_rz,
-            max_abs_moment_y_nm: max_my,
+            max_abs_displacement_magnitude_m: max_u.map(LengthMeter::new),
+            max_abs_support_reaction_z_n: max_rz.map(ForceN::new),
+            max_abs_moment_y_nm: max_my.map(MomentNm::new),
         }
     }
 

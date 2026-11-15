@@ -447,18 +447,24 @@ impl From<LoadingFactorEntryDto> for LoadingFactorEntry {
     }
 }
 
-/// JSON-schema-enabled DTO for `AnalysisProvenanceRecord`.
+/// JSON-schema-enabled vendor-neutral DTO for `AnalysisProvenanceRecord`.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct AnalysisProvenanceRecordDto {
     pub schema_version: String,
     pub project_id: String,
     pub manifest_sha256: String,
-    pub rfem_model_name: String,
-    pub rfem_model_guid: String,
+    #[serde(default = "default_solver_name")]
+    pub solver_name: String,
+    #[serde(alias = "rfem_version")]
+    pub solver_version: String,
+    #[serde(alias = "dlubal_api_version")]
+    pub api_version: String,
+    #[serde(alias = "rfem_model_name")]
+    pub model_name: String,
+    #[serde(alias = "rfem_model_guid")]
+    pub model_guid: String,
     pub model_revision: u64,
     pub model_sha256: String,
-    pub rfem_version: String,
-    pub dlubal_api_version: String,
     pub analysis_id: String,
     pub executed_at: String,
     pub load_case_ids: Vec<u32>,
@@ -472,7 +478,13 @@ pub struct AnalysisProvenanceRecordDto {
     pub result_bundle_sha256: String,
     pub source: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub solver_extensions: BTreeMap<String, serde_json::Value>,
     pub record_sha256: String,
+}
+
+fn default_solver_name() -> String {
+    "Dlubal RFEM".to_string()
 }
 
 impl From<&AnalysisProvenanceRecord> for AnalysisProvenanceRecordDto {
@@ -481,12 +493,13 @@ impl From<&AnalysisProvenanceRecord> for AnalysisProvenanceRecordDto {
             schema_version: r.schema_version.clone(),
             project_id: r.project_id.clone(),
             manifest_sha256: r.manifest_sha256.clone(),
-            rfem_model_name: r.rfem_model_name.clone(),
-            rfem_model_guid: r.rfem_model_guid.clone(),
+            solver_name: r.solver_name.clone(),
+            solver_version: r.solver_version.clone(),
+            api_version: r.api_version.clone(),
+            model_name: r.model_name.clone(),
+            model_guid: r.model_guid.clone(),
             model_revision: r.model_revision,
             model_sha256: r.model_sha256.clone(),
-            rfem_version: r.rfem_version.clone(),
-            dlubal_api_version: r.dlubal_api_version.clone(),
             analysis_id: r.analysis_id.clone(),
             executed_at: r.executed_at.clone(),
             load_case_ids: r.load_case_ids.clone(),
@@ -507,6 +520,7 @@ impl From<&AnalysisProvenanceRecord> for AnalysisProvenanceRecordDto {
             result_bundle_sha256: r.result_bundle_sha256.clone(),
             source: r.source.clone(),
             created_at: r.created_at.clone(),
+            solver_extensions: r.solver_extensions.clone(),
             record_sha256: r.record_sha256.clone(),
         }
     }
@@ -518,12 +532,13 @@ impl From<AnalysisProvenanceRecordDto> for AnalysisProvenanceRecord {
             schema_version: r.schema_version,
             project_id: r.project_id,
             manifest_sha256: r.manifest_sha256,
-            rfem_model_name: r.rfem_model_name,
-            rfem_model_guid: r.rfem_model_guid,
+            solver_name: r.solver_name,
+            solver_version: r.solver_version,
+            api_version: r.api_version,
+            model_name: r.model_name,
+            model_guid: r.model_guid,
             model_revision: r.model_revision,
             model_sha256: r.model_sha256,
-            rfem_version: r.rfem_version,
-            dlubal_api_version: r.dlubal_api_version,
             analysis_id: r.analysis_id,
             executed_at: r.executed_at,
             load_case_ids: r.load_case_ids,
@@ -539,6 +554,7 @@ impl From<AnalysisProvenanceRecordDto> for AnalysisProvenanceRecord {
             result_bundle_sha256: r.result_bundle_sha256,
             source: r.source,
             created_at: r.created_at,
+            solver_extensions: r.solver_extensions,
             record_sha256: r.record_sha256,
         }
     }
@@ -598,7 +614,7 @@ impl From<AnalysisRecordVerification> for AnalysisRecordVerificationDto {
     }
 }
 
-/// Parameters for creating, verifying, attaching, or auditing RFEM analysis provenance records.
+/// Parameters for creating, verifying, attaching, or auditing solver analysis provenance records.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct RfemAnalysisProvenanceParams {
     pub action: RfemAnalysisProvenanceAction,
@@ -619,17 +635,19 @@ pub struct RfemAnalysisProvenanceParams {
     #[serde(default)]
     pub manifest_sha256: Option<String>,
     #[serde(default)]
-    pub rfem_model_name: Option<String>,
-    #[serde(default)]
-    pub rfem_model_guid: Option<String>,
+    pub solver_name: Option<String>,
+    #[serde(default, alias = "rfem_version")]
+    pub solver_version: Option<String>,
+    #[serde(default, alias = "dlubal_api_version")]
+    pub api_version: Option<String>,
+    #[serde(default, alias = "rfem_model_name")]
+    pub model_name: Option<String>,
+    #[serde(default, alias = "rfem_model_guid")]
+    pub model_guid: Option<String>,
     #[serde(default)]
     pub model_revision: Option<u64>,
     #[serde(default)]
     pub model_sha256: Option<String>,
-    #[serde(default)]
-    pub rfem_version: Option<String>,
-    #[serde(default)]
-    pub dlubal_api_version: Option<String>,
     #[serde(default)]
     pub executed_at: Option<String>,
     #[serde(default)]
@@ -650,6 +668,8 @@ pub struct RfemAnalysisProvenanceParams {
     pub source: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub solver_extensions: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     pub expected_model_sha256: Option<String>,
     #[serde(default)]
@@ -741,12 +761,17 @@ pub fn run_rfem_analysis_provenance_workflow(
                 schema_version: ANALYSIS_PROVENANCE_SCHEMA_VERSION.to_string(),
                 project_id,
                 manifest_sha256: m_sha,
-                rfem_model_name: unknown_if_missing(params.rfem_model_name.clone()),
-                rfem_model_guid: unknown_if_missing(params.rfem_model_guid.clone()),
+                solver_name: params
+                    .solver_name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Dlubal RFEM".to_string()),
+                solver_version: unknown_if_missing(params.solver_version.clone()),
+                api_version: unknown_if_missing(params.api_version.clone()),
+                model_name: unknown_if_missing(params.model_name.clone()),
+                model_guid: unknown_if_missing(params.model_guid.clone()),
                 model_revision,
                 model_sha256: unknown_if_missing(params.model_sha256.clone()),
-                rfem_version: unknown_if_missing(params.rfem_version.clone()),
-                dlubal_api_version: unknown_if_missing(params.dlubal_api_version.clone()),
                 analysis_id,
                 executed_at: unknown_if_missing(params.executed_at.clone()),
                 load_case_ids: params.load_case_ids.clone(),
@@ -758,6 +783,7 @@ pub fn run_rfem_analysis_provenance_workflow(
                 result_bundle_sha256: unknown_if_missing(params.result_bundle_sha256.clone()),
                 source: unknown_if_missing(params.source.clone()),
                 created_at: unknown_if_missing(params.created_at.clone()),
+                solver_extensions: params.solver_extensions.clone(),
                 record_sha256: String::new(),
             }
             .seal()

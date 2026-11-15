@@ -109,11 +109,16 @@ dependencies = [
 name = "cemp-adapter-api"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "hex",
  "libc",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
+ "tokio",
  "windows-sys",
 ]
 

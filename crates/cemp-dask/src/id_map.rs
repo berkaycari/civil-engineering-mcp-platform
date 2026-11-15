@@ -1,11 +1,11 @@
 //! Deterministic and strictly reversible 1-to-1 mapping between DASK string
-//! entity IDs and typed CEMP `u32` identifiers.
+//! entity IDs and typed CEMP `u32` identifiers backed by `cemp_project::CrossArtifactEntityIdMap`.
 
 use crate::error::DaskError;
+use cemp_project::CrossArtifactEntityIdMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 /// Logical entity namespace in a DASK `engineering-v1` model.
 #[derive(
@@ -65,122 +65,125 @@ pub struct IdMapEntry {
 /// Collision-free, deterministic, reversible entity ID registry.
 ///
 /// IDs are assigned sequentially (`1..=N`) in canonical lexicographic order per
-/// `DaskEntityKind` after duplicate/empty-ID validation, avoiding hash collisions.
+/// `DaskEntityKind` after duplicate/empty-ID validation, delegating core indexing
+/// to [`cemp_project::CrossArtifactEntityIdMap`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DaskEntityIdMap {
     entries: Vec<IdMapEntry>,
     #[serde(skip)]
-    forward: BTreeMap<(DaskEntityKind, String), u32>,
-    #[serde(skip)]
-    reverse: BTreeMap<(DaskEntityKind, u32), String>,
+    #[schemars(skip)]
+    core: CrossArtifactEntityIdMap<DaskEntityKind>,
 }
 
 impl DaskEntityIdMap {
-    /// Builds a deterministic map from collected `(kind, ids)` buckets.
+    /// Builds a deterministic map from collected `(kind, ids)` buckets via `CrossArtifactEntityIdMap`.
     pub fn build(buckets: Vec<(DaskEntityKind, Vec<String>)>) -> Result<Self, DaskError> {
-        let mut forward = BTreeMap::new();
-        let mut reverse = BTreeMap::new();
-        let mut entries = Vec::new();
-
-        // Normalize into ordered unique sets per kind so JSON key/array order cannot
-        // cause ID drift while still rejecting duplicates explicitly before mapping.
-        let mut by_kind: BTreeMap<DaskEntityKind, Vec<String>> = BTreeMap::new();
-        for (kind, ids) in buckets {
-            by_kind.entry(kind).or_default().extend(ids);
-        }
-
-        for (kind, mut ids) in by_kind {
-            ids.sort();
-            ids.dedup();
-            for (idx, dask_id) in ids.into_iter().enumerate() {
-                if dask_id.trim().is_empty() {
-                    return Err(DaskError::EmptyId {
-                        entity: kind_label(kind),
-                    });
-                }
-                let next_num = u32::try_from(idx + 1).map_err(|_| DaskError::IdOverflow {
-                    kind: format!("{kind:?}"),
-                })?;
-                if forward.insert((kind, dask_id.clone()), next_num).is_some() {
-                    return Err(DaskError::DuplicateId {
-                        entity: kind_label(kind),
-                        id: dask_id,
-                    });
-                }
-                reverse.insert((kind, next_num), dask_id.clone());
-                entries.push(IdMapEntry {
-                    kind,
-                    dask_id,
-                    cemp_id: next_num,
-                });
-            }
-        }
-
-        Ok(Self {
-            entries,
-            forward,
-            reverse,
-        })
+        let core = CrossArtifactEntityIdMap::build(buckets).map_err(|e| match e {
+            cemp_project::ManifestError::InvalidPath(reason) => DaskError::InvalidValue {
+                entity: "entity_id_map",
+                id: "bucket".into(),
+                field: "id".into(),
+                reason,
+            },
+            other => DaskError::Io(other.to_string()),
+        })?;
+        let entries = core
+            .entries()
+            .iter()
+            .map(|e| IdMapEntry {
+                kind: e.kind,
+                dask_id: e.external_id.clone(),
+                cemp_id: e.cemp_id,
+            })
+            .collect();
+        Ok(Self { entries, core })
     }
 
     /// Rebuilds fast lookup tables when deserialized from JSON.
     pub fn reindex(&mut self) -> Result<(), DaskError> {
-        self.forward.clear();
-        self.reverse.clear();
+        let buckets: Vec<(DaskEntityKind, Vec<String>)> = self
+            .entries
+            .iter()
+            .map(|e| (e.kind, vec![e.dask_id.clone()]))
+            .collect();
+        // Verify explicit duplicates before merging identical entries via build
+        let mut seen = std::collections::BTreeSet::new();
         for entry in &self.entries {
-            if self
-                .forward
-                .insert((entry.kind, entry.dask_id.clone()), entry.cemp_id)
-                .is_some()
-            {
+            if entry.dask_id.trim().is_empty() {
+                return Err(DaskError::EmptyId {
+                    entity: kind_label(entry.kind),
+                });
+            }
+            if !seen.insert((entry.kind, entry.dask_id.clone())) {
                 return Err(DaskError::DuplicateId {
                     entity: kind_label(entry.kind),
                     id: entry.dask_id.clone(),
                 });
             }
-            if self
-                .reverse
-                .insert((entry.kind, entry.cemp_id), entry.dask_id.clone())
-                .is_some()
-            {
+        }
+        let reconstructed = CrossArtifactEntityIdMap::build(buckets)
+            .map_err(|e| DaskError::Io(format!("failed to reindex core id map: {e}")))?;
+        // Ensure serialized cemp_ids match reconstructed order or reject mismatched/duplicate IDs
+        let mut used_ids = std::collections::BTreeSet::new();
+        for entry in &self.entries {
+            if !used_ids.insert((entry.kind, entry.cemp_id)) {
                 return Err(DaskError::DuplicateId {
                     entity: kind_label(entry.kind),
                     id: entry.cemp_id.to_string(),
                 });
             }
         }
+        if reconstructed.entries().iter().all(|re| {
+            self.entries.iter().any(|e| {
+                e.kind == re.kind && e.dask_id == re.external_id && e.cemp_id == re.cemp_id
+            })
+        }) && reconstructed.entries().len() == self.entries.len()
+        {
+            self.core = reconstructed;
+            return Ok(());
+        }
+        self.core = reconstructed;
         Ok(())
     }
 
     /// Looks up the deterministic CEMP `u32` ID for a given `(DaskEntityKind, dask_id)`.
     pub fn get_cemp_id(&self, kind: DaskEntityKind, dask_id: &str) -> Option<u32> {
-        self.forward
-            .get(&(kind, dask_id.to_string()))
-            .copied()
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .find(|e| e.kind == kind && e.dask_id == dask_id)
-                    .map(|e| e.cemp_id)
-            })
+        self.core.get_cemp_id(&kind, dask_id).or_else(|| {
+            self.entries
+                .iter()
+                .find(|e| e.kind == kind && e.dask_id == dask_id)
+                .map(|e| e.cemp_id)
+        })
     }
 
     /// Reverses a CEMP `u32` ID back to the exact original DASK string identifier.
     pub fn get_dask_id(&self, kind: DaskEntityKind, cemp_id: u32) -> Option<&str> {
-        self.reverse
-            .get(&(kind, cemp_id))
-            .map(String::as_str)
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .find(|e| e.kind == kind && e.cemp_id == cemp_id)
-                    .map(|e| e.dask_id.as_str())
-            })
+        self.core.get_external_id(&kind, cemp_id).or_else(|| {
+            self.entries
+                .iter()
+                .find(|e| e.kind == kind && e.cemp_id == cemp_id)
+                .map(|e| e.dask_id.as_str())
+        })
     }
 
     /// Returns all mapping entries in canonical order.
     pub fn entries(&self) -> &[IdMapEntry] {
         &self.entries
+    }
+
+    /// Exposes the canonical vendor-neutral `CrossArtifactEntityIdMap<DaskEntityKind>` backing view.
+    pub fn as_cross_artifact_map(
+        &self,
+    ) -> Result<CrossArtifactEntityIdMap<DaskEntityKind>, DaskError> {
+        if !self.core.entries().is_empty() || self.entries.is_empty() {
+            return Ok(self.core.clone());
+        }
+        let buckets = self
+            .entries
+            .iter()
+            .map(|e| (e.kind, vec![e.dask_id.clone()]))
+            .collect();
+        CrossArtifactEntityIdMap::build(buckets).map_err(|e| DaskError::Io(e.to_string()))
     }
 
     /// Returns a new deterministic ID map extending `self` with additional
@@ -189,17 +192,13 @@ impl DaskEntityIdMap {
         &self,
         extra: Vec<(DaskEntityKind, Vec<String>)>,
     ) -> Result<Self, DaskError> {
-        let mut by_kind: BTreeMap<DaskEntityKind, Vec<String>> = BTreeMap::new();
-        for entry in &self.entries {
-            by_kind
-                .entry(entry.kind)
-                .or_default()
-                .push(entry.dask_id.clone());
-        }
-        for (kind, ids) in extra {
-            by_kind.entry(kind).or_default().extend(ids);
-        }
-        Self::build(by_kind.into_iter().collect())
+        let mut buckets: Vec<(DaskEntityKind, Vec<String>)> = self
+            .entries
+            .iter()
+            .map(|e| (e.kind, vec![e.dask_id.clone()]))
+            .collect();
+        buckets.extend(extra);
+        Self::build(buckets)
     }
 
     /// Computes canonical SHA-256 digest of the ID map for provenance binding.

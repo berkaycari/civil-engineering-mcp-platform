@@ -646,6 +646,9 @@ async fn test_process_launcher_enforces_environment_isolation_and_resource_bound
                 "behavior": "inspect_env",
                 "env_var": "CEMP_TEST_UNALLOWLISTED_SECRET"
             }),
+            artifact_root: None,
+            input_artifacts: Vec::new(),
+            output_slots: Vec::new(),
         }),
     );
     proc.send_envelope(&req_unallowed).await.unwrap();
@@ -679,6 +682,9 @@ async fn test_process_launcher_enforces_environment_isolation_and_resource_bound
                 "behavior": "inspect_env",
                 "env_var": "CEMP_TEST_ALLOWLISTED_VAR"
             }),
+            artifact_root: None,
+            input_artifacts: Vec::new(),
+            output_slots: Vec::new(),
         }),
     );
     proc.send_envelope(&req_allowed).await.unwrap();
@@ -1513,4 +1519,297 @@ fn test_lifecycle_state_machine_transition_matrix() {
     );
     assert!(!WorkerLifecycleState::Faulted.can_transition_to(WorkerLifecycleState::Ready));
     assert!(WorkerLifecycleState::Faulted.can_transition_to(WorkerLifecycleState::Stopped));
+}
+
+#[tokio::test]
+async fn test_ipc_v1_1_worker_runtime_transfers_6mb_payload_within_small_ndjson_frames() {
+    let temp = tempfile::tempdir().unwrap();
+    let (reg, _spec) = build_test_registry_and_spec(temp.path(), "valid");
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    let big_blob = "B".repeat(6 * 1024 * 1024);
+    let outcome = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-v11-6mb".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 10_000,
+            payload: serde_json::json!({ "blob": big_blob }),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.state, OperationState::Succeeded);
+    let echoed = outcome
+        .data
+        .as_ref()
+        .and_then(|v| v.get("echo"))
+        .and_then(|v| v.get("blob"))
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert_eq!(echoed.len(), 6 * 1024 * 1024);
+
+    // Staging dir for completed operation must be cleaned up automatically
+    let op_staging = temp.path().join(".cemp-staging").join("op-v11-6mb");
+    assert!(!op_staging.exists());
+
+    rt.shutdown_all("test complete").await;
+}
+
+#[tokio::test]
+async fn test_ipc_v1_1_worker_runtime_preserves_v1_0_compatibility_when_feature_absent() {
+    let temp = tempfile::tempdir().unwrap();
+    let (reg, _spec) = build_test_registry_and_spec(temp.path(), "v1_0_only");
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    // Normal small operation still works cleanly on v1.0 worker
+    let small_ok = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-v10-small".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "hello": "v1.0" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(small_ok.state, OperationState::Succeeded);
+    assert_eq!(small_ok.data.unwrap()["echo"]["hello"], "v1.0");
+
+    // Oversized payload cannot be offloaded on v1.0 and must fail cleanly on frame validation
+    let oversized = "Z".repeat(DEFAULT_MAX_IPC_FRAME_BYTES + 4096);
+    let err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-v10-oversized".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "oversized": oversized }),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkerRuntimeError::Protocol(_)));
+
+    rt.shutdown_all("test complete").await;
+}
+
+#[tokio::test]
+async fn test_ipc_v1_1_worker_runtime_rejects_corrupted_output_artifact() {
+    let temp = tempfile::tempdir().unwrap();
+    let (reg, _spec) = build_test_registry_and_spec(temp.path(), "valid");
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    let err = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-corrupt-out".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 2_000,
+            payload: serde_json::json!({ "behavior": "corrupt_output_artifact" }),
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, WorkerRuntimeError::ArtifactTransport(_)),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Faulted
+    );
+}
+
+#[test]
+fn test_convergence_worker_runtime_shared_audit_log_redacts_secrets_and_evicts_cleanly() {
+    use cemp_mcp::workers::WorkerAuditEvent;
+
+    let audit = WorkerAuditLog::new(4);
+    for idx in 0..6 {
+        let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::OperationFailed, "w-audit");
+        ev.detail = Some(format!(
+            "idx={idx} Bearer super_secret_token_{idx} password=my_pw_{idx}"
+        ));
+        audit.record(ev);
+    }
+
+    let local_snap = audit.snapshot();
+    let shared_snap = audit.shared_log().snapshot();
+    assert_eq!(local_snap.len(), 4);
+    assert_eq!(shared_snap.len(), 4);
+
+    for ev in &shared_snap {
+        let detail = ev.detail.as_deref().unwrap();
+        assert!(!detail.contains("super_secret_token"));
+        assert!(!detail.contains("my_pw_"));
+        assert!(detail.contains("[REDACTED]"));
+        assert!(
+            detail.contains("idx=2")
+                || detail.contains("idx=3")
+                || detail.contains("idx=4")
+                || detail.contains("idx=5")
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_convergence_worker_runtime_timeout_locks_uncertain_mutation_until_reconciled() {
+    use cemp_adapter_api::supervision::WorkerAuditEventKind as SharedAuditKind;
+
+    let temp = tempfile::tempdir().unwrap();
+    let exe = test_worker_exe();
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+    let audit = WorkerAuditLog::default();
+    let mut reg =
+        WorkerRegistry::new(vec![exe_dir], vec![temp.path().to_path_buf()], audit).unwrap();
+    let mut spec = default_registered_worker_spec(
+        "cemp-test-worker",
+        "Test Worker",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    spec.cancellation_grace_timeout_ms = 250;
+    reg.register(spec).unwrap();
+
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    let uncertain = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-conv-uncertain".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: Some("APR-1".into()),
+            },
+            timeout_ms: 80,
+            payload: serde_json::json!({ "behavior": "reconcile_preset_succeeded" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(uncertain.state, OperationState::Uncertain);
+    assert!(uncertain.reconciliation_required);
+
+    let blocked = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-conv-blocked".into(),
+            capability_id: "test.echo".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::ReadOnly,
+                approved: false,
+                approval_reference: None,
+            },
+            timeout_ms: 500,
+            payload: serde_json::json!({}),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        blocked,
+        WorkerRuntimeError::WorkerReconciliationRequired { .. }
+    ));
+
+    let reconciled = rt
+        .reconcile_operation("cemp-test-worker", "op-conv-uncertain")
+        .await
+        .unwrap();
+    assert!(reconciled.resolved);
+    assert_eq!(reconciled.state, OperationState::Succeeded);
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Ready
+    );
+
+    let shared_events = rt.audit_log().shared_log().snapshot();
+    assert!(shared_events
+        .iter()
+        .any(|e| e.event_kind == SharedAuditKind::OperationTimeout));
+    assert!(shared_events
+        .iter()
+        .any(|e| e.event_kind == SharedAuditKind::ReconciliationPerformed));
+
+    rt.shutdown_all("test complete").await;
+}
+
+#[test]
+fn test_convergence_restart_policy_validation_and_backoff_consistency() {
+    assert!(WorkerRestartPolicy::Never.validate().is_ok());
+    assert_eq!(WorkerRestartPolicy::Never.backoff_ms_for_attempt(1), None);
+
+    let valid = WorkerRestartPolicy::Bounded {
+        max_restarts: 4,
+        initial_backoff_ms: 100,
+        max_backoff_ms: 350,
+    };
+    assert!(valid.validate().is_ok());
+    assert_eq!(valid.backoff_ms_for_attempt(0), None);
+    assert_eq!(valid.backoff_ms_for_attempt(1), Some(100));
+    assert_eq!(valid.backoff_ms_for_attempt(2), Some(200));
+    assert_eq!(valid.backoff_ms_for_attempt(3), Some(350));
+    assert_eq!(valid.backoff_ms_for_attempt(4), Some(350));
+    assert_eq!(valid.backoff_ms_for_attempt(5), None);
+
+    assert!(WorkerRestartPolicy::Bounded {
+        max_restarts: 0,
+        initial_backoff_ms: 100,
+        max_backoff_ms: 500,
+    }
+    .validate()
+    .is_err());
+    assert!(WorkerRestartPolicy::Bounded {
+        max_restarts: 11,
+        initial_backoff_ms: 100,
+        max_backoff_ms: 500,
+    }
+    .validate()
+    .is_err());
+    assert!(WorkerRestartPolicy::Bounded {
+        max_restarts: 2,
+        initial_backoff_ms: 600,
+        max_backoff_ms: 500,
+    }
+    .validate()
+    .is_err());
+    assert!(WorkerRestartPolicy::Bounded {
+        max_restarts: 2,
+        initial_backoff_ms: 100,
+        max_backoff_ms: 30_001,
+    }
+    .validate()
+    .is_err());
 }

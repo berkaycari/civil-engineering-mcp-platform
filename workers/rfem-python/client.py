@@ -1195,8 +1195,15 @@ def _validate_structural_plan(plan: Dict[str, Any]) -> None:
                         retryable=False,
                     )
                 if t == "spring":
-                    stiff = dof.get("stiffness")
-                    if stiff is None or not math.isfinite(float(stiff)) or float(stiff) <= 0.0:
+                    raw_stiff = dof.get("stiffness")
+                    if raw_stiff is None:
+                        raise RfemClientError(
+                            "ERR_INVALID_DOF",
+                            f"Nodal support {sup_id} '{dof_name}' spring stiffness must be a positive finite number.",
+                            retryable=False,
+                        )
+                    stiff = _extract_quantity_float(raw_stiff, f"{dof_name}.stiffness", f"Nodal support {sup_id}")
+                    if not math.isfinite(stiff) or stiff <= 0.0:
                         raise RfemClientError(
                             "ERR_INVALID_DOF",
                             f"Nodal support {sup_id} '{dof_name}' spring stiffness must be a positive finite number.",
@@ -1498,8 +1505,8 @@ def _validate_structural_plan(plan: Dict[str, Any]) -> None:
             if not math.isfinite(zeta) or not (0.0 <= zeta < 1.0):
                 raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} damping_ratio must be in [0.0, 1.0).", retryable=False)
         elif mkind == "rayleigh_damping":
-            a = float(model_spec.get("alpha_mass_coeff", -1.0))
-            b = float(model_spec.get("beta_stiffness_coeff", -1.0))
+            a = _extract_quantity_float(model_spec.get("alpha_mass_coeff", -1.0), "alpha_mass_coeff", ctx)
+            b = _extract_quantity_float(model_spec.get("beta_stiffness_coeff", -1.0), "beta_stiffness_coeff", ctx)
             if not (math.isfinite(a) and math.isfinite(b)) or a < 0.0 or b < 0.0 or (a == 0.0 and b == 0.0):
                 raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} Rayleigh alpha/beta must be non-negative and not both zero.", retryable=False)
         elif mkind == "per_mode_damping":
@@ -3108,14 +3115,21 @@ class RfemClient:
                     elif t == "fixed":
                         return float("inf")
                     elif t == "spring":
-                        stiff = dof_dict.get("stiffness")
-                        if stiff is None or not math.isfinite(float(stiff)) or float(stiff) <= 0.0:
+                        raw_stiff = dof_dict.get("stiffness")
+                        if raw_stiff is None:
                             raise RfemClientError(
                                 "ERR_INVALID_DOF",
                                 f"Member hinge {h['id']} '{dof_name}' spring stiffness must be a positive finite number.",
                                 retryable=False,
                             )
-                        return float(stiff)
+                        stiff = _extract_quantity_float(raw_stiff, f"{dof_name}.stiffness", f"Member hinge {h['id']}")
+                        if not math.isfinite(stiff) or stiff <= 0.0:
+                            raise RfemClientError(
+                                "ERR_INVALID_DOF",
+                                f"Member hinge {h['id']} '{dof_name}' spring stiffness must be a positive finite number.",
+                                retryable=False,
+                            )
+                        return stiff
                     else:
                         raise RfemClientError(
                             "ERR_UNSUPPORTED_DOF",
@@ -3141,7 +3155,11 @@ class RfemClient:
                     no=m["id"],
                     line=m["line_id"],
                     cross_section_start=m["section_id"],
-                    rotation_angle=float(m.get("rotation_angle_rad", 0.0)),
+                    rotation_angle=_extract_quantity_float(
+                        m.get("rotation_angle_rad", 0.0),
+                        "rotation_angle_rad",
+                        f"Member {m['id']}",
+                    ),
                 )
                 if m.get("start_hinge_id"):
                     m_obj.member_hinge_start = m["start_hinge_id"]
@@ -3164,14 +3182,21 @@ class RfemClient:
                     elif t == "fixed":
                         return float("inf")
                     elif t == "spring":
-                        stiff = dof_dict.get("stiffness")
-                        if stiff is None or not math.isfinite(float(stiff)) or float(stiff) <= 0.0:
+                        raw_stiff = dof_dict.get("stiffness")
+                        if raw_stiff is None:
                             raise RfemClientError(
                                 "ERR_INVALID_DOF",
                                 f"Nodal support {sup['id']} '{dof_name}' spring stiffness must be a positive finite number.",
                                 retryable=False,
                             )
-                        return float(stiff)
+                        stiff = _extract_quantity_float(raw_stiff, f"{dof_name}.stiffness", f"Nodal support {sup['id']}")
+                        if not math.isfinite(stiff) or stiff <= 0.0:
+                            raise RfemClientError(
+                                "ERR_INVALID_DOF",
+                                f"Nodal support {sup['id']} '{dof_name}' spring stiffness must be a positive finite number.",
+                                retryable=False,
+                            )
+                        return stiff
                     else:
                         raise RfemClientError(
                             "ERR_UNSUPPORTED_DOF",
@@ -3830,8 +3855,12 @@ class RfemClient:
                 discrepancies.append(
                     f"Member {mid} section_id mismatch: plan={pm.get('section_id')}, readback={rm.get('section_id')}"
                 )
-            p_rot = float(pm.get("rotation_angle_rad", 0.0))
-            r_rot = float(rm.get("rotation_angle_rad", 0.0))
+            p_rot = _extract_quantity_float(
+                pm.get("rotation_angle_rad", 0.0), "rotation_angle_rad", f"Plan member {mid}"
+            )
+            r_rot = _extract_quantity_float(
+                rm.get("rotation_angle_rad", 0.0), "rotation_angle_rad", f"Readback member {mid}"
+            )
             if abs(p_rot - r_rot) > tol:
                 discrepancies.append(f"Member {mid} rotation_angle mismatch: plan={p_rot}, readback={r_rot}")
             if pm.get("start_hinge_id") != rm.get("start_hinge_id"):

@@ -433,9 +433,9 @@ fn self_weight_wrench(model: &StructuralModel) -> ([f64; 3], [f64; 3]) {
                     0.5 * (a.z.value() + b.z.value()),
                 ];
                 let f = [
-                    weight_per_len * len * lc.self_weight_factor[0],
-                    weight_per_len * len * lc.self_weight_factor[1],
-                    weight_per_len * len * lc.self_weight_factor[2],
+                    weight_per_len * len * lc.self_weight_factor[0].value(),
+                    weight_per_len * len * lc.self_weight_factor[1].value(),
+                    weight_per_len * len * lc.self_weight_factor[2].value(),
                 ];
                 total_f[0] += f[0];
                 total_f[1] += f[1];

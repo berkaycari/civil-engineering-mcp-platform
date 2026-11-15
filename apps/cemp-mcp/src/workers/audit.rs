@@ -3,6 +3,10 @@
 //! Never logs raw engineering payloads, secrets, environment variable values,
 //! or file contents. All diagnostic output is kept separate from MCP stdout.
 
+use cemp_adapter_api::supervision::{
+    sanitize_audit_text, WorkerAuditEvent as SharedWorkerAuditEvent,
+    WorkerAuditEventKind as SharedWorkerAuditEventKind, WorkerAuditLog as SharedWorkerAuditLog,
+};
 use cemp_adapter_api::{OperationState, PermissionScope, VerificationLevel};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -83,11 +87,13 @@ impl WorkerAuditEvent {
     }
 }
 
-/// Bounded thread-safe ring buffer of structured worker audit events.
+/// Bounded thread-safe ring buffer of structured worker audit events converged with
+/// `cemp_adapter_api::supervision::WorkerAuditLog`.
 #[derive(Debug, Clone)]
 pub struct WorkerAuditLog {
     capacity: usize,
     events: Arc<Mutex<VecDeque<WorkerAuditEvent>>>,
+    shared: SharedWorkerAuditLog,
 }
 
 impl Default for WorkerAuditLog {
@@ -102,10 +108,63 @@ impl WorkerAuditLog {
         Self {
             capacity: cap,
             events: Arc::new(Mutex::new(VecDeque::with_capacity(cap))),
+            shared: SharedWorkerAuditLog::with_capacity(cap),
         }
     }
 
-    pub fn record(&self, event: WorkerAuditEvent) {
+    pub fn shared_log(&self) -> &SharedWorkerAuditLog {
+        &self.shared
+    }
+
+    pub fn record(&self, mut event: WorkerAuditEvent) {
+        if let Some(detail) = event.detail.as_mut() {
+            *detail = sanitize_audit_text(detail);
+        }
+
+        let shared_kind = match event.kind {
+            WorkerAuditEventKind::WorkerDiscovery | WorkerAuditEventKind::WorkerStartup => {
+                SharedWorkerAuditEventKind::WorkerStartup
+            }
+            WorkerAuditEventKind::HandshakeSucceeded
+            | WorkerAuditEventKind::CapabilityNegotiated => {
+                SharedWorkerAuditEventKind::HandshakeCompleted
+            }
+            WorkerAuditEventKind::HandshakeFailed => SharedWorkerAuditEventKind::HandshakeFailed,
+            WorkerAuditEventKind::OperationAccepted
+            | WorkerAuditEventKind::OperationStarted
+            | WorkerAuditEventKind::OperationCompleted
+            | WorkerAuditEventKind::OperationFailed => {
+                SharedWorkerAuditEventKind::CapabilityExecution
+            }
+            WorkerAuditEventKind::CancellationRequested
+            | WorkerAuditEventKind::CancellationAcknowledged => {
+                SharedWorkerAuditEventKind::OperationCancelled
+            }
+            WorkerAuditEventKind::OperationTimedOut | WorkerAuditEventKind::OperationUncertain => {
+                SharedWorkerAuditEventKind::OperationTimeout
+            }
+            WorkerAuditEventKind::ReconciliationResult => {
+                SharedWorkerAuditEventKind::ReconciliationPerformed
+            }
+            WorkerAuditEventKind::WorkerCrashed => SharedWorkerAuditEventKind::WorkerCrash,
+            WorkerAuditEventKind::WorkerShutdown => SharedWorkerAuditEventKind::WorkerShutdown,
+            WorkerAuditEventKind::WorkerRestartScheduled => {
+                SharedWorkerAuditEventKind::RestartScheduled
+            }
+            WorkerAuditEventKind::WorkerRestartExhausted => {
+                SharedWorkerAuditEventKind::WorkerFaulted
+            }
+        };
+        let mut shared_ev = SharedWorkerAuditEvent::new(shared_kind, &event.worker_id);
+        shared_ev.operation_id = event.operation_id.clone();
+        shared_ev.correlation_id = event.correlation_id.clone();
+        shared_ev.capability_id = event.capability_id.clone();
+        shared_ev.duration_ms = event.duration_ms;
+        shared_ev.error_code = event.error_code.clone();
+        shared_ev.outcome_state = event.operation_state.map(|s| format!("{s:?}"));
+        shared_ev.detail = event.detail.clone();
+        self.shared.record(shared_ev);
+
         if let Ok(mut guard) = self.events.lock() {
             if guard.len() >= self.capacity {
                 guard.pop_front();
@@ -122,6 +181,7 @@ impl WorkerAuditLog {
     }
 
     pub fn clear(&self) {
+        self.shared.clear();
         if let Ok(mut guard) = self.events.lock() {
             guard.clear();
         }

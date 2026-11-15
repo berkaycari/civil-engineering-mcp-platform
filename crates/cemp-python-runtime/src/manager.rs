@@ -20,21 +20,29 @@ use crate::scientific::{
     validate_linear_system_payload, LinearSystemSolveRequest, LinearSystemSolveResult,
     OP_LINEAR_SYSTEM_SOLVE,
 };
+use cemp_adapter_api::supervision::{
+    read_bounded_line as shared_read_bounded_line, BoundedLineRead, BoundedStderrBuffer,
+    ConvergedWorkerSlotState, RestartDecision, WorkerAuditEvent, WorkerAuditEventKind,
+    WorkerAuditLog, WorkerLifecycleState, WorkerRestartPolicy,
+};
+use cemp_adapter_api::transport::{
+    ArtifactStagingConfig, ArtifactTransportError, ArtifactTransportSession,
+};
 use cemp_adapter_api::{
     negotiate_capabilities, negotiate_protocol_version, prepare_std_command,
     HandshakeRejectionPayload, HealthQueryPayload, HostHandshakePayload,
     HostHandshakeResponsePayload, OperationContext, OperationDeadline, OperationState,
     PermissionContext, PermissionScope, PlatformConstraint, ProcessContainmentGuard,
     ProtocolVersionRange, ShutdownRequestPayload, VerificationLevel, VersionedOperationRequest,
-    WorkerMessage, WorkerMessageEnvelope,
+    WorkerMessage, WorkerMessageEnvelope, FEATURE_ARTIFACT_TRANSPORT_V1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -43,6 +51,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const MAX_STDERR_LINES: usize = 200;
+const AUDIT_LOG_CAPACITY: usize = 512;
 
 /// Health state of a managed Python worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -91,13 +100,6 @@ pub struct PythonWorkerExecutionResult {
     pub duration_ms: u64,
     pub reused_worker: bool,
     pub python_handshake: Value,
-}
-
-#[derive(Debug, Default)]
-struct StderrBuffer {
-    lines: VecDeque<String>,
-    total_bytes: usize,
-    truncated: bool,
 }
 
 /// Verified worker tree file containment + optional SHA-256 manifest enforcement (`SEC-001`).
@@ -316,7 +318,7 @@ pub fn verify_worker_tree_containment(
     Ok(actual_hashes)
 }
 
-/// Active supervised Python child process communicating over `cemp.worker.ipc` v1.0 NDJSON.
+/// Active supervised Python child process communicating over `cemp.worker.ipc` v1.0/v1.1 NDJSON.
 pub struct PythonWorkerProcess {
     pub worker_id: String,
     child: Child,
@@ -324,8 +326,9 @@ pub struct PythonWorkerProcess {
     stdin: Option<ChildStdin>,
     stdout_reader: BufReader<ChildStdout>,
     stderr_task: Option<JoinHandle<()>>,
-    stderr_state: Arc<StdMutex<StderrBuffer>>,
+    stderr_buffer: BoundedStderrBuffer,
     max_frame_bytes: usize,
+    negotiated_minor: u16,
     python_handshake: Value,
     effective_capabilities: Vec<String>,
 }
@@ -445,9 +448,8 @@ impl PythonWorkerProcess {
             )
         })?;
 
-        let stderr_state = Arc::new(StdMutex::new(StderrBuffer::default()));
-        let stderr_state_clone = Arc::clone(&stderr_state);
-        let max_stderr_bytes = limits.max_stderr_bytes;
+        let stderr_buffer = BoundedStderrBuffer::new(MAX_STDERR_LINES, limits.max_stderr_bytes);
+        let stderr_clone = stderr_buffer.clone();
 
         let stderr_task = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
@@ -458,20 +460,7 @@ impl PythonWorkerProcess {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
                         let cleaned = sanitize_secrets(line.trim_end_matches(['\r', '\n']));
-                        if cleaned.is_empty() {
-                            continue;
-                        }
-                        if let Ok(mut guard) = stderr_state_clone.lock() {
-                            if guard.total_bytes + cleaned.len() > max_stderr_bytes {
-                                guard.truncated = true;
-                            } else {
-                                guard.total_bytes += cleaned.len();
-                                if guard.lines.len() >= MAX_STDERR_LINES {
-                                    guard.lines.pop_front();
-                                }
-                                guard.lines.push_back(cleaned);
-                            }
-                        }
+                        stderr_clone.push_raw_line(&cleaned);
                     }
                 }
             }
@@ -484,8 +473,9 @@ impl PythonWorkerProcess {
             stdin: Some(stdin),
             stdout_reader: BufReader::new(stdout),
             stderr_task: Some(stderr_task),
-            stderr_state,
+            stderr_buffer,
             max_frame_bytes: limits.max_frame_bytes,
+            negotiated_minor: 0,
             python_handshake: Value::Null,
             effective_capabilities: Vec::new(),
         };
@@ -526,7 +516,7 @@ impl PythonWorkerProcess {
             WorkerMessage::HostHandshake(HostHandshakePayload {
                 expected_worker_id: worker_spec.worker_id.clone(),
                 host_protocol_range: ProtocolVersionRange::current_host_range(),
-                supported_features: Vec::new(),
+                supported_features: vec![FEATURE_ARTIFACT_TRANSPORT_V1.to_string()],
                 max_frame_bytes: limits.max_frame_bytes,
             }),
         );
@@ -597,10 +587,11 @@ impl PythonWorkerProcess {
             ));
         }
 
+        let supported_features = vec![FEATURE_ARTIFACT_TRANSPORT_V1.to_string()];
         let negotiation = negotiate_protocol_version(
             &ProtocolVersionRange::current_host_range(),
             &hello.descriptor.protocol_range,
-            &[],
+            &supported_features,
             &hello.required_features,
         )
         .map_err(|e| {
@@ -676,6 +667,7 @@ impl PythonWorkerProcess {
         }
 
         let effective_ids: Vec<String> = effective_contracts.into_iter().map(|c| c.id).collect();
+        self.negotiated_minor = negotiation.selected_version.minor;
         self.max_frame_bytes = self
             .max_frame_bytes
             .min(hello.descriptor.startup_requirements.max_frame_bytes)
@@ -768,6 +760,17 @@ impl PythonWorkerProcess {
         payload: Value,
         limits: &PythonWorkerLimits,
     ) -> Result<PythonWorkerExecutionResult, PythonRuntimeError> {
+        self.execute_operation_with_staging(operation_id, payload, limits, None)
+            .await
+    }
+
+    pub async fn execute_operation_with_staging(
+        &mut self,
+        operation_id: &str,
+        payload: Value,
+        limits: &PythonWorkerLimits,
+        staging_root: Option<&Path>,
+    ) -> Result<PythonWorkerExecutionResult, PythonRuntimeError> {
         let start = Instant::now();
         let corr_id = format!("corr-{}", Uuid::new_v4().simple());
         let ipc_op_id = format!("op-{}", Uuid::new_v4().simple());
@@ -782,6 +785,83 @@ impl PythonWorkerProcess {
                 None,
             )
         })?;
+
+        let serialized_req_bytes = serde_json::to_vec(&py_req_val).map_err(|e| {
+            PythonRuntimeError::new(
+                codes::ERR_PYTHON_REQUEST_INVALID,
+                format!("Failed to encode PythonWorkerRequest JSON bytes: {}", e),
+                false,
+                None,
+            )
+        })?;
+        let staging_cfg = ArtifactStagingConfig::default();
+        let offload_threshold = staging_cfg
+            .inline_offload_threshold_bytes
+            .min(self.max_frame_bytes / 2);
+
+        let mut transport_session = if self.negotiated_minor >= 1 {
+            if let Some(root) = staging_root {
+                Some(
+                    ArtifactTransportSession::create(root, &ipc_op_id, staging_cfg.clone())
+                        .map_err(map_transport_error)?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if serialized_req_bytes.len() > offload_threshold && self.negotiated_minor < 1 {
+            return Err(PythonRuntimeError::new(
+                codes::ERR_PYTHON_PROTOCOL_MISMATCH,
+                format!(
+                    "Request payload ({} bytes) requires cemp.worker.ipc v1.1 artifact transport, but worker negotiated 1.{}",
+                    serialized_req_bytes.len(),
+                    self.negotiated_minor
+                ),
+                false,
+                None,
+            ));
+        }
+
+        let (inline_payload, artifact_root_str, input_artifacts, output_slots) =
+            if let Some(session) = transport_session.as_mut() {
+                let slot = session
+                    .authorize_output_slot(
+                        "response_payload",
+                        "response.json",
+                        "application/json",
+                        None,
+                    )
+                    .map_err(map_transport_error)?;
+                let in_refs = if serialized_req_bytes.len() > offload_threshold {
+                    let in_ref = session
+                        .stage_input_bytes(
+                            "request_payload",
+                            "request.json",
+                            "application/json",
+                            &serialized_req_bytes,
+                        )
+                        .map_err(map_transport_error)?;
+                    vec![in_ref]
+                } else {
+                    Vec::new()
+                };
+                let payload_for_frame = if in_refs.is_empty() {
+                    py_req_val
+                } else {
+                    Value::Null
+                };
+                (
+                    payload_for_frame,
+                    Some(session.artifact_root().to_string_lossy().into_owned()),
+                    in_refs,
+                    vec![slot],
+                )
+            } else {
+                (py_req_val, None, Vec::new(), Vec::new())
+            };
 
         let envelope = WorkerMessageEnvelope::new(
             &corr_id,
@@ -798,11 +878,14 @@ impl PythonWorkerProcess {
                     timeout_ms: limits.execution_timeout_ms,
                     cancellation_grace_ms: limits.shutdown_timeout_ms,
                 },
-                payload: py_req_val,
+                payload: inline_payload,
+                artifact_root: artifact_root_str,
+                input_artifacts,
+                output_slots,
             }),
         );
 
-        let stderr_start_len = self.stderr_state.lock().map(|g| g.lines.len()).unwrap_or(0);
+        let stderr_start_len = self.stderr_buffer.line_count();
 
         self.write_envelope(&envelope).await?;
 
@@ -903,14 +986,47 @@ impl PythonWorkerProcess {
             ));
         }
 
-        let data_val = op_resp.data.ok_or_else(|| {
-            PythonRuntimeError::new(
-                codes::ERR_PYTHON_MALFORMED_RESPONSE,
-                "Successful OperationResponse missing 'data' payload",
-                false,
-                None,
-            )
-        })?;
+        let data_val = if !op_resp.output_artifacts.is_empty() {
+            if self.negotiated_minor < 1 {
+                return Err(PythonRuntimeError::new(
+                    codes::ERR_PYTHON_PROTOCOL_MISMATCH,
+                    "v1.0 worker cannot return output_artifacts",
+                    false,
+                    None,
+                ));
+            }
+            let session = transport_session.as_ref().ok_or_else(|| {
+                PythonRuntimeError::new(
+                    codes::ERR_PYTHON_MALFORMED_RESPONSE,
+                    "Worker emitted output_artifacts without an active host staging session",
+                    false,
+                    None,
+                )
+            })?;
+            let bytes = session
+                .read_verified_output_bytes(&op_resp.output_artifacts[0])
+                .map_err(map_transport_error)?;
+            serde_json::from_slice::<Value>(&bytes).map_err(|e| {
+                PythonRuntimeError::new(
+                    codes::ERR_PYTHON_MALFORMED_RESPONSE,
+                    format!("Failed to decode offloaded output artifact JSON: {}", e),
+                    false,
+                    None,
+                )
+            })?
+        } else {
+            op_resp.data.ok_or_else(|| {
+                PythonRuntimeError::new(
+                    codes::ERR_PYTHON_MALFORMED_RESPONSE,
+                    "Successful OperationResponse missing 'data' payload",
+                    false,
+                    None,
+                )
+            })?
+        };
+        if let Some(session) = transport_session.take() {
+            let _ = session.cleanup();
+        }
 
         let py_resp: PythonWorkerResponse = serde_json::from_value(data_val).map_err(|e| {
             PythonRuntimeError::new(
@@ -940,14 +1056,7 @@ impl PythonWorkerProcess {
             )
         })?;
 
-        let (stderr_lines, stderr_truncated) = self
-            .stderr_state
-            .lock()
-            .map(|g| {
-                let slice: Vec<String> = g.lines.iter().skip(stderr_start_len).cloned().collect();
-                (slice, g.truncated)
-            })
-            .unwrap_or_default();
+        let (stderr_lines, stderr_truncated) = self.stderr_buffer.tail_since(stderr_start_len);
 
         Ok(PythonWorkerExecutionResult {
             worker_id: self.worker_id.clone(),
@@ -1022,17 +1131,10 @@ impl PythonWorkerProcess {
     }
 
     fn recent_stderr_summary(&self) -> String {
-        if let Ok(guard) = self.stderr_state.lock() {
-            if !guard.lines.is_empty() {
-                let tail: Vec<&str> = guard
-                    .lines
-                    .iter()
-                    .rev()
-                    .take(3)
-                    .map(|s| s.as_str())
-                    .collect();
-                return format!("; stderr tail: {}", tail.join(" | "));
-            }
+        let lines = self.stderr_buffer.tail();
+        if !lines.is_empty() {
+            let tail: Vec<&str> = lines.iter().rev().take(3).map(|s| s.as_str()).collect();
+            return format!("; stderr tail: {}", tail.join(" | "));
         }
         String::new()
     }
@@ -1077,66 +1179,35 @@ impl PythonWorkerProcess {
     }
 
     async fn read_bounded_line(&mut self) -> Result<Option<String>, PythonRuntimeError> {
-        let mut buf = Vec::new();
-        loop {
-            let chunk = self.stdout_reader.fill_buf().await.map_err(|e| {
+        match shared_read_bounded_line(&mut self.stdout_reader, self.max_frame_bytes)
+            .await
+            .map_err(|e| {
                 PythonRuntimeError::new(
                     codes::ERR_PYTHON_PROCESS_CRASHED,
                     format!("Failed reading worker stdout: {}", e),
                     true,
                     None,
                 )
-            })?;
-            if chunk.is_empty() {
-                if buf.is_empty() {
-                    return Ok(None);
-                }
-                break;
-            }
-            if let Some(pos) = chunk.iter().position(|b| *b == b'\n') {
-                let take = pos + 1;
-                if buf.len() + take > self.max_frame_bytes {
-                    self.stdout_reader.consume(take);
-                    return Err(PythonRuntimeError::new(
-                        codes::ERR_PYTHON_OUTPUT_TOO_LARGE,
-                        format!(
-                            "Python worker stdout frame exceeded limit ({} bytes)",
-                            self.max_frame_bytes
-                        ),
-                        false,
-                        None,
-                    ));
-                }
-                buf.extend_from_slice(&chunk[..take]);
-                self.stdout_reader.consume(take);
-                break;
-            } else {
-                let len = chunk.len();
-                if buf.len() + len > self.max_frame_bytes {
-                    self.stdout_reader.consume(len);
-                    return Err(PythonRuntimeError::new(
-                        codes::ERR_PYTHON_OUTPUT_TOO_LARGE,
-                        format!(
-                            "Python worker stdout frame exceeded limit ({} bytes)",
-                            self.max_frame_bytes
-                        ),
-                        false,
-                        None,
-                    ));
-                }
-                buf.extend_from_slice(chunk);
-                self.stdout_reader.consume(len);
-            }
-        }
-
-        String::from_utf8(buf).map(Some).map_err(|_| {
-            PythonRuntimeError::new(
-                codes::ERR_PYTHON_MALFORMED_RESPONSE,
-                "Python worker emitted non-UTF8 bytes on stdout",
+            })? {
+            BoundedLineRead::Eof => Ok(None),
+            BoundedLineRead::Oversized(_) => Err(PythonRuntimeError::new(
+                codes::ERR_PYTHON_OUTPUT_TOO_LARGE,
+                format!(
+                    "Python worker stdout frame exceeded limit ({} bytes)",
+                    self.max_frame_bytes
+                ),
                 false,
                 None,
-            )
-        })
+            )),
+            BoundedLineRead::Line(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+                PythonRuntimeError::new(
+                    codes::ERR_PYTHON_MALFORMED_RESPONSE,
+                    "Python worker emitted non-UTF8 bytes on stdout",
+                    false,
+                    None,
+                )
+            }),
+        }
     }
 
     fn parse_and_check_envelope(
@@ -1177,6 +1248,17 @@ impl PythonWorkerProcess {
     }
 }
 
+fn map_transport_error(err: ArtifactTransportError) -> PythonRuntimeError {
+    let code = match &err {
+        ArtifactTransportError::ContainmentViolation { .. } => {
+            codes::ERR_PYTHON_PATH_POLICY_VIOLATION
+        }
+        ArtifactTransportError::SizeLimitExceeded { .. } => codes::ERR_PYTHON_OUTPUT_TOO_LARGE,
+        _ => codes::ERR_PYTHON_MALFORMED_RESPONSE,
+    };
+    PythonRuntimeError::new(code, err.to_string(), false, None)
+}
+
 fn map_worker_error_code(raw: &str) -> &'static str {
     match raw {
         "ERR_DEPENDENCY_MISSING" => codes::ERR_PYTHON_DEPENDENCY_MISSING,
@@ -1194,13 +1276,27 @@ fn map_worker_error_code(raw: &str) -> &'static str {
     }
 }
 
-#[derive(Default)]
 struct WorkerSlot {
     process: Option<PythonWorkerProcess>,
-    restart_count: u32,
-    operations_executed: u64,
-    last_error: Option<String>,
-    disabled_unhealthy: bool,
+    supervision: ConvergedWorkerSlotState,
+}
+
+impl WorkerSlot {
+    fn new(worker_id: &str, max_restarts: u32) -> Self {
+        let policy = if max_restarts == 0 {
+            WorkerRestartPolicy::Never
+        } else {
+            WorkerRestartPolicy::Bounded {
+                max_restarts: max_restarts.clamp(1, 10),
+                initial_backoff_ms: 5,
+                max_backoff_ms: 50,
+            }
+        };
+        Self {
+            process: None,
+            supervision: ConvergedWorkerSlotState::new(worker_id, policy),
+        }
+    }
 }
 
 /// Thread-safe orchestrator managing Python discovery, trusted registration, warm/fresh worker
@@ -1209,10 +1305,11 @@ pub struct PythonWorkerManager {
     config: PythonRuntimeConfig,
     registry: PythonWorkerRegistry,
     cached_runtime: Mutex<Option<PythonRuntimeInfo>>,
-    workers: StdMutex<BTreeMap<String, Arc<Mutex<WorkerSlot>>>>,
+    workers: std::sync::Mutex<BTreeMap<String, Arc<Mutex<WorkerSlot>>>>,
     op_semaphore: Arc<Semaphore>,
     active_workers_count: Arc<AtomicUsize>,
     shutting_down: AtomicBool,
+    audit_log: WorkerAuditLog,
 }
 
 impl PythonWorkerManager {
@@ -1222,22 +1319,47 @@ impl PythonWorkerManager {
     ) -> Result<Self, PythonRuntimeError> {
         config.limits.validate()?;
         let op_permits = config.limits.max_concurrent_operations;
+        let max_restarts = config.limits.max_restarts_before_unhealthy;
         let mut workers = BTreeMap::new();
         for manifest in registry.list_manifests(None, false) {
             workers.insert(
-                manifest.worker_id,
-                Arc::new(Mutex::new(WorkerSlot::default())),
+                manifest.worker_id.clone(),
+                Arc::new(Mutex::new(WorkerSlot::new(
+                    &manifest.worker_id,
+                    max_restarts,
+                ))),
             );
         }
         Ok(Self {
             config,
             registry,
             cached_runtime: Mutex::new(None),
-            workers: StdMutex::new(workers),
+            workers: std::sync::Mutex::new(workers),
             op_semaphore: Arc::new(Semaphore::new(op_permits)),
             active_workers_count: Arc::new(AtomicUsize::new(0)),
             shutting_down: AtomicBool::new(false),
+            audit_log: WorkerAuditLog::with_capacity(AUDIT_LOG_CAPACITY),
         })
+    }
+
+    pub fn effective_staging_root(&self) -> PathBuf {
+        self.config
+            .artifact_staging_root
+            .clone()
+            .unwrap_or_else(|| self.config.worker_root.join(".cemp-staging"))
+    }
+
+    pub fn audit_snapshot(&self) -> Vec<WorkerAuditEvent> {
+        self.audit_log.snapshot()
+    }
+
+    pub async fn worker_lifecycle_state(&self, worker_id: &str) -> Option<WorkerLifecycleState> {
+        let slot_arc = {
+            let guard = self.workers.lock().expect("workers lock");
+            guard.get(worker_id).cloned()
+        }?;
+        let guard = slot_arc.lock().await;
+        Some(guard.supervision.lifecycle_state)
     }
 
     pub fn with_default_registry(config: PythonRuntimeConfig) -> Result<Self, PythonRuntimeError> {
@@ -1317,8 +1439,13 @@ impl PythonWorkerManager {
         // Resolve operation & enforce static whitelist.
         let (worker_spec, _op_spec) = self.registry.resolve_operation(operation_id)?;
 
-        // Enforce JSON depth, collection length, and string length limits.
-        check_json_bounds(&payload, &self.config.limits)?;
+        // Enforce JSON depth, and inline collection/string limits when payload fits inline.
+        let approx_json_len = serde_json::to_vec(&payload).map(|b| b.len()).unwrap_or(0);
+        if approx_json_len <= ArtifactStagingConfig::default().inline_offload_threshold_bytes {
+            check_json_bounds(&payload, &self.config.limits)?;
+        } else {
+            crate::protocol::check_json_depth_only(&payload, self.config.limits.max_json_depth)?;
+        }
 
         // Rust-authoritative domain/unit pre-validation for typed contracts.
         prevalidate_operation_payload(operation_id, &payload)?;
@@ -1363,6 +1490,7 @@ impl PythonWorkerManager {
             self.config.expected_worker_sha256.as_ref(),
         )?;
 
+        let staging_root = self.effective_staging_root();
         let effective_mode = lifecycle_override.unwrap_or(worker_spec.lifecycle_mode);
         if effective_mode == WorkerLifecycleMode::FreshProcessPerOperation {
             let current = self.active_workers_count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1387,26 +1515,67 @@ impl PythonWorkerManager {
             .await;
             let res = match proc_res {
                 Ok(mut proc) => {
+                    let mut hs_ev = WorkerAuditEvent::new(
+                        WorkerAuditEventKind::HandshakeCompleted,
+                        &worker_spec.worker_id,
+                    );
+                    hs_ev.detail =
+                        Some("Fresh Python worker started and completed handshake".into());
+                    self.audit_log.record(hs_ev);
+
                     let exec_res = proc
-                        .execute_operation(operation_id, payload, &self.config.limits)
+                        .execute_operation_with_staging(
+                            operation_id,
+                            payload,
+                            &self.config.limits,
+                            Some(&staging_root),
+                        )
                         .await;
+                    let mut cap_ev = WorkerAuditEvent::new(
+                        WorkerAuditEventKind::CapabilityExecution,
+                        &worker_spec.worker_id,
+                    );
+                    cap_ev.capability_id = Some(operation_id.to_string());
+                    match &exec_res {
+                        Ok(ok) => {
+                            cap_ev.operation_id = Some(ok.worker_ipc_operation_id.clone());
+                            cap_ev.correlation_id = Some(ok.correlation_id.clone());
+                            cap_ev.duration_ms = Some(ok.duration_ms);
+                            cap_ev.outcome_state = Some("Succeeded".into());
+                        }
+                        Err(err) => {
+                            cap_ev.error_code = Some(err.code.clone());
+                            cap_ev.outcome_state = Some("Failed".into());
+                            cap_ev.detail = Some(err.message.clone());
+                        }
+                    }
+                    self.audit_log.record(cap_ev);
                     let _ = proc.shutdown(self.config.limits.shutdown_timeout_ms).await;
                     exec_res
                 }
-                Err(e) => Err(e),
+                Err(err) => {
+                    let mut ev = WorkerAuditEvent::new(
+                        WorkerAuditEventKind::HandshakeFailed,
+                        &worker_spec.worker_id,
+                    );
+                    ev.error_code = Some(err.code.clone());
+                    ev.detail = Some(err.message.clone());
+                    self.audit_log.record(ev);
+                    Err(err)
+                }
             };
             self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
             return res;
         }
 
-        // ReuseWarmWorker path
+        // ReuseWarmWorker path converged onto ConvergedWorkerSlotState & WorkerRestartPolicy
         let slot_arc = self.get_or_create_slot(&worker_spec.worker_id);
         let mut slot = slot_arc.lock().await;
-        if slot.disabled_unhealthy {
+        if slot.supervision.lifecycle_state == WorkerLifecycleState::Faulted {
             return Err(PythonRuntimeError::new(
                 codes::ERR_PYTHON_PROCESS_CRASHED,
                 format!(
-                    "Python worker '{}' exceeded max restarts ({}) and is unhealthy",
+                    "Python worker '{}' exceeded max restarts ({}) and is Faulted",
                     worker_spec.worker_id, self.config.limits.max_restarts_before_unhealthy
                 ),
                 false,
@@ -1420,24 +1589,40 @@ impl PythonWorkerManager {
                 reused = true;
                 false
             } else {
+                let tail = p.stderr_buffer.tail();
                 if let Some(mut dead) = slot.process.take() {
                     dead.force_kill().await;
                 }
                 self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
-                slot.restart_count += 1;
-                if slot.restart_count > self.config.limits.max_restarts_before_unhealthy {
-                    slot.disabled_unhealthy = true;
-                    return Err(PythonRuntimeError::new(
-                        codes::ERR_PYTHON_PROCESS_CRASHED,
-                        format!(
-                            "Python worker '{}' crashed repeatedly and is marked unhealthy",
-                            worker_spec.worker_id
-                        ),
-                        false,
-                        None,
-                    ));
+                let _ = slot
+                    .supervision
+                    .transition_to(WorkerLifecycleState::Crashed);
+                let mut crash_ev = WorkerAuditEvent::new(
+                    WorkerAuditEventKind::WorkerCrash,
+                    &worker_spec.worker_id,
+                );
+                crash_ev.detail =
+                    Some("Warm Python worker exited unexpectedly before reuse".into());
+                crash_ev.stderr_tail = tail;
+                self.audit_log.record(crash_ev);
+
+                match slot.supervision.decide_restart(&self.audit_log) {
+                    RestartDecision::Schedule { backoff_ms, .. } => {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        true
+                    }
+                    RestartDecision::Exhausted { .. } => {
+                        return Err(PythonRuntimeError::new(
+                            codes::ERR_PYTHON_PROCESS_CRASHED,
+                            format!(
+                                "Python worker '{}' crashed repeatedly and is marked Faulted",
+                                worker_spec.worker_id
+                            ),
+                            false,
+                            None,
+                        ));
+                    }
                 }
-                true
             }
         } else {
             true
@@ -1457,6 +1642,9 @@ impl PythonWorkerManager {
                     None,
                 ));
             }
+            let _ = slot
+                .supervision
+                .transition_to(WorkerLifecycleState::Starting);
             match PythonWorkerProcess::spawn_and_handshake(
                 &interpreter,
                 worker_spec,
@@ -1466,25 +1654,62 @@ impl PythonWorkerManager {
             .await
             {
                 Ok(proc) => {
+                    let _ = slot
+                        .supervision
+                        .transition_to(WorkerLifecycleState::Handshaking);
+                    let _ = slot.supervision.transition_to(WorkerLifecycleState::Ready);
+                    let mut hs_ev = WorkerAuditEvent::new(
+                        WorkerAuditEventKind::HandshakeCompleted,
+                        &worker_spec.worker_id,
+                    );
+                    hs_ev.detail = Some("Warm Python worker ready".into());
+                    self.audit_log.record(hs_ev);
                     slot.process = Some(proc);
                 }
                 Err(err) => {
                     self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
-                    slot.last_error = Some(err.message.clone());
+                    let _ = slot
+                        .supervision
+                        .transition_to(WorkerLifecycleState::Faulted);
+                    slot.supervision.last_error = Some(err.message.clone());
+                    let mut hs_ev = WorkerAuditEvent::new(
+                        WorkerAuditEventKind::HandshakeFailed,
+                        &worker_spec.worker_id,
+                    );
+                    hs_ev.error_code = Some(err.code.clone());
+                    hs_ev.detail = Some(err.message.clone());
+                    self.audit_log.record(hs_ev);
                     return Err(err);
                 }
             }
         }
 
+        let _ = slot.supervision.transition_to(WorkerLifecycleState::Busy);
         let proc = slot.process.as_mut().expect("spawned above");
         match proc
-            .execute_operation(operation_id, payload, &self.config.limits)
+            .execute_operation_with_staging(
+                operation_id,
+                payload,
+                &self.config.limits,
+                Some(&staging_root),
+            )
             .await
         {
             Ok(mut res) => {
                 res.reused_worker = reused;
-                slot.operations_executed += 1;
-                slot.last_error = None;
+                slot.supervision.operations_executed += 1;
+                slot.supervision.last_error = None;
+                let _ = slot.supervision.transition_to(WorkerLifecycleState::Ready);
+                let mut cap_ev = WorkerAuditEvent::new(
+                    WorkerAuditEventKind::CapabilityExecution,
+                    &worker_spec.worker_id,
+                );
+                cap_ev.operation_id = Some(res.worker_ipc_operation_id.clone());
+                cap_ev.correlation_id = Some(res.correlation_id.clone());
+                cap_ev.capability_id = Some(operation_id.to_string());
+                cap_ev.duration_ms = Some(res.duration_ms);
+                cap_ev.outcome_state = Some("Succeeded".into());
+                self.audit_log.record(cap_ev);
                 Ok(res)
             }
             Err(err) => {
@@ -1499,12 +1724,41 @@ impl PythonWorkerManager {
                         | codes::ERR_PYTHON_PROTOCOL_MISMATCH
                 );
                 if is_fatal_process_err {
+                    let tail = slot
+                        .process
+                        .as_ref()
+                        .map(|p| p.stderr_buffer.tail())
+                        .unwrap_or_default();
                     if let Some(mut bad) = slot.process.take() {
                         bad.force_kill().await;
                     }
                     self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
+                    let _ = slot
+                        .supervision
+                        .transition_to(WorkerLifecycleState::Crashed);
+                    let kind = if err.code == codes::ERR_PYTHON_EXECUTION_TIMEOUT {
+                        WorkerAuditEventKind::OperationTimeout
+                    } else {
+                        WorkerAuditEventKind::WorkerCrash
+                    };
+                    let mut ev = WorkerAuditEvent::new(kind, &worker_spec.worker_id);
+                    ev.capability_id = Some(operation_id.to_string());
+                    ev.error_code = Some(err.code.clone());
+                    ev.detail = Some(err.message.clone());
+                    ev.stderr_tail = tail;
+                    self.audit_log.record(ev);
+                    match slot.supervision.decide_restart(&self.audit_log) {
+                        RestartDecision::Schedule { .. } => {
+                            let _ = slot
+                                .supervision
+                                .transition_to(WorkerLifecycleState::Stopped);
+                        }
+                        RestartDecision::Exhausted { .. } => {}
+                    }
+                } else {
+                    let _ = slot.supervision.transition_to(WorkerLifecycleState::Ready);
                 }
-                slot.last_error = Some(err.message.clone());
+                slot.supervision.last_error = Some(err.message.clone());
                 Err(err)
             }
         }
@@ -1594,15 +1848,17 @@ impl PythonWorkerManager {
 
             let status = if !self.config.allow_execution {
                 WorkerProcessHealthState::Disabled
-            } else if slot.disabled_unhealthy {
+            } else if slot.supervision.lifecycle_state == WorkerLifecycleState::Faulted
+                || slot.supervision.lifecycle_state == WorkerLifecycleState::ReconciliationRequired
+            {
                 WorkerProcessHealthState::Unhealthy
             } else if running {
-                if slot.restart_count > 0 {
+                if slot.supervision.restart_count > 0 {
                     WorkerProcessHealthState::Degraded
                 } else {
                     WorkerProcessHealthState::Healthy
                 }
-            } else if slot.last_error.is_some() {
+            } else if slot.supervision.last_error.is_some() {
                 WorkerProcessHealthState::Degraded
             } else {
                 WorkerProcessHealthState::NotRunning
@@ -1613,9 +1869,9 @@ impl PythonWorkerManager {
                 status,
                 running,
                 pid,
-                restart_count: slot.restart_count,
-                operations_executed: slot.operations_executed,
-                last_error: slot.last_error.clone(),
+                restart_count: slot.supervision.restart_count,
+                operations_executed: slot.supervision.operations_executed,
+                last_error: slot.supervision.last_error.clone(),
                 interpreter_version: interp_ver.clone(),
                 profile: interp_profile,
             });
@@ -1626,15 +1882,28 @@ impl PythonWorkerManager {
     /// Gracefully shuts down all active warm Python worker processes.
     pub async fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
-        let slots: Vec<Arc<Mutex<WorkerSlot>>> = {
+        let slots: Vec<(String, Arc<Mutex<WorkerSlot>>)> = {
             let guard = self.workers.lock().expect("workers lock");
-            guard.values().cloned().collect()
+            guard
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
         };
-        for slot_arc in slots {
+        for (worker_id, slot_arc) in slots {
             let mut slot = slot_arc.lock().await;
             if let Some(proc) = slot.process.take() {
+                let _ = slot
+                    .supervision
+                    .transition_to(WorkerLifecycleState::Stopping);
                 let _ = proc.shutdown(self.config.limits.shutdown_timeout_ms).await;
                 self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
+                let _ = slot
+                    .supervision
+                    .transition_to(WorkerLifecycleState::Stopped);
+                self.audit_log.record(WorkerAuditEvent::new(
+                    WorkerAuditEventKind::WorkerShutdown,
+                    worker_id,
+                ));
             }
         }
         self.shutting_down.store(false, Ordering::SeqCst);
@@ -1642,9 +1911,10 @@ impl PythonWorkerManager {
 
     fn get_or_create_slot(&self, worker_id: &str) -> Arc<Mutex<WorkerSlot>> {
         let mut guard = self.workers.lock().expect("workers lock");
+        let max_restarts = self.config.limits.max_restarts_before_unhealthy;
         guard
             .entry(worker_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(WorkerSlot::default())))
+            .or_insert_with(|| Arc::new(Mutex::new(WorkerSlot::new(worker_id, max_restarts))))
             .clone()
     }
 }

@@ -202,7 +202,10 @@ pub fn validate_linear_system_payload(payload: &Value) -> Result<(), PythonRunti
         }
     }
 
-    for unit_field in ["matrix_unit", "rhs_unit", "solution_unit"] {
+    let parse_unit = |unit_field: &str| -> Result<
+        (cemp_units::EngineeringUnit, [i8; 5], f64),
+        PythonRuntimeError,
+    > {
         let label = obj
             .get(unit_field)
             .and_then(|v| v.as_str())
@@ -227,6 +230,70 @@ pub fn validate_linear_system_payload(payload: &Value) -> Result<(), PythonRunti
                 None,
             ));
         }
+        let unit = cemp_units::EngineeringUnit::parse(label).ok_or_else(|| {
+            PythonRuntimeError::new(
+                codes::ERR_PYTHON_UNIT_MISSING_OR_INCOMPATIBLE,
+                format!(
+                    "Unrecognized engineering unit '{}' in '{}'; must be a typed cemp-units symbol",
+                    label, unit_field
+                ),
+                false,
+                None,
+            )
+        })?;
+        let (exps, scale) = unit.algebraic_si_exponents_and_scale().map_err(|err| {
+            PythonRuntimeError::new(
+                codes::ERR_PYTHON_UNIT_MISSING_OR_INCOMPATIBLE,
+                format!("Unsupported algebraic unit in '{}': {}", unit_field, err),
+                false,
+                None,
+            )
+        })?;
+        Ok((unit, exps, scale))
+    };
+
+    let (matrix_unit, matrix_dim, matrix_scale) = parse_unit("matrix_unit")?;
+    let (rhs_unit, rhs_dim, rhs_scale) = parse_unit("rhs_unit")?;
+    let (sol_unit, sol_dim, sol_scale) = parse_unit("solution_unit")?;
+
+    let product_dim = [
+        matrix_dim[0] + sol_dim[0],
+        matrix_dim[1] + sol_dim[1],
+        matrix_dim[2] + sol_dim[2],
+        matrix_dim[3] + sol_dim[3],
+        matrix_dim[4] + sol_dim[4],
+    ];
+    if product_dim != rhs_dim {
+        return Err(PythonRuntimeError::new(
+            codes::ERR_PYTHON_UNIT_MISSING_OR_INCOMPATIBLE,
+            format!(
+                "Linear system algebraic unit dimension mismatch: A ({}) * x ({}) does not equal b ({})",
+                matrix_unit.symbol(),
+                sol_unit.symbol(),
+                rhs_unit.symbol()
+            ),
+            false,
+            None,
+        ));
+    }
+
+    let expected_rhs_scale = matrix_scale * sol_scale;
+    let rel_scale_diff =
+        (expected_rhs_scale - rhs_scale).abs() / rhs_scale.abs().max(f64::MIN_POSITIVE);
+    if rel_scale_diff > 1e-9 {
+        return Err(PythonRuntimeError::new(
+            codes::ERR_PYTHON_UNIT_MISSING_OR_INCOMPATIBLE,
+            format!(
+                "Linear system unit prefix scale mismatch: A ({}) * x ({}) has SI factor {:e} which does not match b ({}, factor {:e})",
+                matrix_unit.symbol(),
+                sol_unit.symbol(),
+                expected_rhs_scale,
+                rhs_unit.symbol(),
+                rhs_scale
+            ),
+            false,
+            None,
+        ));
     }
 
     for pos_field in ["condition_threshold", "residual_tolerance"] {
@@ -253,4 +320,52 @@ pub fn validate_linear_system_payload(payload: &Value) -> Result<(), PythonRunti
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_payload(matrix_unit: &str, solution_unit: &str, rhs_unit: &str) -> Value {
+        json!({
+            "matrix_a": [[2.0, 0.0], [0.0, 4.0]],
+            "vector_b": [6.0, 8.0],
+            "matrix_unit": matrix_unit,
+            "solution_unit": solution_unit,
+            "rhs_unit": rhs_unit
+        })
+    }
+
+    #[test]
+    fn test_unit003_accepts_algebraically_consistent_units() {
+        for (a, x, b) in [
+            ("kN/m", "m", "kN"),
+            ("N/m", "m", "N"),
+            ("kN/m", "mm", "N"),
+            ("MPa", "mm^2", "N"),
+            ("N·m/rad", "rad", "N·m"),
+            ("dimensionless", "m", "m"),
+            ("rad/s", "s", "rad"),
+        ] {
+            let payload = sample_payload(a, x, b);
+            validate_linear_system_payload(&payload)
+                .unwrap_or_else(|e| panic!("Expected {} * {} = {} to pass: {:?}", a, x, b, e));
+        }
+    }
+
+    #[test]
+    fn test_unit003_rejects_dimension_scale_affine_and_unknown_units() {
+        for (a, x, b, label) in [
+            ("kN/m", "s", "kN", "dimension mismatch"),
+            ("kN/m", "m", "N", "prefix scale mismatch 1000x"),
+            ("N/m", "m", "kN", "prefix scale mismatch 0.001x"),
+            ("1/K", "°C", "dimensionless", "affine Celsius rejected"),
+            ("kN/m", "bogus_unit", "kN", "unrecognized unit rejected"),
+        ] {
+            let err = validate_linear_system_payload(&sample_payload(a, x, b))
+                .expect_err(&format!("Expected rejection for {}", label));
+            assert_eq!(err.code, codes::ERR_PYTHON_UNIT_MISSING_OR_INCOMPATIBLE);
+        }
+    }
 }

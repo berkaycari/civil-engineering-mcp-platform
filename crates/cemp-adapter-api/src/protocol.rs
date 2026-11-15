@@ -16,7 +16,13 @@ pub const CEMP_WORKER_PROTOCOL_ID: &str = "cemp.worker.ipc";
 pub const CURRENT_PROTOCOL_MAJOR: u16 = 1;
 
 /// Current host protocol minor version.
-pub const CURRENT_PROTOCOL_MINOR: u16 = 0;
+pub const CURRENT_PROTOCOL_MINOR: u16 = 1;
+
+/// Negotiable feature identifying v1.1 artifact-file reference transport for large payloads.
+pub const FEATURE_ARTIFACT_TRANSPORT_V1: &str = "cemp.artifact_transport.v1";
+
+/// Maximum default byte limit for a single transported artifact file (64 MiB).
+pub const DEFAULT_MAX_TRANSPORT_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Default maximum frame size in bytes for a single JSON Lines message (1 MiB).
 pub const DEFAULT_MAX_IPC_FRAME_BYTES: usize = 1024 * 1024;
@@ -134,6 +140,9 @@ pub enum ProtocolValidationError {
 
     #[error("Invalid operation response: {0}")]
     InvalidOperationResponse(String),
+
+    #[error("Invalid artifact transport reference: {0}")]
+    InvalidArtifactReference(String),
 }
 
 /// Boxed payload for `ProtocolValidationError::WorkerIdentityMismatch`.
@@ -961,6 +970,130 @@ pub struct HealthResponsePayload {
     pub active_operations: usize,
 }
 
+/// Direction of a large-payload artifact reference in `cemp.worker.ipc` v1.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactTransportDirection {
+    HostInputToWorker,
+    WorkerOutputToHost,
+}
+
+/// Integrity-verified file reference carried inline inside `cemp.worker.ipc` v1.1 frames
+/// when engineering payloads exceed bounded NDJSON inline transport limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactFileRef {
+    pub artifact_id: String,
+    pub media_type: String,
+    pub relative_path: String,
+    pub byte_length: u64,
+    pub sha256: String,
+    pub direction: ArtifactTransportDirection,
+    pub request_operation_id: String,
+}
+
+impl ArtifactFileRef {
+    pub fn validate(
+        &self,
+        expected_direction: ArtifactTransportDirection,
+        expected_operation_id: &str,
+    ) -> Result<(), ProtocolValidationError> {
+        validate_identifier("artifact_id", &self.artifact_id)?;
+        validate_identifier("request_operation_id", &self.request_operation_id)?;
+        if self.direction != expected_direction {
+            return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+                "artifact '{}' has direction {:?}, expected {:?}",
+                self.artifact_id, self.direction, expected_direction
+            )));
+        }
+        if self.request_operation_id != expected_operation_id {
+            return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+                "artifact '{}' is bound to operation '{}', expected '{}'",
+                self.artifact_id, self.request_operation_id, expected_operation_id
+            )));
+        }
+        if self.media_type.trim().is_empty() || self.media_type.len() > MAX_IDENTIFIER_LEN {
+            return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+                "artifact '{}' has invalid media_type '{}'",
+                self.artifact_id, self.media_type
+            )));
+        }
+        validate_safe_relative_artifact_path(&self.relative_path)?;
+        validate_sha256_hex(&self.sha256)?;
+        Ok(())
+    }
+}
+
+/// Host-authorized destination slot where a worker may write a large response artifact (`v1.1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizedOutputSlot {
+    pub artifact_id: String,
+    pub media_type: String,
+    pub relative_path: String,
+    pub max_byte_length: u64,
+}
+
+impl AuthorizedOutputSlot {
+    pub fn validate(&self) -> Result<(), ProtocolValidationError> {
+        validate_identifier("artifact_id", &self.artifact_id)?;
+        if self.media_type.trim().is_empty() || self.media_type.len() > MAX_IDENTIFIER_LEN {
+            return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+                "output slot '{}' has invalid media_type '{}'",
+                self.artifact_id, self.media_type
+            )));
+        }
+        if self.max_byte_length == 0 {
+            return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+                "output slot '{}' must have max_byte_length > 0",
+                self.artifact_id
+            )));
+        }
+        validate_safe_relative_artifact_path(&self.relative_path)?;
+        Ok(())
+    }
+}
+
+/// Validates that a relative artifact path is non-empty, contains no parent traversal (`..`),
+/// no root/drive prefix, and no NUL bytes.
+pub fn validate_safe_relative_artifact_path(rel: &str) -> Result<(), ProtocolValidationError> {
+    if rel.trim().is_empty() || rel.contains('\0') {
+        return Err(ProtocolValidationError::InvalidArtifactReference(
+            "artifact relative_path cannot be empty or contain NUL".into(),
+        ));
+    }
+    if rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
+        return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+            "artifact relative_path '{}' must be strictly relative without drive prefix",
+            rel
+        )));
+    }
+    for segment in rel.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+                "artifact relative_path '{}' contains disallowed segment '{}'",
+                rel, segment
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates a 64-character lowercase hexadecimal SHA-256 digest.
+pub fn validate_sha256_hex(digest: &str) -> Result<(), ProtocolValidationError> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(ProtocolValidationError::InvalidArtifactReference(format!(
+            "invalid sha256 digest '{}'; expected 64 lowercase hex characters",
+            digest
+        )));
+    }
+    Ok(())
+}
+
 /// Versioned worker operation request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -970,6 +1103,12 @@ pub struct VersionedOperationRequest {
     pub permission_context: PermissionContext,
     pub deadline: OperationDeadline,
     pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_artifacts: Vec<ArtifactFileRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_slots: Vec<AuthorizedOutputSlot>,
 }
 
 /// Versioned worker operation response.
@@ -987,6 +1126,8 @@ pub struct VersionedOperationResponse {
     pub verification_level: VerificationLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_artifacts: Vec<ArtifactFileRef>,
 }
 
 /// Non-terminal operation progress notification.
@@ -1232,6 +1373,23 @@ impl WorkerMessageEnvelope {
                         "operation request payload must be a JSON object or null".into(),
                     ));
                 }
+                let op_id = self.operation_id.as_deref().unwrap_or("");
+                if (!req.input_artifacts.is_empty() || !req.output_slots.is_empty())
+                    && req
+                        .artifact_root
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(ProtocolValidationError::InvalidArtifactReference(
+                        "artifact_root must be provided when input_artifacts or output_slots are specified".into(),
+                    ));
+                }
+                for input_ref in &req.input_artifacts {
+                    input_ref.validate(ArtifactTransportDirection::HostInputToWorker, op_id)?;
+                }
+                for slot in &req.output_slots {
+                    slot.validate()?;
+                }
             }
             WorkerMessage::OperationResponse(resp) => {
                 validate_identifier("capability_id", &resp.capability_id)?;
@@ -1246,6 +1404,10 @@ impl WorkerMessageEnvelope {
                     return Err(ProtocolValidationError::InvalidOperationResponse(
                         "OperationState::Failed requires a structured error payload".into(),
                     ));
+                }
+                let op_id = self.operation_id.as_deref().unwrap_or("");
+                for out_ref in &resp.output_artifacts {
+                    out_ref.validate(ArtifactTransportDirection::WorkerOutputToHost, op_id)?;
                 }
             }
             WorkerMessage::OperationProgress(prog) => {

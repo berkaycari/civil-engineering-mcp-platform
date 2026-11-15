@@ -4083,6 +4083,91 @@ class M685MultiLoadCombinationTests(unittest.TestCase):
             "ae629082690cfa15a290a935f269b7bdffc5808db460124e3d58e66390948124",
         )
 
+    def test_rfem_worker_v1_1_handshake_and_6mb_output_artifact_offload(self) -> None:
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        import protocol
+
+        desc = protocol.build_worker_descriptor()
+        self.assertEqual(desc["protocol_range"]["min_minor"], 0)
+        self.assertEqual(desc["protocol_range"]["max_minor"], 1)
+
+        with tempfile.TemporaryDirectory() as td:
+            op_id = "op-rfem-v11-6mb"
+            payload = {"rows": [{"idx": i, "fx": i * 1.5} for i in range(180_000)]}
+            raw_json = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("utf-8")
+            self.assertGreater(len(raw_json), 5 * 1024 * 1024)
+
+            slot = {
+                "artifact_id": "primary_response",
+                "media_type": "application/json",
+                "relative_path": "out/primary_response.json",
+                "max_byte_length": 16 * 1024 * 1024,
+            }
+            out_ref = protocol.write_output_artifact_json(td, slot, payload, operation_id=op_id)
+            self.assertEqual(out_ref["byte_length"], len(raw_json))
+            self.assertEqual(out_ref["direction"], "worker_output_to_host")
+
+            # Verify input loader reads & verifies identical payload when tagged HostInputToWorker
+            in_dir = Path(td) / "in"
+            in_dir.mkdir(parents=True, exist_ok=True)
+            (in_dir / "model.json").write_bytes(raw_json)
+            in_ref = {
+                "artifact_id": "model_in",
+                "media_type": "application/json",
+                "relative_path": "in/model.json",
+                "byte_length": len(raw_json),
+                "sha256": hashlib.sha256(raw_json).hexdigest(),
+                "direction": "host_input_to_worker",
+                "request_operation_id": op_id,
+            }
+            decoded = protocol.load_input_artifact_json(td, in_ref, expected_operation_id=op_id)
+            self.assertEqual(len(decoded["rows"]), 180_000)
+
+    def test_rfem_worker_v1_1_rejects_artifact_path_traversal_and_hash_mismatch(self) -> None:
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        import protocol
+
+        with tempfile.TemporaryDirectory() as td:
+            op_id = "op-rfem-sec"
+            in_dir = Path(td) / "in"
+            in_dir.mkdir(parents=True, exist_ok=True)
+            content = b'{"safe": true}'
+            (in_dir / "safe.json").write_bytes(content)
+
+            with self.assertRaises(ValueError):
+                protocol.load_input_artifact_json(
+                    td,
+                    {
+                        "artifact_id": "a1",
+                        "media_type": "application/json",
+                        "relative_path": "../../etc/passwd",
+                        "byte_length": len(content),
+                        "sha256": hashlib.sha256(content).hexdigest(),
+                        "direction": "host_input_to_worker",
+                        "request_operation_id": op_id,
+                    },
+                    expected_operation_id=op_id,
+                )
+
+            with self.assertRaises(ValueError):
+                protocol.load_input_artifact_json(
+                    td,
+                    {
+                        "artifact_id": "a2",
+                        "media_type": "application/json",
+                        "relative_path": "in/safe.json",
+                        "byte_length": len(content),
+                        "sha256": "f" * 64,
+                        "direction": "host_input_to_worker",
+                        "request_operation_id": op_id,
+                    },
+                    expected_operation_id=op_id,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

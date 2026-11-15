@@ -27,17 +27,53 @@ use cemp_mcp::workflows::rfem::{
 };
 use cemp_structural::*;
 use cemp_units::{
-    Angle, Area, Density, EngineeringUnit, Force, ForcePerLength, Length, Moment,
-    SecondMomentOfArea, SpecificWeight, Stress,
+    Angle, Area, Density, EngineeringUnit, FiniteFactor, Force, ForcePerLength, Length, Moment,
+    PoissonRatio, SecondMomentOfArea, SpecificWeight, Stress, ThermalExpansion,
 };
 use std::path::PathBuf;
 use tempfile::tempdir;
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct TestKeyGuard;
+fn mock_test_python_exe() -> Option<PathBuf> {
+    static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            std::thread::spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()?;
+                let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+                let worker_root = manifest_dir
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|r| r.join("workers").join("python-runtime"))
+                    .unwrap_or_else(|| PathBuf::from("workers/python-runtime"));
+                let cfg = cemp_python_runtime::PythonRuntimeConfig::for_worker_root(worker_root);
+                let info = rt.block_on(cemp_python_runtime::InterpreterDiscovery::discover(&cfg));
+                info.selected_interpreter.map(|i| i.executable)
+            })
+            .join()
+            .ok()
+            .flatten()
+        })
+        .clone()
+}
+
+struct TestKeyGuard {
+    injected_python_env: bool,
+}
 impl TestKeyGuard {
     fn new() -> Self {
+        let mut injected_python_env = false;
+        if std::env::var_os("CEMP_RFEM_PYTHON_EXE").is_none() && locate_rfem_python_exe().is_none()
+        {
+            if let Some(py) = mock_test_python_exe() {
+                std::env::set_var("CEMP_RFEM_PYTHON_EXE", py);
+                injected_python_env = true;
+            }
+        }
         #[cfg(debug_assertions)]
         {
             let _ = set_test_approval_signing_key(Some(vec![0x42u8; 32]));
@@ -49,11 +85,16 @@ impl TestKeyGuard {
                 "cemp_test_approval_secret_key_32_bytes_long!",
             );
         }
-        TestKeyGuard
+        TestKeyGuard {
+            injected_python_env,
+        }
     }
 }
 impl Drop for TestKeyGuard {
     fn drop(&mut self) {
+        if self.injected_python_env {
+            std::env::remove_var("CEMP_RFEM_PYTHON_EXE");
+        }
         #[cfg(debug_assertions)]
         {
             let _ = set_test_approval_signing_key(None);
@@ -65,8 +106,9 @@ impl Drop for TestKeyGuard {
     }
 }
 
-#[test]
-fn test_locate_python_and_worker_script() {
+#[tokio::test]
+async fn test_locate_python_and_worker_script() {
+    let _guard = ENV_LOCK.lock().await;
     let worker_script = locate_rfem_worker_script();
     assert!(
         worker_script.is_some(),
@@ -83,13 +125,11 @@ fn test_locate_python_and_worker_script() {
         return;
     }
 
-    let python_exe = locate_rfem_python_exe();
-    assert!(
-        python_exe.is_some(),
-        "Python interpreter should be located on Windows (either bundled RFEM or system python)"
-    );
-    let p = python_exe.unwrap();
-    assert!(p.is_file(), "Located python path must be an existing file");
+    // When present via CEMP_RFEM_PYTHON_EXE or approved Dlubal vendor install,
+    // the located interpreter must pass file validation; unscoped PATH fallback is forbidden.
+    if let Some(p) = locate_rfem_python_exe() {
+        assert!(p.is_file(), "Located python path must be an existing file");
+    }
 }
 
 #[test]
@@ -407,7 +447,7 @@ async fn test_independent_rfem_model_property_verification() {
     assert_eq!(mat.name, "S235");
     assert_eq!(mat.category, cemp_structural::MaterialCategory::Steel);
     assert!((mat.elastic_modulus.value() - 2.1e11).abs() < 1e-3);
-    assert!((mat.poisson_ratio - 0.3).abs() < 1e-6);
+    assert!((mat.poisson_ratio.value() - 0.3).abs() < 1e-6);
     assert!((mat.unit_weight.value() - 78500.0).abs() < 1e-3);
     if let Some(density) = &mat.density {
         assert!((density.value() - 7850.0).abs() < 1e-3);
@@ -425,20 +465,20 @@ async fn test_independent_rfem_model_property_verification() {
     // 3. Independent Support Verification (Fixed vs Pinned)
     assert_eq!(report.model.nodal_supports.len(), 2);
     let sup1 = &report.model.nodal_supports[0]; // Fully fixed
-    assert_eq!(sup1.translation_x, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup1.translation_y, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup1.translation_z, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup1.rotation_x, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup1.rotation_y, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup1.rotation_z, cemp_structural::SupportSpring::Fixed);
+    assert_eq!(sup1.translation_x, TranslationalDofBehavior::Fixed);
+    assert_eq!(sup1.translation_y, TranslationalDofBehavior::Fixed);
+    assert_eq!(sup1.translation_z, TranslationalDofBehavior::Fixed);
+    assert_eq!(sup1.rotation_x, RotationalDofBehavior::Fixed);
+    assert_eq!(sup1.rotation_y, RotationalDofBehavior::Fixed);
+    assert_eq!(sup1.rotation_z, RotationalDofBehavior::Fixed);
 
     let sup2 = &report.model.nodal_supports[1]; // Pinned (translation fixed, rotation free)
-    assert_eq!(sup2.translation_x, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup2.translation_y, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup2.translation_z, cemp_structural::SupportSpring::Fixed);
-    assert_eq!(sup2.rotation_x, cemp_structural::SupportSpring::Free);
-    assert_eq!(sup2.rotation_y, cemp_structural::SupportSpring::Free);
-    assert_eq!(sup2.rotation_z, cemp_structural::SupportSpring::Free);
+    assert_eq!(sup2.translation_x, TranslationalDofBehavior::Fixed);
+    assert_eq!(sup2.translation_y, TranslationalDofBehavior::Fixed);
+    assert_eq!(sup2.translation_z, TranslationalDofBehavior::Fixed);
+    assert_eq!(sup2.rotation_x, RotationalDofBehavior::Free);
+    assert_eq!(sup2.rotation_y, RotationalDofBehavior::Free);
+    assert_eq!(sup2.rotation_z, RotationalDofBehavior::Free);
 
     // 4. Independent Geometry and Bounding Box Verification
     let bbox = report
@@ -519,10 +559,10 @@ fn create_valid_test_portal_frame() -> StructuralModel {
             category: MaterialCategory::Steel,
             elastic_modulus: Stress::pascals(2.1e11),
             shear_modulus: Some(Stress::pascals(8.1e10)),
-            poisson_ratio: 0.3,
+            poisson_ratio: PoissonRatio::try_new(0.3).unwrap(),
             unit_weight: SpecificWeight::newton_per_cubic_meter(78500.0),
             density: Some(Density::kilogram_per_cubic_meter(7850.0)),
-            thermal_expansion_coefficient: Some(1.2e-5),
+            thermal_expansion_coefficient: Some(ThermalExpansion::per_kelvin(1.2e-5)),
             yield_strength: Some(Stress::pascals(2.35e8)),
             ultimate_strength: Some(Stress::pascals(3.6e8)),
             comment: None,
@@ -542,12 +582,12 @@ fn create_valid_test_portal_frame() -> StructuralModel {
         }],
         member_hinges: vec![StructuralMemberHinge {
             id: 1,
-            axial_x: HingeRelease::Fixed,
-            shear_y: HingeRelease::Fixed,
-            shear_z: HingeRelease::Fixed,
-            torsion_x: HingeRelease::Fixed,
-            bending_y: HingeRelease::Free,
-            bending_z: HingeRelease::Free,
+            axial_x: TranslationalDofBehavior::Fixed,
+            shear_y: TranslationalDofBehavior::Fixed,
+            shear_z: TranslationalDofBehavior::Fixed,
+            torsion_x: RotationalDofBehavior::Fixed,
+            bending_y: RotationalDofBehavior::Free,
+            bending_z: RotationalDofBehavior::Free,
             comment: None,
         }],
         members: vec![
@@ -558,7 +598,7 @@ fn create_valid_test_portal_frame() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
             StructuralMember {
@@ -568,7 +608,7 @@ fn create_valid_test_portal_frame() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: Some(1),
                 end_hinge_id: Some(1),
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
             StructuralMember {
@@ -578,7 +618,7 @@ fn create_valid_test_portal_frame() -> StructuralModel {
                 section_id: 1,
                 start_hinge_id: None,
                 end_hinge_id: None,
-                rotation_angle_rad: 0.0,
+                rotation_angle_rad: Angle::radians(0.0),
                 comment: None,
             },
         ],
@@ -586,23 +626,23 @@ fn create_valid_test_portal_frame() -> StructuralModel {
             StructuralNodalSupport {
                 id: 1,
                 node_ids: vec![1],
-                translation_x: SupportSpring::Fixed,
-                translation_y: SupportSpring::Fixed,
-                translation_z: SupportSpring::Fixed,
-                rotation_x: SupportSpring::Fixed,
-                rotation_y: SupportSpring::Fixed,
-                rotation_z: SupportSpring::Fixed,
+                translation_x: TranslationalDofBehavior::Fixed,
+                translation_y: TranslationalDofBehavior::Fixed,
+                translation_z: TranslationalDofBehavior::Fixed,
+                rotation_x: RotationalDofBehavior::Fixed,
+                rotation_y: RotationalDofBehavior::Fixed,
+                rotation_z: RotationalDofBehavior::Fixed,
                 comment: None,
             },
             StructuralNodalSupport {
                 id: 2,
                 node_ids: vec![4],
-                translation_x: SupportSpring::Fixed,
-                translation_y: SupportSpring::Fixed,
-                translation_z: SupportSpring::Fixed,
-                rotation_x: SupportSpring::Free,
-                rotation_y: SupportSpring::Free,
-                rotation_z: SupportSpring::Free,
+                translation_x: TranslationalDofBehavior::Fixed,
+                translation_y: TranslationalDofBehavior::Fixed,
+                translation_z: TranslationalDofBehavior::Fixed,
+                rotation_x: RotationalDofBehavior::Free,
+                rotation_y: RotationalDofBehavior::Free,
+                rotation_z: RotationalDofBehavior::Free,
                 comment: None,
             },
         ],
@@ -619,7 +659,11 @@ fn create_valid_test_portal_frame() -> StructuralModel {
                 name: "Self-weight".to_string(),
                 action_category: LoadActionCategory::Permanent,
                 self_weight_active: true,
-                self_weight_factor: [0.0, 0.0, -1.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(-1.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -628,7 +672,11 @@ fn create_valid_test_portal_frame() -> StructuralModel {
                 name: "Imposed Load".to_string(),
                 action_category: LoadActionCategory::Variable,
                 self_weight_active: false,
-                self_weight_factor: [0.0, 0.0, 0.0],
+                self_weight_factor: [
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                    FiniteFactor::try_new(0.0).unwrap(),
+                ],
                 static_analysis_setting_id: Some(1),
                 comment: None,
             },
@@ -640,11 +688,11 @@ fn create_valid_test_portal_frame() -> StructuralModel {
             items: vec![
                 LoadCombinationItem {
                     load_case_id: 1,
-                    factor: 1.35,
+                    factor: FiniteFactor::try_new(1.35).unwrap(),
                 },
                 LoadCombinationItem {
                     load_case_id: 2,
-                    factor: 1.5,
+                    factor: FiniteFactor::try_new(1.5).unwrap(),
                 },
             ],
             comment: None,
@@ -2799,4 +2847,165 @@ async fn test_core002_cemp_server_persists_worker_runtime_and_audit_log_across_c
     server.shutdown_workers("test complete").await;
     let after_shutdown = server.rfem_runtime.inspect(|opt| opt.is_some()).await;
     assert!(!after_shutdown);
+}
+
+struct ScopedEnvVar {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnvVar {
+    fn set(key: &'static str, value: &std::ffi::OsStr) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, prev }
+    }
+
+    fn unset(key: &'static str) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::remove_var(key);
+        Self { key, prev }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        if let Some(ref old) = self.prev {
+            std::env::set_var(self.key, old);
+        } else {
+            std::env::remove_var(self.key);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_rfem003_rejects_path_traversal_shell_wrapper_and_windowsapps_overrides() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempdir().unwrap();
+
+    // 1. Shell wrapper (.bat / .sh) rejected
+    let bat_path = temp.path().join("fake_python.bat");
+    std::fs::write(&bat_path, b"@echo off\r\n").unwrap();
+    {
+        let _env = ScopedEnvVar::set("CEMP_RFEM_PYTHON_EXE", bat_path.as_os_str());
+        assert_eq!(locate_rfem_python_exe(), None);
+    }
+
+    // 2. Path traversal ('..') rejected
+    let traversal_path = temp.path().join("..").join("python.exe");
+    {
+        let _env = ScopedEnvVar::set("CEMP_RFEM_PYTHON_EXE", traversal_path.as_os_str());
+        assert_eq!(locate_rfem_python_exe(), None);
+    }
+
+    // 3. Windows Store WindowsApps execution alias rejected
+    let winapps_dir = temp.path().join("WindowsApps");
+    std::fs::create_dir_all(&winapps_dir).unwrap();
+    let alias_path = winapps_dir.join("python.exe");
+    std::fs::write(&alias_path, b"stub").unwrap();
+    {
+        let _env = ScopedEnvVar::set("CEMP_RFEM_PYTHON_EXE", alias_path.as_os_str());
+        assert_eq!(locate_rfem_python_exe(), None);
+    }
+}
+
+#[tokio::test]
+async fn test_rfem003_no_unscoped_path_fallback_when_vendor_and_override_absent() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempdir().unwrap();
+    let decoy_bin = temp.path().join("unscoped_path_bin");
+    std::fs::create_dir_all(&decoy_bin).unwrap();
+    let decoy_py = decoy_bin.join("python.exe");
+    let decoy_py_unix = decoy_bin.join("python3");
+    std::fs::write(&decoy_py, b"decoy").unwrap();
+    std::fs::write(&decoy_py_unix, b"decoy").unwrap();
+
+    let _unset_override = ScopedEnvVar::unset("CEMP_RFEM_PYTHON_EXE");
+    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let new_path = format!(
+        "{}{}{}",
+        decoy_bin.display(),
+        sep,
+        prev_path.to_string_lossy()
+    );
+    let _path_guard = ScopedEnvVar::set("PATH", std::ffi::OsStr::new(&new_path));
+
+    let found = locate_rfem_python_exe();
+    assert_ne!(found.as_deref(), Some(decoy_py.as_path()));
+    assert_ne!(found.as_deref(), Some(decoy_py_unix.as_path()));
+    if let Some(ref resolved) = found {
+        assert!(
+            !resolved.starts_with(&decoy_bin),
+            "locate_rfem_python_exe must never fall back to unscoped PATH directory: {}",
+            resolved.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_rfem003_discover_rfem_python_runtime_gates_vendor_flag_and_accepts_explicit() {
+    use cemp_mcp::workers::rfem::discover_rfem_python_runtime;
+
+    let _lock = ENV_LOCK.lock().await;
+    let _unset_override = ScopedEnvVar::unset("CEMP_RFEM_PYTHON_EXE");
+    let decoy_root = tempdir().unwrap();
+
+    // When allow_vendor_runtime = false and no explicit override is provided, vendor discovery stays disabled.
+    let disabled_info =
+        discover_rfem_python_runtime(false, None, Some(decoy_root.path().to_path_buf())).await;
+    assert!(
+        disabled_info.selected_interpreter.is_none(),
+        "vendor discovery must stay disabled when allow_vendor_runtime=false and no override is set"
+    );
+
+    // When an explicit real Python interpreter is provided (and worker_root is real), M8 discovery validates & accepts it.
+    if let Some(real_py) = mock_test_python_exe() {
+        let accepted = discover_rfem_python_runtime(false, Some(real_py.clone()), None).await;
+        assert!(
+            accepted.available,
+            "explicit valid Python interpreter should pass M8 discovery: {:?}",
+            accepted.discovery_diagnostics
+        );
+        assert!(accepted.selected_interpreter.is_some());
+    }
+}
+
+#[tokio::test]
+async fn test_rfem003_worker_spec_enforces_isolated_mode_flag_and_rejects_symlink_script_escape() {
+    let _lock = ENV_LOCK.lock().await;
+    let temp = tempdir().unwrap();
+
+    // 1. Spec always launches Python in isolated mode (-I) before unbuffered (-u)
+    let py = temp.path().join("python.exe");
+    let script = temp.path().join("cemp_rfem_worker.py");
+    std::fs::write(&py, b"py").unwrap();
+    std::fs::write(&script, b"print('ok')").unwrap();
+    let spec = build_rfem_worker_spec(&py, &script, temp.path());
+    assert_eq!(spec.fixed_args.first().map(String::as_str), Some("-I"));
+    assert_eq!(spec.fixed_args.get(1).map(String::as_str), Some("-u"));
+
+    // 2. Traversal path in CEMP_RFEM_WORKER_SCRIPT is rejected
+    let traversal = temp.path().join("..").join("cemp_rfem_worker.py");
+    {
+        let _env = ScopedEnvVar::set("CEMP_RFEM_WORKER_SCRIPT", traversal.as_os_str());
+        assert_eq!(locate_rfem_worker_script(), None);
+    }
+
+    // 3. Symlink override is rejected
+    let link_path = temp.path().join("symlinked_worker.py");
+    let created_link = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&script, &link_path).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(&script, &link_path).is_ok()
+        }
+    };
+    if created_link {
+        let _env = ScopedEnvVar::set("CEMP_RFEM_WORKER_SCRIPT", link_path.as_os_str());
+        assert_eq!(locate_rfem_worker_script(), None);
+    }
 }

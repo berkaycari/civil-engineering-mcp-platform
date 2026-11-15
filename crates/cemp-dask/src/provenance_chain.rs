@@ -10,7 +10,9 @@ use crate::id_map::{DaskEntityIdMap, DaskEntityKind};
 use cemp_project::manifest::{
     normalize_rel_path_str, resolve_safe_workspace_path, ArtifactManifest, ArtifactType,
 };
-use cemp_project::Project;
+use cemp_project::{
+    sha256_workspace_file_safe, CrossArtifactNode, CrossArtifactProvenanceChain, Project,
+};
 use cemp_structural::{
     verify_dynamic_structural_engineering, CheckStatus, ExtendedStructuralModel,
     InputProvenanceStatus, MaterialConstitutiveModel, StructuralDynamicResultBundle,
@@ -18,7 +20,7 @@ use cemp_structural::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -77,6 +79,120 @@ pub struct DaskCrossArtifactProvenanceBundle {
     pub manifest_canonical_hash: String,
 }
 
+impl DaskCrossArtifactProvenanceBundle {
+    /// Converts this DASK revision provenance bundle into a vendor-neutral
+    /// [`cemp_project::CrossArtifactProvenanceChain`] DAG reusing `cemp_project` verification.
+    pub fn to_cross_artifact_chain(
+        &self,
+        workspace: &Path,
+        project: &Project,
+        manifest: &ArtifactManifest,
+    ) -> Result<CrossArtifactProvenanceChain, DaskError> {
+        let ext_file_sha =
+            sha256_file_safe(workspace, &self.extended_model_rel_path, "extended_model")?.1;
+        let map_file_sha =
+            sha256_file_safe(workspace, &self.entity_id_map_rel_path, "entity_id_map")?.1;
+        let mut nodes = vec![
+            CrossArtifactNode {
+                role: "dask_source".into(),
+                artifact_type: ArtifactType::MetadataJson,
+                rel_path: self.dask_source_rel_path.clone(),
+                sha256: self.dask_source_sha256.clone(),
+                parent_roles: Vec::new(),
+                source_revision: Some(self.project_revision),
+            },
+            CrossArtifactNode {
+                role: "entity_id_map".into(),
+                artifact_type: ArtifactType::MetadataJson,
+                rel_path: self.entity_id_map_rel_path.clone(),
+                sha256: map_file_sha,
+                parent_roles: vec!["dask_source".into()],
+                source_revision: Some(self.project_revision),
+            },
+            CrossArtifactNode {
+                role: "extended_structural_model".into(),
+                artifact_type: ArtifactType::MetadataJson,
+                rel_path: self.extended_model_rel_path.clone(),
+                sha256: ext_file_sha,
+                parent_roles: vec!["dask_source".into(), "entity_id_map".into()],
+                source_revision: Some(self.project_revision),
+            },
+        ];
+        if let (Some(rel), Some(sha)) = (
+            self.excel_schedule_rel_path.as_deref(),
+            self.excel_schedule_sha256.as_deref(),
+        ) {
+            nodes.push(CrossArtifactNode {
+                role: "excel_schedule".into(),
+                artifact_type: ArtifactType::ScheduleXlsx,
+                rel_path: rel.to_string(),
+                sha256: sha.to_string(),
+                parent_roles: vec!["dask_source".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        if let (Some(rel), Some(sha)) = (
+            self.autocad_drawing_rel_path.as_deref(),
+            self.autocad_drawing_sha256.as_deref(),
+        ) {
+            nodes.push(CrossArtifactNode {
+                role: "autocad_drawing".into(),
+                artifact_type: ArtifactType::DrawingDxf,
+                rel_path: rel.to_string(),
+                sha256: sha.to_string(),
+                parent_roles: vec!["dask_source".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        if let Some(rel) = self.rfem_static_results_rel_path.as_deref() {
+            let static_file_sha = sha256_file_safe(workspace, rel, "rfem_static_results")?.1;
+            nodes.push(CrossArtifactNode {
+                role: "rfem_static_results".into(),
+                artifact_type: ArtifactType::AnalysisResultJson,
+                rel_path: rel.to_string(),
+                sha256: static_file_sha,
+                parent_roles: vec!["extended_structural_model".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        if let Some(rel) = self.rfem_dynamic_results_rel_path.as_deref() {
+            let dyn_file_sha = sha256_file_safe(workspace, rel, "rfem_dynamic_results")?.1;
+            nodes.push(CrossArtifactNode {
+                role: "rfem_dynamic_results".into(),
+                artifact_type: ArtifactType::AnalysisResultJson,
+                rel_path: rel.to_string(),
+                sha256: dyn_file_sha,
+                parent_roles: vec!["extended_structural_model".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        if let Some(rel) = self.verification_report_rel_path.as_deref() {
+            let ver_file_sha = sha256_file_safe(workspace, rel, "verification_report")?.1;
+            nodes.push(CrossArtifactNode {
+                role: "verification_report".into(),
+                artifact_type: ArtifactType::MetadataJson,
+                rel_path: rel.to_string(),
+                sha256: ver_file_sha,
+                parent_roles: vec!["extended_structural_model".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        let mut meta = BTreeMap::new();
+        meta.insert("domain".into(), "dask-competition".into());
+        meta.insert(
+            "extended_model_canonical_sha256".into(),
+            self.extended_model_sha256.clone(),
+        );
+        meta.insert(
+            "entity_id_map_canonical_sha256".into(),
+            self.entity_id_map_sha256.clone(),
+        );
+        Ok(CrossArtifactProvenanceChain::new(
+            project, manifest, nodes, meta,
+        ))
+    }
+}
+
 /// Result of fail-closed verification of a DASK cross-artifact provenance chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DaskCrossArtifactVerificationReport {
@@ -93,31 +209,12 @@ fn sha256_file_safe(
     rel_path: &str,
     label: &str,
 ) -> Result<(String, String), DaskError> {
-    let norm = normalize_rel_path_str(rel_path).map_err(|e| DaskError::InvalidValue {
+    sha256_workspace_file_safe(workspace, rel_path).map_err(|e| DaskError::InvalidValue {
         entity: "artifact_path",
         id: label.into(),
         field: "path".into(),
         reason: e.to_string(),
-    })?;
-    let abs =
-        resolve_safe_workspace_path(workspace, &norm).map_err(|e| DaskError::InvalidValue {
-            entity: "artifact_path",
-            id: label.into(),
-            field: "path".into(),
-            reason: e.to_string(),
-        })?;
-    let bytes = fs::read(&abs).map_err(|e| DaskError::Io(format!("{label} ({norm}): {e}")))?;
-    if bytes.is_empty() {
-        return Err(DaskError::InvalidValue {
-            entity: "artifact",
-            id: norm,
-            field: "bytes".into(),
-            reason: "artifact file is empty".into(),
-        });
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Ok((norm, hex::encode(hasher.finalize())))
+    })
 }
 
 fn load_workspace_json<T: serde::de::DeserializeOwned>(
@@ -194,9 +291,9 @@ pub fn verify_dask_extended_workflow(
                     e1_pa: Some(ortho.e1.value()),
                     e2_pa: Some(ortho.e2.value()),
                     e3_pa: ortho.e3.map(|v| v.value()),
-                    nu12: Some(ortho.nu12),
-                    nu13: ortho.nu13,
-                    nu23: ortho.nu23,
+                    nu12: Some(ortho.nu12.value()),
+                    nu13: ortho.nu13.map(|v| v.value()),
+                    nu23: ortho.nu23.map(|v| v.value()),
                     g12_pa: Some(ortho.g12.value()),
                     g13_pa: ortho.g13.map(|v| v.value()),
                     g23_pa: ortho.g23.map(|v| v.value()),
@@ -336,7 +433,7 @@ pub fn verify_and_register_dask_workflow_artifacts(
             load_workspace_json(workspace, rel, "rfem_static_results")?;
         let computed_sha = validate_static_bundle_link(project, &norm, &bundle)?;
         manifest
-            .add_artifact_from_file(workspace, &norm, ArtifactType::MetadataJson)
+            .add_artifact_from_file(workspace, &norm, ArtifactType::AnalysisResultJson)
             .map_err(|e| DaskError::Io(e.to_string()))?;
         (Some(norm), Some(computed_sha))
     } else {
@@ -348,7 +445,7 @@ pub fn verify_and_register_dask_workflow_artifacts(
             load_workspace_json(workspace, rel, "rfem_dynamic_results")?;
         validate_dynamic_bundle_link(project, &norm, &expected_ext_sha, &bundle)?;
         manifest
-            .add_artifact_from_file(workspace, &norm, ArtifactType::MetadataJson)
+            .add_artifact_from_file(workspace, &norm, ArtifactType::AnalysisResultJson)
             .map_err(|e| DaskError::Io(e.to_string()))?;
         (Some(norm), Some(bundle.canonical_sha256))
     } else {
