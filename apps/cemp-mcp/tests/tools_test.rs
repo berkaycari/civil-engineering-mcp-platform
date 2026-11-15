@@ -59,6 +59,12 @@ impl ManifestFileSystem for InjectedManifestFileSystem {
     }
 }
 
+fn norm_mock_path(_os: &str, path: &Path) -> String {
+    path.to_string_lossy()
+        .replace("\\/", "/")
+        .replace('\\', "/")
+}
+
 struct MockDetector {
     os: &'static str,
     arch: &'static str,
@@ -75,15 +81,22 @@ impl EnvironmentDetector for MockDetector {
         self.arch
     }
     fn check_file_exists(&self, path: &Path) -> bool {
-        self.files.iter().any(|f| f == path)
+        let target = norm_mock_path(self.os, path);
+        self.files
+            .iter()
+            .any(|f| norm_mock_path(self.os, f) == target)
     }
     fn check_dir_exists(&self, path: &Path) -> bool {
-        self.dirs.iter().any(|d| d == path)
+        let target = norm_mock_path(self.os, path);
+        self.dirs
+            .iter()
+            .any(|d| norm_mock_path(self.os, d) == target)
     }
     fn read_dir_entries(&self, path: &Path) -> Vec<String> {
+        let target = norm_mock_path(self.os, path);
         self.dir_entries
             .iter()
-            .find(|(p, _)| p == path)
+            .find(|(p, _)| norm_mock_path(self.os, p) == target)
             .map(|(_, entries)| entries.clone())
             .unwrap_or_default()
     }
@@ -254,15 +267,27 @@ fn test_system_info_detects_non_c_drive_apps_and_env_overrides() {
 
     let report = detect_system_info(&mock, Path::new("workspace"));
     assert!(report.autocad_installed);
-    let acad_msg = report.autocad_details.unwrap();
+    let acad_msg = report
+        .autocad_details
+        .unwrap()
+        .replace("\\/", "\\")
+        .replace('/', "\\");
     assert!(acad_msg.contains("AutoCAD 2027 (R26.0)"), "{acad_msg}");
-    assert!(acad_msg.contains(r"D:\Autocad\AutoCAD 2027\acad.exe"));
+    assert!(
+        acad_msg.contains(r"D:\Autocad\AutoCAD 2027\acad.exe"),
+        "{acad_msg}"
+    );
 
     assert!(report.rfem_installed);
-    assert!(report
+    let rfem_msg = report
         .rfem_details
         .unwrap()
-        .contains(r"D:\Dlubal\RFEM 6.16\bin\RFEM6.exe"));
+        .replace("\\/", "\\")
+        .replace('/', "\\");
+    assert!(
+        rfem_msg.contains(r"D:\Dlubal\RFEM 6.16\bin\RFEM6.exe"),
+        "{rfem_msg}"
+    );
 
     assert!(report.excel_installed);
     assert!(report.excel_details.unwrap().contains("EXCEL.EXE"));
