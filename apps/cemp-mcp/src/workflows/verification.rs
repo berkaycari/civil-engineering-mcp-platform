@@ -766,13 +766,9 @@ pub fn run_rfem_analysis_provenance_workflow(
             if let Some(out_rel) = params.output_file.as_deref() {
                 let out_path = resolve_safe_workspace_path(workspace, out_rel)
                     .map_err(|e| format!("Invalid output_file path '{out_rel}': {e}"))?;
-                if let Some(parent) = out_path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed to create parent directory: {e}"))?;
-                }
                 let json = serde_json::to_string_pretty(&record)
                     .map_err(|e| format!("Failed to serialize analysis provenance record: {e}"))?;
-                fs::write(&out_path, json)
+                cemp_project::write_file_atomically(&out_path, json.as_bytes())
                     .map_err(|e| format!("Failed to write analysis provenance record: {e}"))?;
             }
 
@@ -791,8 +787,9 @@ pub fn run_rfem_analysis_provenance_workflow(
                 .manifest_file
                 .as_deref()
                 .ok_or_else(|| "manifest_file is required for attach_to_manifest".to_string())?;
-            let mut manifest =
-                manifest_opt.ok_or_else(|| "manifest_file could not be loaded".to_string())?;
+            if manifest_opt.is_none() {
+                return Err("manifest_file could not be loaded".to_string());
+            }
             let record: AnalysisProvenanceRecord =
                 match (&params.record, params.record_file.as_deref()) {
                     (Some(r), None) => r.clone().into(),
@@ -805,18 +802,22 @@ pub fn run_rfem_analysis_provenance_workflow(
                     ),
                 };
             let analysis_id = record.analysis_id.clone();
+
+            let manifest_path = resolve_safe_workspace_path(workspace, manifest_rel)
+                .map_err(|e| format!("Invalid manifest_file path '{manifest_rel}': {e}"))?;
+            let _manifest_lock = cemp_project::acquire_advisory_lock(
+                &workspace.join(".cemp").join("manifest.lock"),
+                std::time::Duration::from_secs(5),
+            )?;
+            let mut manifest = ArtifactManifest::load_from_file(&manifest_path)
+                .map_err(|e| format!("Failed to reload manifest_file under lock: {e}"))?;
             manifest
                 .register_analysis_record(record.clone())
                 .map_err(|e| format!("Failed to attach analysis provenance record: {e}"))?;
 
-            let manifest_path = resolve_safe_workspace_path(workspace, manifest_rel)
-                .map_err(|e| format!("Invalid manifest_file path '{manifest_rel}': {e}"))?;
             let json = serde_json::to_string_pretty(&manifest)
                 .map_err(|e| format!("Failed to serialize updated manifest: {e}"))?;
-            let tmp_path = manifest_path.with_extension("json.tmp");
-            fs::write(&tmp_path, json)
-                .map_err(|e| format!("Failed to write temporary manifest: {e}"))?;
-            fs::rename(&tmp_path, &manifest_path)
+            cemp_project::write_file_atomically(&manifest_path, json.as_bytes())
                 .map_err(|e| format!("Failed to commit updated manifest: {e}"))?;
 
             let updated_sha = manifest

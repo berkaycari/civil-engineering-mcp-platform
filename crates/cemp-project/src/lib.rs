@@ -12,8 +12,9 @@ pub use manifest::{
 };
 pub use security::{
     acquire_advisory_lock, constant_time_eq, get_approval_signing_key, hmac_sha256,
-    set_test_approval_signing_key, validate_nonce_format, write_file_atomically,
-    AdvisoryFileLockGuard, ApprovalLedger, SignedApprovalToken, SignedApprovalTokenPayload,
+    recover_interrupted_write, set_test_approval_signing_key, validate_nonce_format,
+    write_file_atomically, write_file_atomically_with_ops, AdvisoryFileLockGuard, ApprovalLedger,
+    AtomicFileOps, SignedApprovalToken, SignedApprovalTokenPayload, StandardAtomicFileOps,
     DEFAULT_APPROVAL_TTL_SECONDS, ENV_PLATFORM_APPROVAL_KEY, ENV_RFEM_APPROVAL_KEY,
     MAX_APPROVAL_TTL_SECONDS,
 };

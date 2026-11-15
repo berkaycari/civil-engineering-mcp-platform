@@ -2533,8 +2533,6 @@ pub fn persist_and_verify_result_bundle(
     rel_output_path: &str,
     bundle: &cemp_structural::StructuralResultBundle,
 ) -> Result<PersistedResultBundleVerification, RfemWorkflowError> {
-    use std::io::Write;
-
     bundle
         .validate()
         .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
@@ -2566,65 +2564,22 @@ pub fn persist_and_verify_result_bundle(
     // Re-check canonical containment after creating any missing parent directories.
     let verified_target = cemp_project::manifest::resolve_safe_workspace_path(workspace, &norm_rel)
         .map_err(|e| RfemWorkflowError::ModelValidation(e.to_string()))?;
-    let parent_dir = verified_target.parent().ok_or_else(|| {
-        RfemWorkflowError::ModelValidation("Resolved output path has no parent directory.".into())
-    })?;
+    if verified_target.parent().is_none() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "Resolved output path has no parent directory.".into(),
+        ));
+    }
 
     let json_bytes = serde_json::to_vec_pretty(bundle)
         .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
     let file_sha256 = hex::encode(sha2::Sha256::digest(&json_bytes));
 
-    let tmp_path = parent_dir.join(format!(".cemp_results_{}.tmp", uuid::Uuid::new_v4()));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        f.write_all(&json_bytes)?;
-        f.flush()?;
-        f.sync_all()?;
-        drop(f);
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(RfemWorkflowError::WorkerRuntime(format!(
-            "Failed to write temporary result bundle '{}': {e}",
-            tmp_path.display()
-        )));
-    }
-
-    // Windows std::fs::rename replaces an existing file atomically in modern NTFS/Win32 when destination exists;
-    // remove target first only if rename fails with AlreadyExists, preserving recovery guarantees via temp file.
-    if let Err(e) = std::fs::rename(&tmp_path, &verified_target) {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            let backup_path =
-                parent_dir.join(format!(".cemp_results_bak_{}.tmp", uuid::Uuid::new_v4()));
-            if let Err(bak_err) = std::fs::rename(&verified_target, &backup_path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(RfemWorkflowError::WorkerRuntime(format!(
-                    "Failed to prepare target replacement for '{}': {bak_err}",
-                    verified_target.display()
-                )));
-            }
-            if let Err(ren_err) = std::fs::rename(&tmp_path, &verified_target) {
-                let _ = std::fs::rename(&backup_path, &verified_target);
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(RfemWorkflowError::WorkerRuntime(format!(
-                    "Failed to replace result bundle '{}': {ren_err}",
-                    verified_target.display()
-                )));
-            }
-            let _ = std::fs::remove_file(&backup_path);
-        } else {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(RfemWorkflowError::WorkerRuntime(format!(
-                "Failed to persist result bundle to '{}': {e}",
-                verified_target.display()
-            )));
-        }
-    }
+    cemp_project::write_file_atomically(&verified_target, &json_bytes).map_err(|e| {
+        RfemWorkflowError::WorkerRuntime(format!(
+            "Failed to persist result bundle to '{}': {e}",
+            verified_target.display()
+        ))
+    })?;
 
     verify_persisted_result_bundle_on_disk(
         workspace,
@@ -2689,57 +2644,16 @@ pub fn verify_persisted_result_bundle_on_disk(
         )));
     }
 
-    let manifest_path = workspace.join("manifest.json");
-    let mut manifest_registered = false;
-    if manifest_path.is_file() {
-        let raw_man = std::fs::read_to_string(&manifest_path).map_err(|e| {
-            RfemWorkflowError::VerificationFailed(format!(
-                "Failed to read workspace manifest.json for artifact registration: {e}"
-            ))
-        })?;
-        let mut manifest: cemp_project::ArtifactManifest =
-            serde_json::from_str(&raw_man).map_err(|e| {
-                RfemWorkflowError::VerificationFailed(format!(
-                    "Workspace manifest.json is invalid: {e}"
-                ))
-            })?;
-        manifest
-            .add_artifact_from_file(
-                workspace,
-                &norm_rel,
-                cemp_project::ArtifactType::MetadataJson,
-            )
-            .map_err(|e| RfemWorkflowError::VerificationFailed(e.to_string()))?;
-        let man_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
-        let tmp_man = workspace.join(format!(".cemp_manifest_{}.tmp", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp_man, &man_bytes).map_err(|e| {
-            RfemWorkflowError::VerificationFailed(format!(
-                "Failed to write updated manifest temp file: {e}"
-            ))
-        })?;
-        if let Err(e) = std::fs::rename(&tmp_man, &manifest_path) {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                let bak_man =
-                    workspace.join(format!(".cemp_manifest_bak_{}.tmp", uuid::Uuid::new_v4()));
-                let _ = std::fs::rename(&manifest_path, &bak_man);
-                if let Err(ren_err) = std::fs::rename(&tmp_man, &manifest_path) {
-                    let _ = std::fs::rename(&bak_man, &manifest_path);
-                    let _ = std::fs::remove_file(&tmp_man);
-                    return Err(RfemWorkflowError::VerificationFailed(format!(
-                        "Failed to update manifest.json: {ren_err}"
-                    )));
-                }
-                let _ = std::fs::remove_file(&bak_man);
-            } else {
-                let _ = std::fs::remove_file(&tmp_man);
-                return Err(RfemWorkflowError::VerificationFailed(format!(
-                    "Failed to update manifest.json: {e}"
-                )));
-            }
-        }
-        manifest_registered = true;
-    }
+    let manifest_registered = cemp_project::ArtifactManifest::register_artifact_with_lock(
+        workspace,
+        &norm_rel,
+        cemp_project::ArtifactType::MetadataJson,
+    )
+    .map_err(|e| {
+        RfemWorkflowError::VerificationFailed(format!(
+            "Failed to register verified result bundle in manifest.json: {e}"
+        ))
+    })?;
 
     Ok(PersistedResultBundleVerification {
         relative_path: norm_rel,

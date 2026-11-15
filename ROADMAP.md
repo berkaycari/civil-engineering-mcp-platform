@@ -55,7 +55,7 @@ M6.2.1 (RFEM Data Integrity & Security Hardening), M6.2.2 (Live RFEM Read-Only V
 M6.3 (Controlled Model Creation and Batch Mutation), M6.3.1 (Security, Engineering Fidelity & Mutation Reliability Hardening),
 M6.3.1.1 (Approval Ledger & Live Acceptance Harness Hardening), M6.3.1.2 (Staged Approval & Truthful Live Acceptance Harness), M6.3.2 (Live RFEM Scratch Model Acceptance), M6.4 (Live RFEM Solver Execution & Lifecycle Orchestration), and M6.5 (Live Results Extraction, EngineeringTables & Contract Audit — Accepted with Documented Contract Limitations) are completed ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md), [M6.2.2 acceptance record](docs/milestones/M6.2.2-acceptance-record.md), [M6.3 acceptance record](docs/milestones/M6.3-acceptance-record.md), [M6.3.1 acceptance record](docs/milestones/M6.3.1-acceptance-record.md), [M6.3.1.1 acceptance record](docs/milestones/M6.3.1.1-acceptance-record.md), [M6.3.1.2 acceptance record](docs/milestones/M6.3.1.2-acceptance-record.md), [M6.3.2 acceptance record](docs/milestones/M6.3.2-acceptance-record.md), [M6.4 live solver acceptance](docs/milestones/M6.4-live-solver-acceptance.md), [M6.5 live results acceptance](docs/milestones/M6.5-live-results-acceptance.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
-and adapter contracts that will subsequently be reused for CSI SAP2000 (M9) and CSI ETABS (M10). Milestones **M6.8**, **M7** (`M7.1`–`M7.7` completed; `M7.8` partial with live Primavera GUI/DB import & Oracle PMXML `.xsd` external boundary documented), and **M8** (Python Engineering Worker Runtime, Parametric Modeling & Scientific Stack) are complete. Post-M8 platform hardening is governed by [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) (`H1`–`H6`): **H1** (Core Security, Trust Boundaries, Manifest Locking, Persistent Runtime & Host Discovery) is completed ([H1 acceptance record](docs/milestones/H1-security-runtime-hardening-acceptance.md)); **H2–H6** remain planned.
+and adapter contracts that will subsequently be reused for CSI SAP2000 (M9) and CSI ETABS (M10). Milestones **M6.8**, **M7** (`M7.1`–`M7.7` completed; `M7.8` partial with live Primavera GUI/DB import & Oracle PMXML `.xsd` external boundary documented), and **M8** (Python Engineering Worker Runtime, Parametric Modeling & Scientific Stack) are complete. Post-M8 platform hardening is governed by [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) (`H1`–`H8`): **H1** (Core Security, Trust Boundaries, Manifest Locking, Persistent Runtime & Host Discovery) is completed ([H1 acceptance record](docs/milestones/H1-security-runtime-hardening-acceptance.md)); **H2–H8** remain planned.
 
 Latest completed implementation commits:
 
@@ -1281,8 +1281,8 @@ a complete SAP2000 API copy.
 **Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1,
 M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1,
 M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), M6.8 (`M6.8`–`M6.8.7` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, live isolated synthetic lifecycle, Linear Static solver, LoadCombination readback + multi-load superposition, immutable analysis provenance + Level 7 acceptance, and final regression acceptance), M7 (`M7.1`–`M7.7` Completed; `M7.8` Partial acceptance for deterministic schedule core, genuine `.xer` readback, `25.12` exporters, cross-format round-trip & MCP integration), M8 (Python engineering worker runtime, parametric modeling & scientific stack), and **H1** (Core security, trust boundaries, OS advisory manifest/workbook locking, unified HMAC+nonce approval tokens, process-tree containment, persistent server worker runtimes, and drive-agnostic host discovery).
-**Pending / Partially Verified:** Live Primavera P6 GUI/database import & P6-originated re-export round-trip + official Oracle PMXML `.xsd` validation (`M7.8` remaining boundary), post-M8 hardening milestones **H2–H6** in [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md), M9 (SAP2000 structural analysis integration), M10 (CSI ETABS structural analysis integration), M11 (cross-application workflow), and M12 (production hardening).
-**Blocked / Next Up:** **H1** completed; **H2** (RFEM 6 / DASK Domain Gap Closure, Orthotropic 2D, Dynamic & Nonlinear Engineering Verification) in [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) is next.
+**Pending / Partially Verified:** Live Primavera P6 GUI/database import & P6-originated re-export round-trip + official Oracle PMXML `.xsd` validation (`M7.8` remaining boundary), post-M8 hardening milestones **H2–H8** in [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md), M9 (SAP2000 structural analysis integration), M10 (CSI ETABS structural analysis integration), M11 (cross-application workflow), and M12 (production hardening).
+**Blocked / Next Up:** **H1** completed; **H2** (Canonical Core Unification, Units Parity, Large-Payload IPC Transport & Worker Convergence) in [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) is next (RFEM 6 extended and dynamic integration belongs to **H5**).
 
 ## Technical decisions and detailed documentation
 
@@ -1316,7 +1316,7 @@ M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6
 - [Autodesk MCP evaluation](docs/research/AUTOCAD-MCP-EVALUATION.md) records the experimental
   evaluation of the external Autodesk AutoCAD MCP bundle (`26.0.386.3319` on AutoCAD 2027 `R26.0`).
 - [Full-Platform Hardening Roadmap](CEMP_HARDENING_ROADMAP.md) defines post-M8 hardening milestones
-  (`H1`–`H6`) and DASK end-to-end readiness gates.
+  (`H1`–`H8`) and DASK end-to-end readiness gates.
 - [H1 Acceptance Record](docs/milestones/H1-security-runtime-hardening-acceptance.md) documents
   security, trust boundary, locking, process-tree containment, persistent worker runtime, and drive-agnostic discovery verification.
 - **Stable MCP Server Binary Convention (`DASK-001`):** Desktop MCP client configurations must invoke the standard release build output `target\release\cemp-mcp.exe` (`cargo build --release -p cemp-mcp`) rather than legacy milestone target directories (e.g., stale `target\m6.6-release\cemp-mcp.exe`).
@@ -1328,14 +1328,14 @@ M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6
 - Arbitrary OCS/UCS transformations, 3D geometry, blocks, styles, and custom DXF
   data are not yet modeled losslessly.
 - Advanced DXF entities, topology repair, and preview/diff/apply are not implemented.
-- AutoCAD native integration (`M5`, updated in `H1`) supports `AutoCAD 2025–2027` (`R25.0`–`R26.0`) and verifies `D:\Autocad\AutoCAD 2027\acad.exe` on the workstation; full interactive live AutoCAD 2027 `.NET` bundle load and DWG mutation round-trip remain scheduled for `H3`/`H6`.
+- AutoCAD native integration (`M5`, updated in `H1`) supports `AutoCAD 2025–2027` (`R25.0`–`R26.0`) and verifies `D:\Autocad\AutoCAD 2027\acad.exe` on the workstation; full interactive live AutoCAD 2027 `.NET` bundle load and DWG mutation round-trip remain scheduled for `H3`/`H8`.
 - RFEM 6 integration requires a configured Dlubal API key for gRPC calls; Free API subscription
   is limited to 500 Core requests/month, necessitating strict mutation batching.
 - Time History Analysis under earthquake accelerograms requires the Time History Analysis and
   Modal Analysis add-ons (enabled in the local Trial license; requires explicit entitlements for student/commercial).
 - Primavera P6 XER/PMXML compatibility across target P6 versions requires real P6 import/round-trip verification (M7.8) and cannot be claimed from synthetic tests alone.
 - SAP2000 and ETABS compatibility is version- and Windows-dependent and requires a future installed-version spike (M9–M10).
-- Excel formula evaluation/recalculation, live AutoCAD 2027 / SAP2000 / ETABS live round-trip execution, and DASK end-to-end competition workflow remain governed by [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) (`H2`–`H6`) and M9–M11.
+- Excel formula evaluation/recalculation, live AutoCAD 2027 / SAP2000 / ETABS live round-trip execution, and DASK end-to-end competition workflow remain governed by [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) (`H2`–`H8`) and M9–M11.
 - Engineering outputs require independent professional review; CEMP is not a certification authority.
 
 ## Long-term product goals

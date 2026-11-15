@@ -957,39 +957,15 @@ impl AnalysisOperationLedger {
         let result = op(&mut ledger, now_ms)?;
         ledger.updated_at_epoch_ms = now_ms;
 
-        let tmp_path = ledger_dir.join(format!(
-            "rfem_analysis_ledger.json.tmp.{}",
-            uuid::Uuid::new_v4()
-        ));
         let bytes = serde_json::to_vec_pretty(&ledger)
             .map_err(|e| format!("Failed to serialize analysis ledger: {e}"))?;
 
-        let write_res = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut tmp_file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
-            tmp_file.write_all(&bytes)?;
-            tmp_file.flush()?;
-            tmp_file.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(e) = write_res {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!(
-                "Failed to write temporary analysis ledger '{}': {e}",
-                tmp_path.display()
-            ));
-        }
-
-        if let Err(e) = std::fs::rename(&tmp_path, &ledger_file) {
-            return Err(format!(
+        cemp_project::write_file_atomically(&ledger_file, &bytes).map_err(|e| {
+            format!(
                 "Failed to atomically commit analysis ledger '{}': {e}",
                 ledger_file.display()
-            ));
-        }
+            )
+        })?;
 
         Ok(result)
     }

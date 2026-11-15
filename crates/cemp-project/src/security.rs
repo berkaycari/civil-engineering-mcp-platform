@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -178,47 +180,540 @@ fn canonicalize_lock_key(lock_path: &Path) -> Result<PathBuf, String> {
     Ok(canon_parent.join(file_name))
 }
 
-/// Writes `bytes` to a same-directory temporary file, flushes, fsyncs, and atomically replaces `path`.
-pub fn write_file_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
+/// Abstraction over filesystem operations used by `write_file_atomically_with_ops`
+/// so production writes and deterministic failure-injection tests execute the same state machine.
+pub trait AtomicFileOps {
+    fn create_dir_all(&mut self, dir: &Path) -> io::Result<()>;
+    fn open_new_file(&mut self, path: &Path) -> io::Result<File>;
+    fn write_all(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn flush(&mut self, file: &mut File) -> io::Result<()>;
+    fn sync_file(&mut self, file: &File) -> io::Result<()>;
+    fn read_file(&mut self, path: &Path) -> io::Result<Vec<u8>>;
+    fn set_permissions(&mut self, path: &Path, perms: fs::Permissions) -> io::Result<()>;
+    fn replace_file(&mut self, from: &Path, to: &Path) -> io::Result<()>;
+    fn sync_dir(&mut self, dir: &Path) -> io::Result<()>;
+    fn remove_file(&mut self, path: &Path) -> io::Result<()>;
+}
+
+/// Default production `AtomicFileOps` implementation using OS-appropriate durable semantics.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StandardAtomicFileOps;
+
+impl AtomicFileOps for StandardAtomicFileOps {
+    fn create_dir_all(&mut self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)
+    }
+
+    fn open_new_file(&mut self, path: &Path) -> io::Result<File> {
+        OpenOptions::new().write(true).create_new(true).open(path)
+    }
+
+    fn write_all(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
+    }
+
+    fn flush(&mut self, file: &mut File) -> io::Result<()> {
+        file.flush()
+    }
+
+    fn sync_file(&mut self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    fn read_file(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        fs::read(path)
+    }
+
+    fn set_permissions(&mut self, path: &Path, perms: fs::Permissions) -> io::Result<()> {
+        fs::set_permissions(path, perms)
+    }
+
+    fn replace_file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        platform_replace_file(from, to)
+    }
+
+    fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
+        platform_sync_dir(dir)
+    }
+
+    fn remove_file(&mut self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(unix)]
+fn platform_replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn platform_replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from_wide: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_wide: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    const MAX_ATTEMPTS: usize = 16;
+    for attempt in 0..MAX_ATTEMPTS {
+        // SAFETY: Both pointers reference null-terminated UTF-16 buffers alive for the duration of the Win32 call.
+        // `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` replaces an existing file atomically on NTFS
+        // without removing `to` first and flushes the rename through the write cache.
+        let ok = unsafe {
+            MoveFileExW(
+                from_wide.as_ptr(),
+                to_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+
+        let err = io::Error::last_os_error();
+        let raw = err.raw_os_error().map(|c| c as u32);
+        let transient_windows_share = matches!(
+            raw,
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        );
+        if transient_windows_share && attempt + 1 < MAX_ATTEMPTS {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        return Err(err);
+    }
+
+    unreachable!("loop always returns on final attempt")
+}
+
+#[cfg(not(any(unix, windows)))]
+fn platform_replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(unix)]
+fn platform_sync_dir(dir: &Path) -> io::Result<()> {
+    let dir_file = File::open(dir)?;
+    match dir_file.sync_all() {
+        Ok(()) => Ok(()),
+        // Some virtual / APFS / overlay directory descriptors reject F_FULLFSYNC or fsync(dirfd)
+        // with EINVAL/ENOTSUP/ENOTTY/EBADF; try sync_data() before accepting unsupported dir fsync,
+        // while preserving hard I/O / space / permission errors fail-closed.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) || matches!(e.raw_os_error(), Some(22 | 25 | 45 | 95 | 9)) =>
+        {
+            match dir_file.sync_data() {
+                Ok(()) => Ok(()),
+                Err(e2)
+                    if matches!(
+                        e2.kind(),
+                        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                    ) || matches!(e2.raw_os_error(), Some(22 | 25 | 45 | 95 | 9)) =>
+                {
+                    Ok(())
+                }
+                Err(e2) => Err(e2),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+fn platform_sync_dir(_dir: &Path) -> io::Result<()> {
+    // On Windows, `FlushFileBuffers` on a directory handle fails with `ERROR_ACCESS_DENIED`
+    // for non-elevated processes; NTFS durability for directory entry updates is enforced via
+    // `tmp_file.sync_all()`, verified backup `sync_all()`, and `MoveFileExW(..., MOVEFILE_WRITE_THROUGH)`.
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn platform_sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+struct AtomicTargetPaths {
+    canon_parent: PathBuf,
+    file_name: String,
+    target_path: PathBuf,
+    backup_path: PathBuf,
+    lock_path: PathBuf,
+}
+
+fn resolve_atomic_target_paths(path: &Path) -> io::Result<AtomicTargetPaths> {
+    let file_name_os = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Atomic target '{}' must end with a file name",
+                path.display()
+            ),
+        )
+    })?;
+    let file_name = file_name_os.to_string_lossy().to_string();
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains('\0')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Invalid target file name '{}'", path.display()),
+        ));
+    }
+
+    let raw_parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(raw_parent)?;
+    let canon_parent = fs::canonicalize(raw_parent)?;
+    if !canon_parent.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Atomic target parent '{}' is not a directory",
+                canon_parent.display()
+            ),
+        ));
+    }
 
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "artifact".to_string());
+    let target_path = canon_parent.join(&file_name);
+    if target_path.parent() != Some(canon_parent.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Target path '{}' escaped parent directory", path.display()),
+        ));
+    }
+
+    let backup_name = format!(".{file_name}.cemp-bak");
+    let backup_path = canon_parent.join(&backup_name);
+    if backup_path.parent() != Some(canon_parent.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Backup path escaped parent directory",
+        ));
+    }
+
+    let key_digest = hex::encode(Sha256::digest(target_path.to_string_lossy().as_bytes()));
+    let lock_path = std::env::temp_dir()
+        .join("cemp-atomic-locks")
+        .join(format!("{key_digest}.lock"));
+
+    Ok(AtomicTargetPaths {
+        canon_parent,
+        file_name,
+        target_path,
+        backup_path,
+        lock_path,
+    })
+}
+
+fn validate_target_kind(target_path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(target_path) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing atomic overwrite of directory '{}'",
+                        target_path.display()
+                    ),
+                ));
+            }
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing atomic overwrite of symbolic link '{}'",
+                        target_path.display()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn cleanup_stale_staging_files_locked(
+    paths: &AtomicTargetPaths,
+    ops: &mut dyn AtomicFileOps,
+) -> io::Result<()> {
+    // Safety invariant: never clean backup or staging artifacts unless target exists cleanly
+    // on disk; missing target + present backup must be restored rather than deleted.
+    if !paths.target_path.is_file() {
+        return Ok(());
+    }
+
+    let tmp_prefix = format!(".{}.cemp-tmp-", paths.file_name);
+    let bak_tmp_prefix = format!(".{}.cemp-bak-tmp-", paths.file_name);
+    if let Ok(entries) = fs::read_dir(&paths.canon_parent) {
+        for entry in entries.flatten() {
+            let entry_name = entry.file_name().to_string_lossy().to_string();
+            if entry_name.starts_with(&tmp_prefix) || entry_name.starts_with(&bak_tmp_prefix) {
+                let candidate = entry.path();
+                if candidate.parent() == Some(paths.canon_parent.as_path()) && candidate.is_file() {
+                    let _ = ops.remove_file(&candidate);
+                }
+            }
+        }
+    }
+
+    if paths.backup_path.is_file() {
+        ops.remove_file(&paths.backup_path)?;
+    }
+
+    Ok(())
+}
+
+fn reconcile_target_state_locked(
+    paths: &AtomicTargetPaths,
+    ops: &mut dyn AtomicFileOps,
+) -> io::Result<bool> {
+    let mut recovered = false;
+
+    if !paths.target_path.exists() && paths.backup_path.is_file() {
+        ops.replace_file(&paths.backup_path, &paths.target_path)?;
+        ops.sync_dir(&paths.canon_parent)?;
+        recovered = true;
+    }
+
+    cleanup_stale_staging_files_locked(paths, ops)?;
+    Ok(recovered)
+}
+
+/// Recovers any interrupted atomic write on `path` under an exclusive per-target advisory lock.
+///
+/// Returns `Ok(true)` if an interrupted transaction backup was restored to `path`,
+/// or `Ok(false)` if `path` was already consistent (and any stale temporary artifacts were cleaned).
+pub fn recover_interrupted_write(path: &Path) -> io::Result<bool> {
+    let paths = resolve_atomic_target_paths(path)?;
+    let _lock = acquire_advisory_lock(&paths.lock_path, Duration::from_secs(10))
+        .map_err(io::Error::other)?;
+    validate_target_kind(&paths.target_path)?;
+    let mut ops = StandardAtomicFileOps;
+    reconcile_target_state_locked(&paths, &mut ops)
+}
+
+/// Atomically writes `bytes` to `path` with OS advisory locking, exclusive temp staging,
+/// flush/fsync, verified synced backup before overwrite, platform atomic replacement,
+/// permission preservation, and parent directory synchronization.
+pub fn write_file_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut ops = StandardAtomicFileOps;
+    write_file_atomically_with_ops(path, bytes, &mut ops)
+}
+
+/// Executes the full production atomic-write transaction using a caller-supplied `AtomicFileOps`
+/// implementation (used by tests for deterministic failure injection on the real code path).
+pub fn write_file_atomically_with_ops(
+    path: &Path,
+    bytes: &[u8],
+    ops: &mut dyn AtomicFileOps,
+) -> io::Result<()> {
+    let paths = resolve_atomic_target_paths(path)?;
+    ops.create_dir_all(&paths.canon_parent)?;
+
+    // Acquire exclusive per-target advisory lock; always acquired as a leaf lock after any
+    // caller-held `.cemp/*.lock` so lock ordering remains a strict DAG without deadlocks.
+    let _write_lock = acquire_advisory_lock(&paths.lock_path, Duration::from_secs(10))
+        .map_err(io::Error::other)?;
+
+    validate_target_kind(&paths.target_path)?;
+    reconcile_target_state_locked(&paths, ops)?;
+    validate_target_kind(&paths.target_path)?;
+
+    let existing_perms = match fs::metadata(&paths.target_path) {
+        Ok(meta) => {
+            let perms = meta.permissions();
+            if perms.readonly() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Refusing atomic overwrite of read-only target '{}'",
+                        paths.target_path.display()
+                    ),
+                ));
+            }
+            Some(perms)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+
     let tmp_name = format!(
-        ".{file_name}.cemp-tmp-{}-{}",
+        ".{}.cemp-tmp-{}-{}",
+        paths.file_name,
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     );
-    let tmp_path = parent.join(tmp_name);
+    let tmp_path = paths.canon_parent.join(&tmp_name);
+    if tmp_path.parent() != Some(paths.canon_parent.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Temporary path escaped parent directory",
+        ));
+    }
 
-    let write_res = (|| -> io::Result<()> {
-        let mut tmp_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        tmp_file.write_all(bytes)?;
-        tmp_file.flush()?;
-        tmp_file.sync_all()?;
+    // Step 1: Stage complete replacement payload into exclusive same-directory temp file, flush & fsync.
+    let stage_res = (|| -> io::Result<()> {
+        let mut tmp_file = ops.open_new_file(&tmp_path)?;
+        ops.write_all(&mut tmp_file, bytes)?;
+        ops.flush(&mut tmp_file)?;
+        ops.sync_file(&tmp_file)?;
         drop(tmp_file);
+        if let Some(ref perms) = existing_perms {
+            ops.set_permissions(&tmp_path, perms.clone())?;
+        }
         Ok(())
     })();
 
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(e) = stage_res {
+        let _ = ops.remove_file(&tmp_path);
         return Err(e);
     }
 
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(e);
+    // Step 2: Before touching an existing valid target, create, verify (SHA-256 + length),
+    // fsync, and dir-sync a recoverable backup copy while `target_path` remains intact.
+    let has_existing_target = existing_perms.is_some();
+    if has_existing_target {
+        let bak_tmp_name = format!(
+            ".{}.cemp-bak-tmp-{}-{}",
+            paths.file_name,
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let bak_tmp_path = paths.canon_parent.join(&bak_tmp_name);
+        if bak_tmp_path.parent() != Some(paths.canon_parent.as_path()) {
+            let _ = ops.remove_file(&tmp_path);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Backup staging path escaped parent directory",
+            ));
+        }
+
+        let backup_res = (|| -> io::Result<()> {
+            let orig_bytes = ops.read_file(&paths.target_path)?;
+            let orig_sha = Sha256::digest(&orig_bytes);
+
+            let mut bak_file = ops.open_new_file(&bak_tmp_path)?;
+            ops.write_all(&mut bak_file, &orig_bytes)?;
+            ops.flush(&mut bak_file)?;
+            ops.sync_file(&bak_file)?;
+            drop(bak_file);
+
+            if let Some(ref perms) = existing_perms {
+                ops.set_permissions(&bak_tmp_path, perms.clone())?;
+            }
+
+            let bak_verify = ops.read_file(&bak_tmp_path)?;
+            let bak_sha = Sha256::digest(&bak_verify);
+            if bak_verify.len() != orig_bytes.len() || bak_sha != orig_sha {
+                return Err(io::Error::other(format!(
+                    "Backup verification failed for '{}' before replacement",
+                    paths.target_path.display()
+                )));
+            }
+
+            ops.replace_file(&bak_tmp_path, &paths.backup_path)?;
+            ops.sync_dir(&paths.canon_parent)?;
+            Ok(())
+        })();
+
+        if let Err(e) = backup_res {
+            let _ = ops.remove_file(&bak_tmp_path);
+            if paths.target_path.is_file() {
+                let _ = ops.remove_file(&paths.backup_path);
+            }
+            let _ = ops.remove_file(&tmp_path);
+            return Err(e);
+        }
     }
 
+    // Step 3: Atomically replace destination without a missing-target window.
+    if let Err(replace_err) = ops.replace_file(&tmp_path, &paths.target_path) {
+        if has_existing_target && !paths.target_path.exists() && paths.backup_path.is_file() {
+            match ops.replace_file(&paths.backup_path, &paths.target_path) {
+                Ok(()) => {
+                    let _ = ops.sync_dir(&paths.canon_parent);
+                    let _ = ops.remove_file(&tmp_path);
+                    return Err(io::Error::new(
+                        replace_err.kind(),
+                        format!(
+                            "Atomic replacement failed ({replace_err}); previous target '{}' restored from backup",
+                            paths.target_path.display()
+                        ),
+                    ));
+                }
+                Err(restore_err) => {
+                    // Never delete `backup_path` or `tmp_path` if restoration failed!
+                    return Err(io::Error::new(
+                        replace_err.kind(),
+                        format!(
+                            "Atomic replacement failed ({replace_err}) AND backup restore failed ({restore_err}); recovery backup preserved at '{}'",
+                            paths.backup_path.display()
+                        ),
+                    ));
+                }
+            }
+        }
+
+        if paths.target_path.is_file() || !has_existing_target {
+            let _ = ops.remove_file(&tmp_path);
+            if has_existing_target && paths.target_path.is_file() {
+                let _ = ops.remove_file(&paths.backup_path);
+            }
+        }
+        return Err(replace_err);
+    }
+
+    // Step 4: Synchronize parent directory entry after commit; rollback from backup on sync failure.
+    if let Err(dir_sync_err) = ops.sync_dir(&paths.canon_parent) {
+        if has_existing_target && paths.backup_path.is_file() {
+            if ops
+                .replace_file(&paths.backup_path, &paths.target_path)
+                .is_ok()
+            {
+                let _ = ops.sync_dir(&paths.canon_parent);
+                return Err(io::Error::new(
+                    dir_sync_err.kind(),
+                    format!(
+                        "Parent directory sync failed ({dir_sync_err}); previous target '{}' restored from backup",
+                        paths.target_path.display()
+                    ),
+                ));
+            }
+            return Err(io::Error::new(
+                dir_sync_err.kind(),
+                format!(
+                    "Parent directory sync failed ({dir_sync_err}); recovery backup preserved at '{}'",
+                    paths.backup_path.display()
+                ),
+            ));
+        }
+        return Err(dir_sync_err);
+    }
+
+    // Step 5: Safe post-commit cleanup of backup/staging artifacts only when target is verified present.
+    let _ = cleanup_stale_staging_files_locked(&paths, ops);
     Ok(())
 }
 

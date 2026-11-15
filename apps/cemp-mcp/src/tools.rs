@@ -22,31 +22,17 @@ use cemp_units::EngineeringTable;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
 
 static MANIFEST_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static EXCEL_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_WORKBOOK_LOCKS: LazyLock<Mutex<HashSet<PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub struct WorkbookLockGuard {
-    os_lock: Option<fs::File>,
-    path: PathBuf,
-}
-
-impl Drop for WorkbookLockGuard {
-    fn drop(&mut self) {
-        let _ = self.os_lock.take();
-        if let Ok(mut locks) = ACTIVE_WORKBOOK_LOCKS.lock() {
-            locks.remove(&self.path);
-        }
-    }
+    _advisory_lock: cemp_project::AdvisoryFileLockGuard,
 }
 
 pub fn acquire_workbook_lock(path: &Path) -> Result<WorkbookLockGuard, String> {
@@ -58,58 +44,26 @@ pub fn acquire_workbook_lock(path: &Path) -> Result<WorkbookLockGuard, String> {
         path.to_path_buf()
     };
 
-    {
-        let mut locks = ACTIVE_WORKBOOK_LOCKS
-            .lock()
-            .map_err(|_| "workbook lock poisoned".to_string())?;
+    let lock_dir = std::env::temp_dir().join("cemp-workbook-locks");
+    let key_digest = hex::encode(Sha256::digest(key.to_string_lossy().as_bytes()));
+    let lock_file_path = lock_dir.join(format!("{key_digest}.lock"));
+    let advisory_lock =
+        cemp_project::acquire_advisory_lock(&lock_file_path, std::time::Duration::ZERO).map_err(
+            |err| {
+                if err.contains("Timed out") || err.contains("WouldBlock") {
+                    format!(
+                        "target workbook '{}' is currently locked by another in-progress operation",
+                        path.display()
+                    )
+                } else {
+                    format!("failed to acquire OS workbook advisory lock: {err}")
+                }
+            },
+        )?;
 
-        if locks.contains(&key) {
-            return Err(format!(
-                "target workbook '{}' is currently locked by another in-progress operation",
-                path.display()
-            ));
-        }
-
-        locks.insert(key.clone());
-    }
-
-    let lock_res = (|| -> Result<fs::File, String> {
-        let lock_dir = std::env::temp_dir().join("cemp-workbook-locks");
-        fs::create_dir_all(&lock_dir)
-            .map_err(|e| format!("failed to prepare workbook lock directory: {e}"))?;
-        let key_digest = hex::encode(Sha256::digest(key.to_string_lossy().as_bytes()));
-        let lock_file_path = lock_dir.join(format!("{key_digest}.lock"));
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_file_path)
-            .map_err(|e| format!("failed to open workbook lock file: {e}"))?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-                "target workbook '{}' is currently locked by another in-progress operation",
-                path.display()
-            )),
-            Err(std::fs::TryLockError::Error(e)) => {
-                Err(format!("failed to acquire OS workbook advisory lock: {e}"))
-            }
-        }
-    })();
-
-    match lock_res {
-        Ok(file) => Ok(WorkbookLockGuard {
-            os_lock: Some(file),
-            path: key,
-        }),
-        Err(err) => {
-            if let Ok(mut locks) = ACTIVE_WORKBOOK_LOCKS.lock() {
-                locks.remove(&key);
-            }
-            Err(err)
-        }
-    }
+    Ok(WorkbookLockGuard {
+        _advisory_lock: advisory_lock,
+    })
 }
 
 pub trait ExcelFileSystem {
@@ -395,7 +349,10 @@ fn register_verified_dxf_artifact(
     let updated = serde_json::to_string_pretty(&manifest)
         .map_err(|error| format!("manifest serialization failed: {error}"))?;
     let (temporary_path, mut file) = filesystem.create_temp(workspace)?;
-    if let Err(error) = file.write_all(updated.as_bytes()) {
+    if let Err(error) = file
+        .write_all(updated.as_bytes())
+        .and_then(|()| file.flush())
+    {
         let cleanup = filesystem.remove_file(&temporary_path);
         return Err(match cleanup {
             Ok(()) => format!("manifest temporary file write failed: {error}"),
@@ -1603,7 +1560,10 @@ fn write_manifest_atomically_with_filesystem(
             }
         }
     };
-    if let Err(error) = temp_file.write_all(content.as_bytes()) {
+    if let Err(error) = temp_file
+        .write_all(content.as_bytes())
+        .and_then(|()| temp_file.flush())
+    {
         let _ = filesystem.remove_file(&temporary_path);
         return ManifestUpdateResult::RolledBack {
             reason: format!("manifest temporary file write failed: {error}"),
@@ -1758,7 +1718,7 @@ pub fn handle_excel_table_apply_with_filesystem_and_validators(
 
     let bytes = filesystem.create_workbook_bytes(&spec)?;
     let (temporary_path, mut temp_file) = filesystem.create_temp(directory, "workbook")?;
-    if let Err(error) = temp_file.write_all(&bytes) {
+    if let Err(error) = temp_file.write_all(&bytes).and_then(|()| temp_file.flush()) {
         let _ = filesystem.remove_file(&temporary_path);
         return Err(format!("failed to write temporary workbook: {error}"));
     }
