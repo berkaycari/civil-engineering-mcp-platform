@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct CempServer {
     pub workspace: PathBuf,
     pub tool_router: ToolRouter<Self>,
+    pub python_runtime: Arc<cemp_python_runtime::PythonWorkerManager>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -37,9 +39,26 @@ pub struct ManifestVerifyParams {
 #[tool_router(router = tool_router)]
 impl CempServer {
     pub fn new(workspace: PathBuf) -> Self {
+        let py_cfg = workflows::python_runtime::resolve_default_python_config(&workspace);
+        let python_runtime = Arc::new(
+            cemp_python_runtime::PythonWorkerManager::with_default_registry(py_cfg)
+                .expect("built-in Python worker registry is always valid"),
+        );
         Self {
             workspace,
             tool_router: Self::tool_router(),
+            python_runtime,
+        }
+    }
+
+    pub fn with_python_runtime(
+        workspace: PathBuf,
+        python_runtime: Arc<cemp_python_runtime::PythonWorkerManager>,
+    ) -> Self {
+        Self {
+            workspace,
+            tool_router: Self::tool_router(),
+            python_runtime,
         }
     }
 
@@ -839,6 +858,41 @@ impl CempServer {
             });
         let outcome = workflows::scheduling::handle_compare_schedules(&self.workspace, &params.0);
         workflows::scheduling::encode_tool_outcome("compare_schedules", outcome, max_out)
+    }
+
+    #[tool(
+        name = "cemp_python_runtime_info",
+        description = "Inspect discovered Python interpreter, runtime profile, protocol version, installed packages, and managed worker health without executing arbitrary code."
+    )]
+    pub async fn cemp_python_runtime_info(
+        &self,
+        params: Parameters<workflows::python_runtime::PythonRuntimeInfoParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::python_runtime::handle_python_runtime_info(&self.python_runtime, &params.0).await
+    }
+
+    #[tool(
+        name = "cemp_python_list_capabilities",
+        description = "List registered trusted Python workers and deterministic parametric or scientific operations along with dependency availability."
+    )]
+    pub async fn cemp_python_list_capabilities(
+        &self,
+        params: Parameters<workflows::python_runtime::PythonListCapabilitiesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::python_runtime::handle_python_list_capabilities(&self.python_runtime, &params.0)
+            .await
+    }
+
+    #[tool(
+        name = "cemp_python_worker_execute",
+        description = "Execute a registered, schema-validated Python parametric or scientific operation inside an isolated worker process with typed units, provenance hashes, and explicit verification state (never EngineeringChecked)."
+    )]
+    pub async fn cemp_python_worker_execute(
+        &self,
+        params: Parameters<workflows::python_runtime::PythonWorkerExecuteParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::python_runtime::handle_python_worker_execute(&self.python_runtime, &params.0)
+            .await
     }
 }
 

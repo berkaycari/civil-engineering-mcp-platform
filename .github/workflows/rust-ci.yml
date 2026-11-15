@@ -29,6 +29,18 @@ jobs:
         run: python -m unittest discover -s workers/rfem-python/tests -p "test_worker.py" -v
       - name: Verify RFEM diagnostic CLI (read-only)
         run: python -c "import json, subprocess, sys; p = subprocess.run([sys.executable, 'workers/rfem-python/scripts/diagnose_rfem.py', '--json'], capture_output=True, text=True); json.loads(p.stdout); sys.exit(0 if p.returncode in (0, 1, 2) else 1)"
+      - name: Verify M8 Python worker probe and zero-dependency core tests
+        run: |
+          python -I workers/python-runtime/cemp_python_worker/probe.py
+          python -m unittest discover -s workers/python-runtime/tests -p "test_*.py" -v
+      - name: Install locked M8 scientific and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r workers/python-runtime/requirements-scientific.lock.txt -r workers/python-runtime/requirements-dev.lock.txt
+      - name: Lint and test M8 Python worker with scientific stack
+        run: |
+          python -m ruff check workers/python-runtime
+          python -m pytest -v workers/python-runtime/tests
       - name: Setup .NET 10 SDK (Windows)
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4

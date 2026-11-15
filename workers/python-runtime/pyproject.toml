@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cemp-python-worker"
+version = "0.1.0"
+description = "Trusted, isolated Python engineering worker runtime, parametric modeling, and scientific stack for CEMP"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+authors = [{ name = "CEMP Architecture Team" }]
+# Zero mandatory third-party dependencies so the base/parametric runtime works on a clean Python 3.12 stdlib.
+dependencies = []
+
+[project.optional-dependencies]
+scientific = [
+    "numpy>=2.0.0,<3.0.0",
+    "scipy>=1.14.0,<2.0.0",
+]
+symbolic = [
+    "sympy>=1.13.0,<2.0.0",
+]
+data = [
+    "pandas>=2.2.0,<3.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "ruff>=0.8.0,<1.0.0",
+]
+all = [
+    "cemp-python-worker[scientific,symbolic,data]",
+]
+
+[project.scripts]
+cemp-python-worker = "cemp_python_worker.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cemp_python_worker*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

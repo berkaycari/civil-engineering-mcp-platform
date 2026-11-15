@@ -22,6 +22,7 @@ path = "src/workers/rfem_harness_bin.rs"
 cemp-units = { path = "../../crates/cemp-units" }
 cemp-project = { path = "../../crates/cemp-project" }
 cemp-adapter-api = { path = "../../crates/cemp-adapter-api" }
+cemp-python-runtime = { path = "../../crates/cemp-python-runtime" }
 cemp-dxf = { path = "../../crates/cemp-dxf" }
 cemp-geometry = { path = "../../crates/cemp-geometry" }
 cemp-excel = { path = "../../crates/cemp-excel" }

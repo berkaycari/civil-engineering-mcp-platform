@@ -185,6 +185,7 @@ dependencies = [
  "cemp-geometry",
  "cemp-primavera",
  "cemp-project",
+ "cemp-python-runtime",
  "cemp-schedule",
  "cemp-structural",
  "cemp-units",
@@ -227,6 +228,25 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "cemp-python-runtime"
+version = "0.1.0"
+dependencies = [
+ "cemp-adapter-api",
+ "cemp-project",
+ "cemp-units",
+ "chrono",
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 

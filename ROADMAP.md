@@ -1196,21 +1196,21 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 ### M8 — Python engineering worker runtime (Parametric Modeling & Scientific Stack)
 
-**Status:** Planned (Independent of M7 Primavera; M7 does **not** depend on M8)
+**Status:** Completed (2026-11-15)
 
 **Objectives and deliverables**
 
-- Add Python worker bootstrap, versioned JSON IPC, health, and capability reporting.
-- Add allowlisted typed NumPy/SciPy, pandas, Shapely, and parametric-modeling operations.
-- Enforce resource limits, process isolation, and integration tests.
-- Python workers interoperate without leaking Python objects into Rust.
-- Note: While M7 Primavera is Rust-first and independent of M8, future optional Python-based Primavera REST/SDK/automation adapters can leverage the M8 worker runtime without altering M7's core scope.
+- Reusable cross-platform Rust runtime crate (`crates/cemp-python-runtime`) providing deterministic interpreter discovery, trusted worker/operation registries, bounded process supervision over `cemp.worker.ipc` v1.0, and `cemp.python.worker.v1` contracts.
+- Reproducible Python worker package (`workers/python-runtime`, `cemp-python-worker`) with `uv.lock`, `requirements-scientific.lock.txt`, `requirements-dev.lock.txt`, zero mandatory runtime dependencies for `cemp-python-core`, and optional `scientific` (`numpy`, `scipy`) extra for `cemp-python-scientific`.
+- Typed reference parametric model (`cemp.parametric.rectangular_section.v1` with `cemp-units` pre-validation, 50-digit `Decimal` math, and canonical SI hashing) and scientific operation (`cemp.scientific.linear_system.solve.v1` with explicit `FloatingPointApproximate` semantics, residuals, and ill-conditioning diagnostics).
+- Existing `apps/cemp-mcp` integration exposing `cemp_python_runtime_info`, `cemp_python_list_capabilities`, and `cemp_python_worker_execute` alongside all 36 pre-existing tools without altering M6.8 RFEM behavior.
+- Architecture & security documentation ([runtime architecture](docs/architecture/cemp-python-worker-runtime.md), [protocol](docs/architecture/cemp-python-worker-protocol.md), [parametric contract](docs/architecture/cemp-python-parametric-model-contract.md), [scientific stack](docs/architecture/cemp-python-scientific-stack.md), [security model](docs/architecture/cemp-python-security.md)) and [M8 acceptance record](docs/milestones/M8-python-runtime-acceptance.md).
 
 **Acceptance criteria**
 
-- Only allowlisted typed operations are callable through MCP.
-- Resource, timeout, crash, and isolation behavior is tested.
-- Python workers interoperate without leaking Python objects into Rust.
+- Only statically registered typed operations are callable through MCP; arbitrary code, scripts, shell invocation, client interpreter paths, and automatic `EngineeringChecked` promotion are rejected.
+- Startup/execution timeouts, process crashes, malformed/oversized/deep frames, bounded stderr, missing optional dependencies, and concurrency limits are verified offline and via real stdio MCP E2E tests.
+- Python workers interoperate strictly over versioned stdio JSON Lines without leaking Python objects or bypassing Rust unit/domain authority.
 
 ### M9 — SAP2000 structural analysis integration
 

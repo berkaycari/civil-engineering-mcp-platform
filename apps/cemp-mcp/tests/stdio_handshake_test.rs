@@ -83,7 +83,10 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"read_and_audit_schedule"));
     assert!(tool_names.contains(&"simulate_what_if_scenario"));
     assert!(tool_names.contains(&"compare_schedules"));
-    assert_eq!(tools.len(), 36);
+    assert!(tool_names.contains(&"cemp_python_runtime_info"));
+    assert!(tool_names.contains(&"cemp_python_list_capabilities"));
+    assert!(tool_names.contains(&"cemp_python_worker_execute"));
+    assert_eq!(tools.len(), 39);
 
     // Call cemp_system_info over real stdio
     stdin

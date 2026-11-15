@@ -11,6 +11,7 @@ members = [
     "crates/cemp-structural",
     "crates/cemp-dask",
     "crates/cemp-adapter-api",
+    "crates/cemp-python-runtime",
     "apps/cemp-mcp",
 ]
 

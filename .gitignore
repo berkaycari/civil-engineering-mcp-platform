@@ -28,7 +28,9 @@ scratch/
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
 .pytest_cache/
+.ruff_cache/
 .venv/
 env/
 
