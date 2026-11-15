@@ -287,11 +287,7 @@ pub fn validate_candidate_executable_path(path: &Path) -> Result<PathBuf, Python
         ));
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let file_name = path_lower.rsplit(['/', '\\']).next().unwrap_or("");
 
     let forbidden_shells = [
         "cmd",
@@ -307,7 +303,7 @@ pub fn validate_candidate_executable_path(path: &Path) -> Result<PathBuf, Python
         "dash",
         "ksh",
     ];
-    if forbidden_shells.contains(&file_name.as_str())
+    if forbidden_shells.contains(&file_name)
         || path_lower.ends_with(".bat")
         || path_lower.ends_with(".cmd")
         || path_lower.ends_with(".ps1")
