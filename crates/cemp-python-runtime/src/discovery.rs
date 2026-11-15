@@ -174,6 +174,10 @@ pub struct PythonRuntimeConfig {
     pub allow_execution: bool,
     /// Resource and timeout limits.
     pub limits: PythonWorkerLimits,
+    /// Optional host-pinned SHA-256 manifest mapping worker relative paths (`run_worker.py`,
+    /// `cemp_python_worker/...`) to expected lowercase hex digests.
+    #[serde(default)]
+    pub expected_worker_sha256: Option<BTreeMap<String, String>>,
 }
 
 impl Default for PythonRuntimeConfig {
@@ -205,6 +209,7 @@ impl PythonRuntimeConfig {
             vendor_interpreters: Vec::new(),
             allow_execution: true,
             limits: PythonWorkerLimits::default(),
+            expected_worker_sha256: None,
         }
     }
 
@@ -467,6 +472,50 @@ impl InterpreterDiscovery {
                 };
             }
         };
+
+        if let Some(root_canon) = &worker_root_canonical {
+            if config.probe_script_path.is_none() && !probe_canonical.starts_with(root_canon) {
+                diagnostics.push(PythonWorkerDiagnostic::new(
+                    codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                    PythonDiagnosticSeverity::Error,
+                    "Probe script symlink escapes trusted worker_root",
+                ));
+                return PythonRuntimeInfo {
+                    available: false,
+                    selected_interpreter: None,
+                    worker_root_exists: false,
+                    worker_root: Some(root_canon.display().to_string()),
+                    protocol_version: PYTHON_WORKER_PROTOCOL_VERSION.to_string(),
+                    ipc_protocol: CEMP_WORKER_PROTOCOL_ID.to_string(),
+                    execution_enabled: config.allow_execution,
+                    supported_version_range: supported_range,
+                    candidates_checked: reports,
+                    discovery_diagnostics: diagnostics,
+                };
+            }
+            if let Err(err) = crate::verify_worker_tree_containment(
+                &config.worker_root,
+                config.expected_worker_sha256.as_ref(),
+            ) {
+                diagnostics.push(PythonWorkerDiagnostic::new(
+                    err.code,
+                    PythonDiagnosticSeverity::Error,
+                    err.message,
+                ));
+                return PythonRuntimeInfo {
+                    available: false,
+                    selected_interpreter: None,
+                    worker_root_exists: false,
+                    worker_root: Some(root_canon.display().to_string()),
+                    protocol_version: PYTHON_WORKER_PROTOCOL_VERSION.to_string(),
+                    ipc_protocol: CEMP_WORKER_PROTOCOL_ID.to_string(),
+                    execution_enabled: config.allow_execution,
+                    supported_version_range: supported_range,
+                    candidates_checked: reports,
+                    discovery_diagnostics: diagnostics,
+                };
+            }
+        }
 
         let candidates = Self::collect_candidates(config);
         let mut seen_canonical = HashSet::new();

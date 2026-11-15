@@ -15,8 +15,10 @@
 //! worker processes and the host runtime in `apps/cemp-mcp/src/workers/` use the
 //! versioned [`protocol`] envelopes exclusively.
 
+pub mod containment;
 pub mod protocol;
 
+pub use containment::{prepare_std_command, ProcessContainmentGuard};
 pub use protocol::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

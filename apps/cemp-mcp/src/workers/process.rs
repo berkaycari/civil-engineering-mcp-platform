@@ -4,7 +4,8 @@
 use crate::workers::audit::{WorkerAuditEvent, WorkerAuditEventKind, WorkerAuditLog};
 use crate::workers::registry::{ResolvedWorkerLaunchSpec, WorkerRegistry, WorkerRegistryError};
 use cemp_adapter_api::{
-    ProtocolValidationError, ShutdownRequestPayload, WorkerMessage, WorkerMessageEnvelope,
+    prepare_std_command, ProcessContainmentGuard, ProtocolValidationError, ShutdownRequestPayload,
+    WorkerMessage, WorkerMessageEnvelope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -65,6 +66,7 @@ pub enum StdoutFrameEvent {
 pub struct ManagedWorkerProcess {
     launch_spec: ResolvedWorkerLaunchSpec,
     child: Child,
+    containment: Option<ProcessContainmentGuard>,
     stdin: Option<ChildStdin>,
     stdout_rx: mpsc::Receiver<StdoutFrameEvent>,
     stdout_task: Option<JoinHandle<()>>,
@@ -101,6 +103,7 @@ impl ManagedWorkerProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        prepare_std_command(cmd.as_std_mut());
 
         let mut child = cmd.spawn().map_err(|e| {
             let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::WorkerStartup, &worker_id);
@@ -112,6 +115,27 @@ impl ManagedWorkerProcess {
                 reason: e.to_string(),
             }
         })?;
+
+        #[cfg(windows)]
+        let raw_handle = child.raw_handle();
+        #[cfg(not(windows))]
+        let raw_handle: Option<*mut std::ffi::c_void> = None;
+        // SAFETY: `raw_handle` is borrowed from `child` immediately after `spawn`.
+        let containment =
+            unsafe { ProcessContainmentGuard::attach_process(child.id(), raw_handle) }.map_err(
+                |e| {
+                    let mut ev =
+                        WorkerAuditEvent::new(WorkerAuditEventKind::WorkerStartup, &worker_id);
+                    ev.error_code = Some("ERR_SPAWN_CONTAINMENT_FAILED".into());
+                    ev.detail = Some(e.to_string());
+                    audit_log.record(ev);
+                    let _ = child.start_kill();
+                    WorkerProcessError::SpawnFailed {
+                        worker_id: worker_id.clone(),
+                        reason: format!("failed to attach OS process-tree containment: {e}"),
+                    }
+                },
+            )?;
 
         let stdin = child
             .stdin
@@ -230,6 +254,7 @@ impl ManagedWorkerProcess {
         Ok(Self {
             launch_spec,
             child,
+            containment: Some(containment),
             stdin: Some(stdin),
             stdout_rx,
             stdout_task: Some(stdout_task),
@@ -366,6 +391,9 @@ impl ManagedWorkerProcess {
 
         let exit_status = match wait_result {
             Ok(Ok(status)) => {
+                if let Some(guard) = self.containment.take() {
+                    let _ = guard.terminate();
+                }
                 let exit = WorkerExitStatus {
                     exit_code: status.code(),
                     success: status.success(),
@@ -409,6 +437,9 @@ impl ManagedWorkerProcess {
             return Ok(already);
         }
 
+        if let Some(guard) = self.containment.take() {
+            let _ = guard.terminate();
+        }
         let _ = self.child.kill().await;
         let status = self
             .child

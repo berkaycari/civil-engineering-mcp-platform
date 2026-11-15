@@ -19,6 +19,14 @@ async fn test_full_mcp_protocol_lifecycle_and_tools(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let test_dir = std::env::temp_dir().join(format!("cemp_mcp_proto_{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&test_dir)?;
+    #[cfg(debug_assertions)]
+    cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
+        .expect("configure test signing key");
+    #[cfg(not(debug_assertions))]
+    std::env::set_var(
+        cemp_project::security::ENV_PLATFORM_APPROVAL_KEY,
+        "cemp_test_approval_secret_key_32_bytes_long!",
+    );
 
     // Create an in-memory duplex transport pair for genuine JSON-RPC protocol exchange
     let (server_transport, client_transport) = tokio::io::duplex(8192);
@@ -163,7 +171,7 @@ async fn test_full_mcp_protocol_lifecycle_and_tools(
         .as_str()
         .expect("preview_token must be returned")
         .to_string();
-    assert_eq!(preview_token.len(), 64);
+    assert!(preview_token.starts_with("cemp.ptok.v1."));
     assert_eq!(preview_json["can_apply"], serde_json::Value::Bool(true));
     assert!(!test_dir.join("takeoff_schedule.xlsx").exists());
 

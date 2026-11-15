@@ -6,9 +6,10 @@
 //! `cemp-excel` to `cemp-dxf`.
 
 use crate::tools::{
-    file_digest, handle_excel_table_apply_with_filesystem_and_validators,
-    handle_excel_table_preview, load_project_and_manifest, ExcelApplyReport, ExcelFileSystem,
-    ExcelTableApplyParams, ExcelTablePreview, ExcelTablePreviewParams, StandardExcelFileSystem,
+    excel_preview_payload_sha256, file_digest,
+    handle_excel_table_apply_with_filesystem_and_validators, handle_excel_table_preview,
+    load_project_and_manifest, ExcelApplyReport, ExcelFileSystem, ExcelTableApplyParams,
+    ExcelTablePreview, ExcelTablePreviewParams, StandardExcelFileSystem,
 };
 use cemp_dxf::{
     DxfDrawingUnits, DxfImportOptions, DxfReader, ImportPolicy, UnsupportedEntityWarning,
@@ -816,6 +817,14 @@ pub fn preview_dxf_quantity(
     workspace: &Path,
     request: &DxfQuantityRequest,
 ) -> Result<DxfQuantityPreview, String> {
+    let (preview, _digest) = preview_dxf_quantity_internal(workspace, request)?;
+    Ok(preview)
+}
+
+fn preview_dxf_quantity_internal(
+    workspace: &Path,
+    request: &DxfQuantityRequest,
+) -> Result<(DxfQuantityPreview, String), String> {
     let (project_opt, manifest_opt) = load_project_and_manifest(workspace)?;
     let project = project_opt.ok_or_else(|| {
         "active CEMP project (cemp_project.json) is required in workspace for DXF quantity takeoff"
@@ -1110,6 +1119,22 @@ pub fn preview_dxf_quantity(
     let table = quantity_report_table_for_worksheet(&quantity_report, &request.worksheet);
     let table_sha256 = compute_engineering_table_sha256(&table)?;
 
+    let xlsx_target =
+        resolve_safe_workspace_path(workspace, &request.output_file).map_err(|e| e.to_string())?;
+    let existing_xlsx_sha256 = if xlsx_target.is_file() {
+        Some(file_digest(&xlsx_target)?.0)
+    } else {
+        None
+    };
+    let inner_excel_digest = excel_preview_payload_sha256(
+        &request.output_file,
+        &request.worksheet,
+        &table,
+        existing_xlsx_sha256.as_deref(),
+        Some(&project.id),
+        Some(project.revision),
+    )?;
+
     let excel_preview = handle_excel_table_preview(
         workspace,
         &ExcelTablePreviewParams {
@@ -1119,7 +1144,7 @@ pub fn preview_dxf_quantity(
         },
     )?;
 
-    let preview_token = compute_dxf_quantity_preview_token(&PreviewTokenInput {
+    let dxf_qty_digest = compute_dxf_quantity_preview_token(&PreviewTokenInput {
         project_id: &project.id,
         project_revision: project.revision,
         source_dxf_path: &request.input_file,
@@ -1137,8 +1162,16 @@ pub fn preview_dxf_quantity(
         output_xlsx_path: &request.output_file,
         worksheet: &request.worksheet,
         table: &table,
-        inner_excel_preview_token: &excel_preview.preview_token,
+        inner_excel_preview_token: &inner_excel_digest,
     })?;
+
+    let preview_token = cemp_project::security::SignedApprovalToken::issue(
+        "dxf.quantity.apply.v1",
+        &dxf_qty_digest,
+        Some(&project.id),
+        Some(project.revision),
+        cemp_project::security::DEFAULT_APPROVAL_TTL_SECONDS,
+    )?;
 
     let mut apply_blockers = Vec::new();
     if reconciliation_passed == Some(false) {
@@ -1156,52 +1189,55 @@ pub fn preview_dxf_quantity(
     }
     let can_apply = apply_blockers.is_empty();
 
-    Ok(DxfQuantityPreview {
-        preview_token,
-        inner_excel_preview_token: excel_preview.preview_token.clone(),
-        project_id: project.id,
-        project_revision: project.revision,
-        input_file: request.input_file.clone(),
-        source_sha256,
-        source_size_bytes,
-        output_file: request.output_file.clone(),
-        worksheet: request.worksheet.clone(),
-        declared_units: import_result.declared_units,
-        effective_units: import_result.effective_units,
-        unit_override: import_result.unit_override,
-        import_policy: request.import_policy,
-        measurement_policy: request.measurement_policy,
-        tolerance: tolerance_cfg,
-        selected_layers: request.selected_layers.clone(),
-        recipes: request.recipes.clone(),
-        source_entity_count,
-        imported_entity_count,
-        import_warning_count,
-        filtered_out_entity_count,
-        filtered_out_layers: filtered_out_layers_set.into_iter().collect(),
-        selected_entity_count,
-        measured_entity_count: measurement_report.measured_entity_count,
-        recipe_matched_entity_count,
-        measurement_count: measurement_report.measurement_count,
-        excluded_measurement_entity_count,
-        import_warnings: import_result.warnings,
-        geometry_diagnostics,
-        completeness,
-        requires_partial_approval,
-        reconciliation_requested,
-        reconciliation_passed,
-        reconciliation,
-        aggregated_totals,
-        quantity_row_count: quantity_report.rows.len(),
-        preview_rows_truncated: false,
-        quantity_rows: quantity_report.rows.clone(),
-        quantity_report,
-        table,
-        table_sha256,
-        excel_preview,
-        can_apply,
-        apply_blockers,
-    })
+    Ok((
+        DxfQuantityPreview {
+            preview_token,
+            inner_excel_preview_token: excel_preview.preview_token.clone(),
+            project_id: project.id,
+            project_revision: project.revision,
+            input_file: request.input_file.clone(),
+            source_sha256,
+            source_size_bytes,
+            output_file: request.output_file.clone(),
+            worksheet: request.worksheet.clone(),
+            declared_units: import_result.declared_units,
+            effective_units: import_result.effective_units,
+            unit_override: import_result.unit_override,
+            import_policy: request.import_policy,
+            measurement_policy: request.measurement_policy,
+            tolerance: tolerance_cfg,
+            selected_layers: request.selected_layers.clone(),
+            recipes: request.recipes.clone(),
+            source_entity_count,
+            imported_entity_count,
+            import_warning_count,
+            filtered_out_entity_count,
+            filtered_out_layers: filtered_out_layers_set.into_iter().collect(),
+            selected_entity_count,
+            measured_entity_count: measurement_report.measured_entity_count,
+            recipe_matched_entity_count,
+            measurement_count: measurement_report.measurement_count,
+            excluded_measurement_entity_count,
+            import_warnings: import_result.warnings,
+            geometry_diagnostics,
+            completeness,
+            requires_partial_approval,
+            reconciliation_requested,
+            reconciliation_passed,
+            reconciliation,
+            aggregated_totals,
+            quantity_row_count: quantity_report.rows.len(),
+            preview_rows_truncated: false,
+            quantity_rows: quantity_report.rows.clone(),
+            quantity_report,
+            table,
+            table_sha256,
+            excel_preview,
+            can_apply,
+            apply_blockers,
+        },
+        dxf_qty_digest,
+    ))
 }
 
 /// Applies a previewed DXF-to-Quantity takeoff using the standard M3.4 Excel transaction pipeline.
@@ -1230,14 +1266,16 @@ pub fn apply_dxf_quantity_with_filesystem(
     }
 
     // Recompute the entire DXF -> Geometry -> Measurement -> Quantity -> Table -> Fingerprint pipeline
-    let recomputed = preview_dxf_quantity(workspace, &apply_request.request)?;
+    let (recomputed, expected_dxf_digest) =
+        preview_dxf_quantity_internal(workspace, &apply_request.request)?;
 
-    if recomputed.preview_token != apply_request.preview_token {
-        return Err(
-            "preview token is invalid or stale: source DXF, project revision, configuration, or target workbook changed since preview"
-                .into(),
-        );
-    }
+    let verified_payload = cemp_project::security::SignedApprovalToken::verify(
+        &apply_request.preview_token,
+        "dxf.quantity.apply.v1",
+        &expected_dxf_digest,
+        Some(&recomputed.project_id),
+        Some(recomputed.project_revision),
+    )?;
 
     if recomputed.reconciliation_passed == Some(false) {
         let diag_summary = recomputed
@@ -1270,6 +1308,11 @@ pub fn apply_dxf_quantity_with_filesystem(
                 .into(),
         );
     }
+
+    cemp_project::security::ApprovalLedger::consume_platform_nonce(
+        Some(workspace),
+        &verified_payload.nonce,
+    )?;
 
     let expected_report = recomputed.quantity_report.clone();
     let validator = |imported_table: &EngineeringTable| -> Result<(), String> {

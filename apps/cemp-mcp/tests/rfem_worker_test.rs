@@ -1083,11 +1083,16 @@ async fn test_approval_token_tampering_and_clock_skew() {
 async fn test_signing_key_fails_closed_when_invalid() {
     let _guard = ENV_LOCK.lock().await;
     let _ = set_test_approval_signing_key(None);
+    let prev_platform_key = std::env::var_os("CEMP_APPROVAL_KEY");
+    std::env::remove_var("CEMP_APPROVAL_KEY");
     std::env::set_var("CEMP_RFEM_APPROVAL_KEY", "short_key_under_32_bytes");
     let res = cemp_mcp::workers::rfem::get_approval_signing_key();
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("too short"));
     std::env::remove_var("CEMP_RFEM_APPROVAL_KEY");
+    if let Some(prev) = prev_platform_key {
+        std::env::set_var("CEMP_APPROVAL_KEY", prev);
+    }
 }
 
 #[tokio::test]
@@ -1275,9 +1280,14 @@ async fn test_untrusted_approved_boolean_alone_cannot_authorize_mutation() {
 async fn test_signing_key_fails_closed_without_configuration() {
     let _guard = ENV_LOCK.lock().await;
     let _ = set_test_approval_signing_key(None);
+    let prev_platform_key = std::env::var_os("CEMP_APPROVAL_KEY");
+    std::env::remove_var("CEMP_APPROVAL_KEY");
     std::env::remove_var("CEMP_RFEM_APPROVAL_KEY");
 
     let res = cemp_mcp::workers::rfem::get_approval_signing_key();
+    if let Some(prev) = prev_platform_key {
+        std::env::set_var("CEMP_APPROVAL_KEY", prev);
+    }
     assert!(
         res.is_err(),
         "Must fail closed when CEMP_RFEM_APPROVAL_KEY is unset"
@@ -2713,4 +2723,80 @@ fn test_m65_harness_results_cli_validation() {
         .output()
         .expect("exec");
     assert_eq!(out_conflict.status.code(), Some(3));
+}
+
+#[tokio::test]
+async fn test_core002_cemp_server_persists_worker_runtime_and_audit_log_across_calls() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
+    let td = tempdir().expect("tempdir");
+
+    let server = cemp_mcp::CempServer::new(td.path().to_path_buf());
+
+    // Initially empty (lazy initialization on first use)
+    let init_len = server
+        .rfem_runtime
+        .inspect(|opt| opt.map(|rt| rt.operation_ledger_len()))
+        .await;
+    assert_eq!(init_len, None);
+
+    // Call 1: health
+    let r1 = cemp_mcp::workflows::rfem::get_rfem_health_workflow_with_slot(
+        &server.workspace,
+        &server.rfem_runtime,
+        &RfemHealthParams::default(),
+    )
+    .await;
+    assert!(r1.is_ok(), "call 1 failed: {r1:?}");
+
+    let (ledger_1, audit_1, state_1) = server
+        .rfem_runtime
+        .inspect(|opt| {
+            let rt = opt.expect("persistent runtime initialized after call 1");
+            (
+                rt.operation_ledger_len(),
+                rt.audit_log().snapshot().len(),
+                rt.worker_state(RFEM_WORKER_ID).ok(),
+            )
+        })
+        .await;
+    assert_eq!(ledger_1, 1);
+    assert!(
+        audit_1 >= 3,
+        "expected startup+operation audit events, got {audit_1}"
+    );
+    assert_eq!(
+        state_1,
+        Some(cemp_mcp::workers::runtime::WorkerLifecycleState::Ready)
+    );
+
+    // Call 2: health again reuses same Ready worker and accumulates operation_ledger & audit_log
+    let r2 = cemp_mcp::workflows::rfem::get_rfem_health_workflow_with_slot(
+        &server.workspace,
+        &server.rfem_runtime,
+        &RfemHealthParams::default(),
+    )
+    .await;
+    assert!(r2.is_ok(), "call 2 failed: {r2:?}");
+
+    let (ledger_2, audit_2) = server
+        .rfem_runtime
+        .inspect(|opt| {
+            let rt = opt.expect("persistent runtime present after call 2");
+            (rt.operation_ledger_len(), rt.audit_log().snapshot().len())
+        })
+        .await;
+    assert_eq!(ledger_2, 2);
+    assert!(
+        audit_2 > audit_1,
+        "audit log must accumulate across calls: {audit_2} <= {audit_1}"
+    );
+
+    // Explicit clean shutdown drains slot cleanly
+    server.shutdown_workers("test complete").await;
+    let after_shutdown = server.rfem_runtime.inspect(|opt| opt.is_some()).await;
+    assert!(!after_shutdown);
 }

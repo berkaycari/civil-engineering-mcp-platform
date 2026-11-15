@@ -36,6 +36,9 @@ public sealed class PreviewTokenPayload
     [JsonPropertyName("expires_utc_filetime")]
     public long ExpiresUtcFileTime { get; set; }
 
+    [JsonPropertyName("nonce")]
+    public string Nonce { get; set; } = string.Empty;
+
     [JsonPropertyName("bridge_protocol_version")]
     public string BridgeProtocolVersion { get; set; } = BridgeProtocolConstants.ProtocolId;
 
@@ -109,6 +112,7 @@ public static class PreviewTokenHelper
             BatchSha256 = ComputeBatchSha256(batch),
             IssuedUtcFileTime = now.ToFileTime(),
             ExpiresUtcFileTime = expires.ToFileTime(),
+            Nonce = Guid.NewGuid().ToString("N"),
             BridgeProtocolVersion = BridgeProtocolConstants.ProtocolId,
             PluginVersion = BridgeProtocolConstants.PluginVersion
         };
@@ -181,6 +185,12 @@ public static class PreviewTokenHelper
         catch (Exception ex)
         {
             throw new HostExecutionException("PREVIEW_TOKEN_INVALID", $"Failed to parse preview token payload: {ex.Message}");
+        }
+
+        // Check nonce presence for single-use replay protection
+        if (string.IsNullOrWhiteSpace(payload.Nonce) || payload.Nonce.Length < 16)
+        {
+            throw new HostExecutionException("PREVIEW_TOKEN_INVALID", "Preview token is missing a valid single-use nonce.");
         }
 
         // Check expiration

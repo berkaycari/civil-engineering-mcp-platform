@@ -19,6 +19,17 @@ use std::fs;
 use std::path::Path;
 
 fn setup_workspace() -> tempfile::TempDir {
+    static INIT_KEY: std::sync::Once = std::sync::Once::new();
+    INIT_KEY.call_once(|| {
+        #[cfg(debug_assertions)]
+        cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
+            .expect("configure test approval signing key");
+        #[cfg(not(debug_assertions))]
+        std::env::set_var(
+            cemp_project::security::ENV_PLATFORM_APPROVAL_KEY,
+            "cemp_test_approval_secret_key_32_bytes_long!",
+        );
+    });
     let dir = tempfile::tempdir().unwrap();
     handle_project_init(dir.path(), "M3.5 Headless Takeoff Test", Some("SI_M_KN")).unwrap();
     dir
@@ -837,7 +848,9 @@ EOF"#;
         ),
     )
     .unwrap();
-    assert_eq!(p_mm.preview_token, p_mm_second.preview_token);
+    assert!(p_mm.preview_token.starts_with("cemp.ptok.v1."));
+    assert!(p_mm_second.preview_token.starts_with("cemp.ptok.v1."));
+    assert_ne!(p_mm.preview_token, p_mm_second.preview_token);
     assert_eq!(p_mm.table, p_mm_second.table);
     assert_eq!(p_mm.quantity_rows, p_mm_second.quantity_rows);
 }
@@ -993,9 +1006,11 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
     );
     let base_preview = preview_dxf_quantity(dir.path(), &base_req).unwrap();
 
-    // Identical inputs generate identical fingerprints
+    // Identical inputs generate distinct single-use signed tokens (unique nonces)
     let repeat_preview = preview_dxf_quantity(dir.path(), &base_req).unwrap();
-    assert_eq!(base_preview.preview_token, repeat_preview.preview_token);
+    assert!(base_preview.preview_token.starts_with("cemp.ptok.v1."));
+    assert!(repeat_preview.preview_token.starts_with("cemp.ptok.v1."));
+    assert_ne!(base_preview.preview_token, repeat_preview.preview_token);
 
     // 1. Source DXF path changed (even with identical bytes!)
     let mut req_path = base_req.clone();
@@ -1130,17 +1145,15 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
         table: &base_preview.table,
         inner_excel_preview_token: &base_preview.inner_excel_preview_token,
     };
-    assert_eq!(
-        compute_dxf_quantity_preview_token(&base_token_input).unwrap(),
-        base_preview.preview_token
-    );
+    let base_fingerprint = compute_dxf_quantity_preview_token(&base_token_input).unwrap();
+    assert_eq!(base_fingerprint.len(), 64);
 
     // 13. Project identity changed
     let mut by_proj_id = base_token_input.clone();
     by_proj_id.project_id = "DIFFERENT-PROJECT-ID";
     assert_ne!(
         compute_dxf_quantity_preview_token(&by_proj_id).unwrap(),
-        base_preview.preview_token
+        base_fingerprint
     );
 
     // 14. Project revision changed
@@ -1148,7 +1161,7 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
     by_proj_rev.project_revision = base_preview.project_revision + 1;
     assert_ne!(
         compute_dxf_quantity_preview_token(&by_proj_rev).unwrap(),
-        base_preview.preview_token
+        base_fingerprint
     );
 
     // 15. EngineeringTable cell changed
@@ -1161,7 +1174,7 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
     by_table_cell.table = &modified_table;
     assert_ne!(
         compute_dxf_quantity_preview_token(&by_table_cell).unwrap(),
-        base_preview.preview_token
+        base_fingerprint
     );
 
     // EngineeringTable row added
@@ -1173,7 +1186,7 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
     by_table_row.table = &added_row_table;
     assert_ne!(
         compute_dxf_quantity_preview_token(&by_table_row).unwrap(),
-        base_preview.preview_token
+        base_fingerprint
     );
 
     // 16. Inner Excel preview token changed
@@ -1181,7 +1194,7 @@ fn test_preview_token_sensitivity_across_all_bound_inputs() {
     by_inner_token.inner_excel_preview_token = "modified_inner_excel_token";
     assert_ne!(
         compute_dxf_quantity_preview_token(&by_inner_token).unwrap(),
-        base_preview.preview_token
+        base_fingerprint
     );
 
     // 17. Manually corrupted token rejected on apply
@@ -1608,12 +1621,14 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             ),
         ],
     );
-    let update_preview = preview_dxf_quantity(dir.path(), &update_req).unwrap();
-    let apply_req = DxfQuantityApplyRequest {
-        request: update_req,
-        preview_token: update_preview.preview_token,
-        approved: true,
-        allow_partial_results: false,
+    let fresh_apply = || {
+        let p = preview_dxf_quantity(dir.path(), &update_req).unwrap();
+        DxfQuantityApplyRequest {
+            request: update_req.clone(),
+            preview_token: p.preview_token,
+            approved: true,
+            allow_partial_results: false,
+        }
     };
 
     // 1. Workbook temp creation failure -> preserves original workbook and manifest
@@ -1622,8 +1637,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_create_temp_label: Some("workbook".into()),
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_inj).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_inj)
+            .unwrap_err();
         assert!(err.contains("injected temp creation failure"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
         assert_eq!(
@@ -1638,8 +1653,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_create_workbook_bytes: true,
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_inj).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_inj)
+            .unwrap_err();
         assert!(err.contains("injected workbook serialization failure"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
 
@@ -1647,8 +1662,9 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_temp_write_label: Some("workbook".into()),
             ..Default::default()
         };
-        let err_w = apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_write_inj)
-            .unwrap_err();
+        let err_w =
+            apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_write_inj)
+                .unwrap_err();
         assert!(err_w.contains("failed to write temporary workbook"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
     }
@@ -1659,8 +1675,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_readback_inspect: true,
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_insp).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_insp)
+            .unwrap_err();
         assert!(err.contains("failed to inspect generated temporary workbook"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
 
@@ -1668,8 +1684,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             corrupt_readback_quantity_value: true,
             ..Default::default()
         };
-        let err_sem =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_sem).unwrap_err();
+        let err_sem = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_sem)
+            .unwrap_err();
         assert!(err_sem.contains("readback verification"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
     }
@@ -1680,8 +1696,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_backup: true,
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_bak).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_bak)
+            .unwrap_err();
         assert!(err.contains("injected backup creation failure"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
     }
@@ -1692,8 +1708,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_backup_digest: true,
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_dig).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_dig)
+            .unwrap_err();
         assert!(err.contains("backup digest calculation failed"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
 
@@ -1702,7 +1718,7 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             ..Default::default()
         };
         let err_mismatch =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_corrupt_dig)
+            apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_corrupt_dig)
                 .unwrap_err();
         assert!(err_mismatch.contains("backup digest mismatch"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
@@ -1714,8 +1730,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_replace_rename: true,
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_rep).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_rep)
+            .unwrap_err();
         assert!(err.contains("previous output restored"));
         assert_eq!(file_digest(&xlsx_path).unwrap().0, baseline_xlsx_sha);
     }
@@ -1726,8 +1742,8 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_manifest_replace: true,
             ..Default::default()
         };
-        let err =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_man).unwrap_err();
+        let err = apply_dxf_quantity_with_filesystem(dir.path(), &fresh_apply(), &mut fs_man)
+            .unwrap_err();
         assert!(
             err.contains("manifest registration failed")
                 && err.contains("previous workbook restored")
@@ -1742,7 +1758,7 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
     // 8. Concurrent apply attempts blocked by in-process workbook lock
     {
         let _lock = acquire_workbook_lock(&xlsx_path).unwrap();
-        let err = apply_dxf_quantity(dir.path(), &apply_req).unwrap_err();
+        let err = apply_dxf_quantity(dir.path(), &fresh_apply()).unwrap_err();
         assert!(err.contains("currently locked by another in-progress operation"));
     }
 
@@ -1753,8 +1769,9 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             fail_workbook_backup_cleanup: true,
             ..Default::default()
         };
+        let commit_req = fresh_apply();
         let report =
-            apply_dxf_quantity_with_filesystem(dir.path(), &apply_req, &mut fs_clean).unwrap();
+            apply_dxf_quantity_with_filesystem(dir.path(), &commit_req, &mut fs_clean).unwrap();
         assert!(report.committed);
         assert!(report.readback_verified);
         assert!(report.quantity_report_readback_verified);
@@ -1766,6 +1783,15 @@ fn test_m3_5_4_failure_injection_matrix_and_concurrency_locking() {
             handle_manifest_verify(dir.path(), None)
                 .unwrap()
                 .is_all_valid
+        );
+
+        // SEC-002: Replaying the consumed preview_token must fail closed even on the same workspace
+        let replay_err = apply_dxf_quantity(dir.path(), &commit_req).unwrap_err();
+        assert!(
+            replay_err.contains("already been consumed")
+                || replay_err.contains("replay")
+                || replay_err.contains("stale"),
+            "unexpected replay error: {replay_err}"
         );
     }
 
@@ -1840,7 +1866,7 @@ fn test_m3_5_5_dxf_source_snapshot_integrity_and_pre_replacement_validation() {
             Some(expected_sha256.as_str())
         );
     }
-    assert!(preview.preview_token.starts_with("sha256:") || preview.preview_token.len() == 64);
+    assert!(preview.preview_token.starts_with("cemp.ptok.v1."));
     assert!(preview.can_apply);
 
     // 2. Successful preview and apply with unchanged source

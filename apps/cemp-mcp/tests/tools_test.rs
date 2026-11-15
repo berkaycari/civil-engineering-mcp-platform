@@ -184,6 +184,147 @@ fn test_system_info_real_system() {
     assert_eq!(report.workspace_path, temp_dir.to_string_lossy());
 }
 
+struct EnvMockDetector {
+    base: MockDetector,
+    env_vars: Vec<(&'static str, String)>,
+}
+
+impl EnvironmentDetector for EnvMockDetector {
+    fn os(&self) -> &str {
+        self.base.os()
+    }
+    fn arch(&self) -> &str {
+        self.base.arch()
+    }
+    fn check_file_exists(&self, path: &Path) -> bool {
+        self.base.check_file_exists(path)
+    }
+    fn check_dir_exists(&self, path: &Path) -> bool {
+        self.base.check_dir_exists(path)
+    }
+    fn read_dir_entries(&self, path: &Path) -> Vec<String> {
+        self.base.read_dir_entries(path)
+    }
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.env_vars
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.clone())
+    }
+}
+
+#[test]
+fn test_system_info_detects_non_c_drive_apps_and_env_overrides() {
+    // 1. Non-C:\ multi-drive Windows discovery (D:\ and E:\)
+    let autocad_dir = PathBuf::from(r"D:\Autocad");
+    let acad_2027 = autocad_dir.join("AutoCAD 2027").join("acad.exe");
+    let rfem_vendor = PathBuf::from(r"D:\Dlubal");
+    let rfem_exe = rfem_vendor.join("RFEM 6.16").join("bin").join("RFEM6.exe");
+    let excel_exe = PathBuf::from(r"D:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE");
+    let primavera_exe = PathBuf::from(r"E:\Oracle\Primavera P6\P6 Professional\PM.exe");
+    let csi_vendor = PathBuf::from(r"E:\Computers and Structures");
+    let sap_exe = csi_vendor.join("SAP2000 26").join("SAP2000.exe");
+    let dotnet_runtime = PathBuf::from(r"D:\Program Files\dotnet\shared\Microsoft.NETCore.App");
+    let dotnet_sdk = PathBuf::from(r"D:\Program Files\dotnet\sdk");
+
+    let mock = MockDetector {
+        os: "windows",
+        arch: "x86_64",
+        files: vec![
+            acad_2027.clone(),
+            rfem_exe.clone(),
+            excel_exe.clone(),
+            primavera_exe.clone(),
+            sap_exe.clone(),
+        ],
+        dirs: vec![
+            autocad_dir.clone(),
+            rfem_vendor.clone(),
+            csi_vendor.clone(),
+            dotnet_runtime,
+            dotnet_sdk.clone(),
+        ],
+        dir_entries: vec![
+            (autocad_dir, vec!["AutoCAD 2027".into()]),
+            (rfem_vendor, vec!["RFEM 6.16".into()]),
+            (csi_vendor, vec!["SAP2000 26".into()]),
+            (dotnet_sdk, vec!["10.0.100".into()]),
+        ],
+    };
+
+    let report = detect_system_info(&mock, Path::new("workspace"));
+    assert!(report.autocad_installed);
+    let acad_msg = report.autocad_details.unwrap();
+    assert!(acad_msg.contains("AutoCAD 2027 (R26.0)"), "{acad_msg}");
+    assert!(acad_msg.contains(r"D:\Autocad\AutoCAD 2027\acad.exe"));
+
+    assert!(report.rfem_installed);
+    assert!(report
+        .rfem_details
+        .unwrap()
+        .contains(r"D:\Dlubal\RFEM 6.16\bin\RFEM6.exe"));
+
+    assert!(report.excel_installed);
+    assert!(report.excel_details.unwrap().contains("EXCEL.EXE"));
+
+    assert!(report.primavera_installed);
+    assert!(report.primavera_details.unwrap().contains("PM.exe"));
+
+    assert!(report.sap2000_installed);
+    assert!(report.sap2000_details.unwrap().contains("SAP2000.exe"));
+
+    assert!(report.dotnet_runtime_installed);
+    assert!(report.dotnet_sdk_installed);
+
+    // 2. Explicit environment variable overrides (CEMP_*_EXE)
+    let custom_acad = PathBuf::from(r"Z:\CAD\acad.exe");
+    let custom_rfem = PathBuf::from(r"Z:\FEA\RFEM6.exe");
+    let custom_excel = PathBuf::from(r"Z:\Office\EXCEL.EXE");
+    let custom_p6 = PathBuf::from(r"Z:\Sched\PM.exe");
+    let env_mock = EnvMockDetector {
+        base: MockDetector {
+            os: "windows",
+            arch: "x86_64",
+            files: vec![
+                custom_acad.clone(),
+                custom_rfem.clone(),
+                custom_excel.clone(),
+                custom_p6.clone(),
+            ],
+            dirs: vec![],
+            dir_entries: vec![],
+        },
+        env_vars: vec![
+            ("CEMP_AUTOCAD_EXE", custom_acad.display().to_string()),
+            ("CEMP_RFEM_EXE", custom_rfem.display().to_string()),
+            ("CEMP_EXCEL_EXE", custom_excel.display().to_string()),
+            ("CEMP_PRIMAVERA_EXE", custom_p6.display().to_string()),
+        ],
+    };
+
+    let override_report = detect_system_info(&env_mock, Path::new("workspace"));
+    assert!(override_report.autocad_installed);
+    assert!(override_report
+        .autocad_details
+        .unwrap()
+        .contains("CEMP_AUTOCAD_EXE"));
+    assert!(override_report.rfem_installed);
+    assert!(override_report
+        .rfem_details
+        .unwrap()
+        .contains("CEMP_RFEM_EXE"));
+    assert!(override_report.excel_installed);
+    assert!(override_report
+        .excel_details
+        .unwrap()
+        .contains("CEMP_EXCEL_EXE"));
+    assert!(override_report.primavera_installed);
+    assert!(override_report
+        .primavera_details
+        .unwrap()
+        .contains("CEMP_PRIMAVERA_EXE"));
+}
+
 #[test]
 fn test_project_init_validation_and_overwrite_protection() {
     let test_dir = std::env::temp_dir().join(format!("cemp_tools_test_{}", uuid::Uuid::new_v4()));
@@ -413,8 +554,23 @@ fn test_failed_manifest_restoration_reports_recovery_path() {
     let _ = fs::remove_dir_all(workspace);
 }
 
+fn ensure_test_signing_key() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        #[cfg(debug_assertions)]
+        cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
+            .expect("configure test approval signing key");
+        #[cfg(not(debug_assertions))]
+        std::env::set_var(
+            cemp_project::security::ENV_PLATFORM_APPROVAL_KEY,
+            "cemp_test_approval_secret_key_32_bytes_long!",
+        );
+    });
+}
+
 #[test]
 fn test_dxf_quantity_mcp_handlers_validation_preview_and_apply() {
+    ensure_test_signing_key();
     use cemp_excel::GeometryMeasurementKind;
     use workflows::dxf_quantity::{
         ExpectedQuantityTotalInput, LayerRecipeOperation, LayerTakeoffRecipe,
@@ -548,6 +704,7 @@ fn test_dxf_quantity_mcp_handlers_validation_preview_and_apply() {
 
 #[test]
 fn test_dxf_quantity_mcp_handlers_partial_reconciliation_units_and_row_truncation() {
+    ensure_test_signing_key();
     use cemp_excel::GeometryMeasurementKind;
     use workflows::dxf_quantity::{
         ExpectedQuantityTotalInput, LayerRecipeOperation, LayerTakeoffRecipe, TakeoffCompleteness,
@@ -681,6 +838,7 @@ fn test_dxf_quantity_mcp_handlers_partial_reconciliation_units_and_row_truncatio
 #[test]
 fn test_excel_table_apply_with_pre_replacement_validator_failure_cleans_temp_and_preserves_target()
 {
+    ensure_test_signing_key();
     use cemp_units::{
         TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableRow,
     };
@@ -755,6 +913,149 @@ fn test_excel_table_apply_with_pre_replacement_validator_failure_cleans_temp_and
         assert!(
             !name.contains(".workbook.cemp-tmp-"),
             "temp file was not cleaned up: {name}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
+fn test_sec002_excel_signed_token_tamper_replay_and_sec003_concurrent_manifest_lock() {
+    ensure_test_signing_key();
+    use cemp_project::manifest::{ArtifactManifest, ArtifactType};
+    use cemp_units::{
+        TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableRow,
+    };
+
+    let workspace = std::env::temp_dir().join(format!("cemp_sec002_003_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&workspace).unwrap();
+    tools::handle_project_init(&workspace, "Security H1 Test", None).unwrap();
+
+    let table = cemp_units::EngineeringTable {
+        definition: TableDefinition {
+            id: "schedule".into(),
+            name: "Schedule".into(),
+            worksheet: "Schedule".into(),
+            columns: vec![TableColumn {
+                id: "count".into(),
+                name: "Count".into(),
+                data_type: TableDataType::Integer,
+                required: true,
+            }],
+            provenance: None,
+        },
+        rows: vec![TableRow {
+            id: "R-1".into(),
+            cells: vec![TableCell {
+                value: TableCellValue::Integer(7),
+                source: None,
+            }],
+        }],
+    };
+
+    let preview_params = tools::ExcelTablePreviewParams {
+        output_file: "schedule.xlsx".into(),
+        worksheet: "Schedule".into(),
+        table: table.clone(),
+    };
+    let preview = tools::handle_excel_table_preview(&workspace, &preview_params).unwrap();
+    assert!(preview.preview_token.starts_with("cemp.ptok.v1."));
+
+    // 1. Unsigned 64-hex legacy SHA-256 token MUST be rejected
+    let legacy_err = tools::handle_excel_table_apply(
+        &workspace,
+        &tools::ExcelTableApplyParams {
+            output_file: "schedule.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table: table.clone(),
+            preview_token: "a".repeat(64),
+            approved: true,
+            expected_project_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert!(legacy_err.contains("invalid or stale"));
+
+    // 2. Tampered HMAC signature MUST be rejected
+    let mut tampered = preview.preview_token.clone();
+    let last_char = if tampered.ends_with('0') { '1' } else { '0' };
+    tampered.pop();
+    tampered.push(last_char);
+    let tamper_err = tools::handle_excel_table_apply(
+        &workspace,
+        &tools::ExcelTableApplyParams {
+            output_file: "schedule.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table: table.clone(),
+            preview_token: tampered,
+            approved: true,
+            expected_project_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert!(tamper_err.contains("HMAC") || tamper_err.contains("invalid or stale"));
+
+    // 3. Valid single-use token commits cleanly
+    let applied = tools::handle_excel_table_apply(
+        &workspace,
+        &tools::ExcelTableApplyParams {
+            output_file: "schedule.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table: table.clone(),
+            preview_token: preview.preview_token.clone(),
+            approved: true,
+            expected_project_revision: None,
+        },
+    )
+    .unwrap();
+    assert!(applied.committed);
+    assert!(workspace
+        .join(".cemp")
+        .join("approval_ledger.json")
+        .is_file());
+
+    // 4. Deleting output and attempting replay of exact consumed token MUST still be rejected by nonce ledger
+    fs::remove_file(workspace.join("schedule.xlsx")).unwrap();
+    let replay_err = tools::handle_excel_table_apply(
+        &workspace,
+        &tools::ExcelTableApplyParams {
+            output_file: "schedule.xlsx".into(),
+            worksheet: "Schedule".into(),
+            table,
+            preview_token: preview.preview_token,
+            approved: true,
+            expected_project_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        replay_err.contains("already been consumed"),
+        "expected replay rejection, got: {replay_err}"
+    );
+
+    // 5. SEC-003: Concurrent locked manifest registrations never overwrite/drop each other's artifacts
+    let mut handles = Vec::new();
+    for idx in 0..8 {
+        let ws_clone = workspace.clone();
+        handles.push(std::thread::spawn(move || {
+            let rel = format!("reports/concurrent_{idx}.txt");
+            let full = ws_clone.join(&rel);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(&full, format!("payload-{idx}")).unwrap();
+            ArtifactManifest::register_artifact_with_lock(&ws_clone, &rel, ArtifactType::Other)
+                .unwrap()
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let manifest = ArtifactManifest::load_from_file(&workspace.join("manifest.json")).unwrap();
+    for idx in 0..8 {
+        let expected_rel = format!("reports/concurrent_{idx}.txt");
+        assert!(
+            manifest.artifacts.iter().any(|e| e.path == expected_rel),
+            "missing concurrently registered artifact '{expected_rel}'"
         );
     }
 

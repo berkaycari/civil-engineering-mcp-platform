@@ -1,6 +1,6 @@
 //! RFEM 6 API Connectivity & Workflows (M6.1 - M6.4).
 
-use crate::workers::audit::WorkerAuditLog;
+use crate::workers::audit::{WorkerAuditLog, DEFAULT_MAX_AUDIT_EVENTS};
 use crate::workers::registry::WorkerRegistry;
 pub use crate::workers::rfem::{
     canonicalize_loading_filter, compute_canonical_analysis_plan_hash,
@@ -17,7 +17,10 @@ pub use crate::workers::rfem::{
     CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
     CAP_RFEM_MODEL_MUTATE, CAP_RFEM_RESULTS_EXTRACT, CAP_RFEM_RESULTS_PREVIEW, RFEM_WORKER_ID,
 };
-use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
+use crate::workers::runtime::{
+    acquire_scoped_runtime, PersistentWorkerSlot, ScopedWorkerRuntime, WorkerExecutionRequest,
+    WorkerRuntime,
+};
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
 use sha2::Digest;
 use std::collections::BTreeMap;
@@ -80,8 +83,12 @@ fn create_rfem_worker_runtime(
 
     let working_roots = vec![workspace.to_path_buf()];
 
-    let mut registry = WorkerRegistry::new(trusted_roots, working_roots, WorkerAuditLog::new(64))
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
+    let mut registry = WorkerRegistry::new(
+        trusted_roots,
+        working_roots,
+        WorkerAuditLog::new(DEFAULT_MAX_AUDIT_EVENTS),
+    )
+    .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
     register_rfem_worker(&mut registry, python_exe, worker_script, workspace)
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
@@ -89,9 +96,47 @@ fn create_rfem_worker_runtime(
     Ok(WorkerRuntime::new(registry, Some(workspace.to_path_buf())))
 }
 
+async fn acquire_rfem_runtime<'a>(
+    workspace: &Path,
+    python_exe: &Path,
+    worker_script: &Path,
+    slot: Option<&'a PersistentWorkerSlot>,
+) -> Result<ScopedWorkerRuntime<'a>, RfemWorkflowError> {
+    let fingerprint = vec![
+        workspace.to_path_buf(),
+        python_exe.to_path_buf(),
+        worker_script.to_path_buf(),
+    ];
+    acquire_scoped_runtime(
+        slot,
+        RFEM_WORKER_ID,
+        fingerprint,
+        || create_rfem_worker_runtime(workspace, python_exe, worker_script),
+        RfemWorkflowError::WorkerRuntime,
+    )
+    .await
+}
+
 /// Orchestrates the `cemp_rfem_health` workflow.
 pub async fn get_rfem_health_workflow(
     workspace: &Path,
+    params: &RfemHealthParams,
+) -> Result<RfemHealthReport, RfemWorkflowError> {
+    get_rfem_health_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_rfem_health` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn get_rfem_health_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemHealthParams,
+) -> Result<RfemHealthReport, RfemWorkflowError> {
+    get_rfem_health_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn get_rfem_health_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     params: &RfemHealthParams,
 ) -> Result<RfemHealthReport, RfemWorkflowError> {
     validate_rfem_endpoint(params.host.as_deref(), params.port)
@@ -121,11 +166,7 @@ pub async fn get_rfem_health_workflow(
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
 
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await?;
 
     let payload = serde_json::to_value(params)
         .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
@@ -147,8 +188,8 @@ pub async fn get_rfem_health_workflow(
         .await
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "workflow completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "workflow completed")
         .await;
 
     if outcome.state == OperationState::Succeeded {
@@ -174,6 +215,23 @@ pub async fn get_rfem_application_info_workflow(
     workspace: &Path,
     params: &RfemApplicationInfoParams,
 ) -> Result<RfemApplicationInfoReport, RfemWorkflowError> {
+    get_rfem_application_info_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_rfem_application_info` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn get_rfem_application_info_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemApplicationInfoParams,
+) -> Result<RfemApplicationInfoReport, RfemWorkflowError> {
+    get_rfem_application_info_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn get_rfem_application_info_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    params: &RfemApplicationInfoParams,
+) -> Result<RfemApplicationInfoReport, RfemWorkflowError> {
     validate_rfem_endpoint(params.host.as_deref(), params.port)
         .map_err(RfemWorkflowError::EndpointSecurity)?;
 
@@ -187,11 +245,7 @@ pub async fn get_rfem_application_info_workflow(
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
 
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await?;
 
     let payload = serde_json::to_value(params)
         .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
@@ -213,8 +267,8 @@ pub async fn get_rfem_application_info_workflow(
         .await
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "workflow completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "workflow completed")
         .await;
 
     if outcome.state == OperationState::Succeeded {
@@ -241,6 +295,23 @@ pub async fn inspect_rfem_model_workflow(
     workspace: &Path,
     params: &RfemInspectModelParams,
 ) -> Result<RfemInspectModelReport, RfemWorkflowError> {
+    inspect_rfem_model_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_rfem_inspect_model` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn inspect_rfem_model_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemInspectModelParams,
+) -> Result<RfemInspectModelReport, RfemWorkflowError> {
+    inspect_rfem_model_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn inspect_rfem_model_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    params: &RfemInspectModelParams,
+) -> Result<RfemInspectModelReport, RfemWorkflowError> {
     validate_rfem_endpoint(params.host.as_deref(), params.port)
         .map_err(RfemWorkflowError::EndpointSecurity)?;
 
@@ -254,11 +325,7 @@ pub async fn inspect_rfem_model_workflow(
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
 
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await?;
 
     let payload = serde_json::to_value(params)
         .map_err(|e| RfemWorkflowError::Serialization(e.to_string()))?;
@@ -280,8 +347,8 @@ pub async fn inspect_rfem_model_workflow(
         .await
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "workflow completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "workflow completed")
         .await;
 
     if outcome.state == OperationState::Succeeded {
@@ -440,6 +507,23 @@ pub async fn apply_rfem_model_workflow(
     workspace: &Path,
     params: &RfemModelApplyParams,
 ) -> Result<RfemModelApplyReport, RfemWorkflowError> {
+    apply_rfem_model_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_model_apply` / `cemp_rfem_model_apply` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn apply_rfem_model_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemModelApplyParams,
+) -> Result<RfemModelApplyReport, RfemWorkflowError> {
+    apply_rfem_model_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn apply_rfem_model_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    params: &RfemModelApplyParams,
+) -> Result<RfemModelApplyReport, RfemWorkflowError> {
     // 1. Enforce explicit human approval
     if !params.approved {
         return Err(RfemWorkflowError::ApprovalRequired);
@@ -501,11 +585,7 @@ pub async fn apply_rfem_model_workflow(
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
 
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await?;
 
     let payload = serde_json::json!({
         "host": params.host.as_deref().unwrap_or("127.0.0.1"),
@@ -540,8 +620,8 @@ pub async fn apply_rfem_model_workflow(
         .await
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "workflow completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "workflow completed")
         .await;
 
     if outcome.state == OperationState::Succeeded {
@@ -1249,6 +1329,7 @@ fn build_telemetry_report_from_reconcile_value(
 #[allow(clippy::too_many_arguments)]
 async fn execute_reconcile_worker_call(
     workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     host: Option<&str>,
     port: Option<u16>,
     target_model_name: Option<&str>,
@@ -1323,66 +1404,56 @@ async fn execute_reconcile_worker_call(
         };
     };
 
-    let mut runtime = match create_rfem_worker_runtime(workspace, &python_exe, &worker_script) {
-        Ok(rt) => rt,
-        Err(e) => {
-            return RfemAnalysisReconciliationReport {
-                status: "RECONCILIATION_REQUIRED".to_string(),
-                reachable: false,
-                model_found: false,
-                model_name: target_model_name.map(ToString::to_string),
-                rfem_model_id: expected_model_id.map(ToString::to_string),
-                has_results_before,
-                has_results: None,
-                reconciled_outcome: "RECONCILE_RUNTIME_INIT_FAILED".to_string(),
-                reconciliation_notes: vec![e.to_string()],
-                warnings: Vec::new(),
-                execution_mode,
-                is_fake_solver: env_mock_mode,
-                core_requests_consumed: 0,
-                core_requests_attempted: 0,
-                core_requests_failed: 0,
-                service_requests_consumed: 0,
-                service_requests_attempted: 0,
-                service_requests_failed: 0,
-                dlubal_subscription_requests_before: None,
-                dlubal_subscription_requests_after: None,
-                dlubal_subscription_counter_delta: None,
-                operation_id,
-                correlation_id,
-                unresolved_ledger_cleared: false,
-            };
+    let persistent_reconcile_required = match slot {
+        Some(persistent) => {
+            persistent
+                .inspect(|opt_rt| {
+                    opt_rt
+                        .and_then(|rt| rt.worker_snapshot(RFEM_WORKER_ID).ok())
+                        .is_some_and(|snap| snap.unreconciled_operation_id.is_some())
+                })
+                .await
         }
+        None => false,
+    };
+    let active_slot = if persistent_reconcile_required {
+        None
+    } else {
+        slot
     };
 
-    if let Err(e) = runtime.start_worker(RFEM_WORKER_ID).await {
-        return RfemAnalysisReconciliationReport {
-            status: "RECONCILIATION_REQUIRED".to_string(),
-            reachable: false,
-            model_found: false,
-            model_name: target_model_name.map(ToString::to_string),
-            rfem_model_id: expected_model_id.map(ToString::to_string),
-            has_results_before,
-            has_results: None,
-            reconciled_outcome: "RECONCILE_WORKER_START_FAILED".to_string(),
-            reconciliation_notes: vec![format!("Failed to start reconciliation worker: {e}")],
-            warnings: Vec::new(),
-            execution_mode,
-            is_fake_solver: env_mock_mode,
-            core_requests_consumed: 0,
-            core_requests_attempted: 0,
-            core_requests_failed: 0,
-            service_requests_consumed: 0,
-            service_requests_attempted: 0,
-            service_requests_failed: 0,
-            dlubal_subscription_requests_before: None,
-            dlubal_subscription_requests_after: None,
-            dlubal_subscription_counter_delta: None,
-            operation_id,
-            correlation_id,
-            unresolved_ledger_cleared: false,
+    let mut runtime =
+        match acquire_rfem_runtime(workspace, &python_exe, &worker_script, active_slot).await {
+            Ok(rt) => rt,
+            Err(e) => {
+                return RfemAnalysisReconciliationReport {
+                    status: "RECONCILIATION_REQUIRED".to_string(),
+                    reachable: false,
+                    model_found: false,
+                    model_name: target_model_name.map(ToString::to_string),
+                    rfem_model_id: expected_model_id.map(ToString::to_string),
+                    has_results_before,
+                    has_results: None,
+                    reconciled_outcome: "RECONCILE_WORKER_START_FAILED".to_string(),
+                    reconciliation_notes: vec![e.to_string()],
+                    warnings: Vec::new(),
+                    execution_mode,
+                    is_fake_solver: env_mock_mode,
+                    core_requests_consumed: 0,
+                    core_requests_attempted: 0,
+                    core_requests_failed: 0,
+                    service_requests_consumed: 0,
+                    service_requests_attempted: 0,
+                    service_requests_failed: 0,
+                    dlubal_subscription_requests_before: None,
+                    dlubal_subscription_requests_after: None,
+                    dlubal_subscription_counter_delta: None,
+                    operation_id,
+                    correlation_id,
+                    unresolved_ledger_cleared: false,
+                };
+            }
         };
-    }
 
     let op_id = operation_id
         .clone()
@@ -1413,11 +1484,11 @@ async fn execute_reconcile_worker_call(
         })
         .await;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "reconciliation completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "reconciliation completed")
         .await;
 
-    match outcome_res {
+    let result_report = match outcome_res {
         Ok(out) if out.state == OperationState::Succeeded => {
             let raw = out.data.unwrap_or_default();
             let can_clear = clear_unresolved_if_verified
@@ -1509,12 +1580,71 @@ async fn execute_reconcile_worker_call(
             correlation_id,
             unresolved_ledger_cleared: false,
         },
+    };
+
+    if persistent_reconcile_required
+        && result_report.model_found
+        && result_report.has_results.is_some()
+    {
+        if let Some(persistent) = slot {
+            let resolved_state = if result_report.has_results == Some(true) {
+                OperationState::Succeeded
+            } else {
+                OperationState::Failed
+            };
+            let fingerprint = vec![
+                workspace.to_path_buf(),
+                python_exe.clone(),
+                worker_script.clone(),
+            ];
+            if let Ok(mut guard) = persistent
+                .acquire(fingerprint, || {
+                    create_rfem_worker_runtime(workspace, &python_exe, &worker_script)
+                })
+                .await
+            {
+                if let Ok(snap) = guard.worker_snapshot(RFEM_WORKER_ID) {
+                    if let Some(unrec_id) = snap.unreconciled_operation_id {
+                        let _ = guard.acknowledge_external_reconciliation(
+                            RFEM_WORKER_ID,
+                            &unrec_id,
+                            resolved_state,
+                            None,
+                            format!(
+                                "External read-only reconciliation checked RFEM state: {}",
+                                result_report.reconciled_outcome
+                            ),
+                        );
+                    }
+                }
+            }
+        }
     }
+
+    result_report
 }
 
 /// Orchestrates standalone read-only RFEM analysis reconciliation (0 Core quota).
 pub async fn reconcile_rfem_analysis_workflow(
     workspace: &Path,
+    params: &RfemAnalysisReconcileParams,
+) -> Result<RfemAnalysisReconciliationReport, RfemWorkflowError> {
+    reconcile_rfem_analysis_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates standalone read-only RFEM analysis reconciliation on a persistent server-scoped
+/// `WorkerRuntime` (`CORE-002`).
+pub async fn reconcile_rfem_analysis_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemAnalysisReconcileParams,
+) -> Result<RfemAnalysisReconciliationReport, RfemWorkflowError> {
+    reconcile_rfem_analysis_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn reconcile_rfem_analysis_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     params: &RfemAnalysisReconcileParams,
 ) -> Result<RfemAnalysisReconciliationReport, RfemWorkflowError> {
     validate_rfem_endpoint(params.host.as_deref(), params.port)
@@ -1542,6 +1672,7 @@ pub async fn reconcile_rfem_analysis_workflow(
 
     Ok(execute_reconcile_worker_call(
         workspace,
+        slot,
         params.host.as_deref(),
         params.port,
         params.target_model_name.as_deref(),
@@ -1565,6 +1696,23 @@ pub async fn reconcile_rfem_analysis_workflow(
 /// - Read-only reconciliation (`rfem.analysis.reconcile`) on timeout or connection loss without auto-retrying calculation.
 pub async fn run_rfem_analysis_workflow(
     workspace: &Path,
+    params: &RfemAnalysisRunParams,
+) -> Result<RfemAnalysisRunReport, RfemWorkflowError> {
+    run_rfem_analysis_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_rfem_analysis_run` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn run_rfem_analysis_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemAnalysisRunParams,
+) -> Result<RfemAnalysisRunReport, RfemWorkflowError> {
+    run_rfem_analysis_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn run_rfem_analysis_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     params: &RfemAnalysisRunParams,
 ) -> Result<RfemAnalysisRunReport, RfemWorkflowError> {
     // Capture baseline execution mode early so no error path ever invents is_fake_solver=true for live failures
@@ -1731,24 +1879,20 @@ pub async fn run_rfem_analysis_workflow(
         return Err(RfemWorkflowError::WorkerScriptNotFound);
     };
 
-    let mut runtime = match create_rfem_worker_runtime(workspace, &python_exe, &worker_script) {
+    let mut runtime = match acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await
+    {
         Ok(rt) => rt,
         Err(e) => {
+            let fail_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
+            let _ = sm.transition_to(
+                cemp_structural::SolverLifecycleState::Failed,
+                fail_ms,
+                Some(format!("Failed to start worker: {e}")),
+            );
             release_preflight_failure(&e.to_string());
             return Err(e);
         }
     };
-
-    if let Err(e) = runtime.start_worker(RFEM_WORKER_ID).await {
-        let fail_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
-        let _ = sm.transition_to(
-            cemp_structural::SolverLifecycleState::Failed,
-            fail_ms,
-            Some(format!("Failed to start worker: {e}")),
-        );
-        release_preflight_failure(&e.to_string());
-        return Err(RfemWorkflowError::WorkerRuntime(e.to_string()));
-    }
 
     // 5. Transition: Preflight -> Submitted (dispatched to worker; synchronous RPC limitation documented)
     let submit_epoch_ms = current_epoch_ms().unwrap_or(start_epoch_ms);
@@ -1795,8 +1939,8 @@ pub async fn run_rfem_analysis_workflow(
         })
         .await;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "analysis workflow completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "analysis workflow completed")
         .await;
 
     let finish_epoch_ms = current_epoch_ms().unwrap_or(submit_epoch_ms);
@@ -1831,6 +1975,7 @@ pub async fn run_rfem_analysis_workflow(
             // Read-only reconciliation without retrying solver
             let reconcile_report = execute_reconcile_worker_call(
                 workspace,
+                slot,
                 params.host.as_deref(),
                 params.port,
                 target_name_opt,
@@ -2205,6 +2350,7 @@ pub async fn run_rfem_analysis_workflow(
         if needs_reconcile {
             let reconcile_report = execute_reconcile_worker_call(
                 workspace,
+                slot,
                 params.host.as_deref(),
                 params.port,
                 target_name_opt,
@@ -2808,6 +2954,49 @@ pub async fn observe_rfem_results_preview_workflow(
     expected_model_id: Option<&str>,
     loading_filter: Option<&[String]>,
 ) -> Result<serde_json::Value, RfemWorkflowError> {
+    observe_rfem_results_preview_workflow_inner(
+        workspace,
+        None,
+        host,
+        port,
+        target_model_name,
+        expected_model_id,
+        loading_filter,
+    )
+    .await
+}
+
+/// Executes read-only worker `rfem.results.preview` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn observe_rfem_results_preview_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    host: Option<&str>,
+    port: Option<u16>,
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    loading_filter: Option<&[String]>,
+) -> Result<serde_json::Value, RfemWorkflowError> {
+    observe_rfem_results_preview_workflow_inner(
+        workspace,
+        Some(slot),
+        host,
+        port,
+        target_model_name,
+        expected_model_id,
+        loading_filter,
+    )
+    .await
+}
+
+async fn observe_rfem_results_preview_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    host: Option<&str>,
+    port: Option<u16>,
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    loading_filter: Option<&[String]>,
+) -> Result<serde_json::Value, RfemWorkflowError> {
     validate_rfem_endpoint(host, port).map_err(RfemWorkflowError::EndpointSecurity)?;
     if !cfg!(windows) {
         return Err(RfemWorkflowError::UnsupportedPlatform(
@@ -2819,11 +3008,7 @@ pub async fn observe_rfem_results_preview_workflow(
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
 
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await?;
 
     let payload = serde_json::json!({
         "host": host.unwrap_or("127.0.0.1"),
@@ -2850,8 +3035,8 @@ pub async fn observe_rfem_results_preview_workflow(
         .await
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "results preview completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "results preview completed")
         .await;
 
     if outcome.state == OperationState::Succeeded {
@@ -2875,6 +3060,23 @@ pub async fn observe_rfem_results_preview_workflow(
 /// normalizes into `StructuralResultBundle` with `EngineeringTable`s -> atomic persist + SHA-256 disk readback verification (`WorkflowVerified`).
 pub async fn extract_rfem_results_workflow(
     workspace: &Path,
+    params: &RfemResultsExtractParams,
+) -> Result<RfemResultsExtractReport, RfemWorkflowError> {
+    extract_rfem_results_workflow_inner(workspace, None, params).await
+}
+
+/// Executes `cemp_rfem_results_extract` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn extract_rfem_results_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &RfemResultsExtractParams,
+) -> Result<RfemResultsExtractReport, RfemWorkflowError> {
+    extract_rfem_results_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn extract_rfem_results_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     params: &RfemResultsExtractParams,
 ) -> Result<RfemResultsExtractReport, RfemWorkflowError> {
     if !params.approved {
@@ -2972,11 +3174,7 @@ pub async fn extract_rfem_results_workflow(
     let worker_script =
         locate_rfem_worker_script().ok_or(RfemWorkflowError::WorkerScriptNotFound)?;
 
-    let mut runtime = create_rfem_worker_runtime(workspace, &python_exe, &worker_script)?;
-    runtime
-        .start_worker(RFEM_WORKER_ID)
-        .await
-        .map_err(|e| RfemWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_rfem_runtime(workspace, &python_exe, &worker_script, slot).await?;
 
     let operation_id = format!("op-rfem-results-{}", uuid::Uuid::new_v4());
     let correlation_id = format!("corr-rfem-results-{}", uuid::Uuid::new_v4());
@@ -3007,8 +3205,8 @@ pub async fn extract_rfem_results_workflow(
         .await
         .map_err(|e| RfemWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(RFEM_WORKER_ID, "results extraction completed")
+    runtime
+        .finish_ephemeral(RFEM_WORKER_ID, "results extraction completed")
         .await;
 
     let elapsed_ms = current_epoch_ms()?.saturating_sub(start_ms);

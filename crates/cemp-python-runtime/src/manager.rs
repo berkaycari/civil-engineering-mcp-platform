@@ -21,9 +21,10 @@ use crate::scientific::{
     OP_LINEAR_SYSTEM_SOLVE,
 };
 use cemp_adapter_api::{
-    negotiate_capabilities, negotiate_protocol_version, HandshakeRejectionPayload,
-    HealthQueryPayload, HostHandshakePayload, HostHandshakeResponsePayload, OperationContext,
-    OperationDeadline, OperationState, PermissionContext, PermissionScope, PlatformConstraint,
+    negotiate_capabilities, negotiate_protocol_version, prepare_std_command,
+    HandshakeRejectionPayload, HealthQueryPayload, HostHandshakePayload,
+    HostHandshakeResponsePayload, OperationContext, OperationDeadline, OperationState,
+    PermissionContext, PermissionScope, PlatformConstraint, ProcessContainmentGuard,
     ProtocolVersionRange, ShutdownRequestPayload, VerificationLevel, VersionedOperationRequest,
     WorkerMessage, WorkerMessageEnvelope,
 };
@@ -99,10 +100,227 @@ struct StderrBuffer {
     truncated: bool,
 }
 
+/// Verified worker tree file containment + optional SHA-256 manifest enforcement (`SEC-001`).
+///
+/// Ensures `run_worker.py` and every Python source file inside `<worker_root>/cemp_python_worker`
+/// canonicalizes strictly under `<worker_root>` (blocking symlink escapes), and when
+/// `expected_sha256` is provided, verifies exact file-set and digest parity.
+pub fn verify_worker_tree_containment(
+    worker_root: &Path,
+    expected_sha256: Option<&BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, String>, PythonRuntimeError> {
+    use sha2::{Digest, Sha256};
+
+    let worker_root_canon = std::fs::canonicalize(worker_root).map_err(|e| {
+        PythonRuntimeError::new(
+            codes::ERR_PYTHON_WORKER_NOT_FOUND,
+            format!("Failed to canonicalize worker root: {}", e),
+            false,
+            None,
+        )
+    })?;
+
+    let mut actual_hashes = BTreeMap::new();
+    let entrypoint = worker_root.join("run_worker.py");
+    if !entrypoint.is_file() {
+        return Err(PythonRuntimeError::new(
+            codes::ERR_PYTHON_WORKER_NOT_FOUND,
+            format!(
+                "Python worker entrypoint missing at '{}'",
+                entrypoint.display()
+            ),
+            false,
+            Some("Ensure workers/python-runtime/run_worker.py exists."),
+        ));
+    }
+    let entrypoint_canon = std::fs::canonicalize(&entrypoint).map_err(|e| {
+        PythonRuntimeError::new(
+            codes::ERR_PYTHON_WORKER_NOT_FOUND,
+            format!("Failed to canonicalize entrypoint: {}", e),
+            false,
+            None,
+        )
+    })?;
+    if !entrypoint_canon.starts_with(&worker_root_canon) {
+        return Err(PythonRuntimeError::new(
+            codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+            "Worker entrypoint escapes trusted worker_root",
+            false,
+            None,
+        ));
+    }
+    let entry_bytes = std::fs::read(&entrypoint_canon).map_err(|e| {
+        PythonRuntimeError::new(
+            codes::ERR_PYTHON_WORKER_NOT_FOUND,
+            format!("Failed to read worker entrypoint: {}", e),
+            false,
+            None,
+        )
+    })?;
+    actual_hashes.insert(
+        "run_worker.py".to_string(),
+        hex::encode(Sha256::digest(&entry_bytes)),
+    );
+
+    let pkg_dir = worker_root.join("cemp_python_worker");
+    if pkg_dir.exists() {
+        let mut stack = vec![pkg_dir];
+        while let Some(dir) = stack.pop() {
+            let dir_canon = std::fs::canonicalize(&dir).map_err(|e| {
+                PythonRuntimeError::new(
+                    codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                    format!(
+                        "Failed to canonicalize worker directory '{}': {}",
+                        dir.display(),
+                        e
+                    ),
+                    false,
+                    None,
+                )
+            })?;
+            if !dir_canon.starts_with(&worker_root_canon) {
+                return Err(PythonRuntimeError::new(
+                    codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                    format!(
+                        "Worker package directory '{}' escapes trusted worker_root",
+                        dir.display()
+                    ),
+                    false,
+                    None,
+                ));
+            }
+            let entries = std::fs::read_dir(&dir_canon).map_err(|e| {
+                PythonRuntimeError::new(
+                    codes::ERR_PYTHON_WORKER_NOT_FOUND,
+                    format!(
+                        "Failed to enumerate worker directory '{}': {}",
+                        dir_canon.display(),
+                        e
+                    ),
+                    false,
+                    None,
+                )
+            })?;
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    PythonRuntimeError::new(
+                        codes::ERR_PYTHON_WORKER_NOT_FOUND,
+                        format!("Failed reading worker directory entry: {}", e),
+                        false,
+                        None,
+                    )
+                })?;
+                let file_name = entry.file_name();
+                let name_lossy = file_name.to_string_lossy();
+                if name_lossy == "__pycache__" || name_lossy == ".pytest_cache" {
+                    continue;
+                }
+                let path = entry.path();
+                let path_canon = std::fs::canonicalize(&path).map_err(|e| {
+                    PythonRuntimeError::new(
+                        codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                        format!(
+                            "Failed to canonicalize worker path '{}': {}",
+                            path.display(),
+                            e
+                        ),
+                        false,
+                        None,
+                    )
+                })?;
+                if !path_canon.starts_with(&worker_root_canon) {
+                    return Err(PythonRuntimeError::new(
+                        codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                        format!(
+                            "Worker file '{}' symlink escapes trusted worker_root",
+                            path.display()
+                        ),
+                        false,
+                        None,
+                    ));
+                }
+                if path_canon.is_dir() {
+                    stack.push(path);
+                } else if path_canon.extension().and_then(|e| e.to_str()) == Some("py") {
+                    let rel = path_canon
+                        .strip_prefix(&worker_root_canon)
+                        .map_err(|e| {
+                            PythonRuntimeError::new(
+                                codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                                format!("Failed computing relative worker path: {}", e),
+                                false,
+                                None,
+                            )
+                        })?
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let bytes = std::fs::read(&path_canon).map_err(|e| {
+                        PythonRuntimeError::new(
+                            codes::ERR_PYTHON_WORKER_NOT_FOUND,
+                            format!(
+                                "Failed to read worker file '{}': {}",
+                                path_canon.display(),
+                                e
+                            ),
+                            false,
+                            None,
+                        )
+                    })?;
+                    actual_hashes.insert(rel, hex::encode(Sha256::digest(&bytes)));
+                }
+            }
+        }
+    }
+
+    if let Some(expected) = expected_sha256 {
+        for (rel, exp_hash) in expected {
+            let Some(act_hash) = actual_hashes.get(rel) else {
+                return Err(PythonRuntimeError::new(
+                    codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                    format!("Expected pinned worker file '{}' is missing", rel),
+                    false,
+                    None,
+                ));
+            };
+            if !act_hash.eq_ignore_ascii_case(exp_hash.trim()) {
+                return Err(PythonRuntimeError::new(
+                    codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                    format!(
+                        "SHA-256 mismatch for pinned worker file '{}' (expected {}, actual {})",
+                        rel,
+                        exp_hash.trim(),
+                        act_hash
+                    ),
+                    false,
+                    None,
+                ));
+            }
+        }
+        for rel in actual_hashes.keys() {
+            if !expected.contains_key(rel) {
+                return Err(PythonRuntimeError::new(
+                    codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
+                    format!(
+                        "Unpinned Python worker file '{}' present in worker_root",
+                        rel
+                    ),
+                    false,
+                    None,
+                ));
+            }
+        }
+    }
+
+    Ok(actual_hashes)
+}
+
 /// Active supervised Python child process communicating over `cemp.worker.ipc` v1.0 NDJSON.
 pub struct PythonWorkerProcess {
     pub worker_id: String,
     child: Child,
+    containment: Option<ProcessContainmentGuard>,
     stdin: Option<ChildStdin>,
     stdout_reader: BufReader<ChildStdout>,
     stderr_task: Option<JoinHandle<()>>,
@@ -120,19 +338,9 @@ impl PythonWorkerProcess {
         worker_root: &Path,
         limits: &PythonWorkerLimits,
     ) -> Result<Self, PythonRuntimeError> {
-        let entrypoint = worker_root.join("run_worker.py");
-        if !entrypoint.is_file() {
-            return Err(PythonRuntimeError::new(
-                codes::ERR_PYTHON_WORKER_NOT_FOUND,
-                format!(
-                    "Python worker entrypoint missing at '{}'",
-                    entrypoint.display()
-                ),
-                false,
-                Some("Ensure workers/python-runtime/run_worker.py exists."),
-            ));
-        }
+        verify_worker_tree_containment(worker_root, None)?;
 
+        let entrypoint = worker_root.join("run_worker.py");
         let worker_root_canon = std::fs::canonicalize(worker_root).map_err(|e| {
             PythonRuntimeError::new(
                 codes::ERR_PYTHON_WORKER_NOT_FOUND,
@@ -149,15 +357,6 @@ impl PythonWorkerProcess {
                 None,
             )
         })?;
-
-        if !entrypoint_canon.starts_with(&worker_root_canon) {
-            return Err(PythonRuntimeError::new(
-                codes::ERR_PYTHON_PATH_POLICY_VIOLATION,
-                "Worker entrypoint escapes trusted worker_root",
-                false,
-                None,
-            ));
-        }
 
         if !worker_spec.allowed_profiles.contains(&interpreter.profile) {
             return Err(PythonRuntimeError::new(
@@ -184,6 +383,7 @@ impl PythonWorkerProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        prepare_std_command(cmd.as_std_mut());
 
         let mut child = cmd.spawn().map_err(|e| {
             PythonRuntimeError::new(
@@ -198,6 +398,27 @@ impl PythonWorkerProcess {
                 None,
             )
         })?;
+
+        #[cfg(windows)]
+        let raw_handle = child.raw_handle();
+        #[cfg(not(windows))]
+        let raw_handle: Option<*mut std::ffi::c_void> = None;
+        // SAFETY: `raw_handle` is borrowed from `child` immediately after `spawn`.
+        let containment =
+            unsafe { ProcessContainmentGuard::attach_process(child.id(), raw_handle) }.map_err(
+                |e| {
+                    let _ = child.start_kill();
+                    PythonRuntimeError::new(
+                        codes::ERR_PYTHON_WORKER_STARTUP_FAILED,
+                        format!(
+                        "Failed to attach OS process-tree containment for Python worker '{}': {}",
+                        worker_spec.worker_id, e
+                    ),
+                        true,
+                        None,
+                    )
+                },
+            )?;
 
         let stdin = child.stdin.take().ok_or_else(|| {
             PythonRuntimeError::new(
@@ -259,6 +480,7 @@ impl PythonWorkerProcess {
         let mut proc = Self {
             worker_id: worker_spec.worker_id.clone(),
             child,
+            containment: Some(containment),
             stdin: Some(stdin),
             stdout_reader: BufReader::new(stdout),
             stderr_task: Some(stderr_task),
@@ -773,6 +995,9 @@ impl PythonWorkerProcess {
 
     pub async fn force_kill(&mut self) {
         drop(self.stdin.take());
+        if let Some(guard) = self.containment.take() {
+            let _ = guard.terminate();
+        }
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
         if let Some(handle) = self.stderr_task.take() {
@@ -1132,6 +1357,11 @@ impl PythonWorkerManager {
                 ),
             )
         })?;
+
+        verify_worker_tree_containment(
+            &self.config.worker_root,
+            self.config.expected_worker_sha256.as_ref(),
+        )?;
 
         let effective_mode = lifecycle_override.unwrap_or(worker_spec.lifecycle_mode);
         if effective_mode == WorkerLifecycleMode::FreshProcessPerOperation {

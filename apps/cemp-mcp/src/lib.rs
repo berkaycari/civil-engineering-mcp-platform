@@ -20,6 +20,8 @@ pub struct CempServer {
     pub workspace: PathBuf,
     pub tool_router: ToolRouter<Self>,
     pub python_runtime: Arc<cemp_python_runtime::PythonWorkerManager>,
+    pub autocad_runtime: crate::workers::runtime::PersistentWorkerSlot,
+    pub rfem_runtime: crate::workers::runtime::PersistentWorkerSlot,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -48,6 +50,8 @@ impl CempServer {
             workspace,
             tool_router: Self::tool_router(),
             python_runtime,
+            autocad_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
+            rfem_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
         }
     }
 
@@ -59,7 +63,15 @@ impl CempServer {
             workspace,
             tool_router: Self::tool_router(),
             python_runtime,
+            autocad_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
+            rfem_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
         }
+    }
+
+    /// Gracefully shuts down persistent worker runtimes managed by this MCP server (`CORE-002`).
+    pub async fn shutdown_workers(&self, reason: &str) {
+        self.autocad_runtime.shutdown(reason).await;
+        self.rfem_runtime.shutdown(reason).await;
     }
 
     #[tool(
@@ -313,7 +325,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::AutocadStatusParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_autocad_status(&self.workspace, &params.0).await {
+        match tools::handle_autocad_status_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -337,7 +355,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::AutocadDrawingInspectParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_autocad_drawing_inspect(&self.workspace, &params.0).await {
+        match tools::handle_autocad_drawing_inspect_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -361,7 +385,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::AutocadDrawingPreviewParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_autocad_drawing_preview_change(&self.workspace, &params.0).await {
+        match tools::handle_autocad_drawing_preview_change_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(resp) => {
                 let text = serde_json::to_string_pretty(&resp).map_err(|error| {
                     McpError::internal_error(
@@ -385,7 +415,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::AutocadDrawingApplyParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_autocad_drawing_apply_change(&self.workspace, &params.0).await {
+        match tools::handle_autocad_drawing_apply_change_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(resp) => {
                 let text = serde_json::to_string_pretty(&resp).map_err(|error| {
                     McpError::internal_error(
@@ -409,7 +445,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::AutocadExportDxfCopyParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_autocad_drawing_export_dxf_copy(&self.workspace, &params.0).await {
+        match tools::handle_autocad_drawing_export_dxf_copy_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(resp) => {
                 let text = serde_json::to_string_pretty(&resp).map_err(|error| {
                     McpError::internal_error(
@@ -433,7 +475,9 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemHealthParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_health(&self.workspace, &params.0).await {
+        match tools::handle_rfem_health_with_slot(&self.workspace, &self.rfem_runtime, &params.0)
+            .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -457,7 +501,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemApplicationInfoParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_application_info(&self.workspace, &params.0).await {
+        match tools::handle_rfem_application_info_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -481,7 +531,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemInspectModelParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_model_inspect(&self.workspace, &params.0).await {
+        match tools::handle_rfem_model_inspect_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -529,7 +585,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemModelApplyParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_model_apply(&self.workspace, &params.0).await {
+        match tools::handle_rfem_model_apply_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -599,7 +661,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemAnalysisRunParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_analysis_run(&self.workspace, &params.0).await {
+        match tools::handle_rfem_analysis_run_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -623,7 +691,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemAnalysisReconcileParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_analysis_reconcile(&self.workspace, &params.0).await {
+        match tools::handle_rfem_analysis_reconcile_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(
@@ -671,7 +745,13 @@ impl CempServer {
         &self,
         params: Parameters<tools::RfemResultsExtractParams>,
     ) -> Result<CallToolResult, McpError> {
-        match tools::handle_rfem_results_extract(&self.workspace, &params.0).await {
+        match tools::handle_rfem_results_extract_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(report) => {
                 let text = serde_json::to_string_pretty(&report).map_err(|error| {
                     McpError::internal_error(

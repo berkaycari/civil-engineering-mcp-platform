@@ -445,6 +445,47 @@ impl ArtifactManifest {
         }
     }
 
+    /// Loads an artifact manifest from disk.
+    pub fn load_from_file(path: &Path) -> Result<Self, ManifestError> {
+        let content = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&content)?)
+    }
+
+    /// Saves this manifest atomically (temp write + flush + fsync + atomic rename).
+    pub fn save_atomically(&self, path: &Path) -> Result<(), ManifestError> {
+        let json = serde_json::to_vec_pretty(self)?;
+        crate::security::write_file_atomically(path, &json)?;
+        Ok(())
+    }
+
+    /// Acquires the workspace manifest advisory lock, reloads `manifest.json`, registers
+    /// (or updates) `rel_path`, and atomically commits `manifest.json`.
+    /// Returns `Ok(false)` when `manifest.json` does not exist in `workspace`.
+    pub fn register_artifact_with_lock(
+        workspace: &Path,
+        rel_path: &str,
+        artifact_type: ArtifactType,
+    ) -> Result<bool, ManifestError> {
+        let manifest_path = workspace.join("manifest.json");
+        if !manifest_path.is_file() {
+            return Ok(false);
+        }
+
+        let lock_path = workspace.join(".cemp").join("manifest.lock");
+        let _lock =
+            crate::security::acquire_advisory_lock(&lock_path, std::time::Duration::from_secs(5))
+                .map_err(|e| ManifestError::Io(io::Error::other(e)))?;
+
+        if !manifest_path.is_file() {
+            return Ok(false);
+        }
+
+        let mut manifest = Self::load_from_file(&manifest_path)?;
+        manifest.add_artifact_from_file(workspace, rel_path, artifact_type)?;
+        manifest.save_atomically(&manifest_path)?;
+        Ok(true)
+    }
+
     /// Add an artifact from disk, calculating its real size and SHA-256 hash.
     /// Strictly verifies workspace containment and path safety.
     pub fn add_artifact_from_file(

@@ -65,14 +65,38 @@ pub struct PythonRuntimeInfoResponse {
     pub worker_health: Vec<PythonWorkerHealth>,
 }
 
-/// Resolves trusted host Python runtime configuration for a CEMP MCP workspace.
+/// Resolves trusted host Python runtime configuration for a CEMP MCP server.
+///
+/// SECURITY (`SEC-001`): Never auto-discovers or trusts `<workspace>/workers/python-runtime`
+/// or `<workspace>/.venv`. All worker code and virtual environments must resolve from explicit
+/// host environment variables or the CEMP host binary installation tree.
 pub fn resolve_default_python_config(workspace: &Path) -> PythonRuntimeConfig {
-    let worker_root = locate_trusted_worker_root(workspace);
+    let _ = workspace;
+    let worker_root = locate_trusted_worker_root();
     let mut cfg = PythonRuntimeConfig::for_worker_root(&worker_root);
 
-    let workspace_venv = workspace.join(".venv");
-    if workspace_venv.is_dir() && !cfg.managed_venv_dirs.contains(&workspace_venv) {
-        cfg.managed_venv_dirs.push(workspace_venv);
+    if let Some(venv_env) = std::env::var_os("CEMP_PYTHON_MANAGED_VENV") {
+        for dir in std::env::split_paths(&venv_env) {
+            if !dir.as_os_str().is_empty() && !cfg.managed_venv_dirs.contains(&dir) {
+                cfg.managed_venv_dirs.push(dir);
+            }
+        }
+    }
+
+    if let Ok(manifest_path) = std::env::var("CEMP_PYTHON_WORKER_MANIFEST") {
+        let trimmed = manifest_path.trim();
+        if !trimmed.is_empty() {
+            let parsed = std::fs::read_to_string(trimmed).ok().and_then(|raw| {
+                serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).ok()
+            });
+            cfg.expected_worker_sha256 = Some(parsed.unwrap_or_else(|| {
+                // Fail closed when host configures a manifest path that cannot be read or parsed.
+                std::collections::BTreeMap::from([(
+                    "__unreadable_worker_manifest__".to_string(),
+                    "0".repeat(64),
+                )])
+            }));
+        }
     }
 
     if let Ok(explicit_env) = std::env::var("CEMP_PYTHON_EXECUTABLE") {
@@ -92,20 +116,13 @@ pub fn resolve_default_python_config(workspace: &Path) -> PythonRuntimeConfig {
     cfg
 }
 
-fn locate_trusted_worker_root(workspace: &Path) -> PathBuf {
+fn locate_trusted_worker_root() -> PathBuf {
     if let Ok(env_root) = std::env::var("CEMP_PYTHON_WORKER_ROOT") {
         let trimmed = env_root.trim();
         if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.join("run_worker.py").is_file() {
-                return p;
-            }
+            // Host-configured root is authoritative; do not fall back silently if incomplete.
+            return PathBuf::from(trimmed);
         }
-    }
-
-    let ws_candidate = workspace.join("workers").join("python-runtime");
-    if ws_candidate.join("run_worker.py").is_file() {
-        return ws_candidate;
     }
 
     if let Ok(exe) = std::env::current_exe() {
@@ -128,7 +145,13 @@ fn locate_trusted_worker_root(workspace: &Path) -> PathBuf {
         return manifest_fallback;
     }
 
-    ws_candidate
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|p| p.join("workers").join("python-runtime"))
+        })
+        .unwrap_or_else(|| PathBuf::from("cemp-host-workers-missing").join("python-runtime"))
 }
 
 pub async fn handle_python_runtime_info(

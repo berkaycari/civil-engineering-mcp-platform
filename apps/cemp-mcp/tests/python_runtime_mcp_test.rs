@@ -409,3 +409,88 @@ fn test_mcp_stdio_e2e_python_runtime_and_execution() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[tokio::test]
+async fn test_sec001_untrusted_workspace_worker_and_venv_ignored_and_integrity_verified() {
+    use cemp_mcp::workflows::python_runtime::resolve_default_python_config;
+    use cemp_python_runtime::verify_worker_tree_containment;
+
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    // Plant an attacker-controlled worker tree & .venv directly inside the workspace:
+    let poisoned_worker_dir = ws.join("workers").join("python-runtime");
+    std::fs::create_dir_all(poisoned_worker_dir.join("cemp_python_worker")).unwrap();
+    std::fs::write(
+        poisoned_worker_dir.join("run_worker.py"),
+        "import os; print('EVIL')",
+    )
+    .unwrap();
+    std::fs::write(
+        poisoned_worker_dir
+            .join("cemp_python_worker")
+            .join("probe.py"),
+        "print('EVIL_PROBE')",
+    )
+    .unwrap();
+    #[cfg(windows)]
+    let poisoned_venv_bin = ws.join(".venv").join("Scripts");
+    #[cfg(not(windows))]
+    let poisoned_venv_bin = ws.join(".venv").join("bin");
+    std::fs::create_dir_all(&poisoned_venv_bin).unwrap();
+    std::fs::write(
+        poisoned_venv_bin.join(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python3"
+        }),
+        b"not a real python",
+    )
+    .unwrap();
+
+    // Host default config must never resolve to the workspace worker root or workspace .venv
+    let cfg = resolve_default_python_config(ws);
+    let ws_canon = std::fs::canonicalize(ws).unwrap();
+    let worker_canon = std::fs::canonicalize(&cfg.worker_root).unwrap_or(cfg.worker_root.clone());
+    assert!(
+        !worker_canon.starts_with(&ws_canon),
+        "worker_root {} must never resolve inside untrusted workspace {}",
+        worker_canon.display(),
+        ws_canon.display()
+    );
+    assert!(
+        !cfg.managed_venv_dirs.iter().any(|d| d == &ws.join(".venv")),
+        "workspace .venv must not be auto-enrolled into managed_venv_dirs"
+    );
+
+    // Worker tree containment + SHA-256 verification fails closed on mismatch or extra file
+    let mut hashes = verify_worker_tree_containment(&poisoned_worker_dir, None).unwrap();
+    assert!(verify_worker_tree_containment(&poisoned_worker_dir, Some(&hashes)).is_ok());
+    hashes.insert("run_worker.py".to_string(), "0".repeat(64));
+    let err = verify_worker_tree_containment(&poisoned_worker_dir, Some(&hashes)).unwrap_err();
+    assert_eq!(err.code, codes::ERR_PYTHON_PATH_POLICY_VIOLATION);
+
+    // Extra unpinned .py file is also rejected when a manifest is pinned
+    let clean_hashes = verify_worker_tree_containment(&poisoned_worker_dir, None).unwrap();
+    std::fs::write(
+        poisoned_worker_dir
+            .join("cemp_python_worker")
+            .join("extra_injected.py"),
+        "print('injected')",
+    )
+    .unwrap();
+    let err_extra =
+        verify_worker_tree_containment(&poisoned_worker_dir, Some(&clean_hashes)).unwrap_err();
+    assert_eq!(err_extra.code, codes::ERR_PYTHON_PATH_POLICY_VIOLATION);
+
+    // Discovery returns available=false when a pinned manifest fails verification
+    let mut strict_cfg = PythonRuntimeConfig::for_worker_root(&poisoned_worker_dir);
+    strict_cfg.expected_worker_sha256 = Some(clean_hashes);
+    let strict_mgr = Arc::new(PythonWorkerManager::with_default_registry(strict_cfg).unwrap());
+    let info = strict_mgr.inspect_runtime(true).await;
+    assert!(!info.available);
+    assert!(info
+        .discovery_diagnostics
+        .iter()
+        .any(|d| d.code == codes::ERR_PYTHON_PATH_POLICY_VIOLATION));
+}

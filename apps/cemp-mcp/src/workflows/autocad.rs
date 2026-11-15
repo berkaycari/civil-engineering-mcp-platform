@@ -5,7 +5,7 @@
 //! geometric mapping to `cemp-geometry` primitives with `EntityMetadata`,
 //! strict count reconciliation validation, and a DXF comparison feasibility harness.
 
-use crate::workers::audit::WorkerAuditLog;
+use crate::workers::audit::{WorkerAuditLog, DEFAULT_MAX_AUDIT_EVENTS};
 use crate::workers::autocad::{
     locate_autocad_worker_exe, AutoCadDocumentSummary, AutoCadLayerSummary,
     DiscoveredInstanceSummary, DocumentListRequest, DocumentListResponse, DrawingApplyRequest,
@@ -20,7 +20,10 @@ pub use crate::workers::autocad::{
     DrawingApplyResponse, DrawingMutationBatchDto, DrawingPreviewResponse,
 };
 use crate::workers::registry::WorkerRegistry;
-use crate::workers::runtime::{WorkerExecutionRequest, WorkerRuntime};
+use crate::workers::runtime::{
+    acquire_scoped_runtime, PersistentWorkerSlot, ScopedWorkerRuntime, WorkerExecutionRequest,
+    WorkerRuntime,
+};
 use cemp_adapter_api::{
     OperationContext, OperationState, PermissionContext, PermissionScope, WorkerHealthStatus,
 };
@@ -400,47 +403,13 @@ fn detect_dotnet_runtime() -> (bool, Option<String>) {
 }
 
 fn detect_autocad_installation() -> (bool, Option<String>, Option<String>) {
-    for var in [
-        "CEMP_AUTOCAD_INSTALL_DIR",
-        "AUTOCAD_INSTALL_DIR",
-        "AUTOCAD_DIR",
-    ] {
-        if let Ok(dir_str) = std::env::var(var) {
-            let p = PathBuf::from(&dir_str).join("acad.exe");
-            if p.is_file() {
-                return (
-                    true,
-                    Some(p.to_string_lossy().to_string()),
-                    Some("AutoCAD (Custom Path)".into()),
-                );
-            }
-        }
-    }
-
-    let candidates = [
-        (r"D:\Autocad\AutoCAD 2027\acad.exe", "AutoCAD 2027 (R26.0)"),
-        (
-            r"C:\Program Files\Autodesk\AutoCAD 2027\acad.exe",
-            "AutoCAD 2027 (R26.0)",
-        ),
-        (
-            r"C:\Program Files\Autodesk\AutoCAD 2026\acad.exe",
-            "AutoCAD 2026 (R25.1)",
-        ),
-        (
-            r"C:\Program Files\Autodesk\AutoCAD 2025\acad.exe",
-            "AutoCAD 2025 (R25.0)",
-        ),
-    ];
-
-    for (cand_path, hint) in candidates {
-        let p = PathBuf::from(cand_path);
-        if p.is_file() {
-            return (true, Some(cand_path.to_string()), Some(hint.to_string()));
-        }
-    }
-
-    (false, None, None)
+    let (installed, exe, details) =
+        crate::tools::detect_autocad_executable_windows(&crate::tools::SystemEnvironment);
+    (
+        installed,
+        exe.map(|p| p.to_string_lossy().to_string()),
+        details,
+    )
 }
 
 fn detect_discovery_directory() -> (bool, Option<String>) {
@@ -742,6 +711,23 @@ pub async fn get_autocad_status_workflow(
     workspace: &Path,
     params: &AutocadStatusParams,
 ) -> Result<AutocadStatusReport, AutocadWorkflowError> {
+    get_autocad_status_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_autocad_status` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn get_autocad_status_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadStatusParams,
+) -> Result<AutocadStatusReport, AutocadWorkflowError> {
+    get_autocad_status_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn get_autocad_status_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    params: &AutocadStatusParams,
+) -> Result<AutocadStatusReport, AutocadWorkflowError> {
     let preflight = run_autocad_preflight_diagnostics();
 
     if !cfg!(windows) {
@@ -762,11 +748,7 @@ pub async fn get_autocad_status_workflow(
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
 
-    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
-    runtime
-        .start_worker(AUTOCAD_WORKER_ID)
-        .await
-        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_autocad_runtime(workspace, &worker_exe, slot).await?;
 
     let health = runtime
         .check_worker_health(AUTOCAD_WORKER_ID, false)
@@ -858,8 +840,8 @@ pub async fn get_autocad_status_workflow(
         }
     }
 
-    let _ = runtime
-        .stop_worker(AUTOCAD_WORKER_ID, "normal workflow completion")
+    runtime
+        .finish_ephemeral(AUTOCAD_WORKER_ID, "normal workflow completion")
         .await;
 
     Ok(AutocadStatusReport {
@@ -879,6 +861,23 @@ pub async fn inspect_drawing_workflow(
     workspace: &Path,
     params: &AutocadDrawingInspectParams,
 ) -> Result<AutocadInspectionReport, AutocadWorkflowError> {
+    inspect_drawing_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_autocad_drawing_inspect` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn inspect_drawing_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadDrawingInspectParams,
+) -> Result<AutocadInspectionReport, AutocadWorkflowError> {
+    inspect_drawing_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn inspect_drawing_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    params: &AutocadDrawingInspectParams,
+) -> Result<AutocadInspectionReport, AutocadWorkflowError> {
     if !cfg!(windows) {
         return Err(AutocadWorkflowError::UnsupportedPlatform(
             "AutoCAD drawing inspection requires Windows/x86_64 host platform.".to_string(),
@@ -888,11 +887,7 @@ pub async fn inspect_drawing_workflow(
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
 
-    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
-    runtime
-        .start_worker(AUTOCAD_WORKER_ID)
-        .await
-        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_autocad_runtime(workspace, &worker_exe, slot).await?;
 
     let inspect_req = DrawingInspectRequest {
         instance_id: params.instance_id.clone(),
@@ -921,8 +916,8 @@ pub async fn inspect_drawing_workflow(
         .await
         .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(AUTOCAD_WORKER_ID, "normal inspection completion")
+    runtime
+        .finish_ephemeral(AUTOCAD_WORKER_ID, "normal inspection completion")
         .await;
 
     if outcome.state != OperationState::Succeeded {
@@ -988,13 +983,33 @@ fn create_autocad_worker_runtime(
 
     let working_roots = vec![workspace.to_path_buf()];
 
-    let mut registry = WorkerRegistry::new(trusted_roots, working_roots, WorkerAuditLog::new(64))
-        .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
+    let mut registry = WorkerRegistry::new(
+        trusted_roots,
+        working_roots,
+        WorkerAuditLog::new(DEFAULT_MAX_AUDIT_EVENTS),
+    )
+    .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
 
     crate::workers::autocad::register_autocad_worker(&mut registry, worker_exe, workspace)
         .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
 
     Ok(WorkerRuntime::new(registry, Some(workspace.to_path_buf())))
+}
+
+async fn acquire_autocad_runtime<'a>(
+    workspace: &Path,
+    worker_exe: &Path,
+    slot: Option<&'a PersistentWorkerSlot>,
+) -> Result<ScopedWorkerRuntime<'a>, AutocadWorkflowError> {
+    let fingerprint = vec![workspace.to_path_buf(), worker_exe.to_path_buf()];
+    acquire_scoped_runtime(
+        slot,
+        AUTOCAD_WORKER_ID,
+        fingerprint,
+        || create_autocad_worker_runtime(workspace, worker_exe),
+        AutocadWorkflowError::WorkerRuntime,
+    )
+    .await
 }
 
 // -----------------------------------------------------------------------------
@@ -1113,6 +1128,23 @@ pub async fn preview_drawing_change_workflow(
     workspace: &Path,
     params: &AutocadDrawingPreviewParams,
 ) -> Result<DrawingPreviewResponse, AutocadWorkflowError> {
+    preview_drawing_change_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_autocad_drawing_preview_change` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn preview_drawing_change_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadDrawingPreviewParams,
+) -> Result<DrawingPreviewResponse, AutocadWorkflowError> {
+    preview_drawing_change_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn preview_drawing_change_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
+    params: &AutocadDrawingPreviewParams,
+) -> Result<DrawingPreviewResponse, AutocadWorkflowError> {
     params
         .batch
         .validate()
@@ -1127,11 +1159,7 @@ pub async fn preview_drawing_change_workflow(
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
 
-    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
-    runtime
-        .start_worker(AUTOCAD_WORKER_ID)
-        .await
-        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_autocad_runtime(workspace, &worker_exe, slot).await?;
 
     let preview_req = DrawingPreviewRequest {
         instance_id: params.instance_id.clone(),
@@ -1160,8 +1188,8 @@ pub async fn preview_drawing_change_workflow(
         .await
         .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(AUTOCAD_WORKER_ID, "normal preview completion")
+    runtime
+        .finish_ephemeral(AUTOCAD_WORKER_ID, "normal preview completion")
         .await;
 
     if outcome.state != OperationState::Succeeded {
@@ -1187,6 +1215,23 @@ pub async fn preview_drawing_change_workflow(
 /// Orchestrates the `cemp_autocad_drawing_apply_change` workflow asynchronously.
 pub async fn apply_drawing_change_workflow(
     workspace: &Path,
+    params: &AutocadDrawingApplyParams,
+) -> Result<DrawingApplyResponse, AutocadWorkflowError> {
+    apply_drawing_change_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_autocad_drawing_apply_change` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn apply_drawing_change_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadDrawingApplyParams,
+) -> Result<DrawingApplyResponse, AutocadWorkflowError> {
+    apply_drawing_change_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn apply_drawing_change_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     params: &AutocadDrawingApplyParams,
 ) -> Result<DrawingApplyResponse, AutocadWorkflowError> {
     if !params.approved {
@@ -1228,11 +1273,16 @@ pub async fn apply_drawing_change_workflow(
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
 
-    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
-    runtime
-        .start_worker(AUTOCAD_WORKER_ID)
-        .await
-        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let replay_key = derive_autocad_replay_key(&params.preview_token);
+    cemp_project::security::ApprovalLedger::consume_nonce_in_ledger(
+        Some(workspace),
+        "autocad_approval_ledger.json",
+        "cemp.autocad.approval_ledger",
+        &replay_key,
+    )
+    .map_err(AutocadWorkflowError::InvalidPreviewToken)?;
+
+    let mut runtime = acquire_autocad_runtime(workspace, &worker_exe, slot).await?;
 
     let apply_req = DrawingApplyRequest {
         instance_id: params.instance_id.clone(),
@@ -1273,8 +1323,8 @@ pub async fn apply_drawing_change_workflow(
         .await
         .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(AUTOCAD_WORKER_ID, "normal apply completion")
+    runtime
+        .finish_ephemeral(AUTOCAD_WORKER_ID, "normal apply completion")
         .await;
 
     if outcome.state == OperationState::Uncertain {
@@ -1316,6 +1366,23 @@ pub async fn apply_drawing_change_workflow(
 /// Orchestrates the `cemp_autocad_drawing_export_dxf_copy` workflow asynchronously.
 pub async fn export_dxf_copy_workflow(
     workspace: &Path,
+    params: &AutocadExportDxfCopyParams,
+) -> Result<AutocadExportDxfReport, AutocadWorkflowError> {
+    export_dxf_copy_workflow_inner(workspace, None, params).await
+}
+
+/// Orchestrates `cemp_autocad_drawing_export_dxf_copy` on a persistent server-scoped `WorkerRuntime` (`CORE-002`).
+pub async fn export_dxf_copy_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadExportDxfCopyParams,
+) -> Result<AutocadExportDxfReport, AutocadWorkflowError> {
+    export_dxf_copy_workflow_inner(workspace, Some(slot), params).await
+}
+
+async fn export_dxf_copy_workflow_inner(
+    workspace: &Path,
+    slot: Option<&PersistentWorkerSlot>,
     params: &AutocadExportDxfCopyParams,
 ) -> Result<AutocadExportDxfReport, AutocadWorkflowError> {
     if !params.approved {
@@ -1363,11 +1430,7 @@ pub async fn export_dxf_copy_workflow(
     let worker_exe =
         locate_autocad_worker_exe().ok_or(AutocadWorkflowError::WorkerExecutableNotFound)?;
 
-    let mut runtime = create_autocad_worker_runtime(workspace, &worker_exe)?;
-    runtime
-        .start_worker(AUTOCAD_WORKER_ID)
-        .await
-        .map_err(|e| AutocadWorkflowError::WorkerRuntime(format!("Failed to start worker: {e}")))?;
+    let mut runtime = acquire_autocad_runtime(workspace, &worker_exe, slot).await?;
 
     let export_req = ExportDxfCopyRequest {
         instance_id: params.instance_id.clone(),
@@ -1393,8 +1456,8 @@ pub async fn export_dxf_copy_workflow(
         .await
         .map_err(|e| AutocadWorkflowError::WorkerRuntime(e.to_string()))?;
 
-    let _ = runtime
-        .stop_worker(AUTOCAD_WORKER_ID, "normal export completion")
+    runtime
+        .finish_ephemeral(AUTOCAD_WORKER_ID, "normal export completion")
         .await;
 
     if outcome.state != OperationState::Succeeded {
@@ -1461,6 +1524,12 @@ pub async fn export_dxf_copy_workflow(
     })
 }
 
+fn derive_autocad_replay_key(preview_token: &str) -> String {
+    let trimmed = preview_token.trim();
+    let digest = Sha256::digest(trimmed.as_bytes());
+    format!("acad-tok-{}", &hex::encode(digest)[..48])
+}
+
 fn register_manifest_artifact_if_present(workspace: &Path, target_path: &Path) -> bool {
     let manifest_path = workspace.join("manifest.json");
     if !manifest_path.is_file() {
@@ -1472,18 +1541,10 @@ fn register_manifest_artifact_if_present(workspace: &Path, target_path: &Path) -
         Err(_) => target_path.to_string_lossy().to_string(),
     };
 
-    if let Ok(content) = std::fs::read_to_string(&manifest_path) {
-        if let Ok(mut manifest) = serde_json::from_str::<ArtifactManifest>(&content) {
-            if manifest
-                .add_artifact_from_file(workspace, &relative_path, ArtifactType::DrawingDxf)
-                .is_ok()
-            {
-                if let Ok(updated_json) = serde_json::to_string_pretty(&manifest) {
-                    let _ = std::fs::write(&manifest_path, updated_json);
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    ArtifactManifest::register_artifact_with_lock(
+        workspace,
+        &relative_path,
+        ArtifactType::DrawingDxf,
+    )
+    .is_ok()
 }

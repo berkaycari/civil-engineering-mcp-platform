@@ -478,4 +478,40 @@ mod windows_worker_tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn test_sec002_autocad_apply_token_replay_rejected() {
+        let temp_workspace = TempDir::new().expect("workspace tempdir");
+        let params = AutocadDrawingApplyParams {
+            instance_id: None,
+            document_id: "doc-sec002-replay".to_string(),
+            project_id: None,
+            project_revision: None,
+            preview_token: "ptok.v1.sec002_fixed_replay_test_token".to_string(),
+            approved: true,
+            approval_reference: Some("ref-sec002-1".to_string()),
+            batch: DrawingMutationBatchDto {
+                layers: vec![CreateLayerMutationDto {
+                    name: "CEMP_REPLAY".to_string(),
+                    color_index: None,
+                    linetype: None,
+                    lineweight: None,
+                }],
+                ..Default::default()
+            },
+        };
+
+        // First call consumes the replay key before dispatching (fails cleanly without live AutoCAD).
+        let _first = apply_drawing_change_workflow(temp_workspace.path(), &params).await;
+
+        // Second call with identical token must fail closed due to persistent single-use ledger.
+        let second_err = apply_drawing_change_workflow(temp_workspace.path(), &params)
+            .await
+            .expect_err("reused AutoCAD preview_token must be rejected");
+        let msg = second_err.to_string();
+        assert!(
+            msg.contains("already been consumed") || msg.contains("was already consumed"),
+            "expected persistent replay rejection, got: {msg}"
+        );
+    }
 }

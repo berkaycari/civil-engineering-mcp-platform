@@ -21,8 +21,8 @@ pub use error::{
     codes, sanitize_secrets, PythonDiagnosticSeverity, PythonRuntimeError, PythonWorkerDiagnostic,
 };
 pub use manager::{
-    reject_client_override_fields, PythonWorkerExecutionResult, PythonWorkerHealth,
-    PythonWorkerManager, PythonWorkerProcess, WorkerProcessHealthState,
+    reject_client_override_fields, verify_worker_tree_containment, PythonWorkerExecutionResult,
+    PythonWorkerHealth, PythonWorkerManager, PythonWorkerProcess, WorkerProcessHealthState,
 };
 pub use parametric::{
     rectangular_section_spec, validate_rectangular_section_payload, ParameterConstraint,

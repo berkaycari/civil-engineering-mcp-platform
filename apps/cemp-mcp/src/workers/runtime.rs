@@ -425,6 +425,65 @@ impl WorkerRuntime {
         self.operation_ledger.get(operation_id)
     }
 
+    pub fn operation_ledger(&self) -> &BTreeMap<String, OperationLedgerEntry> {
+        &self.operation_ledger
+    }
+
+    pub fn operation_ledger_len(&self) -> usize {
+        self.operation_ledger.len()
+    }
+
+    /// Ensures the named worker is running and `Ready` in this runtime.
+    ///
+    /// When persisting a `WorkerRuntime` across sequential MCP tool calls (`CORE-002`),
+    /// a live `Ready` worker is reused directly; if the child exited unexpectedly while idle,
+    /// it transitions to `Crashed`, records the crash audit event, and restarts cleanly while
+    /// preserving `operation_ledger` and `WorkerAuditLog`.
+    pub async fn ensure_worker_ready(
+        &mut self,
+        worker_id: &str,
+    ) -> Result<WorkerSlotSnapshot, WorkerRuntimeError> {
+        if self.worker_state(worker_id)? == WorkerLifecycleState::Ready {
+            let mut exited_info: Option<Option<WorkerExitStatus>> = None;
+            {
+                let slot = self.slots.get_mut(worker_id).unwrap();
+                match slot.process.as_mut() {
+                    Some(proc) => match proc.try_check_exit() {
+                        Ok(None) => {}
+                        Ok(Some(exit)) => {
+                            slot.last_exit_status = Some(exit.clone());
+                            exited_info = Some(Some(exit));
+                        }
+                        Err(_) => {
+                            exited_info = Some(None);
+                        }
+                    },
+                    None => {
+                        exited_info = Some(None);
+                    }
+                }
+            }
+
+            if let Some(exit) = exited_info {
+                {
+                    let slot = self.slots.get_mut(worker_id).unwrap();
+                    slot.process = None;
+                    slot.negotiated_capabilities.clear();
+                    slot.negotiated_version = None;
+                    slot.negotiated_descriptor = None;
+                    let _ = slot.transition_to(WorkerLifecycleState::Crashed);
+                }
+                let corr_id = next_correlation_id("corr-idle-exit");
+                self.record_crash_audit(worker_id, &corr_id, exit);
+                return self.start_worker(worker_id).await;
+            }
+
+            return self.worker_snapshot(worker_id);
+        }
+
+        self.start_worker(worker_id).await
+    }
+
     /// Validates a manual lifecycle state transition on a stopped/faulted worker for state-machine verification.
     pub fn reset_faulted_worker(&mut self, worker_id: &str) -> Result<(), WorkerRuntimeError> {
         let slot = self
@@ -2131,4 +2190,153 @@ impl WorkerRuntime {
     pub fn workspace_dir(&self) -> Option<&Path> {
         self.workspace_dir.as_deref()
     }
+}
+
+struct PersistentWorkerState {
+    runtime: WorkerRuntime,
+    launch_fingerprint: Vec<PathBuf>,
+}
+
+/// Exclusive mutable guard wrapping an initialized `WorkerRuntime` stored in [`PersistentWorkerSlot`].
+pub struct PersistentWorkerGuard<'a> {
+    guard: tokio::sync::MutexGuard<'a, Option<PersistentWorkerState>>,
+}
+
+impl<'a> std::ops::Deref for PersistentWorkerGuard<'a> {
+    type Target = WorkerRuntime;
+
+    fn deref(&self) -> &Self::Target {
+        &self
+            .guard
+            .as_ref()
+            .expect("persistent runtime must be initialized before deref")
+            .runtime
+    }
+}
+
+impl<'a> std::ops::DerefMut for PersistentWorkerGuard<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self
+            .guard
+            .as_mut()
+            .expect("persistent runtime must be initialized before deref_mut")
+            .runtime
+    }
+}
+
+/// Shared, server-scoped runtime container that keeps worker processes, `operation_ledger`,
+/// and `WorkerAuditLog` state alive across sequential MCP tool invocations (`CORE-002`).
+#[derive(Clone, Default)]
+pub struct PersistentWorkerSlot {
+    inner: std::sync::Arc<tokio::sync::Mutex<Option<PersistentWorkerState>>>,
+}
+
+impl PersistentWorkerSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns a lock guard holding the persistent `WorkerRuntime`.
+    ///
+    /// Lazily constructs the runtime on first use, or shuts down and replaces it cleanly if the
+    /// resolved launch configuration (`launch_fingerprint`) changes.
+    pub async fn acquire<E>(
+        &self,
+        launch_fingerprint: Vec<PathBuf>,
+        create_runtime: impl FnOnce() -> Result<WorkerRuntime, E>,
+    ) -> Result<PersistentWorkerGuard<'_>, E> {
+        let mut guard = self.inner.lock().await;
+        let needs_reinit = match guard.as_ref() {
+            None => true,
+            Some(existing) => existing.launch_fingerprint != launch_fingerprint,
+        };
+        if needs_reinit {
+            if let Some(mut old) = guard.take() {
+                old.runtime
+                    .shutdown_all("worker launch configuration changed")
+                    .await;
+            }
+            let runtime = create_runtime()?;
+            *guard = Some(PersistentWorkerState {
+                runtime,
+                launch_fingerprint,
+            });
+        }
+        Ok(PersistentWorkerGuard { guard })
+    }
+
+    /// Reads the currently persisted runtime state without spawning a worker.
+    pub async fn inspect<R>(&self, f: impl FnOnce(Option<&WorkerRuntime>) -> R) -> R {
+        let guard = self.inner.lock().await;
+        f(guard.as_ref().map(|state| &state.runtime))
+    }
+
+    /// Gracefully shuts down any active worker in this slot while leaving the slot empty.
+    pub async fn shutdown(&self, reason: &str) {
+        let mut guard = self.inner.lock().await;
+        if let Some(mut state) = guard.take() {
+            state.runtime.shutdown_all(reason).await;
+        }
+    }
+}
+
+/// Scoped mutable worker runtime handle — either ephemeral (standalone calls) or
+/// server-persisted (`CempServer` MCP calls).
+pub enum ScopedWorkerRuntime<'a> {
+    Ephemeral(Box<WorkerRuntime>),
+    Persistent(PersistentWorkerGuard<'a>),
+}
+
+impl<'a> std::ops::Deref for ScopedWorkerRuntime<'a> {
+    type Target = WorkerRuntime;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Ephemeral(rt) => rt,
+            Self::Persistent(guard) => guard,
+        }
+    }
+}
+
+impl<'a> std::ops::DerefMut for ScopedWorkerRuntime<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Ephemeral(rt) => rt,
+            Self::Persistent(guard) => guard,
+        }
+    }
+}
+
+impl<'a> ScopedWorkerRuntime<'a> {
+    /// Stops an ephemeral runtime on workflow completion while keeping persistent runtimes warm
+    /// so their process, `operation_ledger`, and `WorkerAuditLog` survive across MCP calls.
+    pub async fn finish_ephemeral(self, worker_id: &str, reason: &str) {
+        if let Self::Ephemeral(mut rt) = self {
+            let _ = rt.stop_worker(worker_id, reason).await;
+        }
+    }
+}
+
+/// Acquires either a server-persisted or ephemeral `WorkerRuntime` and ensures `worker_id` is `Ready`.
+pub async fn acquire_scoped_runtime<'a, E>(
+    slot: Option<&'a PersistentWorkerSlot>,
+    worker_id: &str,
+    launch_fingerprint: Vec<PathBuf>,
+    create_runtime: impl FnOnce() -> Result<WorkerRuntime, E>,
+    map_runtime_err: impl FnOnce(String) -> E,
+) -> Result<ScopedWorkerRuntime<'a>, E> {
+    let mut scoped = match slot {
+        Some(persistent) => {
+            let guard = persistent
+                .acquire(launch_fingerprint, create_runtime)
+                .await?;
+            ScopedWorkerRuntime::Persistent(guard)
+        }
+        None => ScopedWorkerRuntime::Ephemeral(Box::new(create_runtime()?)),
+    };
+    scoped
+        .ensure_worker_ready(worker_id)
+        .await
+        .map_err(|e| map_runtime_err(format!("Failed to start worker: {e}")))?;
+    Ok(scoped)
 }

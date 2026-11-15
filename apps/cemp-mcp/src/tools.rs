@@ -36,11 +36,13 @@ static ACTIVE_WORKBOOK_LOCKS: LazyLock<Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub struct WorkbookLockGuard {
+    os_lock: Option<fs::File>,
     path: PathBuf,
 }
 
 impl Drop for WorkbookLockGuard {
     fn drop(&mut self) {
+        let _ = self.os_lock.take();
         if let Ok(mut locks) = ACTIVE_WORKBOOK_LOCKS.lock() {
             locks.remove(&self.path);
         }
@@ -56,19 +58,58 @@ pub fn acquire_workbook_lock(path: &Path) -> Result<WorkbookLockGuard, String> {
         path.to_path_buf()
     };
 
-    let mut locks = ACTIVE_WORKBOOK_LOCKS
-        .lock()
-        .map_err(|_| "workbook lock poisoned".to_string())?;
+    {
+        let mut locks = ACTIVE_WORKBOOK_LOCKS
+            .lock()
+            .map_err(|_| "workbook lock poisoned".to_string())?;
 
-    if locks.contains(&key) {
-        return Err(format!(
-            "target workbook '{}' is currently locked by another in-progress operation",
-            path.display()
-        ));
+        if locks.contains(&key) {
+            return Err(format!(
+                "target workbook '{}' is currently locked by another in-progress operation",
+                path.display()
+            ));
+        }
+
+        locks.insert(key.clone());
     }
 
-    locks.insert(key.clone());
-    Ok(WorkbookLockGuard { path: key })
+    let lock_res = (|| -> Result<fs::File, String> {
+        let lock_dir = std::env::temp_dir().join("cemp-workbook-locks");
+        fs::create_dir_all(&lock_dir)
+            .map_err(|e| format!("failed to prepare workbook lock directory: {e}"))?;
+        let key_digest = hex::encode(Sha256::digest(key.to_string_lossy().as_bytes()));
+        let lock_file_path = lock_dir.join(format!("{key_digest}.lock"));
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_file_path)
+            .map_err(|e| format!("failed to open workbook lock file: {e}"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+                "target workbook '{}' is currently locked by another in-progress operation",
+                path.display()
+            )),
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(format!("failed to acquire OS workbook advisory lock: {e}"))
+            }
+        }
+    })();
+
+    match lock_res {
+        Ok(file) => Ok(WorkbookLockGuard {
+            os_lock: Some(file),
+            path: key,
+        }),
+        Err(err) => {
+            if let Ok(mut locks) = ACTIVE_WORKBOOK_LOCKS.lock() {
+                locks.remove(&key);
+            }
+            Err(err)
+        }
+    }
 }
 
 pub trait ExcelFileSystem {
@@ -336,6 +377,10 @@ fn register_verified_dxf_artifact(
     if !manifest_path.is_file() {
         return Ok(ManifestRegistrationStatus::NotAttempted);
     }
+    let _manifest_lock = cemp_project::acquire_advisory_lock(
+        &workspace.join(".cemp").join("manifest.lock"),
+        std::time::Duration::from_secs(5),
+    )?;
     let content = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("could not read manifest: {error}"))?;
     let mut manifest: ArtifactManifest =
@@ -429,6 +474,22 @@ pub trait EnvironmentDetector {
     fn check_file_exists(&self, path: &Path) -> bool;
     fn check_dir_exists(&self, path: &Path) -> bool;
     fn read_dir_entries(&self, path: &Path) -> Vec<String>;
+
+    /// Candidate Windows drive roots to probe cleanly (`C:\`..`Z:\`).
+    /// Mock detectors inherit all ASCII fixed drive letters without boilerplate.
+    fn windows_drive_roots(&self) -> Vec<PathBuf> {
+        if self.os() != "windows" {
+            return Vec::new();
+        }
+        ('C'..='Z')
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .collect()
+    }
+
+    /// Reads a non-empty environment variable if configured on the detector.
+    fn env_var(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 pub struct SystemEnvironment;
@@ -456,6 +517,18 @@ impl EnvironmentDetector for SystemEnvironment {
             Vec::new()
         }
     }
+    fn windows_drive_roots(&self) -> Vec<PathBuf> {
+        if env::consts::OS != "windows" {
+            return Vec::new();
+        }
+        ('C'..='Z')
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .filter(|root| root.is_dir())
+            .collect()
+    }
+    fn env_var(&self, name: &str) -> Option<String> {
+        env::var(name).ok().filter(|v| !v.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,6 +538,18 @@ pub struct SystemInfoReport {
     pub workspace_path: String,
     pub autocad_installed: bool,
     pub autocad_details: Option<String>,
+    #[serde(default)]
+    pub rfem_installed: bool,
+    #[serde(default)]
+    pub rfem_details: Option<String>,
+    #[serde(default)]
+    pub excel_installed: bool,
+    #[serde(default)]
+    pub excel_details: Option<String>,
+    #[serde(default)]
+    pub primavera_installed: bool,
+    #[serde(default)]
+    pub primavera_details: Option<String>,
     pub sap2000_installed: bool,
     pub sap2000_details: Option<String>,
     pub dotnet_runtime_installed: bool,
@@ -489,6 +574,39 @@ pub fn detect_system_info(env: &dyn EnvironmentDetector, workspace: &Path) -> Sy
         detect_autocad_windows(env)
     };
 
+    let (rfem_installed, rfem_details) = if os != "windows" {
+        (
+            false,
+            Some("Dlubal RFEM 6 worker is Windows-only.".to_string()),
+        )
+    } else {
+        detect_rfem_windows(env)
+    };
+
+    let (excel_installed, excel_details) = if os != "windows" {
+        (
+            false,
+            Some(
+                "Desktop Excel executable detection is Windows-only. Headless OOXML engine active."
+                    .to_string(),
+            ),
+        )
+    } else {
+        detect_excel_windows(env)
+    };
+
+    let (primavera_installed, primavera_details) = if os != "windows" {
+        (
+            false,
+            Some(
+                "Primavera P6 Professional desktop client is Windows-only. XER/XML parser active."
+                    .to_string(),
+            ),
+        )
+    } else {
+        detect_primavera_windows(env)
+    };
+
     let (sap2000_installed, sap2000_details) = if os != "windows" {
         (
             false,
@@ -506,6 +624,12 @@ pub fn detect_system_info(env: &dyn EnvironmentDetector, workspace: &Path) -> Sy
         workspace_path: workspace.to_string_lossy().to_string(),
         autocad_installed,
         autocad_details,
+        rfem_installed,
+        rfem_details,
+        excel_installed,
+        excel_details,
+        primavera_installed,
+        primavera_details,
         sap2000_installed,
         sap2000_details,
         dotnet_runtime_installed,
@@ -515,57 +639,325 @@ pub fn detect_system_info(env: &dyn EnvironmentDetector, workspace: &Path) -> Sy
     }
 }
 
-fn detect_autocad_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
-    let autodesk_dir = Path::new(r"C:\Program Files\Autodesk");
-    if !env.check_dir_exists(autodesk_dir) {
-        return (
-            false,
-            Some("Autodesk installation directory not found".into()),
-        );
-    }
-
-    // Inspect only the Autodesk vendor directory and confirm each candidate by its executable.
-    for version in env.read_dir_entries(autodesk_dir) {
-        if !version.starts_with("AutoCAD") {
-            continue;
-        }
-        let acad_exe = autodesk_dir.join(&version).join("acad.exe");
+pub(crate) fn detect_autocad_executable_windows(
+    env: &dyn EnvironmentDetector,
+) -> (bool, Option<PathBuf>, Option<String>) {
+    if let Some(exe_override) = env.env_var("CEMP_AUTOCAD_EXE") {
+        let acad_exe = PathBuf::from(exe_override.trim());
         if env.check_file_exists(&acad_exe) {
             return (
                 true,
-                Some(format!("{version} verified at {}", acad_exe.display())),
+                Some(acad_exe.clone()),
+                Some(format!(
+                    "AutoCAD (CEMP_AUTOCAD_EXE) verified at {}",
+                    acad_exe.display()
+                )),
             );
+        }
+    }
+
+    for var in [
+        "CEMP_AUTOCAD_INSTALL_DIR",
+        "AUTOCAD_INSTALL_DIR",
+        "AUTOCAD_DIR",
+    ] {
+        if let Some(dir_str) = env.env_var(var) {
+            let acad_exe = PathBuf::from(dir_str.trim()).join("acad.exe");
+            if env.check_file_exists(&acad_exe) {
+                return (
+                    true,
+                    Some(acad_exe.clone()),
+                    Some(format!(
+                        "AutoCAD ({var}) verified at {}",
+                        acad_exe.display()
+                    )),
+                );
+            }
+        }
+    }
+
+    let mut found_vendor_dir = false;
+    for drive in env.windows_drive_roots() {
+        let vendor_roots = [
+            drive.join("Program Files").join("Autodesk"),
+            drive.join("Program Files (x86)").join("Autodesk"),
+            drive.join("Autocad"),
+            drive.join("Autodesk"),
+        ];
+
+        for vendor_dir in vendor_roots {
+            if !env.check_dir_exists(&vendor_dir) {
+                continue;
+            }
+            found_vendor_dir = true;
+
+            let direct_exe = vendor_dir.join("acad.exe");
+            if env.check_file_exists(&direct_exe) {
+                return (
+                    true,
+                    Some(direct_exe.clone()),
+                    Some(format!("AutoCAD verified at {}", direct_exe.display())),
+                );
+            }
+
+            let mut entries = env.read_dir_entries(&vendor_dir);
+            entries.sort();
+            entries.reverse();
+            for version in entries {
+                if !version.starts_with("AutoCAD") {
+                    continue;
+                }
+                let acad_exe = vendor_dir.join(&version).join("acad.exe");
+                if env.check_file_exists(&acad_exe) {
+                    let hint = if version.contains("2027") {
+                        format!("{version} (R26.0) verified at {}", acad_exe.display())
+                    } else {
+                        format!("{version} verified at {}", acad_exe.display())
+                    };
+                    return (true, Some(acad_exe), Some(hint));
+                }
+            }
+        }
+    }
+
+    if found_vendor_dir {
+        (
+            false,
+            None,
+            Some("Autodesk directory present, but no verified acad.exe found".into()),
+        )
+    } else {
+        (
+            false,
+            None,
+            Some("Autodesk installation directory not found".into()),
+        )
+    }
+}
+
+fn detect_autocad_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
+    let (installed, _exe, details) = detect_autocad_executable_windows(env);
+    (installed, details)
+}
+
+fn detect_rfem_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
+    if let Some(exe_override) = env.env_var("CEMP_RFEM_EXE") {
+        let exe = PathBuf::from(exe_override.trim());
+        if env.check_file_exists(&exe) {
+            return (
+                true,
+                Some(format!(
+                    "RFEM 6 (CEMP_RFEM_EXE) verified at {}",
+                    exe.display()
+                )),
+            );
+        }
+    }
+
+    if let Some(dir_override) = env.env_var("CEMP_RFEM_INSTALL_DIR") {
+        let base = PathBuf::from(dir_override.trim());
+        for exe in [base.join("bin").join("RFEM6.exe"), base.join("RFEM6.exe")] {
+            if env.check_file_exists(&exe) {
+                return (
+                    true,
+                    Some(format!(
+                        "RFEM 6 (CEMP_RFEM_INSTALL_DIR) verified at {}",
+                        exe.display()
+                    )),
+                );
+            }
+        }
+    }
+
+    for drive in env.windows_drive_roots() {
+        let vendor_roots = [
+            drive.join("Dlubal"),
+            drive.join("Program Files").join("Dlubal"),
+            drive.join("Program Files (x86)").join("Dlubal"),
+        ];
+        for vendor_dir in vendor_roots {
+            if !env.check_dir_exists(&vendor_dir) {
+                continue;
+            }
+            let mut entries = env.read_dir_entries(&vendor_dir);
+            entries.sort();
+            entries.reverse();
+            for entry in entries {
+                if !entry.starts_with("RFEM") {
+                    continue;
+                }
+                for exe in [
+                    vendor_dir.join(&entry).join("bin").join("RFEM6.exe"),
+                    vendor_dir.join(&entry).join("RFEM6.exe"),
+                ] {
+                    if env.check_file_exists(&exe) {
+                        return (true, Some(format!("{entry} verified at {}", exe.display())));
+                    }
+                }
+            }
         }
     }
 
     (
         false,
-        Some("Autodesk directory present, but no verified acad.exe found".into()),
+        Some("Dlubal RFEM 6 executable (RFEM6.exe) not detected.".into()),
+    )
+}
+
+fn detect_excel_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
+    if let Some(exe_override) = env.env_var("CEMP_EXCEL_EXE") {
+        let exe = PathBuf::from(exe_override.trim());
+        if env.check_file_exists(&exe) {
+            return (
+                true,
+                Some(format!(
+                    "Microsoft Excel (CEMP_EXCEL_EXE) verified at {}",
+                    exe.display()
+                )),
+            );
+        }
+    }
+
+    for drive in env.windows_drive_roots() {
+        let candidates = [
+            drive
+                .join("Program Files")
+                .join("Microsoft Office")
+                .join("root")
+                .join("Office16")
+                .join("EXCEL.EXE"),
+            drive
+                .join("Program Files (x86)")
+                .join("Microsoft Office")
+                .join("root")
+                .join("Office16")
+                .join("EXCEL.EXE"),
+            drive
+                .join("Program Files")
+                .join("Microsoft Office")
+                .join("Office16")
+                .join("EXCEL.EXE"),
+            drive
+                .join("Program Files (x86)")
+                .join("Microsoft Office")
+                .join("Office16")
+                .join("EXCEL.EXE"),
+            drive
+                .join("Program Files")
+                .join("Microsoft Office")
+                .join("Office15")
+                .join("EXCEL.EXE"),
+        ];
+        for exe in candidates {
+            if env.check_file_exists(&exe) {
+                return (
+                    true,
+                    Some(format!("Microsoft Excel verified at {}", exe.display())),
+                );
+            }
+        }
+    }
+
+    (
+        false,
+        Some(
+            "Microsoft Excel executable (EXCEL.EXE) not detected. Headless OOXML engine active."
+                .into(),
+        ),
+    )
+}
+
+fn detect_primavera_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
+    if let Some(exe_override) = env.env_var("CEMP_PRIMAVERA_EXE") {
+        let exe = PathBuf::from(exe_override.trim());
+        if env.check_file_exists(&exe) {
+            return (
+                true,
+                Some(format!(
+                    "Oracle Primavera P6 (CEMP_PRIMAVERA_EXE) verified at {}",
+                    exe.display()
+                )),
+            );
+        }
+    }
+
+    for drive in env.windows_drive_roots() {
+        let candidates = [
+            drive
+                .join("Oracle")
+                .join("Primavera P6")
+                .join("P6 Professional"),
+            drive
+                .join("Program Files")
+                .join("Oracle")
+                .join("Primavera P6")
+                .join("P6 Professional"),
+            drive
+                .join("Program Files (x86)")
+                .join("Oracle")
+                .join("Primavera P6")
+                .join("P6 Professional"),
+            drive.join("Primavera").join("P6"),
+        ];
+        for base in candidates {
+            for bin_name in ["PM.exe", "P6Professional.exe"] {
+                let exe = base.join(bin_name);
+                if env.check_file_exists(&exe) {
+                    return (
+                        true,
+                        Some(format!("Oracle Primavera P6 verified at {}", exe.display())),
+                    );
+                }
+            }
+        }
+    }
+
+    (
+        false,
+        Some("Oracle Primavera P6 executable (PM.exe) not detected. XER/XML parser active.".into()),
     )
 }
 
 fn detect_sap2000_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
-    // Crucial: Computers and Structures folder presence ALONE is NOT proof of SAP2000!
-    // We search specifically for the actual SAP2000.exe binary.
-    let csi_dirs = [
-        Path::new(r"C:\Program Files\Computers and Structures"),
-        Path::new(r"C:\Program Files (x86)\Computers and Structures"),
-    ];
+    if let Some(exe_override) = env.env_var("CEMP_SAP2000_EXE") {
+        let exe_path = PathBuf::from(exe_override.trim());
+        if env.check_file_exists(&exe_path) {
+            return (
+                true,
+                Some(format!(
+                    "SAP2000 executable verified at {}; CSI API/OAPI availability was not verified",
+                    exe_path.display()
+                )),
+            );
+        }
+    }
 
-    for csi_dir in csi_dirs {
-        if env.check_dir_exists(csi_dir) {
-            let entries = env.read_dir_entries(csi_dir);
-            for entry in entries {
-                if entry.starts_with("SAP2000") {
-                    let exe_path = csi_dir.join(&entry).join("SAP2000.exe");
-                    if env.check_file_exists(&exe_path) {
-                        return (
-                            true,
-                            Some(format!(
-                                "SAP2000 executable verified at {}; CSI API/OAPI availability was not verified",
-                                exe_path.display()
-                            )),
-                        );
+    // Crucial: Computers and Structures folder presence ALONE is NOT proof of SAP2000!
+    // Search specifically for the actual SAP2000.exe binary across mounted drives.
+    for drive in env.windows_drive_roots() {
+        let csi_dirs = [
+            drive.join("Program Files").join("Computers and Structures"),
+            drive
+                .join("Program Files (x86)")
+                .join("Computers and Structures"),
+            drive.join("Computers and Structures"),
+        ];
+
+        for csi_dir in csi_dirs {
+            if env.check_dir_exists(&csi_dir) {
+                let entries = env.read_dir_entries(&csi_dir);
+                for entry in entries {
+                    if entry.starts_with("SAP2000") {
+                        let exe_path = csi_dir.join(&entry).join("SAP2000.exe");
+                        if env.check_file_exists(&exe_path) {
+                            return (
+                                true,
+                                Some(format!(
+                                    "SAP2000 executable verified at {}; CSI API/OAPI availability was not verified",
+                                    exe_path.display()
+                                )),
+                            );
+                        }
                     }
                 }
             }
@@ -579,21 +971,34 @@ fn detect_sap2000_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String
 }
 
 fn detect_dotnet(env: &dyn EnvironmentDetector) -> (bool, bool) {
-    let dotnet_root = if env.os() == "windows" {
-        PathBuf::from(r"C:\Program Files\dotnet")
+    let mut candidate_roots = Vec::new();
+    if let Some(root_override) = env
+        .env_var("DOTNET_ROOT")
+        .or_else(|| env.env_var("CEMP_DOTNET_ROOT"))
+    {
+        candidate_roots.push(PathBuf::from(root_override.trim()));
+    }
+    if env.os() == "windows" {
+        for drive in env.windows_drive_roots() {
+            candidate_roots.push(drive.join("Program Files").join("dotnet"));
+        }
     } else {
-        PathBuf::from("/usr/share/dotnet")
-    };
+        candidate_roots.push(PathBuf::from("/usr/share/dotnet"));
+        candidate_roots.push(PathBuf::from("/usr/local/share/dotnet"));
+    }
 
-    let runtime_dir = dotnet_root.join("shared").join("Microsoft.NETCore.App");
-    let has_runtime = env.check_dir_exists(&runtime_dir);
-
-    let sdk_dir = dotnet_root.join("sdk");
-    let has_sdk = if env.check_dir_exists(&sdk_dir) {
-        !env.read_dir_entries(&sdk_dir).is_empty()
-    } else {
-        false
-    };
+    let mut has_runtime = false;
+    let mut has_sdk = false;
+    for dotnet_root in candidate_roots {
+        let runtime_dir = dotnet_root.join("shared").join("Microsoft.NETCore.App");
+        if env.check_dir_exists(&runtime_dir) {
+            has_runtime = true;
+        }
+        let sdk_dir = dotnet_root.join("sdk");
+        if env.check_dir_exists(&sdk_dir) && !env.read_dir_entries(&sdk_dir).is_empty() {
+            has_sdk = true;
+        }
+    }
 
     (has_runtime, has_sdk)
 }
@@ -838,7 +1243,9 @@ fn validate_table_request(
     Ok((output, project, manifest, existing_hash))
 }
 
-fn preview_token(
+pub(crate) const EXCEL_APPROVAL_TOKEN_DOMAIN: &str = "excel.table.apply.v1";
+
+pub(crate) fn excel_preview_payload_sha256(
     output_file: &str,
     worksheet: &str,
     table: &EngineeringTable,
@@ -860,6 +1267,31 @@ fn preview_token(
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     Ok(hex::encode(hasher.finalize()))
+}
+
+fn preview_token(
+    output_file: &str,
+    worksheet: &str,
+    table: &EngineeringTable,
+    existing_sha256: Option<&str>,
+    project_id: Option<&str>,
+    project_revision: Option<u64>,
+) -> Result<String, String> {
+    let payload_sha256 = excel_preview_payload_sha256(
+        output_file,
+        worksheet,
+        table,
+        existing_sha256,
+        project_id,
+        project_revision,
+    )?;
+    cemp_project::security::SignedApprovalToken::issue(
+        EXCEL_APPROVAL_TOKEN_DOMAIN,
+        &payload_sha256,
+        project_id,
+        project_revision,
+        cemp_project::security::DEFAULT_APPROVAL_TTL_SECONDS,
+    )
 }
 
 pub fn handle_excel_inspect(
@@ -1291,7 +1723,7 @@ pub fn handle_excel_table_apply_with_filesystem_and_validators(
             ));
         }
     }
-    let expected_token = preview_token(
+    let expected_digest = excel_preview_payload_sha256(
         &params.output_file,
         &params.worksheet,
         &params.table,
@@ -1299,9 +1731,14 @@ pub fn handle_excel_table_apply_with_filesystem_and_validators(
         project_id,
         project_revision,
     )?;
-    if expected_token != params.preview_token {
-        return Err("preview token is invalid or the target/project changed since preview".into());
-    }
+    cemp_project::security::SignedApprovalToken::verify_and_consume(
+        Some(workspace),
+        &params.preview_token,
+        EXCEL_APPROVAL_TOKEN_DOMAIN,
+        &expected_digest,
+        project_id,
+        project_revision,
+    )?;
 
     if output.exists() {
         let preservation = filesystem.assess_preservation(&output)?;
@@ -1457,56 +1894,75 @@ pub fn handle_excel_table_apply_with_filesystem_and_validators(
     let mut warnings = Vec::new();
     let mut recovery_artifacts = Vec::new();
 
-    if let Some(mut manifest) = manifest {
-        match manifest.add_artifact_from_file(
-            workspace,
-            &params.output_file,
-            cemp_project::manifest::ArtifactType::ScheduleXlsx,
-        ) {
-            Ok(_) => {
-                match write_manifest_atomically_with_filesystem(workspace, &manifest, filesystem) {
-                    ManifestUpdateResult::Committed => {
-                        registered = true;
-                    }
-                    ManifestUpdateResult::CommittedWithCleanupWarning {
-                        warning,
-                        backup_path: p,
-                    } => {
-                        registered = true;
-                        warnings.push(warning);
-                        recovery_artifacts.push(p.display().to_string());
-                    }
-                    ManifestUpdateResult::RolledBack { reason } => {
-                        // Manifest safely rolled back to original content.
-                        // Now restore original workbook!
-                        let _ = filesystem.remove_file(&output);
-                        if let Some(backup) = &backup_path {
-                            if let Err(restore_error) = filesystem.rename(backup, &output) {
-                                return Err(format!(
-                                    "manifest registration failed: {reason}; recovery artifact preserved at '{}'; workbook restoration failed: {restore_error}",
-                                    backup.display()
-                                ));
-                            }
-                            return Err(format!(
-                                "manifest registration failed: {reason}; previous workbook restored"
-                            ));
-                        } else {
-                            return Err(format!(
-                                "manifest registration failed: {reason}; created workbook removed"
-                            ));
-                        }
-                    }
-                    ManifestUpdateResult::RecoveryRequired {
-                        reason,
-                        backup_path: manifest_backup,
-                    } => {
+    if manifest.is_some() {
+        let manifest_lock = cemp_project::acquire_advisory_lock(
+            &workspace.join(".cemp").join("manifest.lock"),
+            std::time::Duration::from_secs(5),
+        );
+        let manifest_path = workspace.join("manifest.json");
+        let add_result = match manifest_lock {
+            Ok(_manifest_lock_guard) => {
+                let fresh_manifest = ArtifactManifest::load_from_file(&manifest_path)
+                    .map_err(|e| format!("could not reload manifest under lock: {e}"));
+                match fresh_manifest {
+                    Ok(mut locked_manifest) => match locked_manifest.add_artifact_from_file(
+                        workspace,
+                        &params.output_file,
+                        cemp_project::manifest::ArtifactType::ScheduleXlsx,
+                    ) {
+                        Ok(_) => Ok(write_manifest_atomically_with_filesystem(
+                            workspace,
+                            &locked_manifest,
+                            filesystem,
+                        )),
+                        Err(error) => Err(error.to_string()),
+                    },
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        match add_result {
+            Ok(ManifestUpdateResult::Committed) => {
+                registered = true;
+            }
+            Ok(ManifestUpdateResult::CommittedWithCleanupWarning {
+                warning,
+                backup_path: p,
+            }) => {
+                registered = true;
+                warnings.push(warning);
+                recovery_artifacts.push(p.display().to_string());
+            }
+            Ok(ManifestUpdateResult::RolledBack { reason }) => {
+                // Manifest safely rolled back to original content.
+                // Now restore original workbook!
+                let _ = filesystem.remove_file(&output);
+                if let Some(backup) = &backup_path {
+                    if let Err(restore_error) = filesystem.rename(backup, &output) {
                         return Err(format!(
-                            "manifest registration failed: {reason}; manifest recovery artifact preserved at '{}'; workbook replacement at '{}'",
-                            manifest_backup.display(),
-                            output.display()
+                            "manifest registration failed: {reason}; recovery artifact preserved at '{}'; workbook restoration failed: {restore_error}",
+                            backup.display()
                         ));
                     }
+                    return Err(format!(
+                        "manifest registration failed: {reason}; previous workbook restored"
+                    ));
+                } else {
+                    return Err(format!(
+                        "manifest registration failed: {reason}; created workbook removed"
+                    ));
                 }
+            }
+            Ok(ManifestUpdateResult::RecoveryRequired {
+                reason,
+                backup_path: manifest_backup,
+            }) => {
+                return Err(format!(
+                    "manifest registration failed: {reason}; manifest recovery artifact preserved at '{}'; workbook replacement at '{}'",
+                    manifest_backup.display(),
+                    output.display()
+                ));
             }
             Err(error) => {
                 let _ = filesystem.remove_file(&output);
@@ -1819,8 +2275,11 @@ pub fn handle_dxf_quantity_apply_with_filesystem(
 }
 
 pub use crate::workflows::autocad::{
-    apply_drawing_change_workflow, export_dxf_copy_workflow, get_autocad_status_workflow,
-    inspect_drawing_workflow, preview_drawing_change_workflow, AutocadDrawingApplyParams,
+    apply_drawing_change_workflow, apply_drawing_change_workflow_with_slot,
+    export_dxf_copy_workflow, export_dxf_copy_workflow_with_slot, get_autocad_status_workflow,
+    get_autocad_status_workflow_with_slot, inspect_drawing_workflow,
+    inspect_drawing_workflow_with_slot, preview_drawing_change_workflow,
+    preview_drawing_change_workflow_with_slot, AutocadDrawingApplyParams,
     AutocadDrawingInspectParams, AutocadDrawingPreviewParams, AutocadExportDxfCopyParams,
     AutocadExportDxfReport, AutocadInspectionReport, AutocadStatusParams, AutocadStatusReport,
     DrawingApplyResponse, DrawingPreviewResponse,
@@ -1835,11 +2294,31 @@ pub async fn handle_autocad_status(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_autocad_status_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadStatusParams,
+) -> Result<AutocadStatusReport, String> {
+    get_autocad_status_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn handle_autocad_drawing_inspect(
     workspace: &Path,
     params: &AutocadDrawingInspectParams,
 ) -> Result<AutocadInspectionReport, String> {
     inspect_drawing_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_inspect_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadDrawingInspectParams,
+) -> Result<AutocadInspectionReport, String> {
+    inspect_drawing_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1853,11 +2332,31 @@ pub async fn handle_autocad_drawing_preview_change(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_autocad_drawing_preview_change_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadDrawingPreviewParams,
+) -> Result<DrawingPreviewResponse, String> {
+    preview_drawing_change_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn handle_autocad_drawing_apply_change(
     workspace: &Path,
     params: &AutocadDrawingApplyParams,
 ) -> Result<DrawingApplyResponse, String> {
     apply_drawing_change_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_apply_change_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadDrawingApplyParams,
+) -> Result<DrawingApplyResponse, String> {
+    apply_drawing_change_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1871,22 +2370,37 @@ pub async fn handle_autocad_drawing_export_dxf_copy(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_autocad_drawing_export_dxf_copy_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadExportDxfCopyParams,
+) -> Result<AutocadExportDxfReport, String> {
+    export_dxf_copy_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub use crate::workflows::rfem::{
-    apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
+    apply_rfem_model_workflow, apply_rfem_model_workflow_with_slot,
+    build_analysis_confirmation_phrase, build_confirmation_phrase,
     build_harness_analysis_preview_details, build_harness_preview_details,
     build_harness_results_preview_details, build_results_confirmation_phrase,
     classify_analysis_outcome, classify_apply_outcome, extract_rfem_results_workflow,
-    get_rfem_application_info_workflow, get_rfem_health_workflow, inspect_rfem_model_workflow,
-    observe_rfem_results_preview_workflow, preview_rfem_analysis_workflow,
+    extract_rfem_results_workflow_with_slot, get_rfem_application_info_workflow,
+    get_rfem_application_info_workflow_with_slot, get_rfem_health_workflow,
+    get_rfem_health_workflow_with_slot, inspect_rfem_model_workflow,
+    inspect_rfem_model_workflow_with_slot, observe_rfem_results_preview_workflow,
+    observe_rfem_results_preview_workflow_with_slot, preview_rfem_analysis_workflow,
     preview_rfem_model_workflow, preview_rfem_results_workflow, reconcile_rfem_analysis_workflow,
-    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_analysis_confirmation_phrase,
-    verify_confirmation_phrase, verify_persisted_result_bundle_on_disk,
-    verify_results_confirmation_phrase, PersistedResultBundleVerification,
-    RfemAnalysisPreviewParams, RfemAnalysisPreviewReport, RfemAnalysisReconcileParams,
-    RfemAnalysisReconciliationReport, RfemAnalysisRunParams, RfemAnalysisRunReport,
-    RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams, RfemHealthReport,
-    RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport,
-    RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
+    reconcile_rfem_analysis_workflow_with_slot, run_rfem_analysis_workflow,
+    run_rfem_analysis_workflow_with_slot, validate_harness_plan_hash,
+    verify_analysis_confirmation_phrase, verify_confirmation_phrase,
+    verify_persisted_result_bundle_on_disk, verify_results_confirmation_phrase,
+    PersistedResultBundleVerification, RfemAnalysisPreviewParams, RfemAnalysisPreviewReport,
+    RfemAnalysisReconcileParams, RfemAnalysisReconciliationReport, RfemAnalysisRunParams,
+    RfemAnalysisRunReport, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
+    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams,
+    RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
     RfemResultsApprovalToken, RfemResultsExtractParams, RfemResultsExtractReport,
     RfemResultsPreviewParams, RfemResultsPreviewReport, RfemVerificationReport,
 };
@@ -1906,6 +2420,16 @@ pub async fn handle_rfem_health(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_rfem_health_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemHealthParams,
+) -> Result<RfemHealthReport, String> {
+    get_rfem_health_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn handle_rfem_application_info(
     workspace: &Path,
     params: &RfemApplicationInfoParams,
@@ -1915,11 +2439,31 @@ pub async fn handle_rfem_application_info(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_rfem_application_info_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemApplicationInfoParams,
+) -> Result<RfemApplicationInfoReport, String> {
+    get_rfem_application_info_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn handle_rfem_model_inspect(
     workspace: &Path,
     params: &RfemInspectModelParams,
 ) -> Result<RfemInspectModelReport, String> {
     inspect_rfem_model_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_model_inspect_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemInspectModelParams,
+) -> Result<RfemInspectModelReport, String> {
+    inspect_rfem_model_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1940,6 +2484,16 @@ pub async fn handle_rfem_model_apply(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_rfem_model_apply_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemModelApplyParams,
+) -> Result<RfemModelApplyReport, String> {
+    apply_rfem_model_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub fn handle_rfem_analysis_preview(
     workspace: &Path,
     params: &RfemAnalysisPreviewParams,
@@ -1956,11 +2510,31 @@ pub async fn handle_rfem_analysis_run(
         .map_err(|e| e.to_string())
 }
 
+pub async fn handle_rfem_analysis_run_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemAnalysisRunParams,
+) -> Result<RfemAnalysisRunReport, String> {
+    run_rfem_analysis_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn handle_rfem_analysis_reconcile(
     workspace: &Path,
     params: &RfemAnalysisReconcileParams,
 ) -> Result<RfemAnalysisReconciliationReport, String> {
     reconcile_rfem_analysis_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_analysis_reconcile_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemAnalysisReconcileParams,
+) -> Result<RfemAnalysisReconciliationReport, String> {
+    reconcile_rfem_analysis_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1977,6 +2551,16 @@ pub async fn handle_rfem_results_extract(
     params: &RfemResultsExtractParams,
 ) -> Result<RfemResultsExtractReport, String> {
     extract_rfem_results_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_results_extract_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemResultsExtractParams,
+) -> Result<RfemResultsExtractReport, String> {
+    extract_rfem_results_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }
@@ -2003,7 +2587,24 @@ mod excel_tests {
         TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition, TableRow,
     };
 
+    fn ensure_excel_test_signing_key() {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            if cemp_project::security::get_approval_signing_key().is_err() {
+                #[cfg(debug_assertions)]
+                cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
+                    .expect("configure excel test signing key");
+                #[cfg(not(debug_assertions))]
+                std::env::set_var(
+                    cemp_project::security::ENV_PLATFORM_APPROVAL_KEY,
+                    "cemp_test_approval_secret_key_32_bytes_long!",
+                );
+            }
+        });
+    }
+
     fn table() -> EngineeringTable {
+        ensure_excel_test_signing_key();
         EngineeringTable {
             definition: TableDefinition {
                 id: "schedule".into(),
@@ -2576,10 +3177,11 @@ mod excel_tests {
 
         assert!(error.contains("failed to inspect generated temporary workbook"));
         assert!(!directory.path().join("fail_readback.xlsx").exists());
-        // Verify no orphaned temp files
+        // Verify no orphaned temporary workbook artifacts remain (`.cemp` holds the security ledger)
         let entries: Vec<_> = fs::read_dir(directory.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name != ".cemp")
             .collect();
         assert!(entries.is_empty(), "leaked temp files: {entries:?}");
     }

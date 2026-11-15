@@ -4,10 +4,18 @@
 //! and artifact manifest verification.
 
 pub mod manifest;
+pub mod security;
 
 pub use manifest::{
     ArtifactEntry, ArtifactFreshness, ArtifactIntegrity, ArtifactManifest, ArtifactType,
     ArtifactVerificationItem, ManifestError, ManifestVerificationReport,
+};
+pub use security::{
+    acquire_advisory_lock, constant_time_eq, get_approval_signing_key, hmac_sha256,
+    set_test_approval_signing_key, validate_nonce_format, write_file_atomically,
+    AdvisoryFileLockGuard, ApprovalLedger, SignedApprovalToken, SignedApprovalTokenPayload,
+    DEFAULT_APPROVAL_TTL_SECONDS, ENV_PLATFORM_APPROVAL_KEY, ENV_RFEM_APPROVAL_KEY,
+    MAX_APPROVAL_TTL_SECONDS,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -247,10 +255,20 @@ impl Project {
         hex::encode(hasher.finalize())
     }
 
-    /// Saves project state to a file.
+    /// Saves project state atomically to a file (temp write + flush + fsync + atomic rename).
     pub fn save_to_file(&self, path: &Path) -> Result<(), ProjectError> {
+        let _lock = security::acquire_advisory_lock(
+            &path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .join(".cemp")
+                .join("project.lock"),
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|e| ProjectError::Io(io::Error::other(e)))?;
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(path, json)?;
+        security::write_file_atomically(path, json.as_bytes())?;
         Ok(())
     }
 
