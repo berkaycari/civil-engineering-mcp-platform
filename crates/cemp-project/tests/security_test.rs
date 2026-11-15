@@ -649,6 +649,26 @@ fn test_concurrent_readers_never_observe_torn_or_missing_target() {
         }));
     }
 
+    fn read_target_shared(path: &Path) -> io::Result<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            use std::io::Read;
+            use std::os::windows::fs::OpenOptionsExt;
+            // Allow concurrent atomic replacement (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0007)
+                .open(path)?;
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf)?;
+            Ok(buf)
+        }
+        #[cfg(not(windows))]
+        {
+            fs::read(path)
+        }
+    }
+
     let mut readers = Vec::new();
     for _ in 0..2 {
         let t = target.clone();
@@ -660,24 +680,27 @@ fn test_concurrent_readers_never_observe_torn_or_missing_target() {
             b.wait();
             let mut reads = 0usize;
             while !s.load(Ordering::Acquire) {
-                let data = fs::read(&t).expect("target must stay continuously readable");
+                let data = read_target_shared(&t).expect("target must stay continuously readable");
                 assert!(
                     data == pa || data == pb,
                     "observed torn/partial payload of {} bytes",
                     data.len()
                 );
                 reads += 1;
+                std::thread::yield_now();
             }
             assert!(reads > 0);
         }));
     }
 
-    for w in writers {
-        w.join().unwrap();
-    }
+    let writer_results: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
     stop.store(true, Ordering::Release);
-    for r in readers {
-        r.join().unwrap();
+    let reader_results: Vec<_> = readers.into_iter().map(|r| r.join()).collect();
+    for res in writer_results {
+        res.unwrap();
+    }
+    for res in reader_results {
+        res.unwrap();
     }
 }
 

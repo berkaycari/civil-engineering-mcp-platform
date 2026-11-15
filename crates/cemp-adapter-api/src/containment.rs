@@ -247,7 +247,6 @@ impl Drop for ProcessContainmentGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     #[cfg(windows)]
@@ -313,7 +312,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
 
-        let _ = PathBuf::from(&pid_file);
         let _ = std::fs::remove_file(&pid_file);
         assert!(
             !still_alive,

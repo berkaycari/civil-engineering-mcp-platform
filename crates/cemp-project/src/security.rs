@@ -266,7 +266,7 @@ fn platform_replace_file(from: &Path, to: &Path) -> io::Result<()> {
         .chain(std::iter::once(0))
         .collect();
 
-    const MAX_ATTEMPTS: usize = 16;
+    const MAX_ATTEMPTS: usize = 40;
     for attempt in 0..MAX_ATTEMPTS {
         // SAFETY: Both pointers reference null-terminated UTF-16 buffers alive for the duration of the Win32 call.
         // `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` replaces an existing file atomically on NTFS
@@ -289,7 +289,7 @@ fn platform_replace_file(from: &Path, to: &Path) -> io::Result<()> {
             Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
         );
         if transient_windows_share && attempt + 1 < MAX_ATTEMPTS {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(8));
             continue;
         }
         return Err(err);
