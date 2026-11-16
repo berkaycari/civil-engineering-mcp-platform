@@ -180,6 +180,9 @@ public static class AutoCadMutatorH3
         var allModified = new List<string>();
         var allErased = new List<string>();
         int totalCheckedPostconditions = 0;
+        int totalRequiredPostconditions = 0;
+        int totalMissingFields = 0;
+        var allVerifiedTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         using (DocumentLock docLock = targetDoc.LockDocument())
         {
@@ -255,7 +258,7 @@ public static class AutoCadMutatorH3
                             ReconciliationRequired = true,
                             ReadbackVerified = false,
                             ReadbackMismatches = verification.Mismatches,
-                            VerificationSummary = $"Committed chunk {cIdx} failed independent readback verification ({verification.Mismatches.Count} mismatch(es)).",
+                            VerificationSummary = $"Committed chunk {cIdx} failed independent readback verification ({verification.Mismatches.Count} mismatch(es), missing_fields={verification.MissingFieldCount}).",
                             ChunkCount = totalChunks,
                             CreatedHandles = allCreated,
                             ModifiedHandles = allModified,
@@ -267,6 +270,9 @@ public static class AutoCadMutatorH3
                     }
 
                     totalCheckedPostconditions += verification.CheckedPostconditions;
+                    totalRequiredPostconditions += verification.RequiredPostconditions;
+                    totalMissingFields += verification.MissingFieldCount;
+                    foreach (string vt in verification.VerifiedEntityTypes) allVerifiedTypes.Add(vt);
 
                     chunkRecords.Add(new AutoCadEditChunkRecordDto
                     {
@@ -338,8 +344,8 @@ public static class AutoCadMutatorH3
             TransactionState = "committed",
             GloballyAtomic = totalChunks == 1,
             ReconciliationRequired = false,
-            ReadbackVerified = totalCheckedPostconditions > 0,
-            VerificationSummary = $"Independently verified {totalCheckedPostconditions} postcondition(s) across {totalChunks} chunk(s).",
+            ReadbackVerified = totalCheckedPostconditions > 0 && totalMissingFields == 0,
+            VerificationSummary = $"Independently verified {totalCheckedPostconditions} postcondition(s) across {totalChunks} chunk(s) (required_fields={totalRequiredPostconditions}, missing_fields={totalMissingFields}, types=[{string.Join(",", allVerifiedTypes.OrderBy(t => t, StringComparer.OrdinalIgnoreCase))}]).",
             ChunkCount = totalChunks,
             CreatedHandles = allCreated,
             ModifiedHandles = allModified,

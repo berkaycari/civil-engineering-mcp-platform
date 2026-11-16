@@ -261,7 +261,8 @@ public static class Program
             ("H3FixBAuditMeasurementSuite", TestH3FixBAuditMeasurementAsync),
             ("H3FixDLayerMutationValidationSuite", TestH3FixDLayerMutationValidationAsync),
             ("H3Cf7ADimensionVerificationSuite", TestH3Cf7ADimensionVerificationAsync),
-            ("H3Cf7BOffsetVerificationSuite", TestH3Cf7BOffsetVerificationAsync)
+            ("H3Cf7BOffsetVerificationSuite", TestH3Cf7BOffsetVerificationAsync),
+            ("H3Cf7CStrictMissingFieldReadbackSuite", TestH3Cf7CStrictMissingFieldReadbackAsync)
         };
 
         int passed = 0;
@@ -2108,6 +2109,8 @@ public static class Program
                     EntityType = "LINE",
                     Layer = "OLD_LAYER",
                     ColorIndex = 7,
+                    Visible = true,
+                    Normal = [0.0, 0.0, 1.0],
                     Start = [1.0, 0.0, 0.0],
                     End = [3.0, 0.0, 0.0]
                 }
@@ -2131,6 +2134,8 @@ public static class Program
                 EntityType = "LINE",
                 Layer = "BEAMS",
                 ColorIndex = 1,
+                Visible = true,
+                Normal = [0.0, 0.0, 1.0],
                 Start = [3.0, 1.0, 0.0],
                 End = [3.0, 5.0, 0.0]
             };
@@ -2418,6 +2423,7 @@ public static class Program
                 Handle = "D1",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "linear_or_aligned",
                 DefinitionPoints = [[0, 0, 0], [300, 400, 0]],
@@ -2457,6 +2463,7 @@ public static class Program
                 Handle = "D2",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "rotated",
                 DefinitionPoints = [p1, p2],
@@ -2492,6 +2499,7 @@ public static class Program
                 Handle = "D3",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "radial",
                 DefinitionPoints = [[10, 20, 0], [40, 60, 0]],
@@ -2525,6 +2533,7 @@ public static class Program
                 Handle = "D4",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "diameter",
                 DefinitionPoints = [[0, 0, 0], [0, 200, 0]],
@@ -2605,6 +2614,7 @@ public static class Program
                     Handle = "D6",
                     EntityType = "DIMENSION",
                     Layer = "DIMS",
+                    Visible = true,
                     Normal = [0, 0, 1],
                     DimensionSubtype = "rotated",
                     DefinitionPoints = [[0, 0, 0], [100, 0, 0]],
@@ -2626,6 +2636,7 @@ public static class Program
                 Handle = "D6",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "rotated",
                 DefinitionPoints = [[10, 20, 0], [110, 20, 0]],
@@ -2649,6 +2660,7 @@ public static class Program
                 Handle = "D6",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "rotated",
                 DefinitionPoints = [[0, 0, 0], [0, 100, 0]],
@@ -2672,6 +2684,7 @@ public static class Program
                 Handle = "D6",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "rotated",
                 DefinitionPoints = [[0, 0, 0], [200, 0, 0]],
@@ -2691,6 +2704,7 @@ public static class Program
                     Handle = "D7",
                     EntityType = "DIMENSION",
                     Layer = "DIMS",
+                    Visible = true,
                     Normal = [0, 0, 1],
                     DimensionSubtype = "linear_or_aligned",
                     DefinitionPoints = [[0, 10, 0], [100, 10, 0]],
@@ -2709,6 +2723,7 @@ public static class Program
                 Handle = "D8",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, -1],
                 DimensionSubtype = "linear_or_aligned",
                 DefinitionPoints = [[0, -10, 0], [100, -10, 0]],
@@ -2808,6 +2823,7 @@ public static class Program
                 Handle = "L1_POS",
                 EntityType = "LINE",
                 Layer = "WALL",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Start = [0, 10, 0],
                 End = [100, 10, 0]
@@ -2831,6 +2847,7 @@ public static class Program
                 Handle = "L1_NEG",
                 EntityType = "LINE",
                 Layer = "WALL",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Start = [0, -10, 0],
                 End = [100, -10, 0]
@@ -2863,6 +2880,7 @@ public static class Program
                 Handle = "C_OUT",
                 EntityType = "CIRCLE",
                 Layer = "COL",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Center = [10, 20, 0],
                 Radius = 65.0
@@ -2884,6 +2902,7 @@ public static class Program
                 Handle = "C_IN",
                 EntityType = "CIRCLE",
                 Layer = "COL",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Center = [10, 20, 0],
                 Radius = 35.0
@@ -2926,6 +2945,7 @@ public static class Program
                 Handle = "A_OUT",
                 EntityType = "ARC",
                 Layer = "ARC_L",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Center = [0, 0, 0],
                 Radius = 60.0,
@@ -2984,6 +3004,7 @@ public static class Program
                 Handle = "PL_C_OUT",
                 EntityType = "LWPOLYLINE",
                 Layer = "SLAB",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Elevation = 0.0,
                 IsClosed = true,
@@ -3011,6 +3032,7 @@ public static class Program
                 Handle = "PL_O_OUT",
                 EntityType = "LWPOLYLINE",
                 Layer = "WALL",
+                Visible = true,
                 Normal = [0, 0, 1],
                 Elevation = 0.0,
                 IsClosed = false,
@@ -3069,6 +3091,170 @@ public static class Program
             Assert(!AutoCadPostconditionVerifier.Verify(mUnsupp, new FakeReadbackSource(), 4).Verified
                 && mUnsupp.MissingPostconditions.Any(s => s.StartsWith("U1:", StringComparison.Ordinal)),
                 "Case 12: Unsupported entity type offset must fail closed");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3Cf7CStrictMissingFieldReadbackAsync()
+    {
+        static void AssertMissingFails(
+            AutoCadEditOpDto op,
+            EntityPostconditionSnapshot validReadback,
+            Action<EntityPostconditionSnapshot> nullOutField,
+            string expectedFieldName)
+        {
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                [op], [validReadback.Handle], [], []);
+
+            var okSrc = new FakeReadbackSource();
+            okSrc.LiveHandles.Add(validReadback.Handle);
+            okSrc.Entities[validReadback.Handle] = validReadback.Clone();
+            var okRes = AutoCadPostconditionVerifier.Verify(manifest, okSrc, 4);
+            Assert(okRes.Verified && okRes.CompletenessVerified && okRes.MissingFieldCount == 0 && okRes.RequiredPostconditions > 0,
+                $"Complete {validReadback.EntityType} readback baseline before nulling '{expectedFieldName}' must verify: {string.Join("; ", okRes.Mismatches.Select(m => m.Message))}");
+
+            var badSnap = validReadback.Clone();
+            nullOutField(badSnap);
+            var badSrc = new FakeReadbackSource();
+            badSrc.LiveHandles.Add(validReadback.Handle);
+            badSrc.Entities[validReadback.Handle] = badSnap;
+            var badRes = AutoCadPostconditionVerifier.Verify(manifest, badSrc, 4);
+            Assert(!badRes.Verified
+                && !badRes.CompletenessVerified
+                && badRes.MissingFieldCount > 0
+                && badRes.Mismatches.Any(m => m.Field == expectedFieldName && m.Kind == "incomplete_readback"),
+                $"Null/missing '{expectedFieldName}' on {validReadback.EntityType} readback must fail closed");
+        }
+
+        // LINE missing Visible, Normal, Start, End
+        var lineOp = new AutoCadEditOpDto { Op = "create_line", Layer = "0", Start = [0, 0, 0], End = [10, 0, 0] };
+        var lineSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_L", EntityType = "LINE", Layer = "0", Visible = true, Normal = [0, 0, 1], Start = [0, 0, 0], End = [10, 0, 0]
+        };
+        AssertMissingFails(lineOp, lineSnap, s => s.Visible = null, "visible");
+        AssertMissingFails(lineOp, lineSnap, s => s.Normal = null, "normal");
+        AssertMissingFails(lineOp, lineSnap, s => s.Start = null, "start");
+        AssertMissingFails(lineOp, lineSnap, s => s.End = null, "end");
+
+        // CIRCLE missing Center, Radius
+        var circOp = new AutoCadEditOpDto { Op = "create_circle", Layer = "0", Center = [5, 5, 0], Radius = 3.0 };
+        var circSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_C", EntityType = "CIRCLE", Layer = "0", Visible = true, Normal = [0, 0, 1], Center = [5, 5, 0], Radius = 3.0
+        };
+        AssertMissingFails(circOp, circSnap, s => s.Center = null, "center");
+        AssertMissingFails(circOp, circSnap, s => s.Radius = null, "radius");
+
+        // ARC missing StartAngleRad, EndAngleRad
+        var arcOp = new AutoCadEditOpDto { Op = "create_arc", Layer = "0", Center = [0, 0, 0], Radius = 5.0, StartAngleRad = 0.0, EndAngleRad = 1.5 };
+        var arcSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_A", EntityType = "ARC", Layer = "0", Visible = true, Normal = [0, 0, 1], Center = [0, 0, 0], Radius = 5.0, StartAngleRad = 0.0, EndAngleRad = 1.5
+        };
+        AssertMissingFails(arcOp, arcSnap, s => s.StartAngleRad = null, "start_angle_rad");
+        AssertMissingFails(arcOp, arcSnap, s => s.EndAngleRad = null, "end_angle_rad");
+
+        // LWPOLYLINE missing Vertices, IsClosed, Elevation
+        var plOp = new AutoCadEditOpDto
+        {
+            Op = "create_lwpolyline", Layer = "0", IsClosed = true,
+            Vertices = [new() { X = 0, Y = 0 }, new() { X = 10, Y = 0 }, new() { X = 10, Y = 10 }]
+        };
+        var plSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_PL", EntityType = "LWPOLYLINE", Layer = "0", Visible = true, Normal = [0, 0, 1], Elevation = 0.0, IsClosed = true,
+            Vertices = [new() { X = 0, Y = 0 }, new() { X = 10, Y = 0 }, new() { X = 10, Y = 10 }]
+        };
+        AssertMissingFails(plOp, plSnap, s => s.Vertices = null, "vertices");
+        AssertMissingFails(plOp, plSnap, s => s.IsClosed = null, "is_closed");
+        AssertMissingFails(plOp, plSnap, s => s.Elevation = null, "elevation");
+
+        // INSERT missing BlockName, InsertionPoint, Scale, RotationDeg, Attributes
+        var insOp = new AutoCadEditOpDto
+        {
+            Op = "insert_block", Layer = "0", BlockName = "B1", InsertionPoint = [1, 2, 0], Scale = [1, 1, 1], RotationDeg = 0.0,
+            Attributes = new Dictionary<string, string> { ["TAG"] = "V1" }
+        };
+        var insSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_I", EntityType = "INSERT", Layer = "0", Visible = true, Normal = [0, 0, 1],
+            BlockName = "B1", InsertionPoint = [1, 2, 0], Scale = [1, 1, 1], RotationDeg = 0.0,
+            Attributes = new Dictionary<string, string> { ["TAG"] = "V1" }
+        };
+        AssertMissingFails(insOp, insSnap, s => s.BlockName = null, "block_name");
+        AssertMissingFails(insOp, insSnap, s => s.InsertionPoint = null, "insertion_point");
+        AssertMissingFails(insOp, insSnap, s => s.Scale = null, "scale");
+        AssertMissingFails(insOp, insSnap, s => s.RotationDeg = null, "rotation_deg");
+        AssertMissingFails(insOp, insSnap, s => s.Attributes = null, "attributes");
+
+        // TEXT missing TextPosition, TextValue, TextHeight, RotationDeg
+        var txtOp = new AutoCadEditOpDto { Op = "create_text", Layer = "0", Center = [0, 0, 0], TextValue = "HI", TextHeight = 2.5, RotationDeg = 0.0 };
+        var txtSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_T", EntityType = "TEXT", Layer = "0", Visible = true, Normal = [0, 0, 1],
+            TextPosition = [0, 0, 0], TextValue = "HI", TextHeight = 2.5, RotationDeg = 0.0
+        };
+        AssertMissingFails(txtOp, txtSnap, s => s.TextPosition = null, "text_position");
+        AssertMissingFails(txtOp, txtSnap, s => s.TextValue = null, "text_value");
+        AssertMissingFails(txtOp, txtSnap, s => s.TextHeight = null, "text_height");
+        AssertMissingFails(txtOp, txtSnap, s => s.RotationDeg = null, "rotation_deg");
+
+        // DIMENSION missing Subtype, DefinitionPoints, DimensionLinePoint, DimensionRotationDeg, DimensionMeasurement
+        var dimOp = new AutoCadEditOpDto
+        {
+            Op = "create_dimension", Layer = "0", DimensionSubtype = "rotated", Start = [0, 0, 0], End = [50, 0, 0], Center = [25, 10, 0], RotationDeg = 0.0
+        };
+        var dimSnap = new EntityPostconditionSnapshot
+        {
+            Handle = "C_D", EntityType = "DIMENSION", Layer = "0", Visible = true, Normal = [0, 0, 1],
+            DimensionSubtype = "rotated", DefinitionPoints = [[0, 0, 0], [50, 0, 0]], DimensionLinePoint = [25, 10, 0],
+            DimensionRotationDeg = 0.0, DimensionMeasurement = 50.0
+        };
+        AssertMissingFails(dimOp, dimSnap, s => s.DimensionSubtype = null, "dimension_subtype");
+        AssertMissingFails(dimOp, dimSnap, s => s.DefinitionPoints = null, "definition_points");
+        AssertMissingFails(dimOp, dimSnap, s => s.DimensionLinePoint = null, "dimension_line_point");
+        AssertMissingFails(dimOp, dimSnap, s => s.DimensionRotationDeg = null, "dimension_rotation_deg");
+        AssertMissingFails(dimOp, dimSnap, s => s.DimensionMeasurement = null, "dimension_measurement");
+
+        // LAYER missing linetype fails completeness
+        {
+            var mLayer = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "create_layer", Name = "L_REQ", Linetype = "Continuous" }],
+                [], ["LAYER:L_REQ"], []);
+            var badLayerSrc = new FakeReadbackSource();
+            badLayerSrc.Layers["L_REQ"] = new LayerPostconditionSnapshot { Name = "L_REQ", Linetype = "" };
+            var lRes = AutoCadPostconditionVerifier.Verify(mLayer, badLayerSrc, 4);
+            Assert(!lRes.Verified && !lRes.CompletenessVerified && lRes.MissingFieldCount > 0,
+                "Layer readback with missing linetype must fail completeness check");
+        }
+
+        // Completeness metrics report VerifiedEntityTypes accurately
+        {
+            var mMulti = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                [lineOp, circOp], ["ML", "MC"], [], []);
+            var srcMulti = new FakeReadbackSource();
+            srcMulti.LiveHandles.Add("ML");
+            srcMulti.Entities["ML"] = lineSnap.Clone();
+            srcMulti.Entities["ML"].Handle = "ML";
+            srcMulti.LiveHandles.Add("MC");
+            srcMulti.Entities["MC"] = circSnap.Clone();
+            srcMulti.Entities["MC"].Handle = "MC";
+            var multiRes = AutoCadPostconditionVerifier.Verify(mMulti, srcMulti, 4);
+            Assert(multiRes.Verified
+                && multiRes.CompletenessVerified
+                && multiRes.MissingFieldCount == 0
+                && multiRes.RequiredPostconditions >= 12
+                && multiRes.VerifiedEntityTypes.Contains("LINE")
+                && multiRes.VerifiedEntityTypes.Contains("CIRCLE"),
+                "Complete multi-entity readback must report accurate completeness metrics and VerifiedEntityTypes");
         }
 
         return Task.CompletedTask;

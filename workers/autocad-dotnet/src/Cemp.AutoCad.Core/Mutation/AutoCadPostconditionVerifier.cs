@@ -201,6 +201,10 @@ public sealed class PostconditionVerificationResult
 {
     public bool Verified { get; init; }
     public int CheckedPostconditions { get; init; }
+    public int RequiredPostconditions { get; init; }
+    public int MissingFieldCount { get; init; }
+    public List<string> VerifiedEntityTypes { get; init; } = [];
+    public bool CompletenessVerified { get; init; }
     public List<ReadbackMismatchDto> Mismatches { get; init; } = [];
 }
 
@@ -264,6 +268,8 @@ public static class AutoCadPostconditionVerifier
                         EntityType = "LINE",
                         Layer = opLayer,
                         ColorIndex = op.ColorIndex,
+                        Visible = true,
+                        Normal = [0.0, 0.0, 1.0],
                         Start = Pad3(op.Start),
                         End = Pad3(op.End),
                     });
@@ -278,6 +284,7 @@ public static class AutoCadPostconditionVerifier
                         EntityType = "CIRCLE",
                         Layer = opLayer,
                         ColorIndex = op.ColorIndex,
+                        Visible = true,
                         Center = Pad3(op.Center),
                         Radius = op.Radius,
                         Normal = [0.0, 0.0, 1.0],
@@ -293,6 +300,7 @@ public static class AutoCadPostconditionVerifier
                         EntityType = "ARC",
                         Layer = opLayer,
                         ColorIndex = op.ColorIndex,
+                        Visible = true,
                         Center = Pad3(op.Center),
                         Radius = op.Radius,
                         StartAngleRad = op.StartAngleRad,
@@ -310,6 +318,9 @@ public static class AutoCadPostconditionVerifier
                         EntityType = "LWPOLYLINE",
                         Layer = opLayer,
                         ColorIndex = op.ColorIndex,
+                        Visible = true,
+                        Normal = [0.0, 0.0, 1.0],
+                        Elevation = 0.0,
                         IsClosed = op.IsClosed ?? false,
                         Vertices = op.Vertices?.Select(v => new PolylineVertexSnapshot
                         {
@@ -328,6 +339,7 @@ public static class AutoCadPostconditionVerifier
                         Handle = h,
                         EntityType = "INSERT",
                         Layer = opLayer,
+                        Visible = true,
                         BlockName = op.BlockName,
                         InsertionPoint = Pad3(op.InsertionPoint),
                         RotationDeg = op.RotationDeg ?? 0.0,
@@ -349,6 +361,8 @@ public static class AutoCadPostconditionVerifier
                         Handle = h,
                         EntityType = "TEXT",
                         Layer = opLayer,
+                        Visible = true,
+                        Normal = [0.0, 0.0, 1.0],
                         TextPosition = Pad3(op.Center ?? op.Start ?? op.InsertionPoint),
                         TextValue = op.TextValue ?? string.Empty,
                         TextHeight = op.TextHeight ?? 2.5,
@@ -364,6 +378,8 @@ public static class AutoCadPostconditionVerifier
                         Handle = h,
                         EntityType = "MTEXT",
                         Layer = opLayer,
+                        Visible = true,
+                        Normal = [0.0, 0.0, 1.0],
                         TextPosition = Pad3(op.Center ?? op.Start ?? op.InsertionPoint),
                         TextValue = op.TextValue ?? string.Empty,
                         TextHeight = op.TextHeight ?? 2.5,
@@ -407,6 +423,7 @@ public static class AutoCadPostconditionVerifier
                         EntityType = "DIMENSION",
                         Layer = opLayer,
                         ColorIndex = op.ColorIndex,
+                        Visible = true,
                         Normal = [0.0, 0.0, 1.0],
                         DimensionSubtype = subtype,
                         DefinitionPoints = [p1, p2],
@@ -598,10 +615,15 @@ public static class AutoCadPostconditionVerifier
         var tol = new CadVerificationTolerance(insunitsCode);
         var mismatches = new List<ReadbackMismatchDto>();
         int checkedCount = 0;
+        int requiredPostconditions = 0;
+        int missingFieldCount = 0;
+        var verifiedEntityTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (string missing in manifest.MissingPostconditions)
         {
             checkedCount++;
+            requiredPostconditions++;
+            missingFieldCount++;
             mismatches.Add(new ReadbackMismatchDto
             {
                 Kind = "missing_postcondition",
@@ -616,9 +638,12 @@ public static class AutoCadPostconditionVerifier
         foreach (var exp in manifest.CreatedEntities)
         {
             checkedCount++;
+            if (!string.IsNullOrWhiteSpace(exp.EntityType)) verifiedEntityTypes.Add(exp.EntityType);
             var actual = source.TryGetEntity(exp.Handle);
             if (actual is null)
             {
+                requiredPostconditions++;
+                missingFieldCount++;
                 mismatches.Add(new ReadbackMismatchDto
                 {
                     Kind = "created_entity",
@@ -630,16 +655,21 @@ public static class AutoCadPostconditionVerifier
                 });
                 continue;
             }
-            CompareEntity(exp.EntityType == "INSERT" ? "block_insert" : "created_entity", exp, actual, tol, mismatches);
+            string kind = exp.EntityType == "INSERT" ? "block_insert" : "created_entity";
+            VerifyMandatoryFieldsForEntityType(exp, actual, mismatches, ref requiredPostconditions, ref missingFieldCount);
+            CompareEntity(kind, exp, actual, tol, mismatches);
         }
 
         foreach (var kv in manifest.ModifiedEntities)
         {
             checkedCount++;
             var exp = kv.Value;
+            if (!string.IsNullOrWhiteSpace(exp.EntityType)) verifiedEntityTypes.Add(exp.EntityType);
             var actual = source.TryGetEntity(kv.Key);
             if (actual is null)
             {
+                requiredPostconditions++;
+                missingFieldCount++;
                 mismatches.Add(new ReadbackMismatchDto
                 {
                     Kind = "modified_entity",
@@ -651,12 +681,15 @@ public static class AutoCadPostconditionVerifier
                 });
                 continue;
             }
+            VerifyMandatoryFieldsForEntityType(exp, actual, mismatches, ref requiredPostconditions, ref missingFieldCount);
             CompareEntity("modified_entity", exp, actual, tol, mismatches);
         }
 
         foreach (string eh in manifest.ErasedHandles)
         {
             checkedCount++;
+            requiredPostconditions++;
+            verifiedEntityTypes.Add("ERASED");
             if (source.IsEntityLive(eh))
             {
                 mismatches.Add(new ReadbackMismatchDto
@@ -674,10 +707,13 @@ public static class AutoCadPostconditionVerifier
         foreach (var kv in manifest.ModifiedLayers)
         {
             checkedCount++;
+            verifiedEntityTypes.Add("LAYER");
             var exp = kv.Value;
             var actual = source.TryGetLayer(kv.Key);
             if (actual is null)
             {
+                requiredPostconditions++;
+                missingFieldCount++;
                 mismatches.Add(new ReadbackMismatchDto
                 {
                     Kind = "layer",
@@ -689,11 +725,13 @@ public static class AutoCadPostconditionVerifier
                 });
                 continue;
             }
+            VerifyMandatoryLayerFields(exp, actual, mismatches, ref requiredPostconditions, ref missingFieldCount);
             CompareLayer(exp, actual, mismatches);
         }
 
         if (checkedCount == 0)
         {
+            missingFieldCount++;
             mismatches.Add(new ReadbackMismatchDto
             {
                 Kind = "missing_postcondition",
@@ -705,10 +743,15 @@ public static class AutoCadPostconditionVerifier
             });
         }
 
+        bool completenessVerified = missingFieldCount == 0 && checkedCount > 0;
         return new PostconditionVerificationResult
         {
-            Verified = mismatches.Count == 0 && checkedCount > 0,
+            Verified = mismatches.Count == 0 && completenessVerified,
             CheckedPostconditions = checkedCount,
+            RequiredPostconditions = requiredPostconditions,
+            MissingFieldCount = missingFieldCount,
+            VerifiedEntityTypes = verifiedEntityTypes.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList(),
+            CompletenessVerified = completenessVerified,
             Mismatches = mismatches,
         };
     }
@@ -752,6 +795,133 @@ public static class AutoCadPostconditionVerifier
             AddMismatch("layer", target, "is_off", exp.IsOff.ToString(), act.IsOff.ToString(), mismatches);
     }
 
+    private static void VerifyMandatoryLayerFields(
+        LayerPostconditionSnapshot exp,
+        LayerPostconditionSnapshot act,
+        List<ReadbackMismatchDto> mismatches,
+        ref int requiredCount,
+        ref int missingCount)
+    {
+        string target = $"LAYER:{exp.Name}";
+        requiredCount += 7; // name, color_index, linetype, lineweight, is_frozen, is_locked, is_off
+        if (string.IsNullOrWhiteSpace(exp.Name) || string.IsNullOrWhiteSpace(act.Name))
+        {
+            missingCount++;
+            AddMismatch("incomplete_readback", target, "name",
+                string.IsNullOrWhiteSpace(exp.Name) ? "mandatory" : "present",
+                string.IsNullOrWhiteSpace(act.Name) ? "missing" : "present",
+                mismatches);
+        }
+        if (string.IsNullOrWhiteSpace(exp.Linetype) || string.IsNullOrWhiteSpace(act.Linetype))
+        {
+            missingCount++;
+            AddMismatch("incomplete_readback", target, "linetype",
+                string.IsNullOrWhiteSpace(exp.Linetype) ? "mandatory" : "present",
+                string.IsNullOrWhiteSpace(act.Linetype) ? "missing" : "present",
+                mismatches);
+        }
+    }
+
+    private static bool IsFiniteVec(double[]? vec, int minLen) =>
+        vec is not null && vec.Length >= minLen && vec.All(double.IsFinite);
+
+    private static void VerifyMandatoryFieldsForEntityType(
+        EntityPostconditionSnapshot exp,
+        EntityPostconditionSnapshot act,
+        List<ReadbackMismatchDto> mismatches,
+        ref int requiredCount,
+        ref int missingCount)
+    {
+        int req = 0;
+        int miss = 0;
+        void Require(string field, bool expOk, bool actOk)
+        {
+            req++;
+            if (!expOk || !actOk)
+            {
+                miss++;
+                AddMismatch(
+                    "incomplete_readback",
+                    exp.Handle,
+                    field,
+                    expOk ? "present" : "mandatory",
+                    actOk ? "present" : "missing",
+                    mismatches);
+            }
+        }
+
+        Require("entity_type", !string.IsNullOrWhiteSpace(exp.EntityType), !string.IsNullOrWhiteSpace(act.EntityType));
+        Require("layer", !string.IsNullOrWhiteSpace(exp.Layer), !string.IsNullOrWhiteSpace(act.Layer));
+        Require("visible", exp.Visible.HasValue, act.Visible.HasValue);
+        Require("normal", IsFiniteVec(exp.Normal, 3), IsFiniteVec(act.Normal, 3));
+
+        string etype = exp.EntityType.ToUpperInvariant();
+        switch (etype)
+        {
+            case "LINE":
+                Require("start", IsFiniteVec(exp.Start, 2), IsFiniteVec(act.Start, 2));
+                Require("end", IsFiniteVec(exp.End, 2), IsFiniteVec(act.End, 2));
+                break;
+            case "CIRCLE":
+                Require("center", IsFiniteVec(exp.Center, 2), IsFiniteVec(act.Center, 2));
+                Require("radius", exp.Radius.HasValue && double.IsFinite(exp.Radius.Value), act.Radius.HasValue && double.IsFinite(act.Radius.Value));
+                break;
+            case "ARC":
+                Require("center", IsFiniteVec(exp.Center, 2), IsFiniteVec(act.Center, 2));
+                Require("radius", exp.Radius.HasValue && double.IsFinite(exp.Radius.Value), act.Radius.HasValue && double.IsFinite(act.Radius.Value));
+                Require("start_angle_rad", exp.StartAngleRad.HasValue && double.IsFinite(exp.StartAngleRad.Value), act.StartAngleRad.HasValue && double.IsFinite(act.StartAngleRad.Value));
+                Require("end_angle_rad", exp.EndAngleRad.HasValue && double.IsFinite(exp.EndAngleRad.Value), act.EndAngleRad.HasValue && double.IsFinite(act.EndAngleRad.Value));
+                break;
+            case "LWPOLYLINE":
+                Require("vertices", exp.Vertices is { Count: >= 2 }, act.Vertices is { Count: >= 2 });
+                Require("is_closed", exp.IsClosed.HasValue, act.IsClosed.HasValue);
+                Require("elevation", exp.Elevation.HasValue && double.IsFinite(exp.Elevation.Value), act.Elevation.HasValue && double.IsFinite(act.Elevation.Value));
+                break;
+            case "INSERT":
+                Require("block_name", !string.IsNullOrWhiteSpace(exp.BlockName), !string.IsNullOrWhiteSpace(act.BlockName));
+                Require("insertion_point", IsFiniteVec(exp.InsertionPoint, 2), IsFiniteVec(act.InsertionPoint, 2));
+                Require("scale", IsFiniteVec(exp.Scale, 3), IsFiniteVec(act.Scale, 3));
+                Require("rotation_deg", exp.RotationDeg.HasValue && double.IsFinite(exp.RotationDeg.Value), act.RotationDeg.HasValue && double.IsFinite(act.RotationDeg.Value));
+                if (exp.Attributes is { Count: > 0 })
+                {
+                    Require("attributes", true, act.Attributes is not null);
+                }
+                break;
+            case "TEXT":
+            case "MTEXT":
+                Require("text_position", IsFiniteVec(exp.TextPosition, 2), IsFiniteVec(act.TextPosition, 2));
+                Require("text_value", exp.TextValue is not null, act.TextValue is not null);
+                Require("text_height", exp.TextHeight.HasValue && double.IsFinite(exp.TextHeight.Value), act.TextHeight.HasValue && double.IsFinite(act.TextHeight.Value));
+                Require("rotation_deg", exp.RotationDeg.HasValue && double.IsFinite(exp.RotationDeg.Value), act.RotationDeg.HasValue && double.IsFinite(act.RotationDeg.Value));
+                break;
+            case "DIMENSION":
+            {
+                string normSub = NormalizeDimensionSubtype(exp.DimensionSubtype);
+                Require(
+                    "dimension_subtype",
+                    !string.IsNullOrWhiteSpace(exp.DimensionSubtype) && normSub != "unsupported",
+                    !string.IsNullOrWhiteSpace(act.DimensionSubtype) && !string.Equals(act.DimensionSubtype, "unsupported", StringComparison.OrdinalIgnoreCase));
+                Require("definition_points", exp.DefinitionPoints is { Count: >= 2 }, act.DefinitionPoints is { Count: >= 2 });
+                Require("dimension_measurement", exp.DimensionMeasurement.HasValue && double.IsFinite(exp.DimensionMeasurement.Value), act.DimensionMeasurement.HasValue && double.IsFinite(act.DimensionMeasurement.Value));
+                if (normSub is "linear_or_aligned" or "rotated")
+                {
+                    Require("dimension_line_point", IsFiniteVec(exp.DimensionLinePoint, 2), IsFiniteVec(act.DimensionLinePoint, 2));
+                }
+                if (normSub == "rotated")
+                {
+                    Require("dimension_rotation_deg", exp.DimensionRotationDeg.HasValue && double.IsFinite(exp.DimensionRotationDeg.Value), act.DimensionRotationDeg.HasValue && double.IsFinite(act.DimensionRotationDeg.Value));
+                }
+                break;
+            }
+            default:
+                Require("bbox_min", IsFiniteVec(exp.BboxMin, 2), IsFiniteVec(act.BboxMin, 2));
+                Require("bbox_max", IsFiniteVec(exp.BboxMax, 2), IsFiniteVec(act.BboxMax, 2));
+                break;
+        }
+        requiredCount += req;
+        missingCount += miss;
+    }
+
     private static void CompareEntity(
         string kind,
         EntityPostconditionSnapshot exp,
@@ -769,10 +939,12 @@ public static class AutoCadPostconditionVerifier
             AddMismatch(kind, exp.Handle, "linetype", exp.Linetype, act.Linetype ?? "null", mismatches);
         if (exp.LineweightHundredthsMm.HasValue && exp.LineweightHundredthsMm != act.LineweightHundredthsMm)
             AddMismatch(kind, exp.Handle, "lineweight", exp.LineweightHundredthsMm.Value.ToString(CultureInfo.InvariantCulture), act.LineweightHundredthsMm?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
-        if (exp.Visible.HasValue && act.Visible.HasValue && exp.Visible != act.Visible)
-            AddMismatch(kind, exp.Handle, "visible", exp.Visible.Value.ToString(), act.Visible.Value.ToString(), mismatches);
-        if (exp.Normal is not null && act.Normal is not null && !tol.Vector3Equals(exp.Normal, act.Normal))
+        if (exp.Visible.HasValue && (!act.Visible.HasValue || exp.Visible != act.Visible))
+            AddMismatch(kind, exp.Handle, "visible", exp.Visible.Value.ToString(), act.Visible?.ToString() ?? "null", mismatches);
+        if (exp.Normal is not null && (act.Normal is null || !tol.Vector3Equals(exp.Normal, act.Normal)))
             AddMismatch(kind, exp.Handle, "normal", FormatVec(exp.Normal), FormatVec(act.Normal), mismatches);
+        if (exp.Elevation.HasValue && (!act.Elevation.HasValue || !tol.LengthEquals(exp.Elevation.Value, act.Elevation.Value)))
+            AddMismatch(kind, exp.Handle, "elevation", exp.Elevation.Value.ToString("R", CultureInfo.InvariantCulture), act.Elevation?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
 
         if (exp.Start is not null && !tol.Point3Equals(exp.Start, act.Start))
             AddMismatch(kind, exp.Handle, "start", FormatVec(exp.Start), FormatVec(act.Start), mismatches);
@@ -807,8 +979,8 @@ public static class AutoCadPostconditionVerifier
                 }
             }
         }
-        if (exp.IsClosed.HasValue && act.IsClosed.HasValue && exp.IsClosed != act.IsClosed)
-            AddMismatch(kind, exp.Handle, "is_closed", exp.IsClosed.Value.ToString(), act.IsClosed.Value.ToString(), mismatches);
+        if (exp.IsClosed.HasValue && (!act.IsClosed.HasValue || exp.IsClosed != act.IsClosed))
+            AddMismatch(kind, exp.Handle, "is_closed", exp.IsClosed.Value.ToString(), act.IsClosed?.ToString() ?? "null", mismatches);
 
         if (!string.IsNullOrWhiteSpace(exp.BlockName) && !string.Equals(exp.BlockName, act.BlockName, StringComparison.OrdinalIgnoreCase))
             AddMismatch(kind, exp.Handle, "block_name", exp.BlockName, act.BlockName ?? "null", mismatches);
@@ -863,7 +1035,7 @@ public static class AutoCadPostconditionVerifier
 
         // Generic bounds comparison if no explicit point geometry was modeled for that entity type
         if (exp.Start is null && exp.Center is null && exp.InsertionPoint is null && exp.TextPosition is null && exp.Vertices is null
-            && exp.BboxMin is not null && exp.BboxMax is not null)
+            && string.IsNullOrWhiteSpace(exp.DimensionSubtype) && exp.BboxMin is not null && exp.BboxMax is not null)
         {
             if (!tol.Point3Equals(exp.BboxMin, act.BboxMin))
                 AddMismatch(kind, exp.Handle, "bbox_min", FormatVec(exp.BboxMin), FormatVec(act.BboxMin), mismatches);
@@ -1123,7 +1295,7 @@ public static class AutoCadPostconditionVerifier
                     ColorIndex = resolvedColor,
                     Linetype = src.Linetype,
                     LineweightHundredthsMm = src.LineweightHundredthsMm,
-                    Visible = src.Visible,
+                    Visible = src.Visible ?? true,
                     Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
                     Start = Shift(Pad3(src.Start), delta),
                     End = Shift(Pad3(src.End), delta),
@@ -1143,7 +1315,7 @@ public static class AutoCadPostconditionVerifier
                     ColorIndex = resolvedColor,
                     Linetype = src.Linetype,
                     LineweightHundredthsMm = src.LineweightHundredthsMm,
-                    Visible = src.Visible,
+                    Visible = src.Visible ?? true,
                     Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
                     Center = Pad3(src.Center),
                     Radius = newR,
@@ -1169,7 +1341,7 @@ public static class AutoCadPostconditionVerifier
                     ColorIndex = resolvedColor,
                     Linetype = src.Linetype,
                     LineweightHundredthsMm = src.LineweightHundredthsMm,
-                    Visible = src.Visible,
+                    Visible = src.Visible ?? true,
                     Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
                     Center = Pad3(src.Center),
                     Radius = newR,
@@ -1265,9 +1437,9 @@ public static class AutoCadPostconditionVerifier
                     ColorIndex = resolvedColor,
                     Linetype = src.Linetype,
                     LineweightHundredthsMm = src.LineweightHundredthsMm,
-                    Visible = src.Visible,
+                    Visible = src.Visible ?? true,
                     Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
-                    Elevation = src.Elevation,
+                    Elevation = src.Elevation ?? 0.0,
                     IsClosed = isClosed,
                     Vertices = outVerts,
                 };
