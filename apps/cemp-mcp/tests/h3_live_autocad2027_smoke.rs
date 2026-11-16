@@ -321,7 +321,12 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
                 })
                 .await
                 .unwrap();
-            assert_eq!(p_res.state, OperationState::Succeeded, "preview {tag}: {:?}", p_res.error);
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "preview {tag}: {:?}",
+                p_res.error
+            );
             let p_data = p_res.data.unwrap();
             let mut apply_payload = json!({
                 "instance_id": instance_id,
@@ -354,7 +359,12 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
                 })
                 .await
                 .unwrap();
-            assert_eq!(a_res.state, OperationState::Succeeded, "apply {tag}: {:?}", a_res.error);
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "apply {tag}: {:?}",
+                a_res.error
+            );
             a_res.data.unwrap()
         }
 
@@ -435,7 +445,10 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         .await;
         assert_eq!(blk_apply["transaction_state"], "committed");
         assert_eq!(blk_apply["readback_verified"], true);
-        let blk_handle = blk_apply["created_handles"][0].as_str().unwrap().to_string();
+        let blk_handle = blk_apply["created_handles"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         let blk_q = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -639,7 +652,10 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         assert_eq!(mismatch_apply["transaction_state"], "readback_mismatch");
         assert_eq!(mismatch_apply["readback_verified"], false);
         assert_eq!(mismatch_apply["reconciliation_required"], true);
-        assert!(!mismatch_apply["readback_mismatches"].as_array().unwrap().is_empty());
+        assert!(!mismatch_apply["readback_mismatches"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         println!("[LIVE] Forced readback mismatch returned readback_mismatch + reconciliation_required=true!");
 
         // 6. Document lifecycle: save_as -> audit -> purge
