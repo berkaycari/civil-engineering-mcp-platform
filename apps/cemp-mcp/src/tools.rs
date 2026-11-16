@@ -236,7 +236,7 @@ pub struct DxfWorkflowParams {
     pub overwrite: Option<bool>,
 }
 
-fn parse_dxf_units(value: Option<&str>) -> Result<Option<DxfDrawingUnits>, String> {
+pub(crate) fn parse_dxf_units(value: Option<&str>) -> Result<Option<DxfDrawingUnits>, String> {
     value
         .map(|raw| match raw.to_ascii_lowercase().as_str() {
             "unitless" => Ok(DxfDrawingUnits::Unitless),
@@ -2340,6 +2340,7 @@ pub async fn handle_autocad_drawing_export_dxf_copy_with_slot(
         .map_err(|e| e.to_string())
 }
 
+pub use crate::tools_cad_h3::*;
 pub use crate::workflows::rfem::{
     apply_rfem_model_workflow, apply_rfem_model_workflow_with_slot,
     build_analysis_confirmation_phrase, build_confirmation_phrase,

@@ -996,7 +996,7 @@ fn create_autocad_worker_runtime(
     Ok(WorkerRuntime::new(registry, Some(workspace.to_path_buf())))
 }
 
-async fn acquire_autocad_runtime<'a>(
+pub(crate) async fn acquire_autocad_runtime<'a>(
     workspace: &Path,
     worker_exe: &Path,
     slot: Option<&'a PersistentWorkerSlot>,

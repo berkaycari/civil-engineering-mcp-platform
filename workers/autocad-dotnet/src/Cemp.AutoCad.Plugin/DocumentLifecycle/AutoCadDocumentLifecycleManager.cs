@@ -375,13 +375,22 @@ public static class AutoCadDocumentLifecycleManager
         return ids;
     }
 
+    private static byte[] ReadAllBytesShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream();
+        fs.CopyTo(ms);
+        return ms.ToArray();
+    }
+
     private static string? CreateVerifiedPreSaveBackup(string destPath)
     {
         if (!File.Exists(destPath)) return null;
         string backupPath = destPath + $".bak.{DateTime.UtcNow:yyyyMMddHHmmss}";
-        File.Copy(destPath, backupPath, overwrite: true);
-        byte[] origSha = SHA256.HashData(File.ReadAllBytes(destPath));
-        byte[] bakSha = SHA256.HashData(File.ReadAllBytes(backupPath));
+        byte[] origBytes = ReadAllBytesShared(destPath);
+        File.WriteAllBytes(backupPath, origBytes);
+        byte[] origSha = SHA256.HashData(origBytes);
+        byte[] bakSha = SHA256.HashData(ReadAllBytesShared(backupPath));
         if (!CryptographicOperations.FixedTimeEquals(origSha, bakSha))
         {
             throw new HostExecutionException("BACKUP_VERIFICATION_FAILED", $"Pre-save backup '{backupPath}' failed checksum verification.");
@@ -395,7 +404,7 @@ public static class AutoCadDocumentLifecycleManager
         {
             throw new HostExecutionException("OUTPUT_MISSING", $"Expected {kind} output '{path}' was not created.");
         }
-        byte[] bytes = File.ReadAllBytes(path);
+        byte[] bytes = ReadAllBytesShared(path);
         if (bytes.LongLength == 0)
         {
             throw new HostExecutionException("OUTPUT_EMPTY", $"Expected {kind} output '{path}' is empty.");

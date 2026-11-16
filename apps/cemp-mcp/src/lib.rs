@@ -1,5 +1,6 @@
 pub mod stdio_transport;
 pub mod tools;
+pub mod tools_cad_h3;
 pub mod workers;
 pub mod workflows;
 
@@ -463,6 +464,282 @@ impl CempServer {
             }
             Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                 "AutoCAD export DXF copy failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dxf_query_entities",
+        description = "Paginated, filtered read-only query of workspace-contained DXF entities (layer, type, handle, 3D bbox, property filters) with stale-revision detection."
+    )]
+    pub async fn cemp_dxf_query_entities(
+        &self,
+        params: Parameters<tools::DxfQueryEntitiesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_query_entities(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF query serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF query failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dxf_blocks_and_text_inspect",
+        description = "Inspect DXF layer visual properties (frozen/locked/off), block definitions, cyclic nesting diagnostics, and annotation/hatch counts."
+    )]
+    pub async fn cemp_dxf_blocks_and_text_inspect(
+        &self,
+        params: Parameters<tools::DxfBlocksAndTextParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_blocks_and_text_inspect(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF blocks/text inspect serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF blocks/text inspection failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dxf_batch_preview",
+        description = "Validate a headless DXF batch mutation plan (move/copy/rotate/scale/mirror/offset/erase/set_properties/blocks/text/dimensions), compute diff/chunk count, and issue a single-use HMAC-SHA256 preview token."
+    )]
+    pub async fn cemp_dxf_batch_preview(
+        &self,
+        params: Parameters<tools::DxfBatchPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_batch_preview(&self.workspace, &params.0) {
+            Ok(preview) => {
+                let text = serde_json::to_string_pretty(&preview).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF batch preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF batch preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dxf_batch_apply",
+        description = "Apply an approved headless DXF batch mutation plan in verified chunks with single-use nonce consumption, atomic replacement, and post-commit readback verification."
+    )]
+    pub async fn cemp_dxf_batch_apply(
+        &self,
+        params: Parameters<tools::DxfBatchApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_dxf_batch_apply(&self.workspace, &params.0) {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("DXF batch apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "DXF batch apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_query_entities",
+        description = "Query live AutoCAD 2027 drawing entities with pagination, bbox, layer, type, handle filters, and large-payload v1.1 artifact transport."
+    )]
+    pub async fn cemp_autocad_query_entities(
+        &self,
+        params: Parameters<workflows::AutocadQueryEntitiesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_query_entities_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD query serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD query failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_annotations_and_blocks_inspect",
+        description = "Inspect live AutoCAD 2027 layers, block definitions, cyclic nesting, annotations, PaperSpace layouts, and external references."
+    )]
+    pub async fn cemp_autocad_annotations_and_blocks_inspect(
+        &self,
+        params: Parameters<workflows::AutocadAnnotationsAndBlocksParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_annotations_and_blocks_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD annotations/blocks inspect failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD annotations/blocks inspect failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_edit_preview",
+        description = "Preview chunked AutoCAD 2027 drafting operations (move/copy/rotate/scale/mirror/offset/erase/set_properties/blocks/text/dimensions) and issue single-use HMAC preview token."
+    )]
+    pub async fn cemp_autocad_edit_preview(
+        &self,
+        params: Parameters<workflows::AutocadEditPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_edit_preview_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD edit preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD edit preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_edit_apply",
+        description = "Apply approved AutoCAD 2027 drafting operations in transactional chunks with single-use token verification and readback."
+    )]
+    pub async fn cemp_autocad_edit_apply(
+        &self,
+        params: Parameters<workflows::AutocadEditApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_edit_apply_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD edit apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD edit apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_document_preview",
+        description = "Preview controlled AutoCAD 2027 document lifecycle actions (open, save, save_as, configure_layout, plot_pdf, purge, audit, inspect_xrefs)."
+    )]
+    pub async fn cemp_autocad_document_preview(
+        &self,
+        params: Parameters<workflows::AutocadDocumentLifecycleParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_document_preview_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD document preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD document preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_document_apply",
+        description = "Apply approved AutoCAD 2027 document lifecycle actions with verified backups, PDF header/hash checks, and manifest registration."
+    )]
+    pub async fn cemp_autocad_document_apply(
+        &self,
+        params: Parameters<workflows::AutocadDocumentApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_document_apply_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD document apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD document apply failed: {error}"
             ))])),
         }
     }

@@ -36,6 +36,25 @@ pub const CAP_AUTOCAD_DRAWING_APPLY_CHANGE: &str = "autocad.drawing.apply_change
 /// M5.4 capability: export a copy of the active drawing to DXF in staging directory.
 pub const CAP_AUTOCAD_DRAWING_EXPORT_DXF_COPY: &str = "autocad.drawing.export_dxf_copy";
 
+/// H3.4 capability: paginated & filtered read-only query of AutoCAD drawing entities.
+pub const CAP_AUTOCAD_DRAWING_QUERY_ENTITIES: &str = "autocad.drawing.query_entities";
+
+/// H3.4 capability: inspect layers (frozen/locked/visual), blocks, cyclic references, annotations, layouts, and xrefs.
+pub const CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT: &str =
+    "autocad.drawing.annotations_and_blocks_inspect";
+
+/// H3.4 capability: preview chunked AutoCAD drafting edits and issue single-use HMAC-SHA256 token.
+pub const CAP_AUTOCAD_DRAWING_EDIT_PREVIEW: &str = "autocad.drawing.edit_preview";
+
+/// H3.4 capability: apply approved chunked AutoCAD drafting edits with readback verification.
+pub const CAP_AUTOCAD_DRAWING_EDIT_APPLY: &str = "autocad.drawing.edit_apply";
+
+/// H3.5 capability: preview AutoCAD document/sheet lifecycle operations.
+pub const CAP_AUTOCAD_DOCUMENT_PREVIEW: &str = "autocad.document.preview";
+
+/// H3.5 capability: apply approved AutoCAD document/sheet lifecycle operations with backups & verification.
+pub const CAP_AUTOCAD_DOCUMENT_APPLY: &str = "autocad.document.apply";
+
 /// Environment variable overriding the per-user AutoCAD instance discovery directory.
 pub const AUTOCAD_INSTANCE_DIR_ENV: &str = "CEMP_AUTOCAD_INSTANCE_DIR";
 
@@ -936,6 +955,91 @@ pub fn default_autocad_environment_policy() -> EnvironmentPolicy {
     }
 }
 
+/// Returns all AutoCAD worker capabilities including M5 baseline + H3 entity/edit/lifecycle capabilities.
+pub fn autocad_capabilities() -> Vec<CapabilityContract> {
+    let mut caps = autocad_m5_capabilities();
+    let win_x64 = vec![PlatformConstraint::new(
+        SupportedOs::Windows,
+        SupportedArch::X86_64,
+    )];
+    let mut push_cap = |id: &str,
+                        description: &str,
+                        perm: PermissionScope,
+                        requires_approval: bool,
+                        supports_preview: bool,
+                        idempotency: IdempotencyClassification,
+                        retry: RetryClassification| {
+        caps.push(CapabilityContract {
+            id: id.to_string(),
+            description: description.to_string(),
+            required_permission: perm,
+            requires_approval,
+            supports_preview,
+            input_schema_id: format!("cemp.{id}.in.v1"),
+            output_schema_id: format!("cemp.{id}.out.v1"),
+            idempotency,
+            retry_policy: retry,
+            platform_constraints: win_x64.clone(),
+        });
+    };
+
+    push_cap(
+        CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
+        "Query AutoCAD drawing entities with pagination, bbox, layer, type, and handle filters.",
+        PermissionScope::ReadOnly,
+        false,
+        false,
+        IdempotencyClassification::IdempotentReadOnly,
+        RetryClassification::SafeReadOnlyRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
+        "Inspect layers, block definitions, cyclic nesting diagnostics, annotations, layouts, and xrefs.",
+        PermissionScope::ReadOnly,
+        false,
+        false,
+        IdempotencyClassification::IdempotentReadOnly,
+        RetryClassification::SafeReadOnlyRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
+        "Preview chunked AutoCAD drafting mutations and issue single-use HMAC-SHA256 preview token.",
+        PermissionScope::MutationPreview,
+        false,
+        false,
+        IdempotencyClassification::IdempotentMutation,
+        RetryClassification::NeverRetryAutomatically,
+    );
+    push_cap(
+        CAP_AUTOCAD_DRAWING_EDIT_APPLY,
+        "Apply approved AutoCAD drafting mutations in transactional chunks with readback verification.",
+        PermissionScope::MutationApply,
+        true,
+        true,
+        IdempotencyClassification::NonIdempotentMutation,
+        RetryClassification::ReconciliationRequiredBeforeRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_DOCUMENT_PREVIEW,
+        "Preview AutoCAD document/sheet lifecycle operations (open/save/save_as/layout/plot_pdf/purge/audit/xrefs).",
+        PermissionScope::MutationPreview,
+        false,
+        false,
+        IdempotencyClassification::IdempotentMutation,
+        RetryClassification::NeverRetryAutomatically,
+    );
+    push_cap(
+        CAP_AUTOCAD_DOCUMENT_APPLY,
+        "Apply approved AutoCAD document/sheet lifecycle operations with backups and verification.",
+        PermissionScope::MutationApply,
+        true,
+        true,
+        IdempotencyClassification::NonIdempotentMutation,
+        RetryClassification::ReconciliationRequiredBeforeRetry,
+    );
+    caps
+}
+
 /// Builds a validated `RegisteredWorkerSpec` for the `cemp-autocad` worker shim.
 pub fn build_autocad_worker_spec(
     executable_path: impl Into<PathBuf>,
@@ -953,7 +1057,7 @@ pub fn build_autocad_worker_spec(
             SupportedOs::Windows,
             SupportedArch::X86_64,
         )],
-        allowed_capabilities: autocad_m5_capabilities(),
+        allowed_capabilities: autocad_capabilities(),
         environment_policy: default_autocad_environment_policy(),
         startup_timeout_ms: DEFAULT_STARTUP_TIMEOUT_MS,
         graceful_shutdown_timeout_ms: DEFAULT_SHUTDOWN_TIMEOUT_MS,
