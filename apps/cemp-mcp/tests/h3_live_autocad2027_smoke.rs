@@ -284,7 +284,11 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
             ea_res.error
         );
         let ea_data = ea_res.data.unwrap();
-        assert_eq!(ea_data["transaction_state"], "committed");
+        assert_eq!(
+            ea_data["transaction_state"],
+            "committed",
+            "ea_data={ea_data:?}"
+        );
         assert_eq!(ea_data["readback_verified"], true);
         let initial_created = ea_data["created_handles"].as_array().unwrap();
         assert_eq!(initial_created.len(), 5);
@@ -658,6 +662,82 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
             .is_empty());
         println!("[LIVE] Forced readback mismatch returned readback_mismatch + reconciliation_required=true!");
 
+        // 5f. CF7-A & CF7-C: Live rotated + radial dimensions + completeness check
+        let dim_apply = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cf7-dims",
+            json!([
+                {
+                    "op": "create_dimension",
+                    "layer": "H3_LIVE_STRUCT",
+                    "dimension_subtype": "rotated",
+                    "start": [0.0, 0.0, 0.0],
+                    "end": [1000.0, 1000.0, 0.0],
+                    "center": [500.0, 1300.0, 0.0],
+                    "rotation_deg": 0.0
+                },
+                {
+                    "op": "create_dimension",
+                    "layer": "H3_LIVE_STRUCT",
+                    "dimension_subtype": "radial",
+                    "start": [2000.0, 2000.0, 0.0],
+                    "end": [2300.0, 2400.0, 0.0]
+                }
+            ]),
+            None,
+        )
+        .await;
+        assert_eq!(dim_apply["transaction_state"], "committed");
+        assert_eq!(dim_apply["readback_verified"], true);
+        let dim_summary = dim_apply["verification_summary"].as_str().unwrap_or("");
+        assert!(
+            dim_summary.contains("missing_fields=0") && dim_summary.contains("required_fields="),
+            "Unexpected dimension verification summary: {dim_summary}"
+        );
+        println!("[LIVE] CF7-A Rotated + Radial dimension creation & strict completeness verified: {dim_summary}");
+
+        // 5g. CF7-B: Live offset verification for LINE, CIRCLE, and straight-segment LWPOLYLINE
+        let base_off_src = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cf7-offset-src",
+            json!([
+                { "op": "create_line", "layer": "H3_LIVE_STRUCT", "start": [0.0, 0.0, 0.0], "end": [1000.0, 0.0, 0.0] },
+                { "op": "create_circle", "layer": "H3_LIVE_STRUCT", "center": [500.0, 500.0, 0.0], "radius": 200.0 },
+                { "op": "create_lwpolyline", "layer": "H3_LIVE_STRUCT", "vertices": [{"x":0.0,"y":0.0},{"x":1000.0,"y":0.0},{"x":1000.0,"y":1000.0},{"x":0.0,"y":1000.0}], "is_closed": true }
+            ]),
+            None,
+        )
+        .await;
+        assert_eq!(base_off_src["readback_verified"], true);
+        let base_handles = base_off_src["created_handles"].as_array().unwrap();
+        let off_line_src = base_handles[0].as_str().unwrap().to_string();
+        let off_circ_src = base_handles[1].as_str().unwrap().to_string();
+        let off_pl_src = base_handles[2].as_str().unwrap().to_string();
+
+        let off_apply = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cf7-offset-apply",
+            json!([
+                { "op": "offset", "handles": [off_line_src], "offset_distance": 150.0 },
+                { "op": "offset", "handles": [off_circ_src], "offset_distance": -50.0 },
+                { "op": "offset", "handles": [off_pl_src], "offset_distance": 50.0 }
+            ]),
+            None,
+        )
+        .await;
+        assert_eq!(off_apply["transaction_state"], "committed");
+        assert_eq!(off_apply["readback_verified"], true);
+        println!(
+            "[LIVE] CF7-B Offset (LINE +150, CIRCLE -50, LWPOLYLINE +50) committed & verified: {}",
+            off_apply["verification_summary"].as_str().unwrap_or("")
+        );
+
         // 6. Document lifecycle: save_as -> audit -> purge
         let dwg_out = work_dir.join("live_smoke_out.dwg");
         let save_req = json!({
@@ -726,7 +806,8 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
             da_data["output_size_bytes"], da_data["output_sha256"]
         );
 
-        // 6b. Audit + Purge + Plot PDF in live AutoCAD 2027
+        // 6b. Audit #1 + Purge + Plot PDF in live AutoCAD 2027 + CF7-E Consecutive Fresh Audit & Pre-existing .adt Preservation
+        let mut first_audit_exec_id: Option<String> = None;
         for (action, extra_key, extra_val) in [
             ("audit", "fix_errors", json!(false)),
             ("purge", "fix_errors", json!(null)),
@@ -805,14 +886,93 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
                 let ad = a_res.data.as_ref().unwrap();
                 assert_eq!(ad["audit_status"], "measured");
                 assert_eq!(ad["audit_parse_status"], "parsed");
+                assert_eq!(ad["audit_freshness_status"], "verified_fresh");
                 assert_eq!(ad["audit_errors_found"], 0);
                 assert_eq!(ad["audit_errors_fixed"], 0);
+                let exec_id = ad["audit_execution_id"].as_str().unwrap().to_string();
+                assert!(!exec_id.is_empty());
+                assert!(!ad["audit_evidence_sha256"].as_str().unwrap().is_empty());
+                assert!(!ad["audit_started_at_utc"].as_str().unwrap().is_empty());
+                assert!(!ad["audit_completed_at_utc"].as_str().unwrap().is_empty());
+                first_audit_exec_id = Some(exec_id);
             }
             println!(
                 "[LIVE] Document action '{action}' succeeded: {:?}",
                 a_res.data
             );
         }
+
+        // 6c. CF7-E Consecutive second audit with pre-existing stale sentinel .adt (99 errors)
+        // Must prove fresh execution (0 errors, distinct audit_execution_id) AND restore pre-existing .adt cleanly!
+        let adt_path = dwg_out.with_extension("adt");
+        let sentinel_bytes = b"STALE_PREEXISTING_SENTINEL\r\nTotal errors found 99 fixed 0\r\n";
+        std::fs::write(&adt_path, sentinel_bytes).unwrap();
+        let audit2_req = json!({
+            "instance_id": inst.instance_id,
+            "document_id": doc_id,
+            "action": "audit",
+            "fix_errors": false
+        });
+        let p_a2 = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "live-dp-audit2".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_PREVIEW.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationPreview,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: audit2_req.clone(),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        let a2_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "live-da-audit2".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_APPLY.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationApply,
+                    approved: true,
+                    approval_reference: Some("LIVE-AUDIT-2".into()),
+                },
+                timeout_ms: 20000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "expected_drawing_state_digest": p_a2["drawing_state_digest"],
+                    "preview_token": p_a2["preview_token"],
+                    "approved": true,
+                    "approval_reference": "LIVE-AUDIT-2",
+                    "request": audit2_req
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(a2_res.state, OperationState::Succeeded);
+        let a2_data = a2_res.data.unwrap();
+        assert_eq!(a2_data["audit_status"], "measured", "a2_data={a2_data:?}");
+        assert_eq!(a2_data["audit_freshness_status"], "verified_fresh");
+        assert_eq!(a2_data["audit_errors_found"], 0);
+        assert_eq!(a2_data["audit_errors_fixed"], 0);
+        let second_audit_exec_id = a2_data["audit_execution_id"].as_str().unwrap();
+        assert_ne!(
+            Some(second_audit_exec_id),
+            first_audit_exec_id.as_deref(),
+            "Consecutive audit executions must carry distinct execution IDs"
+        );
+        assert_eq!(
+            std::fs::read(&adt_path).unwrap(),
+            sentinel_bytes,
+            "Pre-existing .adt must be restored cleanly after isolated fresh audit measurement"
+        );
+        println!("[LIVE] CF7-E Consecutive audit #2 verified fresh (ignored stale 99 sentinel, restored pre-existing .adt)!");
 
         let pdf_out = work_dir.join("live_smoke_out.pdf");
         assert!(pdf_out.is_file());

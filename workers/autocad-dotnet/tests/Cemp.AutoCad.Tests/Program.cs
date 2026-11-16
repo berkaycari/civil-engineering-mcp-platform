@@ -2428,7 +2428,7 @@ public static class Program
                 Normal = [0, 0, 1],
                 DimensionSubtype = "linear_or_aligned",
                 DefinitionPoints = [[0, 0, 0], [300, 400, 0]],
-                DimensionLinePoint = [150, 250, 0],
+                DimensionLinePoint = [276, 418, 0],
                 DimensionMeasurement = 500.0
             };
             var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
@@ -2439,7 +2439,11 @@ public static class Program
         {
             double[] p1 = [0, 0, 0];
             double[] p2 = [100, 100, 0];
-            double expectedProj = Math.Abs(100.0 * Math.Cos(Math.PI / 6.0) + 100.0 * Math.Sin(Math.PI / 6.0));
+            double rotRad = Math.PI / 6.0;
+            double nx = -Math.Sin(rotRad), ny = Math.Cos(rotRad);
+            double off = (50.0 - p2[0]) * nx + (140.0 - p2[1]) * ny;
+            double[] expectedDlp = [p2[0] + off * nx, p2[1] + off * ny, 0];
+            double expectedProj = Math.Abs(100.0 * Math.Cos(rotRad) + 100.0 * Math.Sin(rotRad));
             var ops = new List<AutoCadEditOpDto>
             {
                 new()
@@ -2468,7 +2472,7 @@ public static class Program
                 Normal = [0, 0, 1],
                 DimensionSubtype = "rotated",
                 DefinitionPoints = [p1, p2],
-                DimensionLinePoint = [50, 140, 0],
+                DimensionLinePoint = expectedDlp,
                 DimensionRotationDeg = 30.0,
                 DimensionMeasurement = expectedProj
             };
@@ -2569,10 +2573,11 @@ public static class Program
                 Handle = "D5",
                 EntityType = "DIMENSION",
                 Layer = "DIMS",
+                Visible = true,
                 Normal = [0, 0, 1],
                 DimensionSubtype = "rotated",
                 DefinitionPoints = [[0, 0, 0], [100, 0, 0]],
-                DimensionLinePoint = [50, 25, 0],
+                DimensionLinePoint = [100, 25, 0],
                 DimensionRotationDeg = 0.0,
                 DimensionMeasurement = 100.0
             };
@@ -3212,7 +3217,7 @@ public static class Program
         var dimSnap = new EntityPostconditionSnapshot
         {
             Handle = "C_D", EntityType = "DIMENSION", Layer = "0", Visible = true, Normal = [0, 0, 1],
-            DimensionSubtype = "rotated", DefinitionPoints = [[0, 0, 0], [50, 0, 0]], DimensionLinePoint = [25, 10, 0],
+            DimensionSubtype = "rotated", DefinitionPoints = [[0, 0, 0], [50, 0, 0]], DimensionLinePoint = [50, 10, 0],
             DimensionRotationDeg = 0.0, DimensionMeasurement = 50.0
         };
         AssertMissingFails(dimOp, dimSnap, s => s.DimensionSubtype = null, "dimension_subtype");

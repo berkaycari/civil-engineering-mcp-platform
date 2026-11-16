@@ -427,7 +427,9 @@ public static class AutoCadPostconditionVerifier
                         Normal = [0.0, 0.0, 1.0],
                         DimensionSubtype = subtype,
                         DefinitionPoints = [p1, p2],
-                        DimensionLinePoint = subtype is "linear_or_aligned" or "rotated" ? mid : null,
+                        DimensionLinePoint = subtype is "linear_or_aligned" or "rotated"
+                            ? ComputeExpectedDimLinePoint(subtype, p1, p2, mid, rotDeg)
+                            : null,
                         DimensionRotationDeg = subtype == "rotated" ? rotDeg : null,
                         DimensionMeasurement = expectedMeasurement,
                         TextValue = overrideTxt,
@@ -1086,6 +1088,36 @@ public static class AutoCadPostconditionVerifier
     private static bool IsUnsupportedDimensionTransform(EntityPostconditionSnapshot ent) =>
         string.Equals(ent.EntityType, "DIMENSION", StringComparison.OrdinalIgnoreCase)
         && string.Equals(ent.DimensionSubtype, "unsupported", StringComparison.OrdinalIgnoreCase);
+
+    private static double[] ComputeExpectedDimLinePoint(
+        string subtype,
+        double[] p1,
+        double[] p2,
+        double[] mid,
+        double rotDeg)
+    {
+        double ux, uy;
+        if (subtype == "rotated")
+        {
+            double rotRad = rotDeg * (Math.PI / 180.0);
+            ux = Math.Cos(rotRad);
+            uy = Math.Sin(rotRad);
+        }
+        else
+        {
+            double dx = p2[0] - p1[0];
+            double dy = p2[1] - p1[1];
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (!double.IsFinite(len) || len <= 1e-12) return mid;
+            ux = dx / len;
+            uy = dy / len;
+        }
+        // AutoCAD normalizes DimLinePoint (DXF group 10) onto the extension line through XLine2Point.
+        double nx = -uy;
+        double ny = ux;
+        double offset = (mid[0] - p2[0]) * nx + (mid[1] - p2[1]) * ny;
+        return [p2[0] + offset * nx, p2[1] + offset * ny, p2.Length > 2 ? p2[2] : mid[2]];
+    }
 
     private static EntityPostconditionSnapshot ApplyMove(EntityPostconditionSnapshot src, double[] delta)
     {

@@ -383,8 +383,9 @@ public static class AutoCadDocumentLifecycleManager
                     expectedAdtPath = Path.ChangeExtension(db.Filename, ".adt");
                     if (File.Exists(expectedAdtPath))
                     {
-                        var preInfo = new FileInfo(expectedAdtPath);
                         byte[] preBytes = ReadAllBytesShared(expectedAdtPath);
+                        long preLength = preBytes.Length;
+                        DateTime preWriteUtc = File.GetLastWriteTimeUtc(expectedAdtPath);
                         string preSha = ArtifactTransportHelper.ComputeBytesSha256Hex(preBytes);
                         backupAdtPath = $"{expectedAdtPath}.cemp-preaudit-{executionId}.bak";
                         bool moved = false;
@@ -402,8 +403,8 @@ public static class AutoCadDocumentLifecycleManager
                         {
                             ExistedBefore = true,
                             PreExistingMovedAside = moved,
-                            SizeBefore = preInfo.Length,
-                            LastWriteUtcBefore = preInfo.LastWriteTimeUtc,
+                            SizeBefore = preLength,
+                            LastWriteUtcBefore = preWriteUtc,
                             Sha256Before = preSha,
                         };
                     }
