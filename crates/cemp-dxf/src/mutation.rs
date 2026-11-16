@@ -729,7 +729,11 @@ pub fn preview_dxf_batch(
         .drawing
         .line_types()
         .map(|lt| lt.name.to_ascii_uppercase())
-        .chain(["CONTINUOUS", "BYLAYER", "BYBLOCK"].into_iter().map(str::to_string))
+        .chain(
+            ["CONTINUOUS", "BYLAYER", "BYBLOCK"]
+                .into_iter()
+                .map(str::to_string),
+        )
         .collect();
     let known_layers: BTreeSet<String> = doc
         .drawing
@@ -1196,7 +1200,11 @@ fn execute_chunk_ops(
     let known_linetypes: BTreeSet<String> = drawing
         .line_types()
         .map(|lt| lt.name.to_ascii_uppercase())
-        .chain(["CONTINUOUS", "BYLAYER", "BYBLOCK"].into_iter().map(str::to_string))
+        .chain(
+            ["CONTINUOUS", "BYLAYER", "BYBLOCK"]
+                .into_iter()
+                .map(str::to_string),
+        )
         .collect();
 
     for op in ops {
@@ -1251,8 +1259,9 @@ fn execute_chunk_ops(
                         ..Default::default()
                     }
                 });
-                meta.flags =
-                    (meta.flags & !0b0101) | (if *is_frozen { 1 } else { 0 }) | (if *is_locked { 4 } else { 0 });
+                meta.flags = (meta.flags & !0b0101)
+                    | (if *is_frozen { 1 } else { 0 })
+                    | (if *is_locked { 4 } else { 0 });
                 meta.is_frozen = *is_frozen;
                 meta.is_locked = *is_locked;
                 meta.is_on = *is_on;
