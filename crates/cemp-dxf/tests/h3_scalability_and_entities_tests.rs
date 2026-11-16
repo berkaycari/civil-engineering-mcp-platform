@@ -349,7 +349,7 @@ fn h3_1_paginated_query_scales_above_10k_entities_and_detects_stale_fingerprint(
     assert!(bbox_res.total_matched_entities > 0 && bbox_res.total_matched_entities < 50);
 
     // Modify file and ensure stale pagination fails explicitly
-    buf.push_str("\n");
+    buf.push('\n');
     std::fs::write(&dxf_path, &buf).unwrap();
     let stale_err = query_dxf_entities(
         &dxf_path,
