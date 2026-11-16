@@ -23,6 +23,8 @@ pub const DEFAULT_DXF_MUTATION_CHUNK_SIZE: usize = 500;
 pub const MAX_DXF_MUTATION_CHUNK_SIZE: usize = 1_000;
 pub const MAX_DXF_BATCH_TOTAL_OPERATIONS: usize = 25_000;
 
+type ChunkOpHandles = (Vec<String>, Vec<String>, Vec<String>);
+
 /// Strict closed enum of typed headless DXF mutation operations (all coordinates/lengths in SI meters,
 /// angles in degrees unless explicitly suffixed `_rad`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -816,7 +818,7 @@ pub fn apply_dxf_batch(
         )?;
         let mut working_drawing = Drawing::load(&mut std::io::Cursor::new(&bytes_before_chunk))?;
 
-        let chunk_exec = (|| -> Result<(Vec<String>, Vec<String>, Vec<String>), DxfError> {
+        let chunk_exec = (|| -> Result<ChunkOpHandles, DxfError> {
             if request.fail_on_chunk_index == Some(chunk_idx) {
                 return Err(DxfError::MutationError(format!(
                     "injected chunk failure at chunk_index={chunk_idx}"
@@ -1008,7 +1010,7 @@ fn execute_chunk_ops(
     raw_unsupported: &mut Vec<RawPreservedEntity>,
     inv_scale: f64,
     ops: &[DxfMutationOp],
-) -> Result<(Vec<String>, Vec<String>, Vec<String>), DxfError> {
+) -> Result<ChunkOpHandles, DxfError> {
     let mut created = Vec::new();
     let mut modified = Vec::new();
     let mut erased = Vec::new();
