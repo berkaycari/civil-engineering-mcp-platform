@@ -796,6 +796,11 @@ public sealed class AutoCadEditOpDto
         "move", "copy", "rotate", "scale", "mirror", "offset", "erase", "set_properties"
     };
 
+    public static readonly HashSet<string> AllowedDimensionSubtypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "linear_or_aligned", "aligned", "rotated", "radial", "diameter"
+    };
+
     public void Validate()
     {
         if (!AllowedOps.Contains(Op))
@@ -852,6 +857,23 @@ public sealed class AutoCadEditOpDto
         if (Linetype is not null && string.IsNullOrWhiteSpace(Linetype))
         {
             throw new ProtocolValidationException("ERR_INVALID_LINETYPE", "linetype cannot be empty or whitespace.");
+        }
+        if (Op == "create_dimension")
+        {
+            if (!string.IsNullOrWhiteSpace(DimensionSubtype) && !AllowedDimensionSubtypes.Contains(DimensionSubtype!))
+            {
+                throw new ProtocolValidationException("ERR_UNSUPPORTED_DIMENSION_SUBTYPE", $"Unsupported dimension_subtype '{DimensionSubtype}'.");
+            }
+            if (Start is null || End is null)
+            {
+                throw new ProtocolValidationException("ERR_INVALID_DIMENSION_GEOMETRY", "create_dimension requires distinct start and end points.");
+            }
+            double dz = (End.Length > 2 ? End[2] : 0.0) - (Start.Length > 2 ? Start[2] : 0.0);
+            double dist = Math.Sqrt(Math.Pow(End[0] - Start[0], 2) + Math.Pow(End[1] - Start[1], 2) + dz * dz);
+            if (!double.IsFinite(dist) || dist <= 1e-9)
+            {
+                throw new ProtocolValidationException("ERR_INVALID_DIMENSION_GEOMETRY", "create_dimension requires start and end points with non-zero distance.");
+            }
         }
         if (Vertices is not null)
         {

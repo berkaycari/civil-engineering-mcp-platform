@@ -259,7 +259,8 @@ public static class Program
             ("H3WorkerHostEndToEndEditLifecycleAndArtifactTransportV1", TestH3WorkerHostEditLifecycleAndArtifactTransportAsync),
             ("H3FixAPostconditionVerificationSuite", TestH3FixAPostconditionVerificationAsync),
             ("H3FixBAuditMeasurementSuite", TestH3FixBAuditMeasurementAsync),
-            ("H3FixDLayerMutationValidationSuite", TestH3FixDLayerMutationValidationAsync)
+            ("H3FixDLayerMutationValidationSuite", TestH3FixDLayerMutationValidationAsync),
+            ("H3Cf7ADimensionVerificationSuite", TestH3Cf7ADimensionVerificationAsync)
         };
 
         int passed = 0;
@@ -2385,6 +2386,396 @@ public static class Program
         };
         var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
         Assert(res.Verified, "Partial set_layer_properties must preserve unspecified properties and verify cleanly");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3Cf7ADimensionVerificationAsync()
+    {
+        // 1. Linear/aligned dimension creation passes when DefinitionPoints, DimensionLinePoint & Measurement match
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new()
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "aligned",
+                    Start = [0, 0, 0],
+                    End = [300, 400, 0],
+                    Center = [150, 250, 0]
+                }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["D1"], [], []);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("D1");
+            src.Entities["D1"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D1",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "linear_or_aligned",
+                DefinitionPoints = [[0, 0, 0], [300, 400, 0]],
+                DimensionLinePoint = [150, 250, 0],
+                DimensionMeasurement = 500.0
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(res.Verified, "Aligned dimension matching defpoints, dimline point & measurement must verify");
+        }
+
+        // 2. Rotated dimension (30 deg) matches projected measurement & rotation
+        {
+            double[] p1 = [0, 0, 0];
+            double[] p2 = [100, 100, 0];
+            double expectedProj = Math.Abs(100.0 * Math.Cos(Math.PI / 6.0) + 100.0 * Math.Sin(Math.PI / 6.0));
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new()
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "rotated",
+                    Start = p1,
+                    End = p2,
+                    Center = [50, 140, 0],
+                    RotationDeg = 30.0
+                }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["D2"], [], []);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("D2");
+            src.Entities["D2"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D2",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "rotated",
+                DefinitionPoints = [p1, p2],
+                DimensionLinePoint = [50, 140, 0],
+                DimensionRotationDeg = 30.0,
+                DimensionMeasurement = expectedProj
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(res.Verified, "Rotated dimension must match projected measurement & rotation");
+        }
+
+        // 3. Radial dimension matches Center, ChordPoint & radial measurement
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new()
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "radial",
+                    Start = [10, 20, 0],
+                    End = [40, 60, 0]
+                }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["D3"], [], []);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("D3");
+            src.Entities["D3"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D3",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "radial",
+                DefinitionPoints = [[10, 20, 0], [40, 60, 0]],
+                DimensionMeasurement = 50.0
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(res.Verified, "Radial dimension must verify Center, ChordPoint & radius measurement");
+        }
+
+        // 4. Diameter dimension matches ChordPoint, FarChordPoint & diameter measurement
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new()
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "diameter",
+                    Start = [0, 0, 0],
+                    End = [0, 200, 0]
+                }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["D4"], [], []);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("D4");
+            src.Entities["D4"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D4",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "diameter",
+                DefinitionPoints = [[0, 0, 0], [0, 200, 0]],
+                DimensionMeasurement = 200.0
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(res.Verified, "Diameter dimension must verify chord points & diameter measurement");
+        }
+
+        // 5-8. Mismatched Measurement, DefinitionPoints, DimensionLinePoint, DimensionRotationDeg fail
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new()
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "rotated",
+                    Start = [0, 0, 0],
+                    End = [100, 0, 0],
+                    Center = [50, 25, 0],
+                    RotationDeg = 0.0
+                }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["D5"], [], []);
+
+            EntityPostconditionSnapshot MakeValid() => new()
+            {
+                Handle = "D5",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "rotated",
+                DefinitionPoints = [[0, 0, 0], [100, 0, 0]],
+                DimensionLinePoint = [50, 25, 0],
+                DimensionRotationDeg = 0.0,
+                DimensionMeasurement = 100.0
+            };
+
+            var badMeas = new FakeReadbackSource();
+            badMeas.LiveHandles.Add("D5");
+            badMeas.Entities["D5"] = MakeValid();
+            badMeas.Entities["D5"].DimensionMeasurement = 101.0;
+            Assert(AutoCadPostconditionVerifier.Verify(manifest, badMeas, 4).Mismatches.Any(m => m.Field == "dimension_measurement"),
+                "Case 5: Fake dimension_measurement must fail verification");
+
+            var badDef = new FakeReadbackSource();
+            badDef.LiveHandles.Add("D5");
+            badDef.Entities["D5"] = MakeValid();
+            badDef.Entities["D5"].DefinitionPoints = [[0, 0, 0], [102, 0, 0]];
+            Assert(AutoCadPostconditionVerifier.Verify(manifest, badDef, 4).Mismatches.Any(m => m.Field == "definition_points[1]"),
+                "Case 6: Wrong definition_points must fail verification");
+
+            var badLinePt = new FakeReadbackSource();
+            badLinePt.LiveHandles.Add("D5");
+            badLinePt.Entities["D5"] = MakeValid();
+            badLinePt.Entities["D5"].DimensionLinePoint = [50, 99, 0];
+            Assert(AutoCadPostconditionVerifier.Verify(manifest, badLinePt, 4).Mismatches.Any(m => m.Field == "dimension_line_point"),
+                "Case 7: Wrong dimension_line_point must fail verification");
+
+            var badRot = new FakeReadbackSource();
+            badRot.LiveHandles.Add("D5");
+            badRot.Entities["D5"] = MakeValid();
+            badRot.Entities["D5"].DimensionRotationDeg = 15.0;
+            Assert(AutoCadPostconditionVerifier.Verify(manifest, badRot, 4).Mismatches.Any(m => m.Field == "dimension_rotation_deg"),
+                "Case 8: Wrong dimension_rotation_deg must fail verification");
+        }
+
+        // 9-12. Transforms on dimensions: move, rotate, scale, mirror
+        {
+            var pre = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["D6"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "D6",
+                    EntityType = "DIMENSION",
+                    Layer = "DIMS",
+                    Normal = [0, 0, 1],
+                    DimensionSubtype = "rotated",
+                    DefinitionPoints = [[0, 0, 0], [100, 0, 0]],
+                    DimensionLinePoint = [50, 20, 0],
+                    DimensionRotationDeg = 0.0,
+                    DimensionMeasurement = 100.0
+                }
+            };
+
+            // Case 9: Move by (10, 20, 0)
+            var moveManifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "move", Handles = ["D6"], Delta = [10, 20, 0] }],
+                [], ["D6"], []);
+            var moveSrc = new FakeReadbackSource();
+            moveSrc.LiveHandles.Add("D6");
+            moveSrc.Entities["D6"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D6",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "rotated",
+                DefinitionPoints = [[10, 20, 0], [110, 20, 0]],
+                DimensionLinePoint = [60, 40, 0],
+                DimensionRotationDeg = 0.0,
+                DimensionMeasurement = 100.0
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(moveManifest, moveSrc, 4).Verified, "Case 9: Moved dimension must verify");
+            moveSrc.Entities["D6"].DimensionMeasurement = 105.0;
+            Assert(!AutoCadPostconditionVerifier.Verify(moveManifest, moveSrc, 4).Verified, "Case 9b: Moved dimension with drifted measurement must fail");
+
+            // Case 10: Rotate +90 deg around (0,0,0)
+            var rotManifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "rotate", Handles = ["D6"], BasePoint = [0, 0, 0], AngleDeg = 90.0 }],
+                [], ["D6"], []);
+            var rotSrc = new FakeReadbackSource();
+            rotSrc.LiveHandles.Add("D6");
+            rotSrc.Entities["D6"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D6",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "rotated",
+                DefinitionPoints = [[0, 0, 0], [0, 100, 0]],
+                DimensionLinePoint = [-20, 50, 0],
+                DimensionRotationDeg = 90.0,
+                DimensionMeasurement = 100.0
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(rotManifest, rotSrc, 4).Verified, "Case 10: Rotated dimension must verify");
+            rotSrc.Entities["D6"].DimensionRotationDeg = 0.0;
+            Assert(!AutoCadPostconditionVerifier.Verify(rotManifest, rotSrc, 4).Verified, "Case 10b: Rotated dimension with unrotated angle must fail");
+
+            // Case 11: Scale x2 around (0,0,0)
+            var scaleManifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "scale", Handles = ["D6"], BasePoint = [0, 0, 0], Factor = 2.0 }],
+                [], ["D6"], []);
+            var scaleSrc = new FakeReadbackSource();
+            scaleSrc.LiveHandles.Add("D6");
+            scaleSrc.Entities["D6"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D6",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, 1],
+                DimensionSubtype = "rotated",
+                DefinitionPoints = [[0, 0, 0], [200, 0, 0]],
+                DimensionLinePoint = [100, 40, 0],
+                DimensionRotationDeg = 0.0,
+                DimensionMeasurement = 200.0
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(scaleManifest, scaleSrc, 4).Verified, "Case 11: Scaled dimension must verify scaled measurement");
+            scaleSrc.Entities["D6"].DimensionMeasurement = 100.0;
+            Assert(!AutoCadPostconditionVerifier.Verify(scaleManifest, scaleSrc, 4).Verified, "Case 11b: Scaled dimension without scaled measurement must fail");
+
+            // Case 12: Mirror across X axis (y=0) for aligned dimension
+            var preAligned = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["D7"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "D7",
+                    EntityType = "DIMENSION",
+                    Layer = "DIMS",
+                    Normal = [0, 0, 1],
+                    DimensionSubtype = "linear_or_aligned",
+                    DefinitionPoints = [[0, 10, 0], [100, 10, 0]],
+                    DimensionLinePoint = [50, 30, 0],
+                    DimensionMeasurement = 100.0
+                }
+            };
+            var mirrorManifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                preAligned, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "mirror", Handles = ["D7"], AxisP1 = [0, 0, 0], AxisP2 = [100, 0, 0], EraseSource = false }],
+                ["D8"], [], []);
+            var mirrorSrc = new FakeReadbackSource();
+            mirrorSrc.LiveHandles.Add("D8");
+            mirrorSrc.Entities["D8"] = new EntityPostconditionSnapshot
+            {
+                Handle = "D8",
+                EntityType = "DIMENSION",
+                Layer = "DIMS",
+                Normal = [0, 0, -1],
+                DimensionSubtype = "linear_or_aligned",
+                DefinitionPoints = [[0, -10, 0], [100, -10, 0]],
+                DimensionLinePoint = [50, -30, 0],
+                DimensionMeasurement = 100.0
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mirrorManifest, mirrorSrc, 4).Verified, "Case 12: Mirrored aligned dimension must verify");
+        }
+
+        // 13. Zero-length / degenerate create_dimension rejected
+        {
+            string? errCode = null;
+            try
+            {
+                new AutoCadEditOpDto
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "aligned",
+                    Start = [10, 10, 0],
+                    End = [10, 10, 0]
+                }.Validate();
+            }
+            catch (ProtocolValidationException ex)
+            {
+                errCode = ex.ErrorCode;
+            }
+            Assert(errCode == "ERR_INVALID_DIMENSION_GEOMETRY", $"Case 13: Coincident create_dimension must fail with ERR_INVALID_DIMENSION_GEOMETRY, got '{errCode}'");
+        }
+
+        // 14. Unsupported dimension_subtype rejected + transforming existing unsupported dimension blocked
+        {
+            string? errCode = null;
+            try
+            {
+                new AutoCadEditOpDto
+                {
+                    Op = "create_dimension",
+                    Layer = "DIMS",
+                    DimensionSubtype = "angular",
+                    Start = [0, 0, 0],
+                    End = [10, 0, 0]
+                }.Validate();
+            }
+            catch (ProtocolValidationException ex)
+            {
+                errCode = ex.ErrorCode;
+            }
+            Assert(errCode == "ERR_UNSUPPORTED_DIMENSION_SUBTYPE", $"Case 14a: Unsupported subtype must fail with ERR_UNSUPPORTED_DIMENSION_SUBTYPE, got '{errCode}'");
+
+            var preUnsupported = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["DU"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "DU",
+                    EntityType = "DIMENSION",
+                    Layer = "DIMS",
+                    DimensionSubtype = "unsupported"
+                }
+            };
+            var m = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                preUnsupported, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "move", Handles = ["DU"], Delta = [10, 0, 0] }],
+                [], ["DU"], []);
+            var res = AutoCadPostconditionVerifier.Verify(m, new FakeReadbackSource(), 4);
+            Assert(!res.Verified && m.MissingPostconditions.Contains("DU"),
+                "Case 14b: Transforming unsupported existing dimension must record MissingPostconditions and fail");
+        }
 
         return Task.CompletedTask;
     }

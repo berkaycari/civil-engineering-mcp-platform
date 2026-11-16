@@ -109,6 +109,10 @@ public sealed class EntityPostconditionSnapshot
     public double? TextHeight { get; set; }
     public string? DimensionSubtype { get; set; }
     public List<double[]>? DefinitionPoints { get; set; }
+    public double? DimensionMeasurement { get; set; }
+    public double[]? DimensionLinePoint { get; set; }
+    public double? DimensionRotationDeg { get; set; }
+    public string? DimensionStyleName { get; set; }
 
     // Generic fallback for remaining entity types (bounds check)
     public double[]? BboxMin { get; set; }
@@ -145,6 +149,10 @@ public sealed class EntityPostconditionSnapshot
             TextHeight = TextHeight,
             DimensionSubtype = DimensionSubtype,
             DefinitionPoints = DefinitionPoints?.Select(p => p.ToArray()).ToList(),
+            DimensionMeasurement = DimensionMeasurement,
+            DimensionLinePoint = DimensionLinePoint?.ToArray(),
+            DimensionRotationDeg = DimensionRotationDeg,
+            DimensionStyleName = DimensionStyleName,
             BboxMin = BboxMin?.ToArray(),
             BboxMax = BboxMax?.ToArray(),
         };
@@ -366,14 +374,46 @@ public static class AutoCadPostconditionVerifier
                 case "create_dimension":
                 {
                     if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_dimension", out var h)) break;
+                    string subtype = NormalizeDimensionSubtype(op.DimensionSubtype);
+                    if (subtype == "unsupported" || op.Start is null || op.End is null)
+                    {
+                        manifest.MissingPostconditions.Add($"{h}:unsupported_or_incomplete_dimension");
+                        break;
+                    }
+                    double[] p1 = Pad3(op.Start);
+                    double[] p2 = Pad3(op.End);
+                    double[] mid = op.Center is not null
+                        ? Pad3(op.Center)
+                        : [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5 + 1.0, p1[2]];
+                    double rotDeg = op.RotationDeg ?? 0.0;
+                    double expectedMeasurement;
+                    if (subtype == "rotated")
+                    {
+                        double rotRad = rotDeg * (Math.PI / 180.0);
+                        expectedMeasurement = Math.Abs((p2[0] - p1[0]) * Math.Cos(rotRad) + (p2[1] - p1[1]) * Math.Sin(rotRad));
+                    }
+                    else
+                    {
+                        double dx = p2[0] - p1[0], dy = p2[1] - p1[1], dz = p2[2] - p1[2];
+                        expectedMeasurement = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    }
+                    string? overrideTxt = string.IsNullOrWhiteSpace(op.TextValue) || op.TextValue.Trim() == "<>"
+                        ? null
+                        : op.TextValue;
+
                     manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
                     {
                         Handle = h,
                         EntityType = "DIMENSION",
                         Layer = opLayer,
-                        DimensionSubtype = string.Equals(op.DimensionSubtype, "radial", StringComparison.OrdinalIgnoreCase)
-                            ? "radial"
-                            : "linear_or_aligned",
+                        ColorIndex = op.ColorIndex,
+                        Normal = [0.0, 0.0, 1.0],
+                        DimensionSubtype = subtype,
+                        DefinitionPoints = [p1, p2],
+                        DimensionLinePoint = subtype is "linear_or_aligned" or "rotated" ? mid : null,
+                        DimensionRotationDeg = subtype == "rotated" ? rotDeg : null,
+                        DimensionMeasurement = expectedMeasurement,
+                        TextValue = overrideTxt,
                     });
                     break;
                 }
@@ -382,7 +422,7 @@ public static class AutoCadPostconditionVerifier
                     double[] delta = Pad3(op.Delta);
                     foreach (string rawH in op.Handles ?? [])
                     {
-                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        if (!workingEntities.TryGetValue(rawH, out var ent) || IsUnsupportedDimensionTransform(ent))
                         {
                             manifest.MissingPostconditions.Add(rawH);
                             continue;
@@ -399,7 +439,7 @@ public static class AutoCadPostconditionVerifier
                     foreach (string rawH in op.Handles ?? [])
                     {
                         if (!TryNextHandle(createdHandles, ref createIdx, manifest, $"copy({rawH})", out var h)) break;
-                        if (!workingEntities.TryGetValue(rawH, out var src))
+                        if (!workingEntities.TryGetValue(rawH, out var src) || IsUnsupportedDimensionTransform(src))
                         {
                             manifest.MissingPostconditions.Add(rawH);
                             continue;
@@ -418,7 +458,7 @@ public static class AutoCadPostconditionVerifier
                     double angleDeg = op.AngleDeg ?? 0.0;
                     foreach (string rawH in op.Handles ?? [])
                     {
-                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        if (!workingEntities.TryGetValue(rawH, out var ent) || IsUnsupportedDimensionTransform(ent))
                         {
                             manifest.MissingPostconditions.Add(rawH);
                             continue;
@@ -435,7 +475,7 @@ public static class AutoCadPostconditionVerifier
                     double factor = op.Factor ?? 1.0;
                     foreach (string rawH in op.Handles ?? [])
                     {
-                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        if (!workingEntities.TryGetValue(rawH, out var ent) || IsUnsupportedDimensionTransform(ent))
                         {
                             manifest.MissingPostconditions.Add(rawH);
                             continue;
@@ -453,7 +493,7 @@ public static class AutoCadPostconditionVerifier
                     foreach (string rawH in op.Handles ?? [])
                     {
                         if (!TryNextHandle(createdHandles, ref createIdx, manifest, $"mirror({rawH})", out var h)) break;
-                        if (!workingEntities.TryGetValue(rawH, out var src))
+                        if (!workingEntities.TryGetValue(rawH, out var src) || IsUnsupportedDimensionTransform(src))
                         {
                             manifest.MissingPostconditions.Add(rawH);
                             continue;
@@ -797,6 +837,29 @@ public static class AutoCadPostconditionVerifier
             AddMismatch(kind, exp.Handle, "text_height", exp.TextHeight.Value.ToString("R", CultureInfo.InvariantCulture), act.TextHeight?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
         if (!string.IsNullOrWhiteSpace(exp.DimensionSubtype) && !string.Equals(exp.DimensionSubtype, act.DimensionSubtype, StringComparison.OrdinalIgnoreCase))
             AddMismatch(kind, exp.Handle, "dimension_subtype", exp.DimensionSubtype, act.DimensionSubtype ?? "null", mismatches);
+        if (exp.DefinitionPoints is not null)
+        {
+            if (act.DefinitionPoints is null || act.DefinitionPoints.Count != exp.DefinitionPoints.Count)
+            {
+                AddMismatch(kind, exp.Handle, "definition_points.count", exp.DefinitionPoints.Count.ToString(CultureInfo.InvariantCulture), act.DefinitionPoints?.Count.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+            }
+            else
+            {
+                for (int i = 0; i < exp.DefinitionPoints.Count; i++)
+                {
+                    if (!tol.Point3Equals(exp.DefinitionPoints[i], act.DefinitionPoints[i]))
+                    {
+                        AddMismatch(kind, exp.Handle, $"definition_points[{i}]", FormatVec(exp.DefinitionPoints[i]), FormatVec(act.DefinitionPoints[i]), mismatches);
+                    }
+                }
+            }
+        }
+        if (exp.DimensionLinePoint is not null && !tol.Point3Equals(exp.DimensionLinePoint, act.DimensionLinePoint))
+            AddMismatch(kind, exp.Handle, "dimension_line_point", FormatVec(exp.DimensionLinePoint), FormatVec(act.DimensionLinePoint), mismatches);
+        if (exp.DimensionRotationDeg.HasValue && (!act.DimensionRotationDeg.HasValue || !tol.AngleDegEquals(exp.DimensionRotationDeg.Value, act.DimensionRotationDeg.Value)))
+            AddMismatch(kind, exp.Handle, "dimension_rotation_deg", exp.DimensionRotationDeg.Value.ToString("R", CultureInfo.InvariantCulture), act.DimensionRotationDeg?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.DimensionMeasurement.HasValue && (!act.DimensionMeasurement.HasValue || !tol.LengthEquals(exp.DimensionMeasurement.Value, act.DimensionMeasurement.Value)))
+            AddMismatch(kind, exp.Handle, "dimension_measurement", exp.DimensionMeasurement.Value.ToString("R", CultureInfo.InvariantCulture), act.DimensionMeasurement?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
 
         // Generic bounds comparison if no explicit point geometry was modeled for that entity type
         if (exp.Start is null && exp.Center is null && exp.InsertionPoint is null && exp.TextPosition is null && exp.Vertices is null
@@ -834,6 +897,24 @@ public static class AutoCadPostconditionVerifier
     private static double[] Pad3(double[]? arr) =>
         arr is null ? [0.0, 0.0, 0.0] : [arr[0], arr[1], arr.Length > 2 ? arr[2] : 0.0];
 
+    private static string NormalizeDimensionSubtype(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)
+            || string.Equals(raw, "linear_or_aligned", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(raw, "aligned", StringComparison.OrdinalIgnoreCase))
+        {
+            return "linear_or_aligned";
+        }
+        if (string.Equals(raw, "rotated", StringComparison.OrdinalIgnoreCase)) return "rotated";
+        if (string.Equals(raw, "radial", StringComparison.OrdinalIgnoreCase)) return "radial";
+        if (string.Equals(raw, "diameter", StringComparison.OrdinalIgnoreCase)) return "diameter";
+        return "unsupported";
+    }
+
+    private static bool IsUnsupportedDimensionTransform(EntityPostconditionSnapshot ent) =>
+        string.Equals(ent.EntityType, "DIMENSION", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(ent.DimensionSubtype, "unsupported", StringComparison.OrdinalIgnoreCase);
+
     private static EntityPostconditionSnapshot ApplyMove(EntityPostconditionSnapshot src, double[] delta)
     {
         var dst = src.Clone();
@@ -842,6 +923,11 @@ public static class AutoCadPostconditionVerifier
         dst.Center = Shift(dst.Center, delta);
         dst.InsertionPoint = Shift(dst.InsertionPoint, delta);
         dst.TextPosition = Shift(dst.TextPosition, delta);
+        dst.DimensionLinePoint = Shift(dst.DimensionLinePoint, delta);
+        if (dst.DefinitionPoints is not null)
+        {
+            dst.DefinitionPoints = dst.DefinitionPoints.Select(p => Shift(p, delta)!).ToList();
+        }
         dst.BboxMin = Shift(dst.BboxMin, delta);
         dst.BboxMax = Shift(dst.BboxMax, delta);
         if (dst.Vertices is not null)
@@ -864,6 +950,12 @@ public static class AutoCadPostconditionVerifier
         dst.Center = Rot(dst.Center, bp, rad);
         dst.InsertionPoint = Rot(dst.InsertionPoint, bp, rad);
         dst.TextPosition = Rot(dst.TextPosition, bp, rad);
+        dst.DimensionLinePoint = Rot(dst.DimensionLinePoint, bp, rad);
+        if (dst.DefinitionPoints is not null)
+        {
+            dst.DefinitionPoints = dst.DefinitionPoints.Select(p => Rot(p, bp, rad)!).ToList();
+        }
+        if (dst.DimensionRotationDeg.HasValue) dst.DimensionRotationDeg += angleDeg;
         if (dst.RotationDeg.HasValue) dst.RotationDeg += angleDeg;
         if (dst.StartAngleRad.HasValue) dst.StartAngleRad += rad;
         if (dst.EndAngleRad.HasValue) dst.EndAngleRad += rad;
@@ -890,6 +982,12 @@ public static class AutoCadPostconditionVerifier
         dst.Center = ScalePt(dst.Center, bp, factor);
         dst.InsertionPoint = ScalePt(dst.InsertionPoint, bp, factor);
         dst.TextPosition = ScalePt(dst.TextPosition, bp, factor);
+        dst.DimensionLinePoint = ScalePt(dst.DimensionLinePoint, bp, factor);
+        if (dst.DefinitionPoints is not null)
+        {
+            dst.DefinitionPoints = dst.DefinitionPoints.Select(p => ScalePt(p, bp, factor)!).ToList();
+        }
+        if (dst.DimensionMeasurement.HasValue) dst.DimensionMeasurement *= factor;
         if (dst.Radius.HasValue) dst.Radius *= factor;
         if (dst.TextHeight.HasValue) dst.TextHeight *= factor;
         if (dst.Scale is not null)
@@ -921,6 +1019,16 @@ public static class AutoCadPostconditionVerifier
         dst.Center = MirrorPt(dst.Center, p1, ux, uy);
         dst.InsertionPoint = MirrorPt(dst.InsertionPoint, p1, ux, uy);
         dst.TextPosition = MirrorPt(dst.TextPosition, p1, ux, uy);
+        dst.DimensionLinePoint = MirrorPt(dst.DimensionLinePoint, p1, ux, uy);
+        if (dst.DefinitionPoints is not null)
+        {
+            dst.DefinitionPoints = dst.DefinitionPoints.Select(p => MirrorPt(p, p1, ux, uy)!).ToList();
+        }
+        if (dst.DimensionRotationDeg.HasValue)
+        {
+            double axisDeg = Math.Atan2(uy, ux) * (180.0 / Math.PI);
+            dst.DimensionRotationDeg = 180.0 - 2.0 * axisDeg + dst.DimensionRotationDeg.Value;
+        }
         if (dst.Normal is { Length: >= 3 })
         {
             // AutoCAD Matrix3d.Mirroring(Line3d) rotates 180 deg around the XY axis (ux, uy, 0):

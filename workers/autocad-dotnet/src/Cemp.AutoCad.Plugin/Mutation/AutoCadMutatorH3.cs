@@ -65,9 +65,14 @@ public static class AutoCadMutatorH3
                 }
                 if (op.Handles is not null)
                 {
+                    bool isTransform = op.Op is "move" or "copy" or "rotate" or "scale" or "mirror";
                     foreach (string h in op.Handles)
                     {
-                        ResolveEntityId(db, h);
+                        ObjectId eid = ResolveEntityId(db, h);
+                        if (isTransform && tr.GetObject(eid, OpenMode.ForRead) is Entity targetEnt)
+                        {
+                            EnsureTransformableEntity(targetEnt, op.Op);
+                        }
                     }
                 }
             }
@@ -577,12 +582,21 @@ public static class AutoCadMutatorH3
                     Point3d p1 = ToPoint3d(op.Start);
                     Point3d p2 = ToPoint3d(op.End);
                     Point3d mid = ToPoint3d(op.Center, new Point3d((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5 + 1.0, p1.Z));
-                    Entity dimEnt = string.Equals(op.DimensionSubtype, "radial", StringComparison.OrdinalIgnoreCase)
-                        ? new RadialDimension(p1, p2, 1.0, op.TextValue ?? "<>", db.Dimstyle)
-                        : new AlignedDimension(p1, p2, mid, op.TextValue ?? "<>", db.Dimstyle);
+                    string dimTxt = op.TextValue ?? "<>";
+                    string subtype = op.DimensionSubtype?.ToLowerInvariant() ?? "linear_or_aligned";
+                    Dimension dimEnt = subtype switch
+                    {
+                        "radial" => new RadialDimension(p1, p2, 1.0, dimTxt, db.Dimstyle),
+                        "diameter" => new DiametricDimension(p1, p2, 1.0, dimTxt, db.Dimstyle),
+                        "rotated" => new RotatedDimension(op.RotationDeg.GetValueOrDefault(0.0) * (Math.PI / 180.0), p1, p2, mid, dimTxt, db.Dimstyle),
+                        "linear_or_aligned" or "aligned" => new AlignedDimension(p1, p2, mid, dimTxt, db.Dimstyle),
+                        _ => throw new HostExecutionException("ERR_UNSUPPORTED_DIMENSION_SUBTYPE", $"Unsupported dimension_subtype '{op.DimensionSubtype}'.")
+                    };
                     dimEnt.Layer = layer;
+                    if (op.ColorIndex.HasValue) dimEnt.ColorIndex = op.ColorIndex.Value;
                     ms.AppendEntity(dimEnt);
                     tr.AddNewlyCreatedDBObject(dimEnt, true);
+                    dimEnt.RecomputeDimensionBlock(true);
                     created.Add(dimEnt.Handle.ToString());
                     break;
                 }
@@ -593,7 +607,9 @@ public static class AutoCadMutatorH3
                     foreach (string h in op.Handles!)
                     {
                         var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        EnsureTransformableEntity(ent, "move");
                         ent.TransformBy(mat);
+                        if (ent is Dimension dm) dm.RecomputeDimensionBlock(true);
                         modified.Add(ent.Handle.ToString());
                     }
                     break;
@@ -605,12 +621,14 @@ public static class AutoCadMutatorH3
                     foreach (string h in op.Handles!)
                     {
                         var src = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForRead);
+                        EnsureTransformableEntity(src, "copy");
                         if (src.Clone() is Entity clone)
                         {
                             clone.TransformBy(mat);
                             if (!string.IsNullOrWhiteSpace(op.TargetLayer)) clone.Layer = op.TargetLayer!;
                             ms.AppendEntity(clone);
                             tr.AddNewlyCreatedDBObject(clone, true);
+                            if (clone is Dimension cdm) cdm.RecomputeDimensionBlock(true);
                             created.Add(clone.Handle.ToString());
                         }
                     }
@@ -623,7 +641,9 @@ public static class AutoCadMutatorH3
                     foreach (string h in op.Handles!)
                     {
                         var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        EnsureTransformableEntity(ent, "rotate");
                         ent.TransformBy(mat);
+                        if (ent is Dimension dm) dm.RecomputeDimensionBlock(true);
                         modified.Add(ent.Handle.ToString());
                     }
                     break;
@@ -635,7 +655,9 @@ public static class AutoCadMutatorH3
                     foreach (string h in op.Handles!)
                     {
                         var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        EnsureTransformableEntity(ent, "scale");
                         ent.TransformBy(mat);
+                        if (ent is Dimension dm) dm.RecomputeDimensionBlock(true);
                         modified.Add(ent.Handle.ToString());
                     }
                     break;
@@ -647,11 +669,13 @@ public static class AutoCadMutatorH3
                     foreach (string h in op.Handles!)
                     {
                         var src = (Entity)tr.GetObject(ResolveEntityId(db, h), op.EraseSource == true ? OpenMode.ForWrite : OpenMode.ForRead);
+                        EnsureTransformableEntity(src, "mirror");
                         if (src.Clone() is Entity clone)
                         {
                             clone.TransformBy(mat);
                             ms.AppendEntity(clone);
                             tr.AddNewlyCreatedDBObject(clone, true);
+                            if (clone is Dimension cdm) cdm.RecomputeDimensionBlock(true);
                             created.Add(clone.Handle.ToString());
                         }
                         if (op.EraseSource == true)
@@ -970,14 +994,70 @@ public static class AutoCadMutatorH3
                 snap.RotationDeg = mt.Rotation * (180.0 / Math.PI);
                 snap.Normal = [mt.Normal.X, mt.Normal.Y, mt.Normal.Z];
                 break;
-            case RadialDimension:
-                snap.DimensionSubtype = "radial";
+            case Dimension dim:
+            {
+                snap.Normal = [dim.Normal.X, dim.Normal.Y, dim.Normal.Z];
+                snap.DimensionMeasurement = dim.Measurement;
+                snap.DimensionStyleName = dim.DimensionStyleName;
+                snap.TextPosition = [dim.TextPosition.X, dim.TextPosition.Y, dim.TextPosition.Z];
+                snap.TextValue = string.IsNullOrWhiteSpace(dim.DimensionText) || dim.DimensionText.Trim() == "<>"
+                    ? null
+                    : dim.DimensionText;
+                switch (dim)
+                {
+                    case AlignedDimension al:
+                        snap.DimensionSubtype = "linear_or_aligned";
+                        snap.DefinitionPoints =
+                        [
+                            [al.XLine1Point.X, al.XLine1Point.Y, al.XLine1Point.Z],
+                            [al.XLine2Point.X, al.XLine2Point.Y, al.XLine2Point.Z]
+                        ];
+                        snap.DimensionLinePoint = [al.DimLinePoint.X, al.DimLinePoint.Y, al.DimLinePoint.Z];
+                        break;
+                    case RotatedDimension rot:
+                        snap.DimensionSubtype = "rotated";
+                        snap.DefinitionPoints =
+                        [
+                            [rot.XLine1Point.X, rot.XLine1Point.Y, rot.XLine1Point.Z],
+                            [rot.XLine2Point.X, rot.XLine2Point.Y, rot.XLine2Point.Z]
+                        ];
+                        snap.DimensionLinePoint = [rot.DimLinePoint.X, rot.DimLinePoint.Y, rot.DimLinePoint.Z];
+                        snap.DimensionRotationDeg = rot.Rotation * (180.0 / Math.PI);
+                        break;
+                    case RadialDimension rd:
+                        snap.DimensionSubtype = "radial";
+                        snap.DefinitionPoints =
+                        [
+                            [rd.Center.X, rd.Center.Y, rd.Center.Z],
+                            [rd.ChordPoint.X, rd.ChordPoint.Y, rd.ChordPoint.Z]
+                        ];
+                        break;
+                    case DiametricDimension dd:
+                        snap.DimensionSubtype = "diameter";
+                        snap.DefinitionPoints =
+                        [
+                            [dd.ChordPoint.X, dd.ChordPoint.Y, dd.ChordPoint.Z],
+                            [dd.FarChordPoint.X, dd.FarChordPoint.Y, dd.FarChordPoint.Z]
+                        ];
+                        break;
+                    default:
+                        snap.DimensionSubtype = "unsupported";
+                        break;
+                }
                 break;
-            case Dimension:
-                snap.DimensionSubtype = "linear_or_aligned";
-                break;
+            }
         }
         return snap;
+    }
+
+    private static void EnsureTransformableEntity(Entity ent, string opName)
+    {
+        if (ent is Dimension dim && dim is not (AlignedDimension or RotatedDimension or RadialDimension or DiametricDimension))
+        {
+            throw new HostExecutionException(
+                "ERR_UNSUPPORTED_DIMENSION_SUBTYPE",
+                $"Transform operation '{opName}' is blocked for unsupported dimension entity '{dim.GetType().Name}'.");
+        }
     }
 #endif
 }
