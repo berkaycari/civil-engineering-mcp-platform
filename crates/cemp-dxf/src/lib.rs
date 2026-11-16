@@ -18,6 +18,7 @@
 
 pub mod cad_model;
 pub mod error;
+pub mod mutation;
 pub mod query;
 pub mod raw_scan;
 pub mod reader;
@@ -32,6 +33,12 @@ pub use cad_model::{
     DxfCadEntity, DxfCadEntityKind, DxfDimensionSubtype, DxfLayerRecord, DxfVertex2D, DxfVertex3D,
 };
 pub use error::{DxfError, UnsupportedEntityWarning};
+pub use mutation::{
+    apply_dxf_batch, compute_dxf_plan_sha256, preview_dxf_batch, DxfBatchApplyReport,
+    DxfBatchApplyRequest, DxfBatchPreviewRequest, DxfBatchPreviewResponse, DxfChunkExecutionRecord,
+    DxfMutationOp, DEFAULT_DXF_MUTATION_CHUNK_SIZE, DXF_BATCH_APPLY_TOKEN_DOMAIN,
+    MAX_DXF_BATCH_TOTAL_OPERATIONS, MAX_DXF_MUTATION_CHUNK_SIZE,
+};
 pub use query::{
     inspect_dxf_blocks_and_text, load_dxf_document, query_dxf_entities, DxfBboxQuery,
     DxfBlocksAndTextReport, DxfBlocksAndTextRequest, DxfPropertyFilter, DxfQueryRequest,
