@@ -141,8 +141,8 @@ catch {
 }
 
 # 6. Check Running AutoCAD Processes
-$acadProcs = Get-Process -Name "acad", "accoreconsole" -ErrorAction SilentlyContinue
-if ($acadProcs) {
+$acadProcs = @(Get-Process -Name "acad", "accoreconsole" -ErrorAction SilentlyContinue)
+if ($acadProcs.Count -gt 0) {
     foreach ($p in $acadProcs) {
         $report.ActiveProcesses += [pscustomobject]@{
             ProcessName = $p.ProcessName
@@ -162,8 +162,8 @@ if ([string]::IsNullOrWhiteSpace($instanceDir)) {
 }
 try {
     if (Test-Path $instanceDir -ErrorAction SilentlyContinue) {
-        $records = Get-ChildItem -Path $instanceDir -Filter "*.json" -ErrorAction SilentlyContinue
-        if ($records) {
+        $records = @(Get-ChildItem -Path $instanceDir -Filter "*.json" -ErrorAction SilentlyContinue)
+        if ($records.Count -gt 0) {
             $report.ActiveInstancesCount = $records.Count
             $report.Diagnostics.Add("Instance discovery directory has $($records.Count) instance record(s).")
         }
