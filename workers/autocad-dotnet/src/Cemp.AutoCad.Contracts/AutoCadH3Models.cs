@@ -1349,6 +1349,30 @@ public sealed class AutoCadDocumentApplyResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AuditParseStatus { get; set; }
 
+    [JsonPropertyName("audit_execution_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditExecutionId { get; set; }
+
+    [JsonPropertyName("audit_started_at_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditStartedAtUtc { get; set; }
+
+    [JsonPropertyName("audit_completed_at_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditCompletedAtUtc { get; set; }
+
+    [JsonPropertyName("audit_evidence_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditEvidenceSha256 { get; set; }
+
+    [JsonPropertyName("audit_evidence_write_time_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditEvidenceWriteTimeUtc { get; set; }
+
+    [JsonPropertyName("audit_freshness_status")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditFreshnessStatus { get; set; }
+
     [JsonPropertyName("xrefs")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AutoCadXrefInfoDto>? Xrefs { get; set; }

@@ -262,7 +262,8 @@ public static class Program
             ("H3FixDLayerMutationValidationSuite", TestH3FixDLayerMutationValidationAsync),
             ("H3Cf7ADimensionVerificationSuite", TestH3Cf7ADimensionVerificationAsync),
             ("H3Cf7BOffsetVerificationSuite", TestH3Cf7BOffsetVerificationAsync),
-            ("H3Cf7CStrictMissingFieldReadbackSuite", TestH3Cf7CStrictMissingFieldReadbackAsync)
+            ("H3Cf7CStrictMissingFieldReadbackSuite", TestH3Cf7CStrictMissingFieldReadbackAsync),
+            ("H3Cf7EAuditFreshnessAndStaleProtectionSuite", TestH3Cf7EAuditFreshnessAndStaleProtectionAsync)
         };
 
         int passed = 0;
@@ -3255,6 +3256,221 @@ public static class Program
                 && multiRes.VerifiedEntityTypes.Contains("LINE")
                 && multiRes.VerifiedEntityTypes.Contains("CIRCLE"),
                 "Complete multi-entity readback must report accurate completeness metrics and VerifiedEntityTypes");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3Cf7EAuditFreshnessAndStaleProtectionAsync()
+    {
+        DateTime start = new(2026, 11, 16, 12, 0, 0, DateTimeKind.Utc);
+        DateTime end = start.AddSeconds(2);
+        byte[] cleanBytes = Encoding.UTF8.GetBytes("Audited 42 objects\nTotal errors found 0 fixed 0\n");
+        string cleanSha = ArtifactTransportHelper.ComputeBytesSha256Hex(cleanBytes);
+        AuditArtifactBaseline noBaseline = new() { ExistedBefore = false };
+
+        // 1. Fresh .adt within execution window succeeds with full provenance
+        var fresh = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-01", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(1));
+        Assert(fresh.AuditStatus == "measured"
+            && fresh.ErrorsFound == 0
+            && fresh.ErrorsFixed == 0
+            && fresh.AuditFreshnessStatus == "verified_fresh"
+            && fresh.AuditExecutionId == "aud-01"
+            && string.Equals(fresh.AuditEvidenceSha256, cleanSha, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(fresh.AuditStartedAtUtc)
+            && !string.IsNullOrWhiteSpace(fresh.AuditCompletedAtUtc)
+            && !string.IsNullOrWhiteSpace(fresh.AuditEvidenceWriteTimeUtc),
+            "Case 1: Fresh .adt within execution window must verify and record full provenance");
+
+        // 2. Identical pre-existing unmoved .adt (same hash and writeTime <= baseline) rejected
+        var staleBaseline = new AuditArtifactBaseline
+        {
+            ExistedBefore = true,
+            PreExistingMovedAside = false,
+            SizeBefore = cleanBytes.Length,
+            LastWriteUtcBefore = start.AddSeconds(1),
+            Sha256Before = cleanSha
+        };
+        var stalePreExisting = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-02", start, end, fixErrors: false, staleBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(1));
+        Assert(stalePreExisting.AuditStatus == "unavailable"
+            && stalePreExisting.ErrorsFound is null
+            && stalePreExisting.ErrorsFixed is null
+            && stalePreExisting.AuditFreshnessStatus == "stale_preexisting_artifact",
+            "Case 2: Unmoved identical pre-existing .adt must be rejected as stale");
+
+        // 3. Old timestamp before execution window rejected
+        var tooOld = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-03", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(-30));
+        Assert(tooOld.AuditStatus == "unavailable"
+            && tooOld.ErrorsFound is null
+            && tooOld.AuditFreshnessStatus == "timestamp_outside_execution_window",
+            "Case 3: Stale .adt timestamped before execution window must be rejected");
+
+        // 4. Future timestamp past execution window rejected
+        var tooNew = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-04", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, cleanBytes, end.AddSeconds(60));
+        Assert(tooNew.AuditStatus == "unavailable"
+            && tooNew.ErrorsFound is null
+            && tooNew.AuditFreshnessStatus == "timestamp_outside_execution_window",
+            "Case 4: Future .adt timestamped beyond execution window must be rejected");
+
+        // 5. Missing .adt rejected fail closed
+        var missing = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-05", start, end, fixErrors: false, noBaseline,
+            candidateExists: false, null, null);
+        Assert(missing.AuditStatus == "unavailable"
+            && missing.ErrorsFound is null
+            && missing.AuditFreshnessStatus == "missing_adt_artifact",
+            "Case 5: Missing .adt must return unavailable with null counts");
+
+        // 6. Empty 0-byte .adt rejected
+        var empty = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-06", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, [], start.AddSeconds(1));
+        Assert(empty.AuditStatus == "unavailable"
+            && empty.ErrorsFound is null
+            && empty.AuditFreshnessStatus == "missing_adt_artifact",
+            "Case 6: Empty 0-byte .adt must return unavailable with null counts");
+
+        // 7. Unparseable .adt content rejected
+        var corrupt = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-07", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, Encoding.UTF8.GetBytes("GARBAGE AUDIT CONTENT"), start.AddSeconds(1));
+        Assert(corrupt.AuditStatus == "unavailable"
+            && corrupt.ErrorsFound is null
+            && corrupt.ErrorsFixed is null
+            && corrupt.AuditFreshnessStatus == "unparseable_audit_summary",
+            "Case 7: Unparseable .adt must fail closed with unparseable_audit_summary");
+
+        // 8. Ambiguous multiple candidate artifacts rejected
+        var ambiguous = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-08", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(1), candidateArtifactCount: 2);
+        Assert(ambiguous.AuditStatus == "unavailable"
+            && ambiguous.ErrorsFound is null
+            && ambiguous.AuditFreshnessStatus == "ambiguous_multiple_artifacts",
+            "Case 8: Multiple matching audit artifacts must be rejected as ambiguous");
+
+        // 9. Consecutive repeated clean audit where prior .adt was moved aside succeeds
+        var movedAsideBaseline = new AuditArtifactBaseline
+        {
+            ExistedBefore = true,
+            PreExistingMovedAside = true,
+            SizeBefore = cleanBytes.Length,
+            LastWriteUtcBefore = start.AddSeconds(-10),
+            Sha256Before = cleanSha
+        };
+        var repeatedClean = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-09", start, end, fixErrors: false, movedAsideBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(1));
+        Assert(repeatedClean.AuditStatus == "measured"
+            && repeatedClean.AuditFreshnessStatus == "verified_fresh"
+            && repeatedClean.ErrorsFound == 0,
+            "Case 9: Repeated clean audit after backing up pre-existing .adt must verify fresh");
+
+        // 10. Real filesystem backup -> fresh write -> restore preserves pre-existing .adt
+        {
+            string tmpDir = Path.Combine(Path.GetTempPath(), $"cemp_cf7e_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string adtPath = Path.Combine(tmpDir, "test_drawing.adt");
+                string bakPath = $"{adtPath}.cemp-preaudit.bak";
+                byte[] preExistingBytes = Encoding.UTF8.GetBytes("STALE_SENTINEL\nTotal errors found 99 fixed 0\n");
+                File.WriteAllBytes(adtPath, preExistingBytes);
+                DateTime oldTime = new(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                File.SetLastWriteTimeUtc(adtPath, oldTime);
+
+                DateTime winStart = DateTime.UtcNow;
+                string preSha = ArtifactTransportHelper.ComputeBytesSha256Hex(File.ReadAllBytes(adtPath));
+                File.Move(adtPath, bakPath, overwrite: true);
+
+                File.WriteAllBytes(adtPath, cleanBytes);
+                DateTime winEnd = DateTime.UtcNow;
+                var res10 = AuditResultHelper.EvaluateCandidateArtifact(
+                    "aud-10", winStart, winEnd, fixErrors: false,
+                    new AuditArtifactBaseline
+                    {
+                        ExistedBefore = true,
+                        PreExistingMovedAside = true,
+                        LastWriteUtcBefore = oldTime,
+                        Sha256Before = preSha
+                    },
+                    File.Exists(adtPath), File.ReadAllBytes(adtPath), File.GetLastWriteTimeUtc(adtPath));
+                File.Move(bakPath, adtPath, overwrite: true);
+
+                Assert(res10.AuditStatus == "measured" && res10.ErrorsFound == 0 && res10.AuditFreshnessStatus == "verified_fresh",
+                    "Case 10a: Fresh audit must measure new file, not stale 99 sentinel");
+                Assert(File.ReadAllBytes(adtPath).SequenceEqual(preExistingBytes) && !File.Exists(bakPath),
+                    "Case 10b: Pre-existing .adt must be restored cleanly after audit finishes");
+            }
+            finally
+            {
+                if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            }
+        }
+
+        // 11. Non-zero measured counts with fixErrors=true
+        byte[] nonZeroBytes = Encoding.UTF8.GetBytes("Total errors found 3 fixed 2\n");
+        var resNonZero = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-11", start, end, fixErrors: true, noBaseline,
+            candidateExists: true, nonZeroBytes, start.AddSeconds(1));
+        Assert(resNonZero.AuditStatus == "measured"
+            && resNonZero.ErrorsFound == 3
+            && resNonZero.ErrorsFixed == 2
+            && resNonZero.AuditFreshnessStatus == "verified_fresh",
+            "Case 11: Non-zero fixed counts with fix_errors=true must verify cleanly");
+
+        // 12. Contradictory fixed > 0 when fix_errors=false inside valid window fails closed
+        var resContradictory = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-12", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, nonZeroBytes, start.AddSeconds(1));
+        Assert(resContradictory.AuditStatus == "unavailable"
+            && resContradictory.ErrorsFound is null
+            && resContradictory.AuditFreshnessStatus == "unparseable_audit_summary",
+            "Case 12: Contradictory fixed > 0 with fix_errors=false must fail closed");
+
+        // 13. Bounded clock skew (-1s before start / +3s after end) tolerated when fresh
+        var resSkew = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-13", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(-1));
+        Assert(resSkew.AuditStatus == "measured" && resSkew.AuditFreshnessStatus == "verified_fresh",
+            "Case 13: Small filesystem clock skew within tolerance must be accepted");
+
+        // 14. Command log fallback verifies freshness cleanly
+        var resLog = AuditResultHelper.EvaluateCandidateArtifact(
+            "aud-14", start, end, fixErrors: false, noBaseline,
+            candidateExists: true, cleanBytes, start.AddSeconds(1), 1, "autocad_command_log");
+        Assert(resLog.AuditStatus == "measured"
+            && resLog.EvidenceSource == "autocad_command_log"
+            && resLog.AuditFreshnessStatus == "verified_fresh"
+            && resLog.AuditEvidenceSha256 == cleanSha,
+            "Case 14: Command log path must enforce freshness and record SHA-256");
+
+        // 15. Full JSON round-trip of all provenance/freshness fields & null omission when unavailable
+        {
+            var resp = fresh.ToResponse("acad-1", "doc-1");
+            string json = JsonSerializer.Serialize(resp, JsonFraming.DefaultOptions);
+            var rt = JsonSerializer.Deserialize<AutoCadDocumentApplyResponse>(json, JsonFraming.DefaultOptions)!;
+            Assert(rt.AuditExecutionId == "aud-01"
+                && rt.AuditFreshnessStatus == "verified_fresh"
+                && string.Equals(rt.AuditEvidenceSha256, cleanSha, StringComparison.OrdinalIgnoreCase)
+                && rt.AuditStartedAtUtc == fresh.AuditStartedAtUtc
+                && rt.AuditCompletedAtUtc == fresh.AuditCompletedAtUtc
+                && rt.AuditEvidenceWriteTimeUtc == fresh.AuditEvidenceWriteTimeUtc,
+                "Case 15a: Audit provenance/freshness fields must round-trip cleanly via JSON");
+
+            string staleJson = JsonSerializer.Serialize(stalePreExisting.ToResponse("acad-1", "doc-1"), JsonFraming.DefaultOptions);
+            Assert(staleJson.Contains("\"audit_freshness_status\":\"stale_preexisting_artifact\"")
+                && !staleJson.Contains("\"audit_errors_found\"")
+                && !staleJson.Contains("\"audit_errors_fixed\""),
+                "Case 15b: Stale rejection JSON must keep counts omitted and record freshness status");
         }
 
         return Task.CompletedTask;

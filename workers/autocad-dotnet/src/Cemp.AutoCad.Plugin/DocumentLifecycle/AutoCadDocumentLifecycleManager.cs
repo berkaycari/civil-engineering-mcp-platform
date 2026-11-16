@@ -18,6 +18,8 @@ namespace Cemp.AutoCad.Plugin.DocumentLifecycle;
 
 public static class AutoCadDocumentLifecycleManager
 {
+    private static readonly object AuditCoordinationLock = new();
+
     public static AutoCadDocumentPreviewResponse Preview(
         string instanceId,
         AutoCadDocumentLifecycleRequest request,
@@ -359,114 +361,210 @@ public static class AutoCadDocumentLifecycleManager
 #if AUTOCAD_SDK_AVAILABLE
     private static AuditMeasurementResult ExecuteMeasuredAudit(Document targetDoc, Database db, bool fix)
     {
-        string tempLogDir = Path.Combine(Path.GetTempPath(), $"cemp_audit_{Guid.NewGuid():N}");
+        string executionId = $"aud-{Guid.NewGuid():N}";
+        string tempLogDir = Path.Combine(Path.GetTempPath(), $"cemp_audit_{executionId}");
         object? prevLogMode = null;
         object? prevLogPath = null;
         object? prevAuditCtl = null;
         bool isActive = ReferenceEquals(targetDoc, Application.DocumentManager?.MdiActiveDocument);
 
-        try
-        {
-            using (DocumentLock _ = targetDoc.LockDocument())
-            {
-                bool logEnabled = false;
-                string? adtPath = null;
-                try
-                {
-                    prevAuditCtl = Application.GetSystemVariable("AUDITCTL");
-                    Application.SetSystemVariable("AUDITCTL", 1);
-                }
-                catch { }
+        string? expectedAdtPath = null;
+        string? backupAdtPath = null;
+        bool backedUpPreExistingAdt = false;
+        AuditArtifactBaseline baseline = new() { ExistedBefore = false, PreExistingMovedAside = false };
 
-                if (isActive)
+        lock (AuditCoordinationLock)
+        {
+            DateTime startedAtUtc = DateTime.UtcNow;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(db.Filename) && File.Exists(db.Filename))
+                {
+                    expectedAdtPath = Path.ChangeExtension(db.Filename, ".adt");
+                    if (File.Exists(expectedAdtPath))
+                    {
+                        var preInfo = new FileInfo(expectedAdtPath);
+                        byte[] preBytes = ReadAllBytesShared(expectedAdtPath);
+                        string preSha = ArtifactTransportHelper.ComputeBytesSha256Hex(preBytes);
+                        backupAdtPath = $"{expectedAdtPath}.cemp-preaudit-{executionId}.bak";
+                        bool moved = false;
+                        try
+                        {
+                            File.Move(expectedAdtPath, backupAdtPath, overwrite: true);
+                            backedUpPreExistingAdt = true;
+                            moved = true;
+                        }
+                        catch
+                        {
+                            moved = false;
+                        }
+                        baseline = new AuditArtifactBaseline
+                        {
+                            ExistedBefore = true,
+                            PreExistingMovedAside = moved,
+                            SizeBefore = preInfo.Length,
+                            LastWriteUtcBefore = preInfo.LastWriteTimeUtc,
+                            Sha256Before = preSha,
+                        };
+                    }
+                }
+
+                // Refresh startedAtUtc immediately before running AutoCAD AUDIT after any backup I/O
+                startedAtUtc = DateTime.UtcNow;
+
+                using (DocumentLock _ = targetDoc.LockDocument())
+                {
+                    bool logEnabled = false;
+                    try
+                    {
+                        prevAuditCtl = Application.GetSystemVariable("AUDITCTL");
+                        Application.SetSystemVariable("AUDITCTL", 1);
+                    }
+                    catch { }
+
+                    if (isActive)
+                    {
+                        try
+                        {
+                            Directory.CreateDirectory(tempLogDir);
+                            prevLogMode = Application.GetSystemVariable("LOGFILEMODE");
+                            prevLogPath = Application.GetSystemVariable("LOGFILEPATH");
+                            Application.SetSystemVariable("LOGFILEPATH", tempLogDir);
+                            Application.SetSystemVariable("LOGFILEMODE", 1);
+                            logEnabled = true;
+                        }
+                        catch { }
+                    }
+
+                    try
+                    {
+                        // Note: DatabaseExtension.Audit(fix, true) echoes audit counts when log/echo is active
+                        // without colliding with an already-running command context (unlike Editor.Command).
+                        db.Audit(fix, logEnabled);
+                    }
+                    finally
+                    {
+                        if (logEnabled)
+                        {
+                            try { Application.SetSystemVariable("LOGFILEMODE", 0); } catch { }
+                            if (prevLogPath is not null)
+                            {
+                                try { Application.SetSystemVariable("LOGFILEPATH", prevLogPath); } catch { }
+                            }
+                            if (prevLogMode is not null)
+                            {
+                                try { Application.SetSystemVariable("LOGFILEMODE", prevLogMode); } catch { }
+                            }
+                        }
+                        if (prevAuditCtl is not null)
+                        {
+                            try { Application.SetSystemVariable("AUDITCTL", prevAuditCtl); } catch { }
+                        }
+                    }
+
+                    DateTime completedAtUtc = DateTime.UtcNow;
+
+                    if (expectedAdtPath is not null)
+                    {
+                        string? dir = Path.GetDirectoryName(expectedAdtPath);
+                        string stem = Path.GetFileNameWithoutExtension(expectedAdtPath);
+                        int candidateCount = 0;
+                        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                        {
+                            DateTime windowMin = startedAtUtc.AddSeconds(-2);
+                            string exactName = Path.GetFileName(expectedAdtPath);
+                            candidateCount = Directory.EnumerateFiles(dir, "*.adt")
+                                .Where(p =>
+                                {
+                                    string fn = Path.GetFileName(p);
+                                    return string.Equals(fn, exactName, StringComparison.OrdinalIgnoreCase)
+                                        || fn.StartsWith($"{stem}.", StringComparison.OrdinalIgnoreCase)
+                                            && !fn.EndsWith(".bak", StringComparison.OrdinalIgnoreCase);
+                                })
+                                .Count(p => File.GetLastWriteTimeUtc(p) >= windowMin);
+                        }
+
+                        if (File.Exists(expectedAdtPath))
+                        {
+                            byte[] adtBytes = ReadAllBytesShared(expectedAdtPath);
+                            DateTime writeUtc = File.GetLastWriteTimeUtc(expectedAdtPath);
+                            AuditMeasurementResult adtRes = AuditResultHelper.EvaluateCandidateArtifact(
+                                executionId,
+                                startedAtUtc,
+                                completedAtUtc,
+                                fix,
+                                baseline,
+                                candidateExists: true,
+                                adtBytes,
+                                writeUtc,
+                                Math.Max(1, candidateCount),
+                                "autocad_adt_file");
+                            if (adtRes.AuditStatus == "measured")
+                            {
+                                return adtRes;
+                            }
+                            if (candidateCount > 1 || adtRes.AuditFreshnessStatus is "stale_preexisting_artifact" or "timestamp_outside_execution_window")
+                            {
+                                return adtRes;
+                            }
+                        }
+                    }
+
+                    if (logEnabled && Directory.Exists(tempLogDir))
+                    {
+                        var logFiles = Directory.EnumerateFiles(tempLogDir, "*.log").ToList();
+                        if (logFiles.Count > 0)
+                        {
+                            string firstLog = logFiles[0];
+                            byte[] logBytes = ReadAllBytesShared(firstLog);
+                            DateTime logWriteUtc = File.GetLastWriteTimeUtc(firstLog);
+                            return AuditResultHelper.EvaluateCandidateArtifact(
+                                executionId,
+                                startedAtUtc,
+                                completedAtUtc,
+                                fix,
+                                new AuditArtifactBaseline { ExistedBefore = false },
+                                candidateExists: true,
+                                logBytes,
+                                logWriteUtc,
+                                logFiles.Count,
+                                "autocad_command_log");
+                        }
+                    }
+
+                    return AuditResultHelper.Unavailable(
+                        fix,
+                        "managed_db_audit_only",
+                        "managed_api_no_counts",
+                        $"Database.Audit(fixErrors={fix}, id={executionId}) completed; AutoCAD managed API returns void and no fresh .adt/log summary was available, so aggregate counts are unavailable.")
+                        .WithProvenance(executionId, startedAtUtc, completedAtUtc, null, null, "missing_adt_artifact");
+                }
+            }
+            catch (Exception ex)
+            {
+                return AuditResultHelper.Failed(fix, ex.Message)
+                    .WithProvenance(executionId, startedAtUtc, DateTime.UtcNow, null, null, "execution_failed");
+            }
+            finally
+            {
+                if (backedUpPreExistingAdt && backupAdtPath is not null && expectedAdtPath is not null && File.Exists(backupAdtPath))
                 {
                     try
                     {
-                        Directory.CreateDirectory(tempLogDir);
-                        prevLogMode = Application.GetSystemVariable("LOGFILEMODE");
-                        prevLogPath = Application.GetSystemVariable("LOGFILEPATH");
-                        Application.SetSystemVariable("LOGFILEPATH", tempLogDir);
-                        Application.SetSystemVariable("LOGFILEMODE", 1);
-                        logEnabled = true;
+                        File.Move(backupAdtPath, expectedAdtPath, overwrite: true);
                     }
                     catch { }
                 }
-
+                else if (backupAdtPath is not null && File.Exists(backupAdtPath))
+                {
+                    try { File.Delete(backupAdtPath); } catch { }
+                }
                 try
                 {
-                    // Note: DatabaseExtension.Audit(fix, true) echoes audit counts when log/echo is active
-                    // without colliding with an already-running command context (unlike Editor.Command).
-                    db.Audit(fix, logEnabled);
+                    if (Directory.Exists(tempLogDir)) Directory.Delete(tempLogDir, recursive: true);
                 }
-                finally
-                {
-                    if (logEnabled)
-                    {
-                        try { Application.SetSystemVariable("LOGFILEMODE", 0); } catch { }
-                        if (prevLogPath is not null)
-                        {
-                            try { Application.SetSystemVariable("LOGFILEPATH", prevLogPath); } catch { }
-                        }
-                        if (prevLogMode is not null)
-                        {
-                            try { Application.SetSystemVariable("LOGFILEMODE", prevLogMode); } catch { }
-                        }
-                    }
-                    if (prevAuditCtl is not null)
-                    {
-                        try { Application.SetSystemVariable("AUDITCTL", prevAuditCtl); } catch { }
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(db.Filename) && File.Exists(db.Filename))
-                {
-                    string candidateAdt = Path.ChangeExtension(db.Filename, ".adt");
-                    if (File.Exists(candidateAdt))
-                    {
-                        adtPath = candidateAdt;
-                    }
-                }
-
-                if (adtPath is not null)
-                {
-                    string rawAdt = Encoding.UTF8.GetString(ReadAllBytesShared(adtPath));
-                    var parsedAdt = AuditResultHelper.ParseAuditOutput(rawAdt, fix, "autocad_adt_file");
-                    if (parsedAdt.AuditStatus == "measured")
-                    {
-                        return parsedAdt;
-                    }
-                }
-
-                if (logEnabled && Directory.Exists(tempLogDir))
-                {
-                    string? logFile = Directory.EnumerateFiles(tempLogDir, "*.log")
-                        .OrderByDescending(File.GetLastWriteTimeUtc)
-                        .FirstOrDefault();
-                    if (logFile is not null)
-                    {
-                        string rawLog = Encoding.UTF8.GetString(ReadAllBytesShared(logFile));
-                        return AuditResultHelper.ParseAuditOutput(rawLog, fix, "autocad_command_log");
-                    }
-                }
-
-                return AuditResultHelper.Unavailable(
-                    fix,
-                    "managed_db_audit_only",
-                    "managed_api_no_counts",
-                    $"Database.Audit(fixErrors={fix}) completed; AutoCAD managed API returns void and no .adt/log summary was available, so aggregate counts are unavailable.");
+                catch { }
             }
-        }
-        catch (Exception ex)
-        {
-            return AuditResultHelper.Failed(fix, ex.Message);
-        }
-        finally
-        {
-            try
-            {
-                if (Directory.Exists(tempLogDir)) Directory.Delete(tempLogDir, recursive: true);
-            }
-            catch { }
         }
     }
 
