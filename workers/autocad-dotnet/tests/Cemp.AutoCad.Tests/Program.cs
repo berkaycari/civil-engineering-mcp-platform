@@ -258,7 +258,8 @@ public static class Program
             ("H3HashBoundTokenAndSingleUseReplayProtection", TestH3HashBoundTokenAndReplayProtectionAsync),
             ("H3WorkerHostEndToEndEditLifecycleAndArtifactTransportV1", TestH3WorkerHostEditLifecycleAndArtifactTransportAsync),
             ("H3FixAPostconditionVerificationSuite", TestH3FixAPostconditionVerificationAsync),
-            ("H3FixBAuditMeasurementSuite", TestH3FixBAuditMeasurementAsync)
+            ("H3FixBAuditMeasurementSuite", TestH3FixBAuditMeasurementAsync),
+            ("H3FixDLayerMutationValidationSuite", TestH3FixDLayerMutationValidationAsync)
         };
 
         int passed = 0;
@@ -2322,6 +2323,68 @@ public static class Program
         var roundTrip = JsonSerializer.Deserialize<AutoCadDocumentApplyResponse>(jsonMeasured, JsonFraming.DefaultOptions)!;
         Assert(roundTrip.AuditStatus == "measured" && roundTrip.AuditErrorsFound == 5 && roundTrip.AuditErrorsFixed == 3 && roundTrip.AuditFixErrorsEnabled == true,
             "Measured audit response must round-trip cleanly");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3FixDLayerMutationValidationAsync()
+    {
+        // Reject invalid lineweight & empty linetype
+        bool lwFailed = false;
+        try
+        {
+            new AutoCadEditOpDto { Op = "set_layer_properties", Name = "STEEL", Lineweight = 999 }.Validate();
+        }
+        catch (ProtocolValidationException ex)
+        {
+            lwFailed = ex.Message.Contains("lineweight", StringComparison.OrdinalIgnoreCase);
+        }
+        Assert(lwFailed, "Invalid lineweight must throw ProtocolValidationException");
+
+        bool ltFailed = false;
+        try
+        {
+            new AutoCadEditOpDto { Op = "set_layer_properties", Name = "STEEL", Linetype = "   " }.Validate();
+        }
+        catch (ProtocolValidationException ex)
+        {
+            ltFailed = ex.Message.Contains("linetype", StringComparison.OrdinalIgnoreCase);
+        }
+        Assert(ltFailed, "Empty linetype must throw ProtocolValidationException");
+
+        // Partial layer update must preserve unspecified properties in postcondition manifest
+        var preLayers = new Dictionary<string, LayerPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WALLS"] = new LayerPostconditionSnapshot
+            {
+                Name = "WALLS",
+                ColorIndex = 3,
+                Linetype = "DASHED",
+                LineweightHundredthsMm = 35,
+                IsFrozen = false,
+                IsLocked = true,
+                IsOff = false
+            }
+        };
+        var ops = new List<AutoCadEditOpDto>
+        {
+            new() { Op = "set_layer_properties", Name = "WALLS", IsOff = true }
+        };
+        var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+            new Dictionary<string, EntityPostconditionSnapshot>(), preLayers, ops, [], ["LAYER:WALLS"], []);
+        var src = new FakeReadbackSource();
+        src.Layers["WALLS"] = new LayerPostconditionSnapshot
+        {
+            Name = "WALLS",
+            ColorIndex = 3,
+            Linetype = "DASHED",
+            LineweightHundredthsMm = 35,
+            IsFrozen = false,
+            IsLocked = true,
+            IsOff = true
+        };
+        var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+        Assert(res.Verified, "Partial set_layer_properties must preserve unspecified properties and verify cleanly");
 
         return Task.CompletedTask;
     }

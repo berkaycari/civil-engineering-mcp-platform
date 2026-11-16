@@ -55,6 +55,7 @@ fn h3_3_all_mutation_ops_preview_apply_readback_and_preserve_hatch_and_unsupport
             name: "STRUCT".into(),
             color_index: Some(1),
             linetype: Some("CONTINUOUS".into()),
+            lineweight: None,
             is_frozen: false,
             is_locked: false,
             is_on: true,
@@ -588,4 +589,206 @@ fn h3_cf3_preserves_unsupported_entities_in_blocks_and_entities_and_blocks_binar
         solid_count, 1,
         "only model-space 3DSOLID must appear in model query (no block leak, no duplicate)"
     );
+}
+
+#[test]
+fn h3_cf4_complete_layer_property_mutation_and_validation() {
+    ensure_test_key();
+    use cemp_dxf::{inspect_dxf_blocks_and_text, DxfBlocksAndTextRequest};
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let dxf_path = ws.join("layers.dxf");
+    let fixture = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nTABLE\n2\nLTYPE\n70\n2\n\
+0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n\
+0\nLTYPE\n2\nDASHED\n70\n0\n3\nDashed\n72\n65\n73\n2\n40\n0.75\n49\n0.5\n49\n-0.25\n\
+0\nENDTAB\n\
+0\nTABLE\n2\nLAYER\n70\n2\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nEXIST\n70\n16\n62\n4\n6\nCONTINUOUS\n370\n25\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&dxf_path, fixture).unwrap();
+
+    // Reject invalid lineweight and missing linetype (never substitute CONTINUOUS)
+    let bad_lw = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::CreateLayer {
+                name: "BAD".into(),
+                color_index: Some(1),
+                linetype: None,
+                lineweight: Some(777),
+                is_frozen: false,
+                is_locked: false,
+                is_on: true,
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(bad_lw, DxfError::MutationError(_)));
+
+    let missing_lt = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::SetLayerProperties {
+                name: "EXIST".into(),
+                color_index: None,
+                linetype: Some("NONEXISTENT_LT".into()),
+                lineweight: None,
+                is_frozen: None,
+                is_locked: None,
+                is_off: None,
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(missing_lt, DxfError::MutationError(_)));
+
+    // Create full layer + independent partial updates on EXIST (preserving unrelated bit 16)
+    let ops = vec![
+        DxfMutationOp::CreateLayer {
+            name: "FULL_NEW".into(),
+            color_index: Some(2),
+            linetype: Some("DASHED".into()),
+            lineweight: Some(50),
+            is_frozen: true,
+            is_locked: true,
+            is_on: false,
+        },
+        DxfMutationOp::SetLayerProperties {
+            name: "EXIST".into(),
+            color_index: Some(5),
+            linetype: None,
+            lineweight: None,
+            is_frozen: None,
+            is_locked: None,
+            is_off: None,
+        },
+        DxfMutationOp::SetLayerProperties {
+            name: "EXIST".into(),
+            color_index: None,
+            linetype: Some("DASHED".into()),
+            lineweight: None,
+            is_frozen: None,
+            is_locked: None,
+            is_off: None,
+        },
+        DxfMutationOp::SetLayerProperties {
+            name: "EXIST".into(),
+            color_index: None,
+            linetype: None,
+            lineweight: Some(35),
+            is_frozen: None,
+            is_locked: None,
+            is_off: None,
+        },
+        DxfMutationOp::SetLayerProperties {
+            name: "EXIST".into(),
+            color_index: None,
+            linetype: None,
+            lineweight: None,
+            is_frozen: Some(true),
+            is_locked: None,
+            is_off: None,
+        },
+        DxfMutationOp::SetLayerProperties {
+            name: "EXIST".into(),
+            color_index: None,
+            linetype: None,
+            lineweight: None,
+            is_frozen: None,
+            is_locked: Some(true),
+            is_off: None,
+        },
+        DxfMutationOp::SetLayerProperties {
+            name: "EXIST".into(),
+            color_index: None,
+            linetype: None,
+            lineweight: None,
+            is_frozen: None,
+            is_locked: None,
+            is_off: Some(true),
+        },
+    ];
+
+    let preview = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops.clone(),
+        },
+    )
+    .unwrap();
+
+    let out_path = ws.join("layers_out.dxf");
+    let apply_req = DxfBatchApplyRequest {
+        unit_override: None,
+        project_id: None,
+        project_revision: None,
+        chunk_size: None,
+        expected_source_fingerprint: preview.source_fingerprint,
+        preview_token: preview.preview_token,
+        approved: true,
+        approval_reference: "CF4-LAYER-TEST".into(),
+        output_path: Some(out_path.to_string_lossy().into_owned()),
+        fail_on_chunk_index: None,
+        operations: ops,
+    };
+    let report = apply_dxf_batch(&dxf_path, Some(ws), &apply_req).unwrap();
+    assert!(report.readback_verified);
+
+    // Nonce replay must fail closed
+    assert!(apply_dxf_batch(&dxf_path, Some(ws), &apply_req).is_err());
+
+    let reloaded = cemp_dxf::load_dxf_document(&out_path).unwrap();
+    let exist_meta = reloaded.raw_scan.layer_flags.get("EXIST").unwrap();
+    assert_eq!(exist_meta.flags, 16 | 1 | 4);
+    assert_eq!(exist_meta.lineweight_raw, Some(35));
+
+    let layers_rep = inspect_dxf_blocks_and_text(
+        &out_path,
+        &DxfBlocksAndTextRequest {
+            include_block_entities: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let full_new = layers_rep
+        .layers
+        .iter()
+        .find(|l| l.name == "FULL_NEW")
+        .unwrap();
+    assert_eq!(full_new.color_index, Some(2));
+    assert_eq!(full_new.linetype, "DASHED");
+    assert_eq!(full_new.lineweight, "50");
+    assert!(full_new.is_frozen);
+    assert!(full_new.is_locked);
+    assert!(!full_new.is_on);
+
+    let exist = layers_rep
+        .layers
+        .iter()
+        .find(|l| l.name == "EXIST")
+        .unwrap();
+    assert_eq!(exist.color_index, Some(5));
+    assert_eq!(exist.linetype, "DASHED");
+    assert_eq!(exist.lineweight, "35");
+    assert!(exist.is_frozen);
+    assert!(exist.is_locked);
+    assert!(!exist.is_on);
 }

@@ -313,7 +313,10 @@ pub fn extract_layer_records(drawing: &Drawing, scan: &RawDxfScan) -> Vec<DxfLay
             is_locked,
             is_plotted: layer.is_layer_plotted,
             linetype,
-            lineweight: format!("{:?}", layer.line_weight),
+            lineweight: raw_meta
+                .and_then(|m| m.lineweight_raw)
+                .map(|lw| lw.to_string())
+                .unwrap_or_else(|| format!("{:?}", layer.line_weight)),
         });
     }
     for (name, meta) in &scan.layer_flags {

@@ -93,6 +93,16 @@ pub struct AutocadEditOpParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_index: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineweight: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_frozen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Vec<f64>>,

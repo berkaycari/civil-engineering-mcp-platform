@@ -37,10 +37,12 @@ public static class AutoCadMutatorH3
         int dbmod = AutoCadInspectorH3.ReadDbmod(isActive: true);
         long editCounter = editCounters.GetOrAdd(docId, 0L);
 
-        // Validate referenced handles and block names before issuing preview token
+        // Validate referenced handles, block names, layer names, and linetypes before issuing preview token
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            LinetypeTable ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
             foreach (var op in request.Operations)
             {
                 if (op.Op == "insert_block")
@@ -49,6 +51,17 @@ public static class AutoCadMutatorH3
                     {
                         throw new HostExecutionException("BLOCK_NOT_FOUND", $"Block '{op.BlockName}' does not exist in drawing.");
                     }
+                }
+                if (op.Op == "set_layer_properties")
+                {
+                    if (string.IsNullOrWhiteSpace(op.Name) || !lt.Has(op.Name))
+                    {
+                        throw new HostExecutionException("LAYER_NOT_FOUND", $"Layer '{op.Name}' does not exist in drawing.");
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(op.Linetype) && !ltt.Has(op.Linetype))
+                {
+                    throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
                 }
                 if (op.Handles is not null)
                 {
@@ -426,15 +439,34 @@ public static class AutoCadMutatorH3
                 case "create_layer":
                 {
                     string lname = op.Name ?? throw new HostExecutionException("ERR_MISSING_LAYER_NAME", "create_layer requires name.");
+                    LinetypeTable ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
+                    LayerTableRecord ltr;
                     if (!lt.Has(lname))
                     {
                         lt.UpgradeOpen();
-                        var ltr = new LayerTableRecord { Name = lname };
-                        if (op.ColorIndex.HasValue) ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, op.ColorIndex.Value);
+                        ltr = new LayerTableRecord { Name = lname };
                         lt.Add(ltr);
                         tr.AddNewlyCreatedDBObject(ltr, true);
                     }
-                    modified.Add($"LAYER:{lname}");
+                    else
+                    {
+                        ltr = (LayerTableRecord)tr.GetObject(lt[lname], OpenMode.ForWrite);
+                    }
+                    ApplyLayerProperties(db, ltt, ltr, op);
+                    modified.Add($"LAYER:{ltr.Name}");
+                    break;
+                }
+                case "set_layer_properties":
+                {
+                    string lname = op.Name ?? throw new HostExecutionException("ERR_MISSING_LAYER_NAME", "set_layer_properties requires name.");
+                    if (!lt.Has(lname))
+                    {
+                        throw new HostExecutionException("LAYER_NOT_FOUND", $"Layer '{lname}' does not exist in drawing.");
+                    }
+                    LinetypeTable ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
+                    var ltr = (LayerTableRecord)tr.GetObject(lt[lname], OpenMode.ForWrite);
+                    ApplyLayerProperties(db, ltt, ltr, op);
+                    modified.Add($"LAYER:{ltr.Name}");
                     break;
                 }
                 case "create_line":
@@ -667,16 +699,65 @@ public static class AutoCadMutatorH3
                 }
                 case "set_properties":
                 {
+                    LinetypeTable ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
                     foreach (string h in op.Handles!)
                     {
                         var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
                         if (!string.IsNullOrWhiteSpace(op.TargetLayer)) ent.Layer = op.TargetLayer!;
                         if (op.ColorIndex.HasValue) ent.ColorIndex = op.ColorIndex.Value;
+                        if (!string.IsNullOrWhiteSpace(op.Linetype))
+                        {
+                            if (!ltt.Has(op.Linetype!))
+                                throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
+                            ent.LinetypeId = ltt[op.Linetype!];
+                        }
+                        if (op.Lineweight.HasValue) ent.LineWeight = (LineWeight)op.Lineweight.Value;
+                        if (op.IsOff.HasValue) ent.Visible = !op.IsOff.Value;
                         modified.Add(ent.Handle.ToString());
                     }
                     break;
                 }
             }
+        }
+    }
+
+    private static void ApplyLayerProperties(
+        Database db,
+        LinetypeTable ltt,
+        LayerTableRecord ltr,
+        AutoCadEditOpDto op)
+    {
+        if (op.ColorIndex.HasValue)
+        {
+            ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, op.ColorIndex.Value);
+        }
+        if (!string.IsNullOrWhiteSpace(op.Linetype))
+        {
+            if (!ltt.Has(op.Linetype!))
+            {
+                throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
+            }
+            ltr.LinetypeObjectId = ltt[op.Linetype!];
+        }
+        if (op.Lineweight.HasValue)
+        {
+            ltr.LineWeight = (LineWeight)op.Lineweight.Value;
+        }
+        if (op.IsFrozen.HasValue)
+        {
+            if (op.IsFrozen.Value && ltr.ObjectId == db.Clayer)
+            {
+                throw new HostExecutionException("CANNOT_FREEZE_ACTIVE_LAYER", $"Cannot freeze active current layer '{ltr.Name}'.");
+            }
+            ltr.IsFrozen = op.IsFrozen.Value;
+        }
+        if (op.IsLocked.HasValue)
+        {
+            ltr.IsLocked = op.IsLocked.Value;
+        }
+        if (op.IsOff.HasValue)
+        {
+            ltr.IsOff = op.IsOff.Value;
         }
     }
 

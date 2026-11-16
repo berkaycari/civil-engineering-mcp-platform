@@ -40,11 +40,28 @@ pub enum DxfMutationOp {
         #[serde(default)]
         linetype: Option<String>,
         #[serde(default)]
+        lineweight: Option<i16>,
+        #[serde(default)]
         is_frozen: bool,
         #[serde(default)]
         is_locked: bool,
         #[serde(default = "default_true")]
         is_on: bool,
+    },
+    SetLayerProperties {
+        name: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+        #[serde(default)]
+        linetype: Option<String>,
+        #[serde(default)]
+        lineweight: Option<i16>,
+        #[serde(default)]
+        is_frozen: Option<bool>,
+        #[serde(default)]
+        is_locked: Option<bool>,
+        #[serde(default)]
+        is_off: Option<bool>,
     },
     CreateLine {
         start_m: [f64; 3],
@@ -165,11 +182,54 @@ fn default_unit_scale() -> [f64; 3] {
     [1.0, 1.0, 1.0]
 }
 
+fn is_valid_dxf_lineweight(lw: i16) -> bool {
+    matches!(
+        lw,
+        -3 | -2
+            | -1
+            | 0
+            | 5
+            | 9
+            | 13
+            | 15
+            | 18
+            | 20
+            | 25
+            | 30
+            | 35
+            | 40
+            | 50
+            | 53
+            | 60
+            | 70
+            | 80
+            | 90
+            | 100
+            | 106
+            | 120
+            | 140
+            | 158
+            | 200
+            | 211
+    )
+}
+
 impl DxfMutationOp {
     pub fn validate(&self) -> Result<(), DxfError> {
         match self {
             Self::CreateLayer {
-                name, color_index, ..
+                name,
+                color_index,
+                linetype,
+                lineweight,
+                ..
+            }
+            | Self::SetLayerProperties {
+                name,
+                color_index,
+                linetype,
+                lineweight,
+                ..
             } => {
                 if name.trim().is_empty() {
                     return Err(DxfError::MutationError("layer name cannot be empty".into()));
@@ -178,6 +238,20 @@ impl DxfMutationOp {
                     if *c <= 0 || *c > 255 {
                         return Err(DxfError::MutationError(format!(
                             "color_index must be in 1..=255, got {c}"
+                        )));
+                    }
+                }
+                if let Some(ref lt) = linetype {
+                    if lt.trim().is_empty() {
+                        return Err(DxfError::MutationError(
+                            "layer linetype cannot be empty".into(),
+                        ));
+                    }
+                }
+                if let Some(lw) = lineweight {
+                    if !is_valid_dxf_lineweight(*lw) {
+                        return Err(DxfError::MutationError(format!(
+                            "invalid DXF lineweight {lw}; expected -3..-1 or standard ISO hundredths of mm"
                         )));
                     }
                 }
@@ -651,10 +725,46 @@ pub fn preview_dxf_batch(
     let mut modified_est = 0usize;
     let mut erased_est = 0usize;
 
+    let known_linetypes: BTreeSet<String> = doc
+        .drawing
+        .line_types()
+        .map(|lt| lt.name.to_ascii_uppercase())
+        .chain(["CONTINUOUS", "BYLAYER", "BYBLOCK"].into_iter().map(str::to_string))
+        .collect();
+    let known_layers: BTreeSet<String> = doc
+        .drawing
+        .layers()
+        .map(|l| l.name.to_ascii_uppercase())
+        .collect();
+
     let mut erased_in_plan: BTreeSet<String> = BTreeSet::new();
     for op in &request.operations {
         match op {
-            DxfMutationOp::CreateLayer { .. } => modified_est += 1,
+            DxfMutationOp::CreateLayer { linetype, .. } => {
+                if let Some(ref lt) = linetype {
+                    if !known_linetypes.contains(&lt.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "CreateLayer references missing linetype '{lt}'"
+                        )));
+                    }
+                }
+                modified_est += 1;
+            }
+            DxfMutationOp::SetLayerProperties { name, linetype, .. } => {
+                if !known_layers.contains(&name.to_ascii_uppercase()) {
+                    return Err(DxfError::MutationError(format!(
+                        "SetLayerProperties target layer '{name}' not found"
+                    )));
+                }
+                if let Some(ref lt) = linetype {
+                    if !known_linetypes.contains(&lt.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "SetLayerProperties references missing linetype '{lt}'"
+                        )));
+                    }
+                }
+                modified_est += 1;
+            }
             DxfMutationOp::CreateLine { .. }
             | DxfMutationOp::CreateCircle { .. }
             | DxfMutationOp::CreateArc { .. }
@@ -841,7 +951,7 @@ pub fn apply_dxf_batch(
     let mut preserved_unsupported = doc.raw_scan.model_unsupported.clone();
     let block_hatches = doc.raw_scan.block_hatches.clone();
     let block_unsupported = doc.raw_scan.block_unsupported.clone();
-    let layer_flags = doc.raw_scan.layer_flags.clone();
+    let mut layer_flags = doc.raw_scan.layer_flags.clone();
     let preservation_summary = doc.raw_scan.preservation.clone();
     let block_preserved_count: usize = block_hatches.values().map(Vec::len).sum::<usize>()
         + block_unsupported.values().map(Vec::len).sum::<usize>();
@@ -865,13 +975,14 @@ pub fn apply_dxf_batch(
         // this chunk's in-memory changes cleanly without falsifying previously committed chunks.
         let mut working_hatches = preserved_hatches.clone();
         let mut working_unsupported = preserved_unsupported.clone();
+        let mut working_layer_flags = layer_flags.clone();
         let bytes_before_chunk = serialize_drawing_with_preserved(
             &drawing,
             &working_hatches,
             &working_unsupported,
             &block_hatches,
             &block_unsupported,
-            &layer_flags,
+            &working_layer_flags,
         )?;
         let mut working_drawing = Drawing::load(&mut std::io::Cursor::new(&bytes_before_chunk))?;
 
@@ -885,6 +996,7 @@ pub fn apply_dxf_batch(
                 &mut working_drawing,
                 &mut working_hatches,
                 &mut working_unsupported,
+                &mut working_layer_flags,
                 inv_scale,
                 slice,
             )
@@ -898,7 +1010,7 @@ pub fn apply_dxf_batch(
                     &working_unsupported,
                     &block_hatches,
                     &block_unsupported,
-                    &layer_flags,
+                    &working_layer_flags,
                 )?;
                 let expected_fp = compute_bytes_sha256(&staged_bytes);
                 write_file_atomically(target_path, &staged_bytes).map_err(|e| {
@@ -909,6 +1021,7 @@ pub fn apply_dxf_batch(
                 drawing = working_drawing;
                 preserved_hatches = working_hatches;
                 preserved_unsupported = working_unsupported;
+                layer_flags = working_layer_flags;
                 last_fingerprint = Some(expected_fp.clone());
 
                 all_created.extend(c_handles.iter().cloned());
@@ -1072,6 +1185,7 @@ fn execute_chunk_ops(
     drawing: &mut Drawing,
     raw_hatches: &mut Vec<RawHatchEntity>,
     raw_unsupported: &mut Vec<RawPreservedEntity>,
+    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
     inv_scale: f64,
     ops: &[DxfMutationOp],
 ) -> Result<ChunkOpHandles, DxfError> {
@@ -1079,21 +1193,39 @@ fn execute_chunk_ops(
     let mut modified = Vec::new();
     let mut erased = Vec::new();
 
+    let known_linetypes: BTreeSet<String> = drawing
+        .line_types()
+        .map(|lt| lt.name.to_ascii_uppercase())
+        .chain(["CONTINUOUS", "BYLAYER", "BYBLOCK"].into_iter().map(str::to_string))
+        .collect();
+
     for op in ops {
         match op {
             DxfMutationOp::CreateLayer {
                 name,
                 color_index,
                 linetype,
+                lineweight,
+                is_frozen,
+                is_locked,
                 is_on,
-                ..
             } => {
+                if let Some(ref lt) = linetype {
+                    if !known_linetypes.contains(&lt.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "CreateLayer references missing linetype '{lt}'"
+                        )));
+                    }
+                }
                 let mut updated = false;
-                if let Some(existing) = drawing.layers_mut().find(|l| l.name == *name) {
+                if let Some(existing) = drawing
+                    .layers_mut()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                {
                     if let Some(c) = color_index {
                         existing.color = Color::from_index((*c).clamp(1, 255) as u8);
-                        existing.is_layer_on = *is_on;
                     }
+                    existing.is_layer_on = *is_on;
                     if let Some(ref lt) = linetype {
                         existing.line_type_name = lt.clone();
                     }
@@ -1113,7 +1245,83 @@ fn execute_chunk_ops(
                     }
                     drawing.add_layer(layer);
                 }
+                let meta = layer_flags.entry(name.clone()).or_insert_with(|| {
+                    crate::raw_scan::RawLayerMeta {
+                        is_on: *is_on,
+                        ..Default::default()
+                    }
+                });
+                meta.flags =
+                    (meta.flags & !0b0101) | (if *is_frozen { 1 } else { 0 }) | (if *is_locked { 4 } else { 0 });
+                meta.is_frozen = *is_frozen;
+                meta.is_locked = *is_locked;
+                meta.is_on = *is_on;
+                if let Some(ref lt) = linetype {
+                    meta.linetype = Some(lt.clone());
+                }
+                if let Some(lw) = lineweight {
+                    meta.lineweight_raw = Some(*lw);
+                }
                 modified.push(format!("LAYER:{name}"));
+            }
+            DxfMutationOp::SetLayerProperties {
+                name,
+                color_index,
+                linetype,
+                lineweight,
+                is_frozen,
+                is_locked,
+                is_off,
+            } => {
+                if let Some(ref lt) = linetype {
+                    if !known_linetypes.contains(&lt.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "SetLayerProperties references missing linetype '{lt}'"
+                        )));
+                    }
+                }
+                let layer_obj = drawing
+                    .layers_mut()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| {
+                        DxfError::MutationError(format!(
+                            "SetLayerProperties target layer '{name}' not found"
+                        ))
+                    })?;
+                if let Some(c) = color_index {
+                    layer_obj.color = Color::from_index((*c).clamp(1, 255) as u8);
+                }
+                if let Some(ref lt) = linetype {
+                    layer_obj.line_type_name = lt.clone();
+                }
+                if let Some(off) = is_off {
+                    layer_obj.is_layer_on = !off;
+                }
+                let actual_name = layer_obj.name.clone();
+                let meta = layer_flags.entry(actual_name.clone()).or_insert_with(|| {
+                    crate::raw_scan::RawLayerMeta {
+                        is_on: true,
+                        ..Default::default()
+                    }
+                });
+                if let Some(frozen) = is_frozen {
+                    meta.is_frozen = *frozen;
+                    meta.flags = (meta.flags & !1) | (if *frozen { 1 } else { 0 });
+                }
+                if let Some(locked) = is_locked {
+                    meta.is_locked = *locked;
+                    meta.flags = (meta.flags & !4) | (if *locked { 4 } else { 0 });
+                }
+                if let Some(off) = is_off {
+                    meta.is_on = !off;
+                }
+                if let Some(ref lt) = linetype {
+                    meta.linetype = Some(lt.clone());
+                }
+                if let Some(lw) = lineweight {
+                    meta.lineweight_raw = Some(*lw);
+                }
+                modified.push(format!("LAYER:{actual_name}"));
             }
             DxfMutationOp::CreateLine {
                 start_m,
@@ -2104,6 +2312,7 @@ fn restore_layer_flags_in_dxf_text(
     let mut in_layer = false;
     let mut cur_layer_name: Option<String> = None;
     let mut saw_70_for_layer = false;
+    let mut saw_370_for_layer = false;
     let mut i = 0usize;
     while i + 1 < lines.len() {
         let c = lines[i].trim();
@@ -2116,12 +2325,19 @@ fn restore_layer_flags_in_dxf_text(
                             out.push(" 70".to_string());
                             out.push(meta.flags.to_string());
                         }
+                        if !saw_370_for_layer {
+                            if let Some(lw) = meta.lineweight_raw {
+                                out.push("370".to_string());
+                                out.push(lw.to_string());
+                            }
+                        }
                     }
                 }
             }
             in_layer = true;
             cur_layer_name = None;
             saw_70_for_layer = false;
+            saw_370_for_layer = false;
             out.push(lines[i].to_string());
             out.push(lines[i + 1].to_string());
             i += 2;
@@ -2133,6 +2349,12 @@ fn restore_layer_flags_in_dxf_text(
                     if !saw_70_for_layer && meta.flags != 0 {
                         out.push(" 70".to_string());
                         out.push(meta.flags.to_string());
+                    }
+                    if !saw_370_for_layer {
+                        if let Some(lw) = meta.lineweight_raw {
+                            out.push("370".to_string());
+                            out.push(lw.to_string());
+                        }
                     }
                 }
             }
@@ -2153,6 +2375,18 @@ fn restore_layer_flags_in_dxf_text(
                     out.push(meta.flags.to_string());
                     i += 2;
                     continue;
+                }
+            }
+        } else if in_layer && c == "370" {
+            saw_370_for_layer = true;
+            if let Some(ref ln) = cur_layer_name {
+                if let Some(meta) = layer_flags.get(ln) {
+                    if let Some(lw) = meta.lineweight_raw {
+                        out.push(lines[i].to_string());
+                        out.push(lw.to_string());
+                        i += 2;
+                        continue;
+                    }
                 }
             }
         }

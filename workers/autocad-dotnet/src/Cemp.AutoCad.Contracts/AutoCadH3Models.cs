@@ -841,6 +841,18 @@ public sealed class AutoCadEditOpDto
         {
             throw new ProtocolValidationException("ERR_INVALID_COLOR", "color_index must be in 1..=255.");
         }
+        if (Lineweight.HasValue && Lineweight.Value is not (-3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35 or 40 or 50 or 53 or 60 or 70 or 80 or 90 or 100 or 106 or 120 or 140 or 158 or 200 or 211))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_LINEWEIGHT", $"Invalid AutoCAD lineweight {Lineweight.Value}.");
+        }
+        if (Op is "create_layer" or "set_layer_properties" && string.IsNullOrWhiteSpace(Name))
+        {
+            throw new ProtocolValidationException("ERR_MISSING_LAYER_NAME", $"{Op} requires name.");
+        }
+        if (Linetype is not null && string.IsNullOrWhiteSpace(Linetype))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_LINETYPE", "linetype cannot be empty or whitespace.");
+        }
         if (Vertices is not null)
         {
             foreach (var v in Vertices) v.Validate();

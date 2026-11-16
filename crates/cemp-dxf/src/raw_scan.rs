@@ -43,6 +43,7 @@ pub struct RawLayerMeta {
     pub color_raw: Option<i16>,
     pub is_on: bool,
     pub linetype: Option<String>,
+    pub lineweight_raw: Option<i16>,
 }
 
 /// Parsed raw `HATCH` entity extracted from ASCII DXF code pairs.
@@ -395,6 +396,11 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
                     }
                 }
                 6 => meta.linetype = Some(val.trim().to_string()),
+                370 => {
+                    if let Ok(lw) = val.trim().parse::<i16>() {
+                        meta.lineweight_raw = Some(lw);
+                    }
+                }
                 _ => {}
             }
             continue;
