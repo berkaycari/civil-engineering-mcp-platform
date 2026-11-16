@@ -16,6 +16,12 @@ public static class BridgeProtocolConstants
     public const string CmdDrawingPreviewChange = "autocad.drawing.preview_change";
     public const string CmdDrawingApplyChange = "autocad.drawing.apply_change";
     public const string CmdDrawingExportDxfCopy = "autocad.drawing.export_dxf_copy";
+    public const string CmdDrawingQueryEntities = "autocad.drawing.query_entities";
+    public const string CmdAnnotationsAndBlocksInspect = "autocad.drawing.annotations_and_blocks_inspect";
+    public const string CmdDrawingEditPreview = "autocad.drawing.edit_preview";
+    public const string CmdDrawingEditApply = "autocad.drawing.edit_apply";
+    public const string CmdDocumentLifecyclePreview = "autocad.document.preview";
+    public const string CmdDocumentLifecycleApply = "autocad.document.apply";
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -309,7 +315,13 @@ public sealed class BridgeCommandRequest
             or BridgeProtocolConstants.CmdDrawingInspect
             or BridgeProtocolConstants.CmdDrawingPreviewChange
             or BridgeProtocolConstants.CmdDrawingApplyChange
-            or BridgeProtocolConstants.CmdDrawingExportDxfCopy))
+            or BridgeProtocolConstants.CmdDrawingExportDxfCopy
+            or BridgeProtocolConstants.CmdDrawingQueryEntities
+            or BridgeProtocolConstants.CmdAnnotationsAndBlocksInspect
+            or BridgeProtocolConstants.CmdDrawingEditPreview
+            or BridgeProtocolConstants.CmdDrawingEditApply
+            or BridgeProtocolConstants.CmdDocumentLifecyclePreview
+            or BridgeProtocolConstants.CmdDocumentLifecycleApply))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_BRIDGE_COMMAND", $"Unsupported or forbidden bridge command '{Command}'");
         }

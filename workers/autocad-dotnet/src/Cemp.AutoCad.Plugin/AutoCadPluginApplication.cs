@@ -56,7 +56,12 @@ public sealed class AutoCadPluginApplication
 
         _dispatcher = new MainThreadDispatcher(mainThreadId, mainSyncContext);
         _session = new AutoCadDrawingSession(instanceId);
-        _bridgeServer = new NamedPipeBridgeServer(_session, _dispatcher, pipeName, nonceHex);
+        _bridgeServer = new NamedPipeBridgeServer(
+            _session,
+            _dispatcher,
+            pipeName,
+            nonceHex,
+            maxFrameBytes: BridgeProtocolConstants.MaxAllowedBridgeFrameBytes);
 
         _instanceRecord = new AutoCadInstanceRecord
         {
@@ -180,7 +185,8 @@ public sealed class AutoCadPluginApplication
                 app._dispatcher.DrainQueueOnMainThread();
                 break;
             }
-            Thread.Sleep(15);
+            int remaining = (int)Math.Max(1, Math.Min(50, maxWaitMs - sw.ElapsedMilliseconds));
+            app._dispatcher.WorkAvailableHandle.WaitOne(remaining);
         }
     }
 #endif

@@ -280,10 +280,11 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
         using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
         handshakeCts.CancelAfter(TimeSpan.FromMilliseconds(3000));
 
+        var reader = new BoundedStreamLineReader(stream, _maxFrameBytes);
         string? handshakeLine;
         try
         {
-            handshakeLine = await JsonFraming.ReadBoundedLineAsync(stream, _maxFrameBytes, handshakeCts.Token).ConfigureAwait(false);
+            handshakeLine = await reader.ReadLineAsync(_maxFrameBytes, handshakeCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -369,7 +370,7 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
             string? rawCommandLine;
             try
             {
-                rawCommandLine = await JsonFraming.ReadBoundedLineAsync(stream, _maxFrameBytes, serverToken).ConfigureAwait(false);
+                rawCommandLine = await reader.ReadLineAsync(_maxFrameBytes, serverToken).ConfigureAwait(false);
             }
             catch (ProtocolValidationException pve)
             {
@@ -683,12 +684,65 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 };
             }
 
+            case BridgeProtocolConstants.CmdDrawingQueryEntities:
+                return DispatchTypedBridgeCommand<AutoCadQueryEntitiesRequest, AutoCadQueryEntitiesResponse>(
+                    request, threadId, _session.QueryEntities);
+
+            case BridgeProtocolConstants.CmdAnnotationsAndBlocksInspect:
+                return DispatchTypedBridgeCommand<AutoCadAnnotationsAndBlocksRequest, AutoCadAnnotationsAndBlocksResponse>(
+                    request, threadId, _session.InspectAnnotationsAndBlocks);
+
+            case BridgeProtocolConstants.CmdDrawingEditPreview:
+                return DispatchTypedBridgeCommand<AutoCadEditPreviewRequest, AutoCadEditPreviewResponse>(
+                    request, threadId, _session.PreviewEdit);
+
+            case BridgeProtocolConstants.CmdDrawingEditApply:
+                return DispatchTypedBridgeCommand<AutoCadEditApplyRequest, AutoCadEditApplyResponse>(
+                    request, threadId, _session.ApplyEdit);
+
+            case BridgeProtocolConstants.CmdDocumentLifecyclePreview:
+                return DispatchTypedBridgeCommand<AutoCadDocumentLifecycleRequest, AutoCadDocumentPreviewResponse>(
+                    request, threadId, _session.PreviewDocumentLifecycle);
+
+            case BridgeProtocolConstants.CmdDocumentLifecycleApply:
+                return DispatchTypedBridgeCommand<AutoCadDocumentApplyRequest, AutoCadDocumentApplyResponse>(
+                    request, threadId, _session.ApplyDocumentLifecycle);
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_BRIDGE_COMMAND",
                     $"Unsupported command '{request.Command}'.",
                     retryable: false);
         }
+    }
+
+    private static BridgeCommandResponse DispatchTypedBridgeCommand<TReq, TResp>(
+        BridgeCommandRequest request,
+        int threadId,
+        Func<TReq, TResp> handler) where TReq : new()
+    {
+        TReq typedReq;
+        try
+        {
+            typedReq = request.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                ? new TReq()
+                : request.Payload.Deserialize<TReq>(JsonFraming.DefaultOptions) ?? new TReq();
+        }
+        catch (Exception ex)
+        {
+            throw new HostExecutionException("ERR_INVALID_COMMAND_PAYLOAD", $"Failed to deserialize payload for '{request.Command}': {ex.Message}");
+        }
+
+        TResp resp = handler(typedReq);
+        return new BridgeCommandResponse
+        {
+            CorrelationId = request.CorrelationId,
+            OperationId = request.OperationId,
+            Command = request.Command,
+            Succeeded = true,
+            Data = JsonSerializer.SerializeToElement(resp, JsonFraming.DefaultOptions),
+            ExecutedThreadId = threadId
+        };
     }
 
     private async Task WriteLineSafeAsync<T>(Stream stream, T payload, CancellationToken cancellationToken)
@@ -874,7 +928,8 @@ public static class NamedPipeBridgeClient
         await stream.WriteAsync(handshakeBytes, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-        string? rawHandshakeResp = await JsonFraming.ReadBoundedLineAsync(stream, maxFrameBytes, cancellationToken).ConfigureAwait(false);
+        var reader = new BoundedStreamLineReader(stream, maxFrameBytes);
+        string? rawHandshakeResp = await reader.ReadLineAsync(maxFrameBytes, cancellationToken).ConfigureAwait(false);
         if (rawHandshakeResp is null)
         {
             throw new HostExecutionException(
@@ -897,7 +952,7 @@ public static class NamedPipeBridgeClient
         await stream.WriteAsync(cmdBytes, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-        string? rawCmdResp = await JsonFraming.ReadBoundedLineAsync(stream, maxFrameBytes, cancellationToken).ConfigureAwait(false);
+        string? rawCmdResp = await reader.ReadLineAsync(maxFrameBytes, cancellationToken).ConfigureAwait(false);
         if (rawCmdResp is null)
         {
             throw new HostExecutionException(

@@ -57,6 +57,14 @@ public sealed class AutoCadLayerSummary
 
     [JsonPropertyName("linetype")]
     public string Linetype { get; set; } = "Continuous";
+
+    [JsonPropertyName("lineweight")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Lineweight { get; set; }
+
+    [JsonPropertyName("is_plotted")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsPlotted { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

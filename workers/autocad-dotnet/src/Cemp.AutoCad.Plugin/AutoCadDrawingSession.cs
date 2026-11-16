@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Plugin.DocumentLifecycle;
 using Cemp.AutoCad.Plugin.Inspection;
 using Cemp.AutoCad.Plugin.Mutation;
 
@@ -18,6 +19,7 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
     private readonly string _instanceId;
     private readonly byte[] _signingKey = RandomNumberGenerator.GetBytes(32);
     private readonly ConcurrentDictionary<string, long> _editCounters = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _consumedNonces = new(StringComparer.Ordinal);
 #if AUTOCAD_SDK_AVAILABLE
     private readonly HashSet<nint> _hookedDatabases = [];
 #endif
@@ -133,6 +135,36 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
     public ExportDxfCopyResponse ExportDxfCopy(ExportDxfCopyRequest request)
     {
         return AutoCadDrawingMutator.ExportDxfCopy(_instanceId, request);
+    }
+
+    public AutoCadQueryEntitiesResponse QueryEntities(AutoCadQueryEntitiesRequest request)
+    {
+        return AutoCadInspectorH3.QueryEntities(_instanceId, request, _editCounters);
+    }
+
+    public AutoCadAnnotationsAndBlocksResponse InspectAnnotationsAndBlocks(AutoCadAnnotationsAndBlocksRequest request)
+    {
+        return AutoCadInspectorH3.InspectAnnotationsAndBlocks(_instanceId, request, _editCounters);
+    }
+
+    public AutoCadEditPreviewResponse PreviewEdit(AutoCadEditPreviewRequest request)
+    {
+        return AutoCadMutatorH3.PreviewEdit(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public AutoCadEditApplyResponse ApplyEdit(AutoCadEditApplyRequest request)
+    {
+        return AutoCadMutatorH3.ApplyEdit(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
+    }
+
+    public AutoCadDocumentPreviewResponse PreviewDocumentLifecycle(AutoCadDocumentLifecycleRequest request)
+    {
+        return AutoCadDocumentLifecycleManager.Preview(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public AutoCadDocumentApplyResponse ApplyDocumentLifecycle(AutoCadDocumentApplyRequest request)
+    {
+        return AutoCadDocumentLifecycleManager.Apply(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
     }
 
 #if AUTOCAD_SDK_AVAILABLE

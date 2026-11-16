@@ -143,3 +143,57 @@ public static class JsonFraming
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 }
+
+/// High-throughput cancellation-aware bounded NDJSON line reader that preserves unread bytes across frames.
+public sealed class BoundedStreamLineReader
+{
+    private readonly Stream _stream;
+    private readonly int _maxFrameBytes;
+    private readonly byte[] _chunk = new byte[65536];
+    private int _offset;
+    private int _count;
+
+    public BoundedStreamLineReader(Stream stream, int maxFrameBytes)
+    {
+        _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+        _maxFrameBytes = maxFrameBytes;
+    }
+
+    public async Task<string?> ReadLineAsync(int? maxFrameBytesOverride = null, CancellationToken cancellationToken = default)
+    {
+        int limit = maxFrameBytesOverride ?? _maxFrameBytes;
+        using var lineMs = new MemoryStream(256);
+
+        while (true)
+        {
+            if (_offset >= _count)
+            {
+                _offset = 0;
+                _count = await _stream.ReadAsync(_chunk.AsMemory(0, _chunk.Length), cancellationToken).ConfigureAwait(false);
+                if (_count == 0)
+                {
+                    return lineMs.Length == 0 ? null : Encoding.UTF8.GetString(lineMs.GetBuffer(), 0, (int)lineMs.Length);
+                }
+            }
+
+            int avail = _count - _offset;
+            int nlRel = Array.IndexOf(_chunk, (byte)'\n', _offset, avail);
+            int take = nlRel >= 0 ? (nlRel - _offset + 1) : avail;
+
+            if (lineMs.Length + take > limit)
+            {
+                throw new ProtocolValidationException(
+                    "ERR_FRAME_TOO_LARGE",
+                    $"Incoming frame exceeded maximum size of {limit} bytes");
+            }
+
+            lineMs.Write(_chunk, _offset, take);
+            _offset += take;
+
+            if (nlRel >= 0)
+            {
+                return Encoding.UTF8.GetString(lineMs.GetBuffer(), 0, (int)lineMs.Length);
+            }
+        }
+    }
+}

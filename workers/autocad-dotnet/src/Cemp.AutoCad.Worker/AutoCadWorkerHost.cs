@@ -17,6 +17,7 @@ public sealed class AutoCadWorkerHost
     private readonly SemaphoreSlim _bridgeLock = new(1, 1);
 
     private int _negotiatedMaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes;
+    private ushort _negotiatedMinorVersion = WorkerProtocolConstants.CurrentMinor;
     private bool _handshakeCompleted;
 
     public AutoCadWorkerHost(
@@ -106,17 +107,90 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.drawing.export_dxf_copy.out.v1",
             Idempotency = "idempotent_mutation",
             RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingQueryEntities,
+            Description = "Query AutoCAD drawing entities with pagination, spatial bbox, layer, type, and handle filters.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.query_entities.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.query_entities.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapAnnotationsAndBlocksInspect,
+            Description = "Inspect layers (frozen/locked/visual), blocks, cyclic references, annotations, layouts, and xrefs.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.annotations_and_blocks_inspect.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.annotations_and_blocks_inspect.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingEditPreview,
+            Description = "Preview chunked AutoCAD drafting mutations and issue single-use HMAC-SHA256 preview token.",
+            RequiredPermission = "MutationPreview",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.edit_preview.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.edit_preview.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingEditApply,
+            Description = "Apply approved AutoCAD drafting mutations in transactional chunks with readback verification.",
+            RequiredPermission = "MutationApply",
+            RequiresApproval = true,
+            SupportsPreview = true,
+            InputSchemaId = "cemp.autocad.drawing.edit_apply.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.edit_apply.out.v1",
+            Idempotency = "non_idempotent_mutation",
+            RetryPolicy = "reconciliation_required_before_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDocumentLifecyclePreview,
+            Description = "Preview AutoCAD document lifecycle operation (open/save/save_as/layout/plot_pdf/purge/audit/xrefs).",
+            RequiredPermission = "MutationPreview",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.document.preview.in.v1",
+            OutputSchemaId = "cemp.autocad.document.preview.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDocumentLifecycleApply,
+            Description = "Apply approved AutoCAD document lifecycle operation with verified backups and artifact hashing.",
+            RequiredPermission = "MutationApply",
+            RequiresApproval = true,
+            SupportsPreview = true,
+            InputSchemaId = "cemp.autocad.document.apply.in.v1",
+            OutputSchemaId = "cemp.autocad.document.apply.out.v1",
+            Idempotency = "non_idempotent_mutation",
+            RetryPolicy = "reconciliation_required_before_retry"
         }
     ];
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
+        var inputReader = new BoundedStreamLineReader(_input, _negotiatedMaxFrameBytes);
         while (!cancellationToken.IsCancellationRequested)
         {
             string? rawLine;
             try
             {
-                rawLine = await JsonFraming.ReadBoundedLineAsync(_input, _negotiatedMaxFrameBytes, cancellationToken)
+                rawLine = await inputReader.ReadLineAsync(_negotiatedMaxFrameBytes, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -265,6 +339,7 @@ public sealed class AutoCadWorkerHost
         {
             _negotiatedMaxFrameBytes = Math.Clamp(hs.MaxFrameBytes, 1024, WorkerProtocolConstants.MaxAllowedFrameBytes);
         }
+        _negotiatedMinorVersion = Math.Min(hs.HostProtocolRange.MaxMinor, WorkerProtocolConstants.CurrentMinor);
 
         WorkerHealthStatusDto health = await EvaluateCurrentHealthAsync(cancellationToken).ConfigureAwait(false);
 
@@ -936,12 +1011,177 @@ public sealed class AutoCadWorkerHost
                 };
             }
 
+            case WorkerProtocolConstants.CapDrawingQueryEntities:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadQueryEntitiesRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdDrawingQueryEntities,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapAnnotationsAndBlocksInspect:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadAnnotationsAndBlocksRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdAnnotationsAndBlocksInspect,
+                    r => r.InstanceId,
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapDrawingEditPreview:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadEditPreviewRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdDrawingEditPreview,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapDrawingEditApply:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadEditApplyRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdDrawingEditApply,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapDocumentLifecyclePreview:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadDocumentLifecycleRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdDocumentLifecyclePreview,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapDocumentLifecycleApply:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadDocumentApplyRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdDocumentLifecycleApply,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_CAPABILITY",
                     $"Capability '{req.CapabilityId}' is not supported by {WorkerProtocolConstants.WorkerId}.",
                     retryable: false);
         }
+    }
+
+    private async Task<VersionedOperationResponseDto> DispatchH3BridgeCapabilityAsync<TReq>(
+        string operationId,
+        string correlationId,
+        VersionedOperationRequestDto req,
+        ulong timeoutMs,
+        string bridgeCommand,
+        Func<TReq, string?> validateAndGetInstanceId,
+        CancellationToken cancellationToken) where TReq : class, new()
+    {
+        TReq typedReq;
+        try
+        {
+            if (req.InputArtifacts is { Count: > 0 })
+            {
+                typedReq = ArtifactTransportHelper.ReadVerifiedJsonInputArtifact<TReq>(
+                    req.ArtifactRoot ?? string.Empty,
+                    req.InputArtifacts[0],
+                    operationId);
+            }
+            else
+            {
+                typedReq = req.Payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                    ? new TReq()
+                    : req.Payload.Deserialize<TReq>(JsonFraming.DefaultOptions) ?? new TReq();
+            }
+        }
+        catch (ProtocolValidationException)
+        {
+            throw;
+        }
+        catch (JsonException ex)
+        {
+            throw new ProtocolValidationException("ERR_INVALID_PAYLOAD", $"Invalid payload for {req.CapabilityId}: {ex.Message}");
+        }
+
+        string? instanceId = validateAndGetInstanceId(typedReq);
+
+        AutoCadInstanceRecord target = InstanceDiscovery.SelectTargetInstance(
+            instanceId,
+            _instanceDirOverride,
+            _allowTestHostProcess);
+
+        var bridgeReq = new BridgeCommandRequest
+        {
+            CorrelationId = $"br-{correlationId}",
+            OperationId = operationId,
+            Command = bridgeCommand,
+            TimeoutMs = timeoutMs,
+            Payload = JsonSerializer.SerializeToElement(typedReq, JsonFraming.DefaultOptions)
+        };
+
+        BridgeCommandResponse bridgeResp;
+        await _bridgeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            bridgeResp = await NamedPipeBridgeClient.SendRequestAsync(
+                target,
+                bridgeReq,
+                connectTimeoutMs: (int)Math.Clamp(timeoutMs / 2, 300UL, 5000UL),
+                maxFrameBytes: BridgeProtocolConstants.MaxAllowedBridgeFrameBytes,
+                cancellationToken: cancellationToken,
+                allowTestFallback: _allowTestHostProcess).ConfigureAwait(false);
+        }
+        finally
+        {
+            _bridgeLock.Release();
+        }
+
+        if (!bridgeResp.Succeeded)
+        {
+            StructuredWorkerErrorDto err = bridgeResp.Error
+                ?? StructuredWorkerErrorDto.Create("BRIDGE_COMMAND_FAILED", $"AutoCAD plugin reported '{bridgeCommand}' failure.");
+            return new VersionedOperationResponseDto
+            {
+                CapabilityId = req.CapabilityId,
+                State = "failed",
+                Error = err,
+                Warnings = bridgeResp.Warnings,
+                VerificationLevel = "Called"
+            };
+        }
+
+        // cemp.artifact_transport.v1 offload: keep NDJSON frames well under maxFrameBytes when output_slots are provided.
+        if (bridgeResp.Data.HasValue && req.OutputSlots is { Count: > 0 } && !string.IsNullOrWhiteSpace(req.ArtifactRoot))
+        {
+            byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(bridgeResp.Data.Value, JsonFraming.DefaultOptions);
+            int inlineThreshold = Math.Min(ArtifactTransportHelper.DefaultInlineOffloadThresholdBytes, Math.Max(16384, _negotiatedMaxFrameBytes - 32768));
+            if (utf8.Length > inlineThreshold)
+            {
+                ArtifactFileRefDto outRef = ArtifactTransportHelper.WriteVerifiedBytesOutputArtifact(
+                    req.ArtifactRoot!,
+                    req.OutputSlots[0],
+                    operationId,
+                    utf8);
+                return new VersionedOperationResponseDto
+                {
+                    CapabilityId = req.CapabilityId,
+                    State = "succeeded",
+                    Data = JsonSerializer.SerializeToElement(new
+                    {
+                        offloaded_to_artifact = true,
+                        artifact_id = outRef.ArtifactId,
+                        byte_length = outRef.ByteLength,
+                        sha256 = outRef.Sha256
+                    }, JsonFraming.DefaultOptions),
+                    Warnings = bridgeResp.Warnings,
+                    VerificationLevel = "ContractVerified",
+                    EvidenceSha256 = outRef.Sha256,
+                    OutputArtifacts = [outRef]
+                };
+            }
+        }
+
+        return new VersionedOperationResponseDto
+        {
+            CapabilityId = req.CapabilityId,
+            State = "succeeded",
+            Data = bridgeResp.Data,
+            Warnings = bridgeResp.Warnings,
+            VerificationLevel = "ContractVerified"
+        };
     }
 
     private async Task SendOperationFailureAsync(
@@ -1020,6 +1260,7 @@ public sealed class AutoCadWorkerHost
 
     private async Task SendEnvelopeAsync(WorkerMessageEnvelopeDto envelope, CancellationToken cancellationToken)
     {
+        envelope.ProtocolVersion.Minor = _negotiatedMinorVersion;
         string frame = JsonFraming.SerializeEnvelopeFrame(envelope, _negotiatedMaxFrameBytes);
         byte[] bytes = Encoding.UTF8.GetBytes(frame);
 

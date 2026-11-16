@@ -16,9 +16,14 @@ public sealed class MainThreadDispatcher : IMainThreadDispatcher, IDisposable
         public required Action<Exception> Fail { get; init; }
     }
 
+    public const int MaxQueueDepth = 256;
+
     private readonly int _mainThreadId;
     private readonly System.Threading.SynchronizationContext? _mainSyncContext;
     private readonly ConcurrentQueue<QueuedWorkItem> _queue = new();
+    private readonly AutoResetEvent _workAvailableSignal = new(false);
+    private int _wakeScheduled;
+    private int _queuedCount;
     private volatile bool _disposed;
     private volatile bool _simulateBusyForTesting;
 
@@ -30,6 +35,8 @@ public sealed class MainThreadDispatcher : IMainThreadDispatcher, IDisposable
         Application.Idle += OnApplicationIdle;
 #endif
     }
+
+    public WaitHandle WorkAvailableHandle => _workAvailableSignal;
 
     public int MainThreadId => _mainThreadId;
 
@@ -79,10 +86,46 @@ public sealed class MainThreadDispatcher : IMainThreadDispatcher, IDisposable
             Fail = ex => tcs.TrySetException(ex)
         };
 
+        if (Interlocked.Increment(ref _queuedCount) > MaxQueueDepth)
+        {
+            Interlocked.Decrement(ref _queuedCount);
+            throw new HostExecutionException("QUEUE_FULL", $"AutoCAD dispatcher queue reached max depth ({MaxQueueDepth}).", retryable: true);
+        }
+
         _queue.Enqueue(item);
-        _mainSyncContext?.Post(_ => DrainQueueOnMainThread(), null);
+        _workAvailableSignal.Set();
+        ScheduleMainThreadWakeup();
 
         return tcs.Task;
+    }
+
+    private void ScheduleMainThreadWakeup()
+    {
+        if (Interlocked.Exchange(ref _wakeScheduled, 1) != 0)
+        {
+            return;
+        }
+
+        _mainSyncContext?.Post(_ => DrainQueueOnMainThread(), null);
+
+#if AUTOCAD_SDK_AVAILABLE
+        try
+        {
+            DocumentCollection? docMgr = Application.DocumentManager;
+            if (docMgr is not null)
+            {
+                _ = docMgr.ExecuteInCommandContextAsync(_ =>
+                {
+                    DrainQueueOnMainThread();
+                    return Task.CompletedTask;
+                }, null);
+            }
+        }
+        catch
+        {
+            // Fall back cleanly to SynchronizationContext / Application.Idle when CommandContext is unavailable
+        }
+#endif
     }
 
     public void DrainQueueOnMainThread()
@@ -92,8 +135,11 @@ public sealed class MainThreadDispatcher : IMainThreadDispatcher, IDisposable
             return;
         }
 
+        Interlocked.Exchange(ref _wakeScheduled, 0);
+
         while (_queue.TryDequeue(out QueuedWorkItem? item))
         {
+            Interlocked.Decrement(ref _queuedCount);
             if (_disposed)
             {
                 item.Fail(new HostExecutionException("PLUGIN_SHUTTING_DOWN", "AutoCAD plugin is shutting down.", retryable: false));
@@ -191,7 +237,10 @@ public sealed class MainThreadDispatcher : IMainThreadDispatcher, IDisposable
 
         while (_queue.TryDequeue(out QueuedWorkItem? item))
         {
+            Interlocked.Decrement(ref _queuedCount);
             item.Fail(new HostExecutionException("PLUGIN_SHUTTING_DOWN", "AutoCAD plugin shut down before request ran.", retryable: false));
         }
+        _workAvailableSignal.Set();
+        _workAvailableSignal.Dispose();
     }
 }

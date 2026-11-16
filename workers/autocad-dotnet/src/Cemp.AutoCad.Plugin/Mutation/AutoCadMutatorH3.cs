@@ -1,0 +1,627 @@
+using System.Collections.Concurrent;
+using Cemp.AutoCad.Contracts;
+using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Core.Mutation;
+using Cemp.AutoCad.Plugin.Inspection;
+
+#if AUTOCAD_SDK_AVAILABLE
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.ApplicationServices.Core;
+using Autodesk.AutoCAD.Colors;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
+#endif
+
+namespace Cemp.AutoCad.Plugin.Mutation;
+
+public static class AutoCadMutatorH3
+{
+    public static AutoCadEditPreviewResponse PreviewEdit(
+        string instanceId,
+        AutoCadEditPreviewRequest request,
+        ConcurrentDictionary<string, long> editCounters,
+        byte[] signingKey)
+    {
+        int chunkSize = request.Validate();
+
+#if AUTOCAD_SDK_AVAILABLE
+        Document targetDoc = AutoCadInspectorH3.ResolveTargetDocument(request.DocumentId, requireActive: true);
+        Database db = targetDoc.Database;
+        string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);
+
+        if (targetDoc.IsReadOnly)
+        {
+            throw new HostExecutionException("DOCUMENT_READ_ONLY", $"Document '{docId}' is read-only.");
+        }
+
+        int dbmod = AutoCadInspectorH3.ReadDbmod(isActive: true);
+        long editCounter = editCounters.GetOrAdd(docId, 0L);
+
+        // Validate referenced handles and block names before issuing preview token
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            foreach (var op in request.Operations)
+            {
+                if (op.Op == "insert_block")
+                {
+                    if (string.IsNullOrWhiteSpace(op.BlockName) || !bt.Has(op.BlockName))
+                    {
+                        throw new HostExecutionException("BLOCK_NOT_FOUND", $"Block '{op.BlockName}' does not exist in drawing.");
+                    }
+                }
+                if (op.Handles is not null)
+                {
+                    foreach (string h in op.Handles)
+                    {
+                        ResolveEntityId(db, h);
+                    }
+                }
+            }
+            tr.Commit();
+        }
+
+        string digest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, dbmod, editCounter, (int)db.Insunits);
+        string planSha = PreviewTokenHelper.ComputeCanonicalSha256(new { doc_id = docId, chunk_size = chunkSize, ops = request.Operations });
+        string token = PreviewTokenHelper.IssueHashBoundToken(
+            signingKey,
+            instanceId,
+            docId,
+            digest,
+            request.ProjectId,
+            request.ProjectRevision,
+            planSha,
+            TimeSpan.FromMinutes(MutationConstants.DefaultTokenLifetimeMinutes));
+
+        int chunks = (request.Operations.Count + chunkSize - 1) / chunkSize;
+        return new AutoCadEditPreviewResponse
+        {
+            InstanceId = instanceId,
+            DocumentId = docId,
+            DocumentName = targetDoc.Name ?? string.Empty,
+            DrawingStateDigest = digest,
+            PlanSha256 = planSha,
+            PreviewToken = token,
+            TokenExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(MutationConstants.DefaultTokenLifetimeMinutes).ToString("O"),
+            TotalOperations = request.Operations.Count,
+            ChunkSize = chunkSize,
+            PlannedChunkCount = chunks,
+            GloballyAtomic = chunks == 1,
+            DiffSummary = $"Planned {request.Operations.Count} AutoCAD edit op(s) across {chunks} transaction chunk(s) (globally_atomic={chunks == 1})"
+        };
+#else
+        string docId = request.DocumentId ?? "doc-simulated-1";
+        string digest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, 0, 0, 4);
+        string planSha = PreviewTokenHelper.ComputeCanonicalSha256(new { doc_id = docId, chunk_size = chunkSize, ops = request.Operations });
+        string token = PreviewTokenHelper.IssueHashBoundToken(
+            signingKey, instanceId, docId, digest, request.ProjectId, request.ProjectRevision, planSha,
+            TimeSpan.FromMinutes(MutationConstants.DefaultTokenLifetimeMinutes));
+        int chunks = (request.Operations.Count + chunkSize - 1) / chunkSize;
+        return new AutoCadEditPreviewResponse
+        {
+            InstanceId = instanceId,
+            DocumentId = docId,
+            DocumentName = "simulated.dwg",
+            DrawingStateDigest = digest,
+            PlanSha256 = planSha,
+            PreviewToken = token,
+            TokenExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(MutationConstants.DefaultTokenLifetimeMinutes).ToString("O"),
+            TotalOperations = request.Operations.Count,
+            ChunkSize = chunkSize,
+            PlannedChunkCount = chunks,
+            GloballyAtomic = chunks == 1,
+            DiffSummary = $"Simulated {request.Operations.Count} AutoCAD edit op(s) in {chunks} chunk(s)"
+        };
+#endif
+    }
+
+    public static AutoCadEditApplyResponse ApplyEdit(
+        string instanceId,
+        AutoCadEditApplyRequest request,
+        ConcurrentDictionary<string, long> editCounters,
+        byte[] signingKey,
+        HashSet<string> consumedNonces)
+    {
+        int chunkSize = request.Validate();
+
+#if AUTOCAD_SDK_AVAILABLE
+        Document targetDoc = AutoCadInspectorH3.ResolveTargetDocument(request.DocumentId, requireActive: true);
+        Database db = targetDoc.Database;
+        string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);
+
+        if (targetDoc.IsReadOnly)
+        {
+            throw new HostExecutionException("DOCUMENT_READ_ONLY", $"Document '{docId}' is read-only.");
+        }
+
+        int dbmodBefore = AutoCadInspectorH3.ReadDbmod(isActive: true);
+        long editCounterBefore = editCounters.GetOrAdd(docId, 0L);
+        string currentDigest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, dbmodBefore, editCounterBefore, (int)db.Insunits);
+
+        if (!string.Equals(request.ExpectedDrawingStateDigest, currentDigest, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new HostExecutionException("STALE_DRAWING_CONTEXT", "Drawing changed since preview.");
+        }
+
+        string planSha = PreviewTokenHelper.ComputeCanonicalSha256(new { doc_id = docId, chunk_size = chunkSize, ops = request.Operations });
+        PreviewTokenHelper.VerifyAndConsumeHashBoundToken(
+            signingKey, consumedNonces, request.PreviewToken, instanceId, docId,
+            request.ProjectId, request.ProjectRevision, planSha, currentDigest);
+
+        int totalChunks = (request.Operations.Count + chunkSize - 1) / chunkSize;
+        var chunkRecords = new List<AutoCadEditChunkRecordDto>(totalChunks);
+        var allCreated = new List<string>();
+        var allModified = new List<string>();
+        var allErased = new List<string>();
+
+        using (DocumentLock docLock = targetDoc.LockDocument())
+        {
+            for (int cIdx = 0; cIdx < totalChunks; cIdx++)
+            {
+                int start = cIdx * chunkSize;
+                int count = Math.Min(chunkSize, request.Operations.Count - start);
+                var slice = request.Operations.GetRange(start, count);
+
+                var cCreated = new List<string>();
+                var cModified = new List<string>();
+                var cErased = new List<string>();
+
+                using Transaction tr = db.TransactionManager.StartTransaction();
+                try
+                {
+                    if (request.FailOnChunkIndex == cIdx)
+                    {
+                        throw new HostExecutionException("INJECTED_CHUNK_FAILURE", $"Injected failure at chunk_index={cIdx}");
+                    }
+
+                    ExecuteChunkOps(db, tr, slice, cCreated, cModified, cErased);
+                    tr.Commit();
+
+                    // Readback verification inside fresh read transaction
+                    VerifyHandlesReadback(db, cCreated, cErased);
+
+                    allCreated.AddRange(cCreated);
+                    allModified.AddRange(cModified);
+                    allErased.AddRange(cErased);
+
+                    chunkRecords.Add(new AutoCadEditChunkRecordDto
+                    {
+                        ChunkIndex = cIdx,
+                        OpStart = start,
+                        OpEndExclusive = start + count,
+                        Status = "committed",
+                        CreatedHandles = cCreated,
+                        ModifiedHandles = cModified,
+                        ErasedHandles = cErased
+                    });
+                }
+                catch (Exception ex)
+                {
+                    tr.Abort();
+                    chunkRecords.Add(new AutoCadEditChunkRecordDto
+                    {
+                        ChunkIndex = cIdx,
+                        OpStart = start,
+                        OpEndExclusive = start + count,
+                        Status = "rolled_back",
+                        Error = ex.Message
+                    });
+
+                    bool anyCommitted = chunkRecords.Any(r => r.Status == "committed");
+                    return new AutoCadEditApplyResponse
+                    {
+                        InstanceId = instanceId,
+                        DocumentId = docId,
+                        TransactionState = anyCommitted ? "partial_chunk_failure" : "rolled_back",
+                        GloballyAtomic = totalChunks == 1,
+                        ReconciliationRequired = anyCommitted,
+                        ReadbackVerified = false,
+                        ChunkCount = totalChunks,
+                        CreatedHandles = allCreated,
+                        ModifiedHandles = allModified,
+                        ErasedHandles = allErased,
+                        UpdatedDrawingStateDigest = PreviewTokenHelper.ComputeDrawingStateDigest(
+                            docId, AutoCadInspectorH3.ReadDbmod(true), editCounters.GetOrAdd(docId, 0L), (int)db.Insunits),
+                        Chunks = chunkRecords
+                    };
+                }
+            }
+        }
+
+        string finalDigest = PreviewTokenHelper.ComputeDrawingStateDigest(
+            docId, AutoCadInspectorH3.ReadDbmod(true), editCounters.GetOrAdd(docId, 0L), (int)db.Insunits);
+
+        return new AutoCadEditApplyResponse
+        {
+            InstanceId = instanceId,
+            DocumentId = docId,
+            TransactionState = "committed",
+            GloballyAtomic = totalChunks == 1,
+            ReconciliationRequired = false,
+            ReadbackVerified = true,
+            ChunkCount = totalChunks,
+            CreatedHandles = allCreated,
+            ModifiedHandles = allModified,
+            ErasedHandles = allErased,
+            UpdatedDrawingStateDigest = finalDigest,
+            Chunks = chunkRecords
+        };
+#else
+        string docId = request.DocumentId;
+        string digest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, 0, 0, 4);
+        string planSha = PreviewTokenHelper.ComputeCanonicalSha256(new { doc_id = docId, chunk_size = chunkSize, ops = request.Operations });
+        PreviewTokenHelper.VerifyAndConsumeHashBoundToken(
+            signingKey, consumedNonces, request.PreviewToken, instanceId, docId,
+            request.ProjectId, request.ProjectRevision, planSha, digest);
+
+        int totalChunks = (request.Operations.Count + chunkSize - 1) / chunkSize;
+        var records = new List<AutoCadEditChunkRecordDto>(totalChunks);
+        var created = new List<string>();
+        for (int cIdx = 0; cIdx < totalChunks; cIdx++)
+        {
+            int start = cIdx * chunkSize;
+            int count = Math.Min(chunkSize, request.Operations.Count - start);
+            if (request.FailOnChunkIndex == cIdx)
+            {
+                records.Add(new AutoCadEditChunkRecordDto
+                {
+                    ChunkIndex = cIdx,
+                    OpStart = start,
+                    OpEndExclusive = start + count,
+                    Status = "rolled_back",
+                    Error = $"Injected failure at chunk_index={cIdx}"
+                });
+                bool anyCommitted = records.Any(r => r.Status == "committed");
+                return new AutoCadEditApplyResponse
+                {
+                    InstanceId = instanceId,
+                    DocumentId = docId,
+                    TransactionState = anyCommitted ? "partial_chunk_failure" : "rolled_back",
+                    GloballyAtomic = totalChunks == 1,
+                    ReconciliationRequired = anyCommitted,
+                    ReadbackVerified = false,
+                    ChunkCount = totalChunks,
+                    CreatedHandles = created,
+                    UpdatedDrawingStateDigest = digest,
+                    Chunks = records
+                };
+            }
+            var cCreated = Enumerable.Range(start, count).Select(i => $"SIM{(i + 100):X}").ToList();
+            created.AddRange(cCreated);
+            records.Add(new AutoCadEditChunkRecordDto
+            {
+                ChunkIndex = cIdx,
+                OpStart = start,
+                OpEndExclusive = start + count,
+                Status = "committed",
+                CreatedHandles = cCreated
+            });
+        }
+        return new AutoCadEditApplyResponse
+        {
+            InstanceId = instanceId,
+            DocumentId = docId,
+            TransactionState = "committed",
+            GloballyAtomic = totalChunks == 1,
+            ReconciliationRequired = false,
+            ReadbackVerified = true,
+            ChunkCount = totalChunks,
+            CreatedHandles = created,
+            UpdatedDrawingStateDigest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, 1, 1, 4),
+            Chunks = records
+        };
+#endif
+    }
+
+#if AUTOCAD_SDK_AVAILABLE
+    private static ObjectId ResolveEntityId(Database db, string handleStr)
+    {
+        if (!long.TryParse(handleStr, System.Globalization.NumberStyles.HexNumber, null, out long handleVal))
+        {
+            throw new HostExecutionException("ERR_INVALID_HANDLE", $"Invalid hex handle '{handleStr}'.");
+        }
+        var h = new Handle(handleVal);
+        if (!db.TryGetObjectId(h, out ObjectId oid) || oid.IsNull || oid.IsErased)
+        {
+            throw new HostExecutionException("ENTITY_NOT_FOUND", $"Handle '{handleStr}' not found in drawing.");
+        }
+        return oid;
+    }
+
+    private static Point3d ToPoint3d(double[]? arr, Point3d fallback = default) =>
+        arr is null ? fallback : new Point3d(arr[0], arr[1], arr.Length > 2 ? arr[2] : 0.0);
+
+    private static void ExecuteChunkOps(
+        Database db,
+        Transaction tr,
+        List<AutoCadEditOpDto> ops,
+        List<string> created,
+        List<string> modified,
+        List<string> erased)
+    {
+        LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+        BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+        foreach (AutoCadEditOpDto op in ops)
+        {
+            string layer = string.IsNullOrWhiteSpace(op.Layer) ? "0" : op.Layer!;
+            switch (op.Op)
+            {
+                case "create_layer":
+                {
+                    string lname = op.Name ?? throw new HostExecutionException("ERR_MISSING_LAYER_NAME", "create_layer requires name.");
+                    if (!lt.Has(lname))
+                    {
+                        lt.UpgradeOpen();
+                        var ltr = new LayerTableRecord { Name = lname };
+                        if (op.ColorIndex.HasValue) ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, op.ColorIndex.Value);
+                        lt.Add(ltr);
+                        tr.AddNewlyCreatedDBObject(ltr, true);
+                    }
+                    modified.Add($"LAYER:{lname}");
+                    break;
+                }
+                case "create_line":
+                {
+                    var line = new Line(ToPoint3d(op.Start), ToPoint3d(op.End)) { Layer = layer };
+                    if (op.ColorIndex.HasValue) line.ColorIndex = op.ColorIndex.Value;
+                    ms.AppendEntity(line);
+                    tr.AddNewlyCreatedDBObject(line, true);
+                    created.Add(line.Handle.ToString());
+                    break;
+                }
+                case "create_circle":
+                {
+                    var c = new Circle(ToPoint3d(op.Center), Vector3d.ZAxis, op.Radius!.Value) { Layer = layer };
+                    if (op.ColorIndex.HasValue) c.ColorIndex = op.ColorIndex.Value;
+                    ms.AppendEntity(c);
+                    tr.AddNewlyCreatedDBObject(c, true);
+                    created.Add(c.Handle.ToString());
+                    break;
+                }
+                case "create_arc":
+                {
+                    var a = new Arc(ToPoint3d(op.Center), Vector3d.ZAxis, op.Radius!.Value, op.StartAngleRad!.Value, op.EndAngleRad!.Value) { Layer = layer };
+                    if (op.ColorIndex.HasValue) a.ColorIndex = op.ColorIndex.Value;
+                    ms.AppendEntity(a);
+                    tr.AddNewlyCreatedDBObject(a, true);
+                    created.Add(a.Handle.ToString());
+                    break;
+                }
+                case "create_lwpolyline":
+                {
+                    var pl = new Polyline(op.Vertices!.Count) { Layer = layer, Closed = op.IsClosed ?? false };
+                    for (int i = 0; i < op.Vertices.Count; i++)
+                    {
+                        var v = op.Vertices[i];
+                        pl.AddVertexAt(i, new Point2d(v.X, v.Y), v.Bulge ?? 0.0, 0.0, 0.0);
+                    }
+                    if (op.ColorIndex.HasValue) pl.ColorIndex = op.ColorIndex.Value;
+                    ms.AppendEntity(pl);
+                    tr.AddNewlyCreatedDBObject(pl, true);
+                    created.Add(pl.Handle.ToString());
+                    break;
+                }
+                case "insert_block":
+                {
+                    ObjectId btrId = bt[op.BlockName!];
+                    Point3d pt = ToPoint3d(op.InsertionPoint);
+                    var bref = new BlockReference(pt, btrId)
+                    {
+                        Layer = layer,
+                        Rotation = op.RotationDeg.GetValueOrDefault(0.0) * (Math.PI / 180.0),
+                        ScaleFactors = op.Scale is not null
+                            ? new Scale3d(op.Scale[0], op.Scale[1], op.Scale.Length > 2 ? op.Scale[2] : 1.0)
+                            : new Scale3d(1.0)
+                    };
+                    ms.AppendEntity(bref);
+                    tr.AddNewlyCreatedDBObject(bref, true);
+                    if (op.Attributes is { Count: > 0 })
+                    {
+                        var bdef = (BlockTableRecord)tr.GetObject(btrId, OpenMode.ForRead);
+                        foreach (ObjectId id in bdef)
+                        {
+                            if (tr.GetObject(id, OpenMode.ForRead) is AttributeDefinition ad && !ad.Constant)
+                            {
+                                using var ar = new AttributeReference();
+                                ar.SetAttributeFromBlock(ad, bref.BlockTransform);
+                                if (op.Attributes.TryGetValue(ad.Tag, out string? val)) ar.TextString = val;
+                                bref.AttributeCollection.AppendAttribute(ar);
+                                tr.AddNewlyCreatedDBObject(ar, true);
+                            }
+                        }
+                    }
+                    created.Add(bref.Handle.ToString());
+                    break;
+                }
+                case "create_text":
+                {
+                    var t = new DBText
+                    {
+                        Position = ToPoint3d(op.Center ?? op.Start ?? op.InsertionPoint),
+                        TextString = op.TextValue ?? string.Empty,
+                        Height = op.TextHeight ?? 2.5,
+                        Rotation = op.RotationDeg.GetValueOrDefault(0.0) * (Math.PI / 180.0),
+                        Layer = layer
+                    };
+                    ms.AppendEntity(t);
+                    tr.AddNewlyCreatedDBObject(t, true);
+                    created.Add(t.Handle.ToString());
+                    break;
+                }
+                case "create_mtext":
+                {
+                    var mt = new MText
+                    {
+                        Location = ToPoint3d(op.Center ?? op.Start ?? op.InsertionPoint),
+                        Contents = op.TextValue ?? string.Empty,
+                        TextHeight = op.TextHeight ?? 2.5,
+                        Rotation = op.RotationDeg.GetValueOrDefault(0.0) * (Math.PI / 180.0),
+                        Layer = layer
+                    };
+                    ms.AppendEntity(mt);
+                    tr.AddNewlyCreatedDBObject(mt, true);
+                    created.Add(mt.Handle.ToString());
+                    break;
+                }
+                case "create_dimension":
+                {
+                    Point3d p1 = ToPoint3d(op.Start);
+                    Point3d p2 = ToPoint3d(op.End);
+                    Point3d mid = ToPoint3d(op.Center, new Point3d((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5 + 1.0, p1.Z));
+                    Entity dimEnt = string.Equals(op.DimensionSubtype, "radial", StringComparison.OrdinalIgnoreCase)
+                        ? new RadialDimension(p1, p2, 1.0, op.TextValue ?? "<>", db.Dimstyle)
+                        : new AlignedDimension(p1, p2, mid, op.TextValue ?? "<>", db.Dimstyle);
+                    dimEnt.Layer = layer;
+                    ms.AppendEntity(dimEnt);
+                    tr.AddNewlyCreatedDBObject(dimEnt, true);
+                    created.Add(dimEnt.Handle.ToString());
+                    break;
+                }
+                case "move":
+                {
+                    Point3d d = ToPoint3d(op.Delta);
+                    Matrix3d mat = Matrix3d.Displacement(new Vector3d(d.X, d.Y, d.Z));
+                    foreach (string h in op.Handles!)
+                    {
+                        var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        ent.TransformBy(mat);
+                        modified.Add(ent.Handle.ToString());
+                    }
+                    break;
+                }
+                case "copy":
+                {
+                    Point3d d = ToPoint3d(op.Delta);
+                    Matrix3d mat = Matrix3d.Displacement(new Vector3d(d.X, d.Y, d.Z));
+                    foreach (string h in op.Handles!)
+                    {
+                        var src = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForRead);
+                        if (src.Clone() is Entity clone)
+                        {
+                            clone.TransformBy(mat);
+                            if (!string.IsNullOrWhiteSpace(op.TargetLayer)) clone.Layer = op.TargetLayer!;
+                            ms.AppendEntity(clone);
+                            tr.AddNewlyCreatedDBObject(clone, true);
+                            created.Add(clone.Handle.ToString());
+                        }
+                    }
+                    break;
+                }
+                case "rotate":
+                {
+                    Point3d bp = ToPoint3d(op.BasePoint);
+                    Matrix3d mat = Matrix3d.Rotation(op.AngleDeg!.Value * (Math.PI / 180.0), Vector3d.ZAxis, bp);
+                    foreach (string h in op.Handles!)
+                    {
+                        var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        ent.TransformBy(mat);
+                        modified.Add(ent.Handle.ToString());
+                    }
+                    break;
+                }
+                case "scale":
+                {
+                    Point3d bp = ToPoint3d(op.BasePoint);
+                    Matrix3d mat = Matrix3d.Scaling(op.Factor!.Value, bp);
+                    foreach (string h in op.Handles!)
+                    {
+                        var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        ent.TransformBy(mat);
+                        modified.Add(ent.Handle.ToString());
+                    }
+                    break;
+                }
+                case "mirror":
+                {
+                    Line3d axis = new(ToPoint3d(op.AxisP1), ToPoint3d(op.AxisP2));
+                    Matrix3d mat = Matrix3d.Mirroring(axis);
+                    foreach (string h in op.Handles!)
+                    {
+                        var src = (Entity)tr.GetObject(ResolveEntityId(db, h), op.EraseSource == true ? OpenMode.ForWrite : OpenMode.ForRead);
+                        if (src.Clone() is Entity clone)
+                        {
+                            clone.TransformBy(mat);
+                            ms.AppendEntity(clone);
+                            tr.AddNewlyCreatedDBObject(clone, true);
+                            created.Add(clone.Handle.ToString());
+                        }
+                        if (op.EraseSource == true)
+                        {
+                            src.Erase();
+                            erased.Add(src.Handle.ToString());
+                        }
+                    }
+                    break;
+                }
+                case "offset":
+                {
+                    foreach (string h in op.Handles!)
+                    {
+                        var src = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForRead);
+                        if (src is Curve curve)
+                        {
+                            DBObjectCollection col = curve.GetOffsetCurves(op.OffsetDistance!.Value);
+                            foreach (DBObject obj in col)
+                            {
+                                if (obj is Entity offEnt)
+                                {
+                                    ms.AppendEntity(offEnt);
+                                    tr.AddNewlyCreatedDBObject(offEnt, true);
+                                    created.Add(offEnt.Handle.ToString());
+                                }
+                            }
+                        }
+                        else
+                        {
+                            throw new HostExecutionException("UNSUPPORTED_OFFSET_ENTITY", $"Offset requires Curve entity, got '{src.GetType().Name}'.");
+                        }
+                    }
+                    break;
+                }
+                case "erase":
+                {
+                    foreach (string h in op.Handles!)
+                    {
+                        var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        ent.Erase();
+                        erased.Add(ent.Handle.ToString());
+                    }
+                    break;
+                }
+                case "set_properties":
+                {
+                    foreach (string h in op.Handles!)
+                    {
+                        var ent = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForWrite);
+                        if (!string.IsNullOrWhiteSpace(op.TargetLayer)) ent.Layer = op.TargetLayer!;
+                        if (op.ColorIndex.HasValue) ent.ColorIndex = op.ColorIndex.Value;
+                        modified.Add(ent.Handle.ToString());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void VerifyHandlesReadback(Database db, List<string> created, List<string> erased)
+    {
+        using Transaction tr = db.TransactionManager.StartTransaction();
+        foreach (string c in created)
+        {
+            ResolveEntityId(db, c);
+        }
+        foreach (string e in erased)
+        {
+            if (long.TryParse(e, System.Globalization.NumberStyles.HexNumber, null, out long hv)
+                && db.TryGetObjectId(new Handle(hv), out ObjectId oid)
+                && !oid.IsNull && !oid.IsErased)
+            {
+                throw new HostExecutionException("READBACK_VERIFICATION_FAILED", $"Erased entity '{e}' remained live.");
+            }
+        }
+        tr.Commit();
+    }
+#endif
+}

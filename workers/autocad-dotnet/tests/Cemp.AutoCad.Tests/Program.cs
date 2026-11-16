@@ -119,6 +119,91 @@ internal sealed class FakeDrawingSession : IDrawingSession
             FileSizeBytes = 1024,
             Sha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         };
+
+    public AutoCadQueryEntitiesResponse? QueryEntitiesResponse { get; set; }
+    public AutoCadAnnotationsAndBlocksResponse? AnnotationsResponse { get; set; }
+    public AutoCadEditPreviewResponse? EditPreviewResponse { get; set; }
+    public AutoCadEditApplyResponse? EditApplyResponse { get; set; }
+    public AutoCadDocumentPreviewResponse? DocumentPreviewResponse { get; set; }
+    public AutoCadDocumentApplyResponse? DocumentApplyResponse { get; set; }
+
+    public AutoCadQueryEntitiesResponse QueryEntities(AutoCadQueryEntitiesRequest request) =>
+        QueryEntitiesResponse ?? new AutoCadQueryEntitiesResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DocumentName = "test.dwg",
+            InsunitsCode = 4,
+            InsunitsName = "Millimeters",
+            DrawingStateDigest = "testdigest123456",
+            TotalEntities = 0,
+            TotalMatched = 0,
+            Offset = request.Offset ?? 0,
+            Limit = request.Limit ?? 200,
+            HasMore = false,
+            Entities = []
+        };
+
+    public AutoCadAnnotationsAndBlocksResponse InspectAnnotationsAndBlocks(AutoCadAnnotationsAndBlocksRequest request) =>
+        AnnotationsResponse ?? new AutoCadAnnotationsAndBlocksResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DocumentName = "test.dwg",
+            DrawingStateDigest = "testdigest123456"
+        };
+
+    public AutoCadEditPreviewResponse PreviewEdit(AutoCadEditPreviewRequest request) =>
+        EditPreviewResponse ?? new AutoCadEditPreviewResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DocumentName = "test.dwg",
+            DrawingStateDigest = "testdigest123456",
+            PlanSha256 = "0".PadRight(64, '0'),
+            PreviewToken = "ptok.v1.mock.sig",
+            TokenExpiresUtc = DateTime.UtcNow.AddMinutes(5).ToString("O"),
+            TotalOperations = request.Operations.Count,
+            ChunkSize = request.ChunkSize ?? 500,
+            PlannedChunkCount = (request.Operations.Count + (request.ChunkSize ?? 500) - 1) / (request.ChunkSize ?? 500),
+            GloballyAtomic = request.Operations.Count <= (request.ChunkSize ?? 500),
+            DiffSummary = $"Fake preview {request.Operations.Count} ops"
+        };
+
+    public AutoCadEditApplyResponse ApplyEdit(AutoCadEditApplyRequest request) =>
+        EditApplyResponse ?? new AutoCadEditApplyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId,
+            TransactionState = "committed",
+            GloballyAtomic = true,
+            ReadbackVerified = true,
+            ChunkCount = 1,
+            UpdatedDrawingStateDigest = "testdigest123456_updated"
+        };
+
+    public AutoCadDocumentPreviewResponse PreviewDocumentLifecycle(AutoCadDocumentLifecycleRequest request) =>
+        DocumentPreviewResponse ?? new AutoCadDocumentPreviewResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            Action = request.Action,
+            DrawingStateDigest = "testdigest123456",
+            PlanSha256 = "0".PadRight(64, '0'),
+            PreviewToken = "ptok.v1.mock.sig",
+            TokenExpiresUtc = DateTime.UtcNow.AddMinutes(5).ToString("O"),
+            Summary = $"Fake preview {request.Action}"
+        };
+
+    public AutoCadDocumentApplyResponse ApplyDocumentLifecycle(AutoCadDocumentApplyRequest request) =>
+        DocumentApplyResponse ?? new AutoCadDocumentApplyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId,
+            Action = request.Request.Action,
+            Succeeded = true,
+            Summary = $"Fake apply {request.Request.Action}"
+        };
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -167,7 +252,10 @@ public static class Program
             ("StaleInstanceCleanupOnProcessExit", TestStaleInstanceCleanupOnProcessExitAsync),
             ("MultiInstanceStrictRouting", TestMultiInstanceStrictRoutingAsync),
             ("WorkerHostDisconnectClassifiesMutationAsUncertain", TestWorkerHostDisconnectClassifiesMutationAsUncertainAsync),
-            ("PackageManifestAndChecksumIntegrity", TestPackageManifestAndChecksumIntegrityAsync)
+            ("PackageManifestAndChecksumIntegrity", TestPackageManifestAndChecksumIntegrityAsync),
+            ("H3ContractsAndRichEntityRoundTrip", TestH3ContractsAndRichEntityRoundTripAsync),
+            ("H3HashBoundTokenAndSingleUseReplayProtection", TestH3HashBoundTokenAndReplayProtectionAsync),
+            ("H3WorkerHostEndToEndEditLifecycleAndArtifactTransportV1", TestH3WorkerHostEditLifecycleAndArtifactTransportAsync)
         };
 
         int passed = 0;
@@ -1663,5 +1751,303 @@ public static class Program
             }
         }
         await Task.CompletedTask;
+    }
+
+    private static Task TestH3ContractsAndRichEntityRoundTripAsync()
+    {
+        var req = new AutoCadQueryEntitiesRequest
+        {
+            Layer = "STRUCT",
+            EntityTypes = ["TEXT", "DIMENSION", "HATCH", "SPLINE", "3DFACE", "3DPOLY"],
+            Bbox = new AutoCadBboxFilterDto { MinX = 0, MinY = 0, MaxX = 100, MaxY = 100, MinZ = -5, MaxZ = 20 },
+            Offset = 0,
+            Limit = 200
+        };
+        var (offset, limit) = req.Validate();
+        Assert(offset == 0 && limit == 200, "Query validate returns expected bounds");
+
+        var richResp = new AutoCadQueryEntitiesResponse
+        {
+            InstanceId = "acad-test-1",
+            DocumentId = "doc-test-1",
+            DocumentName = "frame.dwg",
+            InsunitsCode = 4,
+            InsunitsName = "Millimeters",
+            DrawingStateDigest = "digest_h3_1",
+            TotalEntities = 3,
+            TotalMatched = 3,
+            Offset = 0,
+            Limit = 200,
+            HasMore = false,
+            Entities =
+            [
+                new AutoCadRichEntityDto
+                {
+                    Handle = "1A",
+                    Type = "DIMENSION",
+                    Layer = "STRUCT",
+                    Dimension = new RawDimensionEntityDto
+                    {
+                        Subtype = "linear_or_aligned",
+                        ActualMeasurement = 5000.0,
+                        OverrideText = "OVERRIDE_9999",
+                        IsTextOverridden = true,
+                        TextPosition = [2500.0, 200.0, 0.0],
+                        DefinitionPoints = [[0.0, 0.0, 0.0], [5000.0, 0.0, 0.0]]
+                    }
+                },
+                new AutoCadRichEntityDto
+                {
+                    Handle = "1B",
+                    Type = "HATCH",
+                    Layer = "SLAB",
+                    Hatch = new RawHatchEntityDto { PatternName = "ANSI31", SolidFill = false, Associative = true, LoopCount = 1, Area = 25000.0 }
+                },
+                new AutoCadRichEntityDto
+                {
+                    Handle = "1C",
+                    Type = "3DFACE",
+                    Layer = "SHELL",
+                    Face3d = new RawFace3dEntityDto { Corners = [[0, 0, 0], [100, 0, 0], [100, 100, 50], [0, 100, 50]] }
+                }
+            ]
+        };
+
+        string json = JsonSerializer.Serialize(richResp, JsonFraming.DefaultOptions);
+        var roundTrip = JsonSerializer.Deserialize<AutoCadQueryEntitiesResponse>(json, JsonFraming.DefaultOptions)!;
+        Assert(roundTrip.Entities.Count == 3, "All 3 rich entities round-tripped");
+        Assert(roundTrip.Entities[0].Dimension!.ActualMeasurement == 5000.0, "Geometric measurement preserved independently from override text");
+        Assert(roundTrip.Entities[2].Face3d!.Corners[2][2] == 50.0, "3D Z coordinate preserved");
+
+        bool invalidOpRejected = false;
+        try
+        {
+            new AutoCadEditOpDto { Op = "send_command_raw" }.Validate();
+        }
+        catch (ProtocolValidationException)
+        {
+            invalidOpRejected = true;
+        }
+        Assert(invalidOpRejected, "Arbitrary command op rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3HashBoundTokenAndReplayProtectionAsync()
+    {
+        byte[] key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var nonces = new HashSet<string>(StringComparer.Ordinal);
+        string planSha = PreviewTokenHelper.ComputeCanonicalSha256(new { op = "create_line", count = 5 });
+        string token = PreviewTokenHelper.IssueHashBoundToken(
+            key, "acad-1", "doc-1", "digest-1", "PROJ-1", "3", planSha, TimeSpan.FromMinutes(5));
+
+        PreviewTokenHelper.VerifyAndConsumeHashBoundToken(
+            key, nonces, token, "acad-1", "doc-1", "PROJ-1", "3", planSha, "digest-1");
+
+        bool replayBlocked = false;
+        try
+        {
+            PreviewTokenHelper.VerifyAndConsumeHashBoundToken(
+                key, nonces, token, "acad-1", "doc-1", "PROJ-1", "3", planSha, "digest-1");
+        }
+        catch (HostExecutionException ex) when (ex.ErrorCode == "REPLAY_DETECTED")
+        {
+            replayBlocked = true;
+        }
+        Assert(replayBlocked, "Reusing single-use token nonce must throw REPLAY_DETECTED");
+
+        // Containment rejection on parent traversal in ArtifactTransportHelper
+        string root = Path.Combine(Path.GetTempPath(), $"cemp_acad_contain_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            bool traversalBlocked = false;
+            try
+            {
+                ArtifactTransportHelper.ResolveSafeContainedPath(root, "../escape.json");
+            }
+            catch (ProtocolValidationException)
+            {
+                traversalBlocked = true;
+            }
+            Assert(traversalBlocked, "Path traversal outside artifact_root rejected");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestH3WorkerHostEditLifecycleAndArtifactTransportAsync()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cemp_acad_h3_{Guid.NewGuid():N}");
+        string artifactRoot = Path.Combine(tempDir, "artifacts");
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(artifactRoot);
+        Environment.SetEnvironmentVariable(InstanceDiscovery.InstanceDirEnvVar, tempDir);
+
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            string pipeName = $"cemp-acad-h3-{Guid.NewGuid():N}";
+            string nonceHex = InstanceDiscovery.GenerateNonceHex();
+
+            // Populate > 5 MiB of entities so query_entities exercises v1.1 ArtifactTransport offload cleanly
+            var largeEntities = new List<AutoCadRichEntityDto>(18000);
+            for (int i = 0; i < 18000; i++)
+            {
+                largeEntities.Add(new AutoCadRichEntityDto
+                {
+                    Handle = $"H{i:X5}",
+                    Type = "TEXT",
+                    Layer = "NOTES_LARGE_LAYER_NAME_FOR_PAYLOAD_TEST",
+                    Text = new RawTextEntityDto
+                    {
+                        Value = $"ELEMENT_MARKER_TAG_{i:D5}_ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                        Location = [i * 1.5, 10.0, 0.0],
+                        Height = 250.0,
+                        RotationDeg = 0.0
+                    }
+                });
+            }
+
+            var fakeSession = new FakeDrawingSession
+            {
+                InstanceId = $"acad-{proc.Id}-h3test",
+                ActiveDocumentId = "doc-h3-1",
+                QueryEntitiesResponse = new AutoCadQueryEntitiesResponse
+                {
+                    InstanceId = $"acad-{proc.Id}-h3test",
+                    DocumentId = "doc-h3-1",
+                    DocumentName = "large.dwg",
+                    InsunitsCode = 4,
+                    InsunitsName = "Millimeters",
+                    DrawingStateDigest = "digest-large-1",
+                    TotalEntities = largeEntities.Count,
+                    TotalMatched = largeEntities.Count,
+                    Offset = 0,
+                    Limit = 2000,
+                    HasMore = false,
+                    Entities = largeEntities
+                }
+            };
+
+            var dispatcher = new ConfigurableDispatcher();
+            await using var server = new NamedPipeBridgeServer(
+                fakeSession, dispatcher, pipeName, nonceHex,
+                maxFrameBytes: BridgeProtocolConstants.MaxAllowedBridgeFrameBytes,
+                allowTestFallback: true);
+
+            InstanceDiscovery.WriteInstanceRecord(new AutoCadInstanceRecord
+            {
+                SchemaVersion = "1.0",
+                InstanceId = fakeSession.InstanceId,
+                Pid = proc.Id,
+                ProcessStartTimeUtcFileTime = proc.StartTime.ToFileTimeUtc(),
+                ProcessStartTimeUtc = proc.StartTime.ToUniversalTime().ToString("O"),
+                ExecutablePath = Environment.ProcessPath ?? "dotnet.exe",
+                ProductName = "AutoCAD Test Host",
+                ProductSeries = "R26.0",
+                ProductVersion = "26.0.0",
+                HostedRuntime = ".NET 10",
+                PipeName = pipeName,
+                HandshakeNonceHex = nonceHex
+            }, tempDir);
+
+            // Build input requests to AutoCadWorkerHost (v1.1 handshake + query_entities with output_slot + document apply)
+            var inputRequests = new StringBuilder();
+            inputRequests.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-hs-h3",
+                Message = WorkerMessageDto.Create("host_handshake", new HostHandshakePayload
+                {
+                    ExpectedWorkerId = WorkerProtocolConstants.WorkerId,
+                    HostProtocolRange = new ProtocolVersionRange { Major = 1, MinMinor = 0, MaxMinor = 1 },
+                    SupportedFeatures = [WorkerProtocolConstants.FeatureArtifactTransportV1],
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            inputRequests.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-ack-h3",
+                Message = WorkerMessageDto.Create("host_handshake_response", new HostHandshakeResponsePayload
+                {
+                    WorkerId = WorkerProtocolConstants.WorkerId,
+                    NegotiatedVersion = ProtocolVersion.Current(),
+                    EffectiveCapabilities = [WorkerProtocolConstants.CapDrawingQueryEntities, WorkerProtocolConstants.CapDocumentLifecycleApply],
+                    MaxFrameBytes = WorkerProtocolConstants.DefaultMaxFrameBytes
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            inputRequests.Append(JsonFraming.SerializeEnvelopeFrame(new WorkerMessageEnvelopeDto
+            {
+                CorrelationId = "corr-q-large",
+                OperationId = "op-q-large",
+                Message = WorkerMessageDto.Create("operation_request", new VersionedOperationRequestDto
+                {
+                    CapabilityId = WorkerProtocolConstants.CapDrawingQueryEntities,
+                    Deadline = new OperationDeadlineDto { TimeoutMs = 15000, CancellationGraceMs = 500 },
+                    ArtifactRoot = artifactRoot,
+                    OutputSlots =
+                    [
+                        new AuthorizedOutputSlotDto
+                        {
+                            ArtifactId = "query_out",
+                            MediaType = "application/json",
+                            RelativePath = "responses/large_query.json",
+                            MaxByteLength = 32 * 1024 * 1024
+                        }
+                    ],
+                    Payload = JsonSerializer.SerializeToElement(new AutoCadQueryEntitiesRequest
+                    {
+                        InstanceId = fakeSession.InstanceId,
+                        Limit = 2000
+                    }, JsonFraming.DefaultOptions)
+                })
+            }, WorkerProtocolConstants.DefaultMaxFrameBytes));
+
+            using var inStream = new MemoryStream(Encoding.UTF8.GetBytes(inputRequests.ToString()));
+            using var outStream = new MemoryStream();
+            using var diagWriter = new StringWriter();
+
+            var worker = new AutoCadWorkerHost(inStream, outStream, diagWriter, tempDir, allowTestHostProcess: true);
+            int exitCode = await worker.RunAsync().ConfigureAwait(false);
+            Assert(exitCode == 0, $"Worker exited with {exitCode}: {diagWriter}");
+
+            var waitSw = Stopwatch.StartNew();
+            string[] lines = [];
+            while (waitSw.ElapsedMilliseconds < 5000)
+            {
+                lines = Encoding.UTF8.GetString(outStream.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length >= 2 && lines.Any(l => l.Contains("corr-q-large"))) break;
+                await Task.Delay(25).ConfigureAwait(false);
+            }
+            // Hello (1.1), Query response (offloaded!)
+            WorkerMessageEnvelopeDto? queryEnv = lines
+                .Select(l => JsonFraming.ParseEnvelopeFrame(l, WorkerProtocolConstants.DefaultMaxFrameBytes))
+                .FirstOrDefault(e => e.CorrelationId == "corr-q-large");
+            Assert(queryEnv is not null, $"Received query_entities envelope within 1 MiB NDJSON limit (lines={lines.Length}, raw=[{string.Join(" | ", lines)}], diag={diagWriter})");
+            Assert(queryEnv.ProtocolVersion.Minor == 1, $"Expected negotiated v1.1, got 1.{queryEnv.ProtocolVersion.Minor}");
+
+            var opResp = queryEnv.Message.Body.Deserialize<VersionedOperationResponseDto>(JsonFraming.DefaultOptions)!;
+            Assert(opResp.State == "succeeded", $"Query state={opResp.State} err={opResp.Error?.Message}");
+            Assert(opResp.OutputArtifacts is { Count: 1 }, "Large >5MiB payload offloaded via cemp.artifact_transport.v1");
+            Assert(opResp.OutputArtifacts![0].ByteLength > 1_000_000UL, "Offloaded JSON artifact > 1 MiB");
+
+            string artifactPath = ArtifactTransportHelper.ResolveSafeContainedPath(artifactRoot, opResp.OutputArtifacts[0].RelativePath);
+            byte[] fileBytes = await File.ReadAllBytesAsync(artifactPath).ConfigureAwait(false);
+            string actualSha = ArtifactTransportHelper.ComputeBytesSha256Hex(fileBytes);
+            Assert(string.Equals(actualSha, opResp.OutputArtifacts[0].Sha256, StringComparison.OrdinalIgnoreCase), "Offloaded artifact SHA-256 verified");
+
+            var decodedLarge = JsonSerializer.Deserialize<AutoCadQueryEntitiesResponse>(fileBytes, JsonFraming.DefaultOptions)!;
+            Assert(decodedLarge.Entities.Count == 18000, $"Expected 18,000 entities in artifact, got {decodedLarge.Entities.Count}");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(InstanceDiscovery.InstanceDirEnvVar, null);
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
     }
 }

@@ -46,4 +46,16 @@ public interface IDrawingSession
     DrawingApplyResponse ApplyChanges(DrawingApplyRequest request);
 
     ExportDxfCopyResponse ExportDxfCopy(ExportDxfCopyRequest request);
+
+    AutoCadQueryEntitiesResponse QueryEntities(AutoCadQueryEntitiesRequest request);
+
+    AutoCadAnnotationsAndBlocksResponse InspectAnnotationsAndBlocks(AutoCadAnnotationsAndBlocksRequest request);
+
+    AutoCadEditPreviewResponse PreviewEdit(AutoCadEditPreviewRequest request);
+
+    AutoCadEditApplyResponse ApplyEdit(AutoCadEditApplyRequest request);
+
+    AutoCadDocumentPreviewResponse PreviewDocumentLifecycle(AutoCadDocumentLifecycleRequest request);
+
+    AutoCadDocumentApplyResponse ApplyDocumentLifecycle(AutoCadDocumentApplyRequest request);
 }

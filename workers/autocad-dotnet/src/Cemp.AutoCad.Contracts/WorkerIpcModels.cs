@@ -7,7 +7,9 @@ public static class WorkerProtocolConstants
 {
     public const string ProtocolId = "cemp.worker.ipc";
     public const ushort CurrentMajor = 1;
-    public const ushort CurrentMinor = 0;
+    public const ushort CurrentMinor = 1;
+    public const string FeatureArtifactTransportV1 = "cemp.artifact_transport.v1";
+    public const ulong DefaultMaxTransportArtifactBytes = 64UL * 1024UL * 1024UL;
     public const int DefaultMaxFrameBytes = 1024 * 1024;
     public const int MaxAllowedFrameBytes = 16 * 1024 * 1024;
     public const int MaxIdentifierLength = 128;
@@ -19,6 +21,12 @@ public static class WorkerProtocolConstants
     public const string CapDrawingPreviewChange = "autocad.drawing.preview_change";
     public const string CapDrawingApplyChange = "autocad.drawing.apply_change";
     public const string CapDrawingExportDxfCopy = "autocad.drawing.export_dxf_copy";
+    public const string CapDrawingQueryEntities = "autocad.drawing.query_entities";
+    public const string CapAnnotationsAndBlocksInspect = "autocad.drawing.annotations_and_blocks_inspect";
+    public const string CapDrawingEditPreview = "autocad.drawing.edit_preview";
+    public const string CapDrawingEditApply = "autocad.drawing.edit_apply";
+    public const string CapDocumentLifecyclePreview = "autocad.document.preview";
+    public const string CapDocumentLifecycleApply = "autocad.document.apply";
 
     public static bool IsValidIdentifier(string? value)
     {
@@ -410,6 +418,47 @@ public sealed class StructuredWorkerErrorDto
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ArtifactFileRefDto
+{
+    [JsonPropertyName("artifact_id")]
+    public string ArtifactId { get; set; } = string.Empty;
+
+    [JsonPropertyName("media_type")]
+    public string MediaType { get; set; } = "application/json";
+
+    [JsonPropertyName("relative_path")]
+    public string RelativePath { get; set; } = string.Empty;
+
+    [JsonPropertyName("byte_length")]
+    public ulong ByteLength { get; set; }
+
+    [JsonPropertyName("sha256")]
+    public string Sha256 { get; set; } = string.Empty;
+
+    [JsonPropertyName("direction")]
+    public string Direction { get; set; } = "worker_output_to_host";
+
+    [JsonPropertyName("request_operation_id")]
+    public string RequestOperationId { get; set; } = string.Empty;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AuthorizedOutputSlotDto
+{
+    [JsonPropertyName("artifact_id")]
+    public string ArtifactId { get; set; } = string.Empty;
+
+    [JsonPropertyName("media_type")]
+    public string MediaType { get; set; } = "application/json";
+
+    [JsonPropertyName("relative_path")]
+    public string RelativePath { get; set; } = string.Empty;
+
+    [JsonPropertyName("max_byte_length")]
+    public ulong MaxByteLength { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class VersionedOperationRequestDto
 {
     [JsonPropertyName("capability_id")]
@@ -426,6 +475,18 @@ public sealed class VersionedOperationRequestDto
 
     [JsonPropertyName("payload")]
     public JsonElement Payload { get; set; }
+
+    [JsonPropertyName("artifact_root")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactRoot { get; set; }
+
+    [JsonPropertyName("input_artifacts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ArtifactFileRefDto>? InputArtifacts { get; set; }
+
+    [JsonPropertyName("output_slots")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AuthorizedOutputSlotDto>? OutputSlots { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -455,6 +516,10 @@ public sealed class VersionedOperationResponseDto
     [JsonPropertyName("evidence_sha256")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EvidenceSha256 { get; set; }
+
+    [JsonPropertyName("output_artifacts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ArtifactFileRefDto>? OutputArtifacts { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
