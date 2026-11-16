@@ -2,8 +2,8 @@ use crate::cad_model::{resolve_drawing_units, DxfDimensionSubtype, DxfVertex2D};
 use crate::error::DxfError;
 use crate::query::{load_dxf_document, MAX_DXF_QUERY_LIMIT};
 use crate::raw_scan::{
-    classify_dxf_entity, compute_bytes_sha256, DxfEntitySupportClass, DxfPreservationSummary,
-    RawHatchEntity, RawPreservedEntity,
+    classify_dxf_entity, compute_bytes_sha256, DxfEntitySupportClass, DxfOrderedEntityToken,
+    DxfPreservationSummary, RawHatchEntity, RawPreservedEntity,
 };
 use crate::units::DxfDrawingUnits;
 use cemp_project::security::{
@@ -528,10 +528,34 @@ fn ensure_handles_non_empty(handles: &[String], field: &str) -> Result<(), DxfEr
 }
 
 fn normalize_handle(h: &str) -> String {
-    h.trim()
+    let trimmed = h
+        .trim()
         .trim_start_matches("0x")
         .trim_start_matches("0X")
-        .to_ascii_uppercase()
+        .to_ascii_uppercase();
+    let no_zeros = trimmed.trim_start_matches('0');
+    if trimmed.is_empty() {
+        String::new()
+    } else if no_zeros.is_empty() {
+        "0".to_string()
+    } else {
+        no_zeros.to_string()
+    }
+}
+
+fn ensure_erase_safe_with_raw_order(
+    raw_hatches: &[RawHatchEntity],
+    raw_unsupported: &[RawPreservedEntity],
+) -> Result<(), DxfError> {
+    if raw_hatches.iter().any(|h| h.handle.is_none())
+        || raw_unsupported.iter().any(|u| u.handle.is_none())
+    {
+        return Err(DxfError::MutationError(
+            "Cannot safely execute Erase or Mirror(erase_source=true) when handle-less raw-preserved entities exist in ENTITIES because relative entity ordering across deletions cannot be guaranteed."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Request to preview a headless DXF mutation batch and issue an H1 HMAC-SHA256 approval token.
@@ -720,6 +744,11 @@ pub fn preview_dxf_batch(
             known_handles.insert(normalize_handle(handle));
         }
     }
+    for u in &doc.raw_scan.model_unsupported {
+        if let Some(ref handle) = u.handle {
+            known_handles.insert(normalize_handle(handle));
+        }
+    }
 
     let mut created_est = 0usize;
     let mut modified_est = 0usize;
@@ -802,6 +831,10 @@ pub fn preview_dxf_batch(
                 ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
                 created_est += handles.len();
                 if *erase_source {
+                    ensure_erase_safe_with_raw_order(
+                        &doc.raw_scan.model_hatches,
+                        &doc.raw_scan.model_unsupported,
+                    )?;
                     for h in handles {
                         erased_in_plan.insert(normalize_handle(h));
                     }
@@ -810,6 +843,10 @@ pub fn preview_dxf_batch(
             }
             DxfMutationOp::Erase { handles } => {
                 ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                ensure_erase_safe_with_raw_order(
+                    &doc.raw_scan.model_hatches,
+                    &doc.raw_scan.model_unsupported,
+                )?;
                 for h in handles {
                     erased_in_plan.insert(normalize_handle(h));
                 }
@@ -953,10 +990,12 @@ pub fn apply_dxf_batch(
     let mut drawing = doc.drawing;
     let mut preserved_hatches = doc.raw_scan.model_hatches.clone();
     let mut preserved_unsupported = doc.raw_scan.model_unsupported.clone();
-    let block_hatches = doc.raw_scan.block_hatches.clone();
-    let block_unsupported = doc.raw_scan.block_unsupported.clone();
+    let mut block_hatches = doc.raw_scan.block_hatches.clone();
+    let mut block_unsupported = doc.raw_scan.block_unsupported.clone();
+    let mut model_order = doc.raw_scan.model_entity_order.clone();
+    let mut block_order = doc.raw_scan.block_entity_order.clone();
     let mut layer_flags = doc.raw_scan.layer_flags.clone();
-    let preservation_summary = doc.raw_scan.preservation.clone();
+    let mut preservation_summary = doc.raw_scan.preservation.clone();
     let block_preserved_count: usize = block_hatches.values().map(Vec::len).sum::<usize>()
         + block_unsupported.values().map(Vec::len).sum::<usize>();
 
@@ -982,11 +1021,15 @@ pub fn apply_dxf_batch(
         let mut working_layer_flags = layer_flags.clone();
         let bytes_before_chunk = serialize_drawing_with_preserved(
             &drawing,
-            &working_hatches,
-            &working_unsupported,
-            &block_hatches,
-            &block_unsupported,
-            &working_layer_flags,
+            &PreservedSerializeContext {
+                raw_hatches: &working_hatches,
+                raw_unsupported: &working_unsupported,
+                block_hatches: &block_hatches,
+                block_unsupported: &block_unsupported,
+                model_order: &model_order,
+                block_order: &block_order,
+                layer_flags: &working_layer_flags,
+            },
         )?;
         let mut working_drawing = Drawing::load(&mut std::io::Cursor::new(&bytes_before_chunk))?;
 
@@ -1010,22 +1053,38 @@ pub fn apply_dxf_batch(
             Ok((c_handles, m_handles, e_handles)) => {
                 let staged_bytes = serialize_drawing_with_preserved(
                     &working_drawing,
-                    &working_hatches,
-                    &working_unsupported,
-                    &block_hatches,
-                    &block_unsupported,
-                    &working_layer_flags,
+                    &PreservedSerializeContext {
+                        raw_hatches: &working_hatches,
+                        raw_unsupported: &working_unsupported,
+                        block_hatches: &block_hatches,
+                        block_unsupported: &block_unsupported,
+                        model_order: &model_order,
+                        block_order: &block_order,
+                        layer_flags: &working_layer_flags,
+                    },
                 )?;
                 let expected_fp = compute_bytes_sha256(&staged_bytes);
                 write_file_atomically(target_path, &staged_bytes).map_err(|e| {
                     DxfError::ExportError(format!("atomic DXF chunk {chunk_idx} write failed: {e}"))
                 })?;
-                verify_dxf_chunk_readback(target_path, &expected_fp, &c_handles, &e_handles)?;
+                let reloaded_scan = verify_dxf_chunk_readback(
+                    target_path,
+                    &expected_fp,
+                    &c_handles,
+                    &e_handles,
+                    &model_order,
+                    &block_order,
+                )?;
 
                 drawing = working_drawing;
-                preserved_hatches = working_hatches;
-                preserved_unsupported = working_unsupported;
+                preserved_hatches = reloaded_scan.model_hatches;
+                preserved_unsupported = reloaded_scan.model_unsupported;
+                block_hatches = reloaded_scan.block_hatches;
+                block_unsupported = reloaded_scan.block_unsupported;
+                model_order = reloaded_scan.model_entity_order;
+                block_order = reloaded_scan.block_entity_order;
                 layer_flags = working_layer_flags;
+                preservation_summary.order_preserved = true;
                 last_fingerprint = Some(expected_fp.clone());
 
                 all_created.extend(c_handles.iter().cloned());
@@ -1120,7 +1179,9 @@ fn verify_dxf_chunk_readback(
     expected_fingerprint: &str,
     expected_created: &[String],
     expected_erased: &[String],
-) -> Result<(), DxfError> {
+    pre_model_order: &[DxfOrderedEntityToken],
+    pre_block_order: &BTreeMap<String, Vec<DxfOrderedEntityToken>>,
+) -> Result<crate::raw_scan::RawDxfScan, DxfError> {
     let loaded = load_dxf_document(path)?;
     if !loaded
         .fingerprint
@@ -1131,12 +1192,22 @@ fn verify_dxf_chunk_readback(
             loaded.fingerprint
         )));
     }
-    let present: BTreeSet<String> = loaded
+    let mut present: BTreeSet<String> = loaded
         .drawing
         .entities()
         .filter(|e| e.common.handle.0 != 0)
         .map(|e| format!("{:X}", e.common.handle.0))
         .collect();
+    for h in &loaded.raw_scan.model_hatches {
+        if let Some(ref hh) = h.handle {
+            present.insert(normalize_handle(hh));
+        }
+    }
+    for u in &loaded.raw_scan.model_unsupported {
+        if let Some(ref hh) = u.handle {
+            present.insert(normalize_handle(hh));
+        }
+    }
     for c in expected_created {
         if !present.contains(&normalize_handle(c)) {
             return Err(DxfError::ExportVerificationFailed(format!(
@@ -1149,6 +1220,72 @@ fn verify_dxf_chunk_readback(
             return Err(DxfError::ExportVerificationFailed(format!(
                 "erased handle '{e}' still present after DXF readback"
             )));
+        }
+    }
+
+    let erased_set: BTreeSet<String> = expected_erased
+        .iter()
+        .map(|e| normalize_handle(e))
+        .collect();
+    verify_container_relative_order(
+        "ENTITIES",
+        pre_model_order,
+        &erased_set,
+        &loaded.raw_scan.model_entity_order,
+        true,
+    )?;
+    for (bname, pre_tokens) in pre_block_order {
+        let actual_tokens = loaded
+            .raw_scan
+            .block_entity_order
+            .get(bname)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        verify_container_relative_order(bname, pre_tokens, &erased_set, actual_tokens, false)?;
+    }
+
+    Ok(loaded.raw_scan)
+}
+
+fn verify_container_relative_order(
+    container_name: &str,
+    pre_tokens: &[DxfOrderedEntityToken],
+    erased_handles: &BTreeSet<String>,
+    actual_tokens: &[DxfOrderedEntityToken],
+    require_structured_handles: bool,
+) -> Result<(), DxfError> {
+    let mut act_cursor = 0usize;
+    for tok in pre_tokens {
+        if let Some(ref h) = tok.handle {
+            if erased_handles.contains(&normalize_handle(h)) {
+                continue;
+            }
+        }
+        let check_handle = require_structured_handles
+            || tok.support_class == DxfEntitySupportClass::UnsupportedRawPreserved
+            || tok.entity_type.eq_ignore_ascii_case("HATCH");
+        let found = (act_cursor..actual_tokens.len()).find(|&idx| {
+            let act = &actual_tokens[idx];
+            if !act.entity_type.eq_ignore_ascii_case(&tok.entity_type) {
+                return false;
+            }
+            if !check_handle {
+                return true;
+            }
+            match (&tok.handle, &act.handle) {
+                (Some(eh), Some(ah)) => normalize_handle(eh) == normalize_handle(ah),
+                (None, _) => true,
+                (Some(_), None) => false,
+            }
+        });
+        match found {
+            Some(pos) => act_cursor = pos + 1,
+            None => {
+                return Err(DxfError::ExportVerificationFailed(format!(
+                    "relative DXF entity ordering drifted in '{container_name}' for {} (seq={}, handle={:?})",
+                    tok.entity_type, tok.sequence_index, tok.handle
+                )));
+            }
         }
     }
     Ok(())
@@ -1643,6 +1780,7 @@ fn execute_chunk_ops(
                     created.push(ensure_unique_handles_on_add(drawing, m_ent));
                 }
                 if *erase_source {
+                    ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
                     remove_entities_by_handle_set(
                         drawing,
                         raw_hatches,
@@ -1679,6 +1817,7 @@ fn execute_chunk_ops(
                 }
             }
             DxfMutationOp::Erase { handles } => {
+                ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
                 let target_set = normalize_handle_set(handles);
                 let removed = remove_entities_by_handle_set(
                     drawing,
@@ -1738,34 +1877,40 @@ fn remove_entities_by_handle_set(
     target_set: &BTreeSet<String>,
 ) -> Result<usize, DxfError> {
     let mut remove_indices = Vec::new();
+    let mut removed_handles: BTreeSet<String> = BTreeSet::new();
     for (idx, ent) in drawing.entities().enumerate() {
         let h = format!("{:X}", ent.common.handle.0);
         if target_set.contains(&h) {
-            remove_indices.push(idx);
+            remove_indices.push((idx, h));
         }
     }
-    let mut removed = 0usize;
-    for idx in remove_indices.into_iter().rev() {
+    for (idx, h) in remove_indices.into_iter().rev() {
         if drawing.remove_entity(idx).is_some() {
-            removed += 1;
+            removed_handles.insert(h);
         }
     }
-    let h_before = raw_hatches.len();
     raw_hatches.retain(|h| {
-        h.handle
-            .as_deref()
-            .is_none_or(|hh| !target_set.contains(&normalize_handle(hh)))
+        if let Some(ref hh) = h.handle {
+            let norm = normalize_handle(hh);
+            if target_set.contains(&norm) {
+                removed_handles.insert(norm);
+                return false;
+            }
+        }
+        true
     });
-    removed += h_before - raw_hatches.len();
 
-    let u_before = raw_unsupported.len();
     raw_unsupported.retain(|u| {
-        u.handle
-            .as_deref()
-            .is_none_or(|hh| !target_set.contains(&normalize_handle(hh)))
+        if let Some(ref hh) = u.handle {
+            let norm = normalize_handle(hh);
+            if target_set.contains(&norm) {
+                removed_handles.insert(norm);
+                return false;
+            }
+        }
+        true
     });
-    removed += u_before - raw_unsupported.len();
-    Ok(removed)
+    Ok(removed_handles.len())
 }
 
 fn translate_point(p: &mut Point, dx: f64, dy: f64, dz: f64) {
@@ -2135,35 +2280,131 @@ fn dxf_specific_type_name(specific: &EntityType) -> &'static str {
     }
 }
 
-fn format_raw_preserved_block(
-    hatches: &[RawHatchEntity],
-    unsupported: &[RawPreservedEntity],
+fn format_single_raw_entity(
+    entity_type: &str,
+    pairs: &[crate::raw_scan::DxfRawCodePair],
     eol: &str,
 ) -> String {
-    let mut injected = String::new();
-    for h in hatches {
-        injected.push_str(&format!("  0{eol}HATCH{eol}"));
-        for pair in &h.raw_pairs {
-            injected.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
+    let mut out = format!("  0{eol}{entity_type}{eol}");
+    for pair in pairs {
+        out.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
+    }
+    out
+}
+
+fn build_ordered_container_replacement(
+    source_text: &str,
+    serialized_chunks: &[(Option<String>, usize, usize)],
+    raw_hatches: &[RawHatchEntity],
+    raw_unsupported: &[RawPreservedEntity],
+    order_tokens: &[DxfOrderedEntityToken],
+    is_block_container: bool,
+    eol: &str,
+) -> String {
+    let mut orig_seq_by_handle: BTreeMap<String, usize> = BTreeMap::new();
+    let mut orig_fallback_struct_seqs: Vec<usize> = Vec::new();
+    for tok in order_tokens {
+        let is_raw = tok.entity_type.eq_ignore_ascii_case("HATCH")
+            || tok.support_class == DxfEntitySupportClass::UnsupportedRawPreserved;
+        if let Some(ref h) = tok.handle {
+            if !(is_block_container && !is_raw) {
+                orig_seq_by_handle.insert(normalize_handle(h), tok.sequence_index);
+            }
+        }
+        if !is_raw && (is_block_container || tok.handle.is_none()) {
+            orig_fallback_struct_seqs.push(tok.sequence_index);
         }
     }
-    for u in unsupported {
-        injected.push_str(&format!("  0{eol}{}{eol}", u.entity_type));
-        for pair in &u.raw_pairs {
-            injected.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
-        }
+
+    // Sort key: (is_new_group, sequence_or_new_index, source_tie_breaker)
+    let mut ordered: Vec<((u8, usize, usize), String)> =
+        Vec::with_capacity(serialized_chunks.len() + raw_hatches.len() + raw_unsupported.len());
+    let mut unhandled_idx = 0usize;
+    let mut new_idx = 0usize;
+
+    for (chunk_idx, (handle_opt, start, end)) in serialized_chunks.iter().enumerate() {
+        let raw_slice = &source_text[*start..*end];
+        let key = if let Some(ref h) = handle_opt {
+            let norm = normalize_handle(h);
+            if let Some(&seq) = orig_seq_by_handle.get(&norm) {
+                (0u8, seq, 0usize)
+            } else if unhandled_idx < orig_fallback_struct_seqs.len() {
+                let seq = orig_fallback_struct_seqs[unhandled_idx];
+                unhandled_idx += 1;
+                (0u8, seq, 0usize)
+            } else {
+                let idx = new_idx;
+                new_idx += 1;
+                (1u8, idx, chunk_idx)
+            }
+        } else if unhandled_idx < orig_fallback_struct_seqs.len() {
+            let seq = orig_fallback_struct_seqs[unhandled_idx];
+            unhandled_idx += 1;
+            (0u8, seq, 0usize)
+        } else {
+            let idx = new_idx;
+            new_idx += 1;
+            (1u8, idx, chunk_idx)
+        };
+        ordered.push((key, raw_slice.to_string()));
     }
-    injected
+
+    for (tie, h) in raw_hatches.iter().enumerate() {
+        let key = if h.sequence_index != usize::MAX {
+            (0u8, h.sequence_index, tie + 1)
+        } else {
+            let idx = new_idx;
+            new_idx += 1;
+            (1u8, idx, tie + 1)
+        };
+        ordered.push((key, format_single_raw_entity("HATCH", &h.raw_pairs, eol)));
+    }
+
+    for (tie, u) in raw_unsupported.iter().enumerate() {
+        let key = if u.sequence_index != usize::MAX {
+            (0u8, u.sequence_index, tie + 1000)
+        } else {
+            let idx = new_idx;
+            new_idx += 1;
+            (1u8, idx, tie + 1000)
+        };
+        ordered.push((
+            key,
+            format_single_raw_entity(&u.entity_type, &u.raw_pairs, eol),
+        ));
+    }
+
+    ordered.sort_by_key(|item| item.0);
+    let mut joined = String::new();
+    for (_, chunk) in ordered {
+        joined.push_str(&chunk);
+    }
+    joined
+}
+
+struct PreservedSerializeContext<'a> {
+    raw_hatches: &'a [RawHatchEntity],
+    raw_unsupported: &'a [RawPreservedEntity],
+    block_hatches: &'a BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &'a BTreeMap<String, Vec<RawPreservedEntity>>,
+    model_order: &'a [DxfOrderedEntityToken],
+    block_order: &'a BTreeMap<String, Vec<DxfOrderedEntityToken>>,
+    layer_flags: &'a BTreeMap<String, crate::raw_scan::RawLayerMeta>,
 }
 
 fn serialize_drawing_with_preserved(
     drawing: &Drawing,
-    raw_hatches: &[RawHatchEntity],
-    raw_unsupported: &[RawPreservedEntity],
-    block_hatches: &BTreeMap<String, Vec<RawHatchEntity>>,
-    block_unsupported: &BTreeMap<String, Vec<RawPreservedEntity>>,
-    layer_flags: &BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    ctx: &PreservedSerializeContext<'_>,
 ) -> Result<Vec<u8>, DxfError> {
+    let PreservedSerializeContext {
+        raw_hatches,
+        raw_unsupported,
+        block_hatches,
+        block_unsupported,
+        model_order,
+        block_order,
+        layer_flags,
+    } = *ctx;
     // Strip any `dxf` 0.6.2-recognized-but-unhandled entities before calling `drawing.save`
     // so our lossless raw records are never duplicated or degraded by stub serializers.
     let mut drawing_for_save = drawing.clone();
@@ -2192,8 +2433,8 @@ fn serialize_drawing_with_preserved(
 
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
 
-    // Collect (byte_offset, payload_to_insert) pairs across BLOCKS and ENTITIES, then insert in reverse offset order.
-    let mut insertions: Vec<(usize, String)> = Vec::new();
+    // Collect (start_byte, end_byte, replacement) spans across BLOCKS and ENTITIES, then replace in reverse offset order.
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
 
     if !raw_hatches.is_empty()
         || !raw_unsupported.is_empty()
@@ -2216,7 +2457,25 @@ fn serialize_drawing_with_preserved(
         let mut sec = Sec::None;
         let mut cur_block_name: Option<String> = None;
         let mut reading_block_header = false;
-        let mut entities_endsec_pos = None;
+        let mut container_body_start: Option<usize> = None;
+        let mut container_chunks: Vec<(Option<String>, usize, usize)> = Vec::new();
+        let mut cur_chunk_start: Option<usize> = None;
+        let mut cur_chunk_handle: Option<String> = None;
+        let mut cur_in_subentity = false;
+        let mut entities_endsec_seen = false;
+
+        let flush_chunk =
+            |cur_start: &mut Option<usize>,
+             cur_handle: &mut Option<String>,
+             cur_sub: &mut bool,
+             end_pos: usize,
+             chunks: &mut Vec<(Option<String>, usize, usize)>| {
+                if let Some(cs) = cur_start.take() {
+                    chunks.push((cur_handle.take(), cs, end_pos));
+                }
+                *cur_handle = None;
+                *cur_sub = false;
+            };
 
         let mut i = 0usize;
         while i + 1 < line_offsets.len() {
@@ -2234,22 +2493,51 @@ fn serialize_drawing_with_preserved(
                         sec = Sec::Blocks;
                         cur_block_name = None;
                         reading_block_header = false;
+                        container_body_start = None;
+                        container_chunks.clear();
                     }
                     "ENTITIES" => {
                         sec = Sec::Entities;
+                        container_body_start = line_offsets.get(i).map(|x| x.0);
+                        container_chunks.clear();
+                        cur_chunk_start = None;
+                        cur_chunk_handle = None;
+                        cur_in_subentity = false;
                     }
                     _ => {}
                 }
                 continue;
             }
             if code == "0" && val == "ENDSEC" {
+                flush_chunk(
+                    &mut cur_chunk_start,
+                    &mut cur_chunk_handle,
+                    &mut cur_in_subentity,
+                    code_pos,
+                    &mut container_chunks,
+                );
                 if sec == Sec::Entities {
-                    entities_endsec_pos = Some(code_pos);
+                    entities_endsec_seen = true;
+                    if !raw_hatches.is_empty() || !raw_unsupported.is_empty() {
+                        let start_pos = container_body_start.unwrap_or(code_pos);
+                        let rep = build_ordered_container_replacement(
+                            &text,
+                            &container_chunks,
+                            raw_hatches,
+                            raw_unsupported,
+                            model_order,
+                            false,
+                            eol,
+                        );
+                        replacements.push((start_pos, code_pos, rep));
+                    }
                     break;
                 }
                 sec = Sec::None;
                 cur_block_name = None;
                 reading_block_header = false;
+                container_body_start = None;
+                container_chunks.clear();
                 continue;
             }
 
@@ -2257,48 +2545,117 @@ fn serialize_drawing_with_preserved(
                 if code == "0" && val == "BLOCK" {
                     cur_block_name = Some(String::new());
                     reading_block_header = true;
-                } else if code == "0" && val == "ENDBLK" {
-                    if let Some(ref bname) = cur_block_name {
-                        let bh = block_hatches.get(bname).map(Vec::as_slice).unwrap_or(&[]);
-                        let bu = block_unsupported
-                            .get(bname)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        if !bh.is_empty() || !bu.is_empty() {
-                            insertions.push((code_pos, format_raw_preserved_block(bh, bu, eol)));
-                        }
+                    container_body_start = None;
+                    container_chunks.clear();
+                    cur_chunk_start = None;
+                    cur_chunk_handle = None;
+                    cur_in_subentity = false;
+                    continue;
+                }
+                if reading_block_header {
+                    if code == "2" && cur_block_name.as_deref() == Some("") {
+                        cur_block_name = Some(val.to_string());
+                        continue;
                     }
-                    cur_block_name = None;
-                    reading_block_header = false;
-                } else if code == "0" {
-                    reading_block_header = false;
-                } else if reading_block_header
-                    && code == "2"
-                    && cur_block_name.as_deref() == Some("")
+                    if code == "0" {
+                        reading_block_header = false;
+                        container_body_start = Some(code_pos);
+                        // Fall through to handle either ENDBLK or the first entity inside the block.
+                    } else {
+                        continue;
+                    }
+                }
+                if cur_block_name.is_some() {
+                    if code == "0" && val == "ENDBLK" {
+                        flush_chunk(
+                            &mut cur_chunk_start,
+                            &mut cur_chunk_handle,
+                            &mut cur_in_subentity,
+                            code_pos,
+                            &mut container_chunks,
+                        );
+                        if let Some(ref bname) = cur_block_name {
+                            let bh = block_hatches.get(bname).map(Vec::as_slice).unwrap_or(&[]);
+                            let bu = block_unsupported
+                                .get(bname)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            if !bh.is_empty() || !bu.is_empty() {
+                                let start_pos = container_body_start.unwrap_or(code_pos);
+                                let border =
+                                    block_order.get(bname).map(Vec::as_slice).unwrap_or(&[]);
+                                let rep = build_ordered_container_replacement(
+                                    &text,
+                                    &container_chunks,
+                                    bh,
+                                    bu,
+                                    border,
+                                    true,
+                                    eol,
+                                );
+                                replacements.push((start_pos, code_pos, rep));
+                            }
+                        }
+                        cur_block_name = None;
+                        container_body_start = None;
+                        container_chunks.clear();
+                    } else if code == "0" {
+                        let upper = val.to_ascii_uppercase();
+                        if matches!(upper.as_str(), "VERTEX" | "ATTRIB" | "SEQEND") {
+                            cur_in_subentity = true;
+                        } else {
+                            flush_chunk(
+                                &mut cur_chunk_start,
+                                &mut cur_chunk_handle,
+                                &mut cur_in_subentity,
+                                code_pos,
+                                &mut container_chunks,
+                            );
+                            cur_chunk_start = Some(code_pos);
+                        }
+                    } else if !cur_in_subentity
+                        && code == "5"
+                        && !val.is_empty()
+                        && cur_chunk_handle.is_none()
+                    {
+                        cur_chunk_handle = Some(normalize_handle(val));
+                    }
+                }
+            } else if sec == Sec::Entities {
+                if code == "0" {
+                    let upper = val.to_ascii_uppercase();
+                    if matches!(upper.as_str(), "VERTEX" | "ATTRIB" | "SEQEND") {
+                        cur_in_subentity = true;
+                    } else {
+                        flush_chunk(
+                            &mut cur_chunk_start,
+                            &mut cur_chunk_handle,
+                            &mut cur_in_subentity,
+                            code_pos,
+                            &mut container_chunks,
+                        );
+                        cur_chunk_start = Some(code_pos);
+                    }
+                } else if !cur_in_subentity
+                    && code == "5"
+                    && !val.is_empty()
+                    && cur_chunk_handle.is_none()
                 {
-                    cur_block_name = Some(val.to_string());
+                    cur_chunk_handle = Some(normalize_handle(val));
                 }
             }
         }
 
-        if !raw_hatches.is_empty() || !raw_unsupported.is_empty() {
-            if let Some(pos) = entities_endsec_pos {
-                insertions.push((
-                    pos,
-                    format_raw_preserved_block(raw_hatches, raw_unsupported, eol),
-                ));
-            } else {
-                return Err(DxfError::ExportError(
-                    "failed to locate ENTITIES ENDSEC marker while preserving raw DXF entities"
-                        .into(),
-                ));
-            }
+        if (!raw_hatches.is_empty() || !raw_unsupported.is_empty()) && !entities_endsec_seen {
+            return Err(DxfError::ExportError(
+                "failed to locate ENTITIES ENDSEC marker while preserving raw DXF entities".into(),
+            ));
         }
     }
 
-    insertions.sort_by_key(|a| std::cmp::Reverse(a.0));
-    for (pos, payload) in insertions {
-        text.insert_str(pos, &payload);
+    replacements.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (start_pos, end_pos, payload) in replacements {
+        text.replace_range(start_pos..end_pos, &payload);
     }
 
     // Preserve layer frozen/locked flags (70) when known from source scan

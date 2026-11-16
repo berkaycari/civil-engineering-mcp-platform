@@ -46,8 +46,8 @@ pub use query::{
 };
 pub use raw_scan::{
     classify_dxf_entity, compute_bytes_sha256, scan_raw_dxf_bytes, DxfEntitySupportClass,
-    DxfPreservationSummary, DxfRawCodePair, RawDxfScan, RawHatchEntity, RawLayerMeta,
-    RawPreservedEntity,
+    DxfOrderedEntityToken, DxfPreservationSummary, DxfRawCodePair, RawDxfScan, RawHatchEntity,
+    RawLayerMeta, RawPreservedEntity,
 };
 pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;

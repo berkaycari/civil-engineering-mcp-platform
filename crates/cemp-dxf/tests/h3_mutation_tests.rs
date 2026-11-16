@@ -792,3 +792,281 @@ fn h3_cf4_complete_layer_property_mutation_and_validation() {
     assert!(exist.is_locked);
     assert!(!exist.is_on);
 }
+
+#[test]
+fn h3_cf7_d_preserves_interleaved_raw_entity_ordering_across_mutations_and_round_trips() {
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    // 1-9, 11-12. Interleaved modelspace + two ordered blocks with leading, adjacent, middle, and trailing raw entities
+    let dxf_path = ws.join("interleaved_order.dxf");
+    let fixture = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n8\n0\n2\nBLK_A\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nLINE\n5\nA1\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n1.0\n21\n0.0\n31\n0.0\n\
+0\nHATCH\n5\nA2\n8\n0\n2\nSOLID\n70\n1\n71\n0\n91\n0\n\
+0\nCIRCLE\n5\nA3\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n40\n0.5\n\
+0\n3DSOLID\n5\nA4\n8\n0\n1\nACIS_A\n\
+0\nMULTILEADER\n5\nA5\n8\n0\n302\nML_A\n\
+0\nENDBLK\n\
+0\nBLOCK\n8\n0\n2\nBLK_B\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nACAD_PROXY_ENTITY\n5\nB10\n8\n0\n310\nAABB\n\
+0\nARC\n5\nB11\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n40\n1.0\n50\n0.0\n51\n90.0\n\
+0\nWIPEOUT\n5\nB12\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nENDBLK\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nWIPEOUT\n5\nE100\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nLINE\n5\nE101\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n4.0\n21\n0.0\n31\n0.0\n\
+0\nHATCH\n5\nE102\n8\n0\n2\nANSI31\n70\n0\n71\n1\n91\n0\n\
+0\n3DSOLID\n5\nE103\n8\n0\n1\nSOLID_PAYLOAD\n\
+0\nMULTILEADER\n5\nE104\n8\n0\n302\nADJ_ML\n\
+0\nLINE\n5\nE105\n8\n0\n10\n1.0\n20\n1.0\n30\n0.0\n11\n3.0\n21\n1.0\n31\n0.0\n\
+0\nACAD_PROXY_ENTITY\n5\nE106\n8\n0\n310\nDEADBEEF\n\
+0\nCIRCLE\n5\nE107\n8\n0\n10\n5.0\n20\n5.0\n30\n0.0\n40\n2.0\n\
+0\nLEADER\n5\nE108\n8\n0\n10\n2.0\n20\n2.0\n30\n0.0\n\
+0\nENDSEC\n\
+0\nEOF\n";
+    std::fs::write(&dxf_path, fixture).unwrap();
+
+    // Verify scan neighbor handles and sequence indices
+    let pre_doc = cemp_dxf::load_dxf_document(&dxf_path).unwrap();
+    assert!(pre_doc.raw_scan.preservation.order_preserved);
+    assert_eq!(pre_doc.raw_scan.model_entity_order.len(), 9);
+    let h102 = &pre_doc.raw_scan.model_hatches[0];
+    assert_eq!(h102.sequence_index, 2);
+    assert_eq!(h102.prev_entity_handle.as_deref(), Some("E101"));
+    assert_eq!(h102.next_entity_handle.as_deref(), Some("E103"));
+
+    // Batch 1: move adjacent LINE E105, move LINE E101, erase E107 (CIRCLE), erase raw E103 (3DSOLID), add new LINE
+    let ops1 = vec![
+        DxfMutationOp::Move {
+            handles: vec!["E101".into(), "E105".into()],
+            delta_m: [10.0, 0.0, 0.0],
+        },
+        DxfMutationOp::Erase {
+            handles: vec!["E107".into(), "E103".into()],
+        },
+        DxfMutationOp::CreateLine {
+            start_m: [0.0, 10.0, 0.0],
+            end_m: [5.0, 10.0, 0.0],
+            layer: "0".into(),
+            color_index: None,
+        },
+    ];
+    let p1 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops1.clone(),
+        },
+    )
+    .unwrap();
+    let r1 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p1.source_fingerprint,
+            preview_token: p1.preview_token,
+            approved: true,
+            approval_reference: "CF7D-BATCH-1".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops1,
+        },
+    )
+    .unwrap();
+    assert!(r1.readback_verified, "r1 failed: {r1:?}");
+    assert!(r1.preservation.order_preserved);
+
+    // Batch 2 (multi-round-trip chained): add another line and scale remaining surviving handles
+    let created_from_1 = r1.created_handles[0].clone();
+    let ops2 = vec![
+        DxfMutationOp::Move {
+            handles: vec![created_from_1.clone()],
+            delta_m: [0.0, 2.0, 0.0],
+        },
+        DxfMutationOp::CreateCircle {
+            center_m: [20.0, 20.0, 0.0],
+            radius_m: 1.0,
+            layer: "0".into(),
+            color_index: None,
+        },
+    ];
+    let p2 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: Some(1), // force multi-chunk ordering round trip!
+            operations: ops2.clone(),
+        },
+    )
+    .unwrap();
+    let r2 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: Some(1),
+            expected_source_fingerprint: p2.source_fingerprint,
+            preview_token: p2.preview_token,
+            approved: true,
+            approval_reference: "CF7D-BATCH-2".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops2,
+        },
+    )
+    .unwrap();
+    assert!(r2.readback_verified);
+    assert!(r2.preservation.order_preserved);
+
+    let after_doc = cemp_dxf::load_dxf_document(&dxf_path).unwrap();
+    let model_seq: Vec<(&str, Option<&str>)> = after_doc
+        .raw_scan
+        .model_entity_order
+        .iter()
+        .map(|t| (t.entity_type.as_str(), t.handle.as_deref()))
+        .collect();
+    assert_eq!(
+        &model_seq[..7],
+        &[
+            ("WIPEOUT", Some("E100")),
+            ("LINE", Some("E101")),
+            ("HATCH", Some("E102")),
+            ("MULTILEADER", Some("E104")),
+            ("LINE", Some("E105")),
+            ("ACAD_PROXY_ENTITY", Some("E106")),
+            ("LEADER", Some("E108")),
+        ],
+        "Exact interleaved modelspace order (leading, adjacent, moved adjacent, erased skipped, trailing) must survive chained round trips"
+    );
+    assert_eq!(after_doc.raw_scan.model_entity_order.len(), 9); // 7 surviving + 2 newly created at end
+
+    // Block sequences preserved in both independent blocks
+    let blk_a: Vec<(&str, Option<&str>)> = after_doc.raw_scan.block_entity_order["BLK_A"]
+        .iter()
+        .map(|t| (t.entity_type.as_str(), t.handle.as_deref()))
+        .collect();
+    assert_eq!(blk_a[0].0, "LINE");
+    assert_eq!(blk_a[1], ("HATCH", Some("A2")));
+    assert_eq!(blk_a[2].0, "CIRCLE");
+    assert_eq!(blk_a[3], ("3DSOLID", Some("A4")));
+    assert_eq!(blk_a[4], ("MULTILEADER", Some("A5")));
+
+    let blk_b: Vec<(&str, Option<&str>)> = after_doc.raw_scan.block_entity_order["BLK_B"]
+        .iter()
+        .map(|t| (t.entity_type.as_str(), t.handle.as_deref()))
+        .collect();
+    assert_eq!(blk_b[0], ("ACAD_PROXY_ENTITY", Some("B10")));
+    assert_eq!(blk_b[1].0, "ARC");
+    assert_eq!(blk_b[2], ("WIPEOUT", Some("B12")));
+
+    // 10. Fail closed when handle-less raw-preserved entity exists and Erase / Mirror(erase_source=true) is requested
+    let no_handle_dxf = ws.join("handleless_raw.dxf");
+    let handleless_fixture = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n5\n900\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n2.0\n21\n0.0\n31\n0.0\n\
+0\nWIPEOUT\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nLINE\n5\n902\n8\n0\n10\n3.0\n20\n0.0\n30\n0.0\n11\n5.0\n21\n0.0\n31\n0.0\n\
+0\nENDSEC\n\
+0\nEOF\n";
+    std::fs::write(&no_handle_dxf, handleless_fixture).unwrap();
+
+    let err_erase = preview_dxf_batch(
+        &no_handle_dxf,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::Erase {
+                handles: vec!["900".into()],
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err_erase, DxfError::MutationError(_)));
+
+    let err_mirror_erase = preview_dxf_batch(
+        &no_handle_dxf,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::Mirror {
+                handles: vec!["900".into()],
+                axis_p1_m: [0.0, 0.0, 0.0],
+                axis_p2_m: [0.0, 1.0, 0.0],
+                erase_source: true,
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err_mirror_erase, DxfError::MutationError(_)));
+
+    // Non-erasing mutation on the handleless-raw drawing still preserves order cleanly!
+    let ok_ops = vec![DxfMutationOp::Move {
+        handles: vec!["900".into()],
+        delta_m: [1.0, 1.0, 0.0],
+    }];
+    let p_ok = preview_dxf_batch(
+        &no_handle_dxf,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ok_ops.clone(),
+        },
+    )
+    .unwrap();
+    let r_ok = apply_dxf_batch(
+        &no_handle_dxf,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p_ok.source_fingerprint,
+            preview_token: p_ok.preview_token,
+            approved: true,
+            approval_reference: "CF7D-HANDLELESS-MOVE".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ok_ops,
+        },
+    )
+    .unwrap();
+    assert!(r_ok.readback_verified && r_ok.preservation.order_preserved);
+    let hl_after = cemp_dxf::load_dxf_document(&no_handle_dxf).unwrap();
+    let hl_types: Vec<&str> = hl_after
+        .raw_scan
+        .model_entity_order
+        .iter()
+        .map(|t| t.entity_type.as_str())
+        .collect();
+    assert_eq!(hl_types, vec!["LINE", "WIPEOUT", "LINE"]);
+}

@@ -13,6 +13,10 @@ pub enum DxfEntitySupportClass {
     UnsupportedMutationBlocking,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Summary of DXF entity preservation and mutation eligibility.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DxfPreservationSummary {
@@ -23,8 +27,20 @@ pub struct DxfPreservationSummary {
     pub unsupported_blocking_count: usize,
     pub mutation_eligible: bool,
     pub lossless: bool,
+    #[serde(default = "default_true")]
+    pub order_preserved: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+/// Ordered standalone entity slot recorded during a raw ASCII DXF scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfOrderedEntityToken {
+    pub sequence_index: usize,
+    pub entity_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    pub support_class: DxfEntitySupportClass,
 }
 
 /// Single DXF group code + raw string value pair preserved for lossless entity round-trip.
@@ -65,6 +81,12 @@ pub struct RawHatchEntity {
     /// Raw coordinate bounds in DXF drawing units (before unit scaling).
     pub raw_bounds: Option<([f64; 3], [f64; 3])>,
     pub in_block_name: Option<String>,
+    #[serde(default)]
+    pub sequence_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_entity_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_entity_handle: Option<String>,
     pub raw_pairs: Vec<DxfRawCodePair>,
 }
 
@@ -79,6 +101,12 @@ pub struct RawPreservedEntity {
     pub owner_handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_block_name: Option<String>,
+    #[serde(default)]
+    pub sequence_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_entity_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_entity_handle: Option<String>,
     pub raw_pairs: Vec<DxfRawCodePair>,
 }
 
@@ -92,6 +120,8 @@ pub struct RawDxfScan {
     pub block_hatches: BTreeMap<String, Vec<RawHatchEntity>>,
     pub model_unsupported: Vec<RawPreservedEntity>,
     pub block_unsupported: BTreeMap<String, Vec<RawPreservedEntity>>,
+    pub model_entity_order: Vec<DxfOrderedEntityToken>,
+    pub block_entity_order: BTreeMap<String, Vec<DxfOrderedEntityToken>>,
     pub preservation: DxfPreservationSummary,
 }
 
@@ -134,6 +164,7 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
                 unsupported_blocking_count: 1,
                 mutation_eligible: false,
                 lossless: false,
+                order_preserved: false,
                 warnings: vec![
                     "Binary DXF detected: raw entity preservation is not implemented for binary DXF; mutation/export is blocked fail-closed to prevent silent data loss.".to_string(),
                 ],
@@ -149,6 +180,7 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
             format: "ascii".to_string(),
             mutation_eligible: true,
             lossless: true,
+            order_preserved: true,
             ..Default::default()
         },
         ..Default::default()
@@ -199,13 +231,60 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
         if section != Section::Entities && section != Section::Blocks {
             return;
         }
-        // VERTEX/SEQEND belong to parent POLYLINE/INSERT containers, not standalone entity count.
+        // VERTEX/SEQEND/ATTRIB belong to parent POLYLINE/INSERT containers, not standalone entity slots.
+        let is_subentity = matches!(upper.as_str(), "VERTEX" | "SEQEND" | "ATTRIB");
         if !matches!(upper.as_str(), "VERTEX" | "SEQEND") {
             scan.preservation.total_encountered_entities += 1;
         }
 
+        let extracted_handle = taken_pairs.iter().find_map(|p| {
+            let trimmed = p.value.trim();
+            if p.code == 5 && !trimmed.is_empty() {
+                let norm = trimmed.trim_start_matches('0');
+                Some(if norm.is_empty() {
+                    "0".to_string()
+                } else {
+                    norm.to_ascii_uppercase()
+                })
+            } else {
+                None
+            }
+        });
+
+        let support_class = classify_dxf_entity(&upper, scan.is_ascii);
+
+        let sequence_index = if !is_subentity {
+            if section == Section::Blocks {
+                if let Some(ref bname) = block_name {
+                    let list = scan.block_entity_order.entry(bname.clone()).or_default();
+                    let seq = list.len();
+                    list.push(DxfOrderedEntityToken {
+                        sequence_index: seq,
+                        entity_type: upper.clone(),
+                        handle: extracted_handle.clone(),
+                        support_class,
+                    });
+                    seq
+                } else {
+                    usize::MAX
+                }
+            } else {
+                let seq = scan.model_entity_order.len();
+                scan.model_entity_order.push(DxfOrderedEntityToken {
+                    sequence_index: seq,
+                    entity_type: upper.clone(),
+                    handle: extracted_handle.clone(),
+                    support_class,
+                });
+                seq
+            }
+        } else {
+            usize::MAX
+        };
+
         if upper == "HATCH" {
-            let hatch = parse_raw_hatch(taken_pairs, block_name.clone());
+            let mut hatch = parse_raw_hatch(taken_pairs, block_name.clone());
+            hatch.sequence_index = sequence_index;
             scan.preservation.raw_preserved_count += 1;
             if section == Section::Blocks {
                 if let Some(bname) = block_name {
@@ -220,7 +299,6 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
             return;
         }
 
-        let support_class = classify_dxf_entity(&upper, scan.is_ascii);
         match support_class {
             DxfEntitySupportClass::FullyStructured
             | DxfEntitySupportClass::StructuredWithRawSupplement => {
@@ -249,6 +327,9 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
                     layer,
                     owner_handle,
                     in_block_name: block_name.clone(),
+                    sequence_index,
+                    prev_entity_handle: None,
+                    next_entity_handle: None,
                     raw_pairs: taken_pairs,
                 };
                 if section == Section::Blocks {
@@ -429,7 +510,43 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
     );
     flush_layer(&mut current_layer, &mut scan.layer_flags);
 
+    populate_neighbor_handles(
+        &scan.model_entity_order,
+        &mut scan.model_hatches,
+        &mut scan.model_unsupported,
+    );
+    for (bname, order) in &scan.block_entity_order {
+        let bh = scan.block_hatches.entry(bname.clone()).or_default();
+        let bu = scan.block_unsupported.entry(bname.clone()).or_default();
+        populate_neighbor_handles(order, bh, bu);
+    }
+
     scan
+}
+
+fn populate_neighbor_handles(
+    order: &[DxfOrderedEntityToken],
+    hatches: &mut [RawHatchEntity],
+    unsupported: &mut [RawPreservedEntity],
+) {
+    let find_neighbors = |seq: usize| -> (Option<String>, Option<String>) {
+        if seq == usize::MAX || seq >= order.len() {
+            return (None, None);
+        }
+        let prev = order[..seq].iter().rev().find_map(|tok| tok.handle.clone());
+        let next = order[seq + 1..].iter().find_map(|tok| tok.handle.clone());
+        (prev, next)
+    };
+    for h in hatches {
+        let (prev, next) = find_neighbors(h.sequence_index);
+        h.prev_entity_handle = prev;
+        h.next_entity_handle = next;
+    }
+    for u in unsupported {
+        let (prev, next) = find_neighbors(u.sequence_index);
+        u.prev_entity_handle = prev;
+        u.next_entity_handle = next;
+    }
 }
 
 fn parse_raw_hatch(pairs: Vec<DxfRawCodePair>, in_block_name: Option<String>) -> RawHatchEntity {
@@ -609,6 +726,9 @@ fn parse_raw_hatch(pairs: Vec<DxfRawCodePair>, in_block_name: Option<String>) ->
         seed_point_count,
         raw_bounds,
         in_block_name,
+        sequence_index: 0,
+        prev_entity_handle: None,
+        next_entity_handle: None,
         raw_pairs: pairs,
     }
 }
