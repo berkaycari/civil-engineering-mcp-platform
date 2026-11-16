@@ -66,12 +66,20 @@ public static class AutoCadMutatorH3
                 if (op.Handles is not null)
                 {
                     bool isTransform = op.Op is "move" or "copy" or "rotate" or "scale" or "mirror";
+                    bool isOffset = op.Op == "offset";
                     foreach (string h in op.Handles)
                     {
                         ObjectId eid = ResolveEntityId(db, h);
-                        if (isTransform && tr.GetObject(eid, OpenMode.ForRead) is Entity targetEnt)
+                        if (tr.GetObject(eid, OpenMode.ForRead) is Entity targetEnt)
                         {
-                            EnsureTransformableEntity(targetEnt, op.Op);
+                            if (isTransform)
+                            {
+                                EnsureTransformableEntity(targetEnt, op.Op);
+                            }
+                            else if (isOffset)
+                            {
+                                EnsureValidOffsetTarget(targetEnt, op.OffsetDistance ?? 0.0);
+                            }
                         }
                     }
                 }
@@ -688,26 +696,28 @@ public static class AutoCadMutatorH3
                 }
                 case "offset":
                 {
+                    double offsetDist = op.OffsetDistance!.Value;
                     foreach (string h in op.Handles!)
                     {
                         var src = (Entity)tr.GetObject(ResolveEntityId(db, h), OpenMode.ForRead);
-                        if (src is Curve curve)
+                        EnsureValidOffsetTarget(src, offsetDist);
+                        var curve = (Curve)src;
+                        using DBObjectCollection col = curve.GetOffsetCurves(offsetDist);
+                        if (col.Count != 1 || col[0] is not Entity offEnt)
                         {
-                            DBObjectCollection col = curve.GetOffsetCurves(op.OffsetDistance!.Value);
-                            foreach (DBObject obj in col)
+                            foreach (DBObject extra in col)
                             {
-                                if (obj is Entity offEnt)
-                                {
-                                    ms.AppendEntity(offEnt);
-                                    tr.AddNewlyCreatedDBObject(offEnt, true);
-                                    created.Add(offEnt.Handle.ToString());
-                                }
+                                extra.Dispose();
                             }
+                            throw new HostExecutionException(
+                                "ERR_UNSUPPORTED_OFFSET_RESULT",
+                                $"Offset of '{h}' produced {col.Count} curves; expected exactly 1 single continuous offset entity.");
                         }
-                        else
-                        {
-                            throw new HostExecutionException("UNSUPPORTED_OFFSET_ENTITY", $"Offset requires Curve entity, got '{src.GetType().Name}'.");
-                        }
+                        if (!string.IsNullOrWhiteSpace(op.TargetLayer)) offEnt.Layer = op.TargetLayer!;
+                        if (op.ColorIndex.HasValue) offEnt.ColorIndex = op.ColorIndex.Value;
+                        ms.AppendEntity(offEnt);
+                        tr.AddNewlyCreatedDBObject(offEnt, true);
+                        created.Add(offEnt.Handle.ToString());
                     }
                     break;
                 }
@@ -1057,6 +1067,68 @@ public static class AutoCadMutatorH3
             throw new HostExecutionException(
                 "ERR_UNSUPPORTED_DIMENSION_SUBTYPE",
                 $"Transform operation '{opName}' is blocked for unsupported dimension entity '{dim.GetType().Name}'.");
+        }
+    }
+
+    private static void EnsureValidOffsetTarget(Entity src, double offsetDistance)
+    {
+        if (!double.IsFinite(offsetDistance) || Math.Abs(offsetDistance) <= 1e-12)
+        {
+            throw new HostExecutionException("ERR_INVALID_OFFSET", "offset_distance must be finite and non-zero.");
+        }
+        switch (src)
+        {
+            case Line line:
+                if (line.Length <= 1e-9)
+                {
+                    throw new HostExecutionException("ERR_INVALID_OFFSET_GEOMETRY", "Cannot offset zero-length LINE.");
+                }
+                break;
+            case Circle circle:
+                if (!double.IsFinite(circle.Radius + offsetDistance) || circle.Radius + offsetDistance <= 1e-9)
+                {
+                    throw new HostExecutionException(
+                        "ERR_INVALID_OFFSET_GEOMETRY",
+                        $"Circle offset {offsetDistance} yields non-positive radius {circle.Radius + offsetDistance}.");
+                }
+                break;
+            case Arc arc:
+                if (!double.IsFinite(arc.Radius + offsetDistance) || arc.Radius + offsetDistance <= 1e-9)
+                {
+                    throw new HostExecutionException(
+                        "ERR_INVALID_OFFSET_GEOMETRY",
+                        $"Arc offset {offsetDistance} yields non-positive radius {arc.Radius + offsetDistance}.");
+                }
+                break;
+            case Polyline pl:
+                if (pl.NumberOfVertices < 2 || (pl.Closed && pl.NumberOfVertices < 3))
+                {
+                    throw new HostExecutionException("ERR_UNSUPPORTED_OFFSET_GEOMETRY", "Polyline requires >= 2 vertices (or >= 3 if closed) to offset.");
+                }
+                for (int i = 0; i < pl.NumberOfVertices; i++)
+                {
+                    if (Math.Abs(pl.GetBulgeAt(i)) > 1e-9)
+                    {
+                        throw new HostExecutionException(
+                            "ERR_UNSUPPORTED_OFFSET_GEOMETRY",
+                            "Offset postcondition verification supports straight-segment LWPOLYLINE only (bulged vertices rejected).");
+                    }
+                }
+                int segCount = pl.Closed ? pl.NumberOfVertices : pl.NumberOfVertices - 1;
+                for (int i = 0; i < segCount; i++)
+                {
+                    Point2d a = pl.GetPoint2dAt(i);
+                    Point2d b = pl.GetPoint2dAt((i + 1) % pl.NumberOfVertices);
+                    if (a.GetDistanceTo(b) <= 1e-9)
+                    {
+                        throw new HostExecutionException("ERR_UNSUPPORTED_OFFSET_GEOMETRY", "Cannot offset polyline with zero-length segment.");
+                    }
+                }
+                break;
+            default:
+                throw new HostExecutionException(
+                    "UNSUPPORTED_OFFSET_ENTITY",
+                    $"Offset is supported only for LINE, CIRCLE, ARC, and straight-segment LWPOLYLINE, got '{src.GetType().Name}'.");
         }
     }
 #endif

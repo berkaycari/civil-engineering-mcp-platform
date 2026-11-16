@@ -511,20 +511,20 @@ public static class AutoCadPostconditionVerifier
                 }
                 case "offset":
                 {
+                    double offsetDist = op.OffsetDistance ?? 0.0;
                     foreach (string rawH in op.Handles ?? [])
                     {
                         if (!TryNextHandle(createdHandles, ref createIdx, manifest, $"offset({rawH})", out var h)) break;
-                        if (!workingEntities.TryGetValue(rawH, out var src))
+                        if (!workingEntities.TryGetValue(rawH, out var src)
+                            || !double.IsFinite(offsetDist)
+                            || Math.Abs(offsetDist) <= 1e-12
+                            || !TryComputeExpectedOffset(src, offsetDist, h, op.TargetLayer, op.ColorIndex, out var expectedOffset))
                         {
-                            manifest.MissingPostconditions.Add(rawH);
+                            manifest.MissingPostconditions.Add($"{h}:offset_unsupported_or_invalid({src?.EntityType ?? rawH})");
                             continue;
                         }
-                        manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
-                        {
-                            Handle = h,
-                            EntityType = src.EntityType,
-                            Layer = src.Layer,
-                        });
+                        workingEntities[h] = expectedOffset!;
+                        manifest.CreatedEntities.Add(expectedOffset!);
                     }
                     break;
                 }
@@ -1087,5 +1087,194 @@ public static class AutoCadPostconditionVerifier
         double dot = vx * ux + vy * uy;
         double px = p1[0] + dot * ux, py = p1[1] + dot * uy;
         return [2.0 * px - pt[0], 2.0 * py - pt[1], pt.Length > 2 ? pt[2] : 0.0];
+    }
+
+    private static bool TryComputeExpectedOffset(
+        EntityPostconditionSnapshot src,
+        double offsetDistance,
+        string createdHandle,
+        string? targetLayer,
+        int? colorIndex,
+        out EntityPostconditionSnapshot? expected)
+    {
+        expected = null;
+        string etype = src.EntityType.ToUpperInvariant();
+        string resolvedLayer = !string.IsNullOrWhiteSpace(targetLayer) ? targetLayer! : src.Layer;
+        short? resolvedColor = colorIndex.HasValue ? (short)colorIndex.Value : src.ColorIndex;
+
+        switch (etype)
+        {
+            case "LINE":
+            {
+                if (src.Start is not { Length: >= 2 } || src.End is not { Length: >= 2 }) return false;
+                double dx = src.End[0] - src.Start[0];
+                double dy = src.End[1] - src.Start[1];
+                double len = Math.Sqrt(dx * dx + dy * dy);
+                if (!double.IsFinite(len) || len <= 1e-9) return false;
+                // Empirically verified on AutoCAD 2027 Line.GetOffsetCurves(d): +d shifts along N_z x T = (-dy, dx) / len.
+                double nx = -dy / len;
+                double ny = dx / len;
+                double[] delta = [nx * offsetDistance, ny * offsetDistance, 0.0];
+                expected = new EntityPostconditionSnapshot
+                {
+                    Handle = createdHandle,
+                    EntityType = "LINE",
+                    Layer = resolvedLayer,
+                    ColorIndex = resolvedColor,
+                    Linetype = src.Linetype,
+                    LineweightHundredthsMm = src.LineweightHundredthsMm,
+                    Visible = src.Visible,
+                    Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
+                    Start = Shift(Pad3(src.Start), delta),
+                    End = Shift(Pad3(src.End), delta),
+                };
+                return true;
+            }
+            case "CIRCLE":
+            {
+                if (src.Center is not { Length: >= 2 } || !src.Radius.HasValue) return false;
+                double newR = src.Radius.Value + offsetDistance;
+                if (!double.IsFinite(newR) || newR <= 1e-9) return false;
+                expected = new EntityPostconditionSnapshot
+                {
+                    Handle = createdHandle,
+                    EntityType = "CIRCLE",
+                    Layer = resolvedLayer,
+                    ColorIndex = resolvedColor,
+                    Linetype = src.Linetype,
+                    LineweightHundredthsMm = src.LineweightHundredthsMm,
+                    Visible = src.Visible,
+                    Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
+                    Center = Pad3(src.Center),
+                    Radius = newR,
+                };
+                return true;
+            }
+            case "ARC":
+            {
+                if (src.Center is not { Length: >= 2 }
+                    || !src.Radius.HasValue
+                    || !src.StartAngleRad.HasValue
+                    || !src.EndAngleRad.HasValue)
+                {
+                    return false;
+                }
+                double newR = src.Radius.Value + offsetDistance;
+                if (!double.IsFinite(newR) || newR <= 1e-9) return false;
+                expected = new EntityPostconditionSnapshot
+                {
+                    Handle = createdHandle,
+                    EntityType = "ARC",
+                    Layer = resolvedLayer,
+                    ColorIndex = resolvedColor,
+                    Linetype = src.Linetype,
+                    LineweightHundredthsMm = src.LineweightHundredthsMm,
+                    Visible = src.Visible,
+                    Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
+                    Center = Pad3(src.Center),
+                    Radius = newR,
+                    StartAngleRad = src.StartAngleRad,
+                    EndAngleRad = src.EndAngleRad,
+                };
+                return true;
+            }
+            case "LWPOLYLINE":
+            {
+                if (src.Vertices is null || src.Vertices.Count < 2) return false;
+                if (src.Vertices.Any(v => Math.Abs(v.Bulge) > 1e-9)) return false;
+                bool isClosed = src.IsClosed ?? false;
+                int nVerts = src.Vertices.Count;
+                if (isClosed && nVerts < 3) return false;
+
+                int segCount = isClosed ? nVerts : nVerts - 1;
+                var segments = new List<(double Ax, double Ay, double Bx, double By, double Tx, double Ty)>(segCount);
+                for (int i = 0; i < segCount; i++)
+                {
+                    var p0 = src.Vertices[i];
+                    var p1 = src.Vertices[(i + 1) % nVerts];
+                    double dx = p1.X - p0.X;
+                    double dy = p1.Y - p0.Y;
+                    double len = Math.Sqrt(dx * dx + dy * dy);
+                    if (!double.IsFinite(len) || len <= 1e-9) return false;
+                    double tx = dx / len;
+                    double ty = dy / len;
+                    // Empirically verified on AutoCAD 2027 Polyline.GetOffsetCurves(d): +d shifts along T x N_z = (ty, -tx).
+                    double nx = ty;
+                    double ny = -tx;
+                    segments.Add((
+                        p0.X + nx * offsetDistance,
+                        p0.Y + ny * offsetDistance,
+                        p1.X + nx * offsetDistance,
+                        p1.Y + ny * offsetDistance,
+                        tx,
+                        ty));
+                }
+
+                var outVerts = new List<PolylineVertexSnapshot>(nVerts);
+                for (int i = 0; i < nVerts; i++)
+                {
+                    if (!isClosed && i == 0)
+                    {
+                        outVerts.Add(new PolylineVertexSnapshot { X = segments[0].Ax, Y = segments[0].Ay, Bulge = 0.0 });
+                        continue;
+                    }
+                    if (!isClosed && i == nVerts - 1)
+                    {
+                        var last = segments[^1];
+                        outVerts.Add(new PolylineVertexSnapshot { X = last.Bx, Y = last.By, Bulge = 0.0 });
+                        continue;
+                    }
+                    var prev = segments[(i - 1 + segCount) % segCount];
+                    var curr = segments[i % segCount];
+                    double det = prev.Tx * curr.Ty - prev.Ty * curr.Tx;
+                    if (Math.Abs(det) <= 1e-9)
+                    {
+                        double dotSame = prev.Tx * curr.Tx + prev.Ty * curr.Ty;
+                        if (dotSame <= 0.0) return false;
+                        outVerts.Add(new PolylineVertexSnapshot { X = curr.Ax, Y = curr.Ay, Bulge = 0.0 });
+                    }
+                    else
+                    {
+                        double rx = curr.Ax - prev.Bx;
+                        double ry = curr.Ay - prev.By;
+                        double t = (rx * curr.Ty - ry * curr.Tx) / det;
+                        double ix = prev.Bx + t * prev.Tx;
+                        double iy = prev.By + t * prev.Ty;
+                        if (!double.IsFinite(ix) || !double.IsFinite(iy)) return false;
+                        outVerts.Add(new PolylineVertexSnapshot { X = ix, Y = iy, Bulge = 0.0 });
+                    }
+                }
+
+                for (int i = 0; i < segCount; i++)
+                {
+                    var nv0 = outVerts[i];
+                    var nv1 = outVerts[(i + 1) % nVerts];
+                    double ndx = nv1.X - nv0.X;
+                    double ndy = nv1.Y - nv0.Y;
+                    double nlen = Math.Sqrt(ndx * ndx + ndy * ndy);
+                    if (!double.IsFinite(nlen) || nlen <= 1e-9) return false;
+                    double dotDir = (ndx / nlen) * segments[i].Tx + (ndy / nlen) * segments[i].Ty;
+                    if (dotDir <= 0.9) return false;
+                }
+
+                expected = new EntityPostconditionSnapshot
+                {
+                    Handle = createdHandle,
+                    EntityType = "LWPOLYLINE",
+                    Layer = resolvedLayer,
+                    ColorIndex = resolvedColor,
+                    Linetype = src.Linetype,
+                    LineweightHundredthsMm = src.LineweightHundredthsMm,
+                    Visible = src.Visible,
+                    Normal = src.Normal?.ToArray() ?? [0.0, 0.0, 1.0],
+                    Elevation = src.Elevation,
+                    IsClosed = isClosed,
+                    Vertices = outVerts,
+                };
+                return true;
+            }
+            default:
+                return false;
+        }
     }
 }

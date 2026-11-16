@@ -260,7 +260,8 @@ public static class Program
             ("H3FixAPostconditionVerificationSuite", TestH3FixAPostconditionVerificationAsync),
             ("H3FixBAuditMeasurementSuite", TestH3FixBAuditMeasurementAsync),
             ("H3FixDLayerMutationValidationSuite", TestH3FixDLayerMutationValidationAsync),
-            ("H3Cf7ADimensionVerificationSuite", TestH3Cf7ADimensionVerificationAsync)
+            ("H3Cf7ADimensionVerificationSuite", TestH3Cf7ADimensionVerificationAsync),
+            ("H3Cf7BOffsetVerificationSuite", TestH3Cf7BOffsetVerificationAsync)
         };
 
         int passed = 0;
@@ -2775,6 +2776,299 @@ public static class Program
             var res = AutoCadPostconditionVerifier.Verify(m, new FakeReadbackSource(), 4);
             Assert(!res.Verified && m.MissingPostconditions.Contains("DU"),
                 "Case 14b: Transforming unsupported existing dimension must record MissingPostconditions and fail");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3Cf7BOffsetVerificationAsync()
+    {
+        // 1-3. LINE +d, -d, and wrong distance/side mismatch
+        {
+            var pre = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["L1"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "L1",
+                    EntityType = "LINE",
+                    Layer = "WALL",
+                    Normal = [0, 0, 1],
+                    Start = [0, 0, 0],
+                    End = [100, 0, 0]
+                }
+            };
+            var mPos = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["L1"], OffsetDistance = 10.0 }],
+                ["L1_POS"], [], []);
+            var srcPos = new FakeReadbackSource();
+            srcPos.LiveHandles.Add("L1_POS");
+            srcPos.Entities["L1_POS"] = new EntityPostconditionSnapshot
+            {
+                Handle = "L1_POS",
+                EntityType = "LINE",
+                Layer = "WALL",
+                Normal = [0, 0, 1],
+                Start = [0, 10, 0],
+                End = [100, 10, 0]
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mPos, srcPos, 4).Verified, "Case 1: LINE +10 offset must verify along left normal");
+
+            // Wrong side
+            srcPos.Entities["L1_POS"].Start = [0, -10, 0];
+            srcPos.Entities["L1_POS"].End = [100, -10, 0];
+            Assert(!AutoCadPostconditionVerifier.Verify(mPos, srcPos, 4).Verified, "Case 3: LINE wrong offset side must fail verification");
+
+            // Negative offset
+            var mNeg = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["L1"], OffsetDistance = -10.0 }],
+                ["L1_NEG"], [], []);
+            var srcNeg = new FakeReadbackSource();
+            srcNeg.LiveHandles.Add("L1_NEG");
+            srcNeg.Entities["L1_NEG"] = new EntityPostconditionSnapshot
+            {
+                Handle = "L1_NEG",
+                EntityType = "LINE",
+                Layer = "WALL",
+                Normal = [0, 0, 1],
+                Start = [0, -10, 0],
+                End = [100, -10, 0]
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mNeg, srcNeg, 4).Verified, "Case 2: LINE -10 offset must verify along right normal");
+        }
+
+        // 4-6. CIRCLE outward, inward, non-positive radius rejection, wrong radius
+        {
+            var pre = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["C1"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "C1",
+                    EntityType = "CIRCLE",
+                    Layer = "COL",
+                    Normal = [0, 0, 1],
+                    Center = [10, 20, 0],
+                    Radius = 50.0
+                }
+            };
+            var mOut = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["C1"], OffsetDistance = 15.0 }],
+                ["C_OUT"], [], []);
+            var srcOut = new FakeReadbackSource();
+            srcOut.LiveHandles.Add("C_OUT");
+            srcOut.Entities["C_OUT"] = new EntityPostconditionSnapshot
+            {
+                Handle = "C_OUT",
+                EntityType = "CIRCLE",
+                Layer = "COL",
+                Normal = [0, 0, 1],
+                Center = [10, 20, 0],
+                Radius = 65.0
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mOut, srcOut, 4).Verified, "Case 4: CIRCLE +15 offset must verify R=65");
+
+            srcOut.Entities["C_OUT"].Radius = 50.0;
+            Assert(AutoCadPostconditionVerifier.Verify(mOut, srcOut, 4).Mismatches.Any(m => m.Field == "radius"),
+                "Case 6: CIRCLE un-offset radius must fail verification");
+
+            var mIn = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["C1"], OffsetDistance = -15.0 }],
+                ["C_IN"], [], []);
+            var srcIn = new FakeReadbackSource();
+            srcIn.LiveHandles.Add("C_IN");
+            srcIn.Entities["C_IN"] = new EntityPostconditionSnapshot
+            {
+                Handle = "C_IN",
+                EntityType = "CIRCLE",
+                Layer = "COL",
+                Normal = [0, 0, 1],
+                Center = [10, 20, 0],
+                Radius = 35.0
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mIn, srcIn, 4).Verified, "Case 5a: CIRCLE -15 offset must verify R=35");
+
+            var mBad = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["C1"], OffsetDistance = -50.0 }],
+                ["C_BAD"], [], []);
+            Assert(!AutoCadPostconditionVerifier.Verify(mBad, new FakeReadbackSource(), 4).Verified
+                && mBad.MissingPostconditions.Any(s => s.StartsWith("C_BAD:", StringComparison.Ordinal)),
+                "Case 5b: CIRCLE inward offset yielding R<=0 must fail closed");
+        }
+
+        // 7. ARC offset preserves angles and updates radius
+        {
+            var pre = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A1"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "A1",
+                    EntityType = "ARC",
+                    Layer = "ARC_L",
+                    Normal = [0, 0, 1],
+                    Center = [0, 0, 0],
+                    Radius = 50.0,
+                    StartAngleRad = 0.0,
+                    EndAngleRad = Math.PI * 0.5
+                }
+            };
+            var mArc = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                pre, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["A1"], OffsetDistance = 10.0 }],
+                ["A_OUT"], [], []);
+            var srcArc = new FakeReadbackSource();
+            srcArc.LiveHandles.Add("A_OUT");
+            srcArc.Entities["A_OUT"] = new EntityPostconditionSnapshot
+            {
+                Handle = "A_OUT",
+                EntityType = "ARC",
+                Layer = "ARC_L",
+                Normal = [0, 0, 1],
+                Center = [0, 0, 0],
+                Radius = 60.0,
+                StartAngleRad = 0.0,
+                EndAngleRad = Math.PI * 0.5
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mArc, srcArc, 4).Verified, "Case 7a: ARC +10 offset must verify R=60 and angles");
+            srcArc.Entities["A_OUT"].EndAngleRad = Math.PI;
+            Assert(!AutoCadPostconditionVerifier.Verify(mArc, srcArc, 4).Verified, "Case 7b: ARC wrong end angle must fail");
+        }
+
+        // 8-10. Closed CCW & open LWPOLYLINE mitered offsets + collapsed inward rejection
+        {
+            var prePl = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["PL_CLOSED"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "PL_CLOSED",
+                    EntityType = "LWPOLYLINE",
+                    Layer = "SLAB",
+                    Normal = [0, 0, 1],
+                    Elevation = 0.0,
+                    IsClosed = true,
+                    Vertices =
+                    [
+                        new() { X = 0, Y = 0 },
+                        new() { X = 100, Y = 0 },
+                        new() { X = 100, Y = 100 },
+                        new() { X = 0, Y = 100 }
+                    ]
+                },
+                ["PL_OPEN"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "PL_OPEN",
+                    EntityType = "LWPOLYLINE",
+                    Layer = "WALL",
+                    Normal = [0, 0, 1],
+                    Elevation = 0.0,
+                    IsClosed = false,
+                    Vertices =
+                    [
+                        new() { X = 0, Y = 0 },
+                        new() { X = 100, Y = 0 },
+                        new() { X = 100, Y = 100 }
+                    ]
+                }
+            };
+            var mClosed = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                prePl, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["PL_CLOSED"], OffsetDistance = 10.0 }],
+                ["PL_C_OUT"], [], []);
+            var srcPl = new FakeReadbackSource();
+            srcPl.LiveHandles.Add("PL_C_OUT");
+            srcPl.Entities["PL_C_OUT"] = new EntityPostconditionSnapshot
+            {
+                Handle = "PL_C_OUT",
+                EntityType = "LWPOLYLINE",
+                Layer = "SLAB",
+                Normal = [0, 0, 1],
+                Elevation = 0.0,
+                IsClosed = true,
+                Vertices =
+                [
+                    new() { X = -10, Y = -10 },
+                    new() { X = 110, Y = -10 },
+                    new() { X = 110, Y = 110 },
+                    new() { X = -10, Y = 110 }
+                ]
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mClosed, srcPl, 4).Verified, "Case 8a: Closed CCW LWPOLYLINE +10 outward miter must verify");
+
+            srcPl.Entities["PL_C_OUT"].Vertices![1].X = 115.0;
+            Assert(!AutoCadPostconditionVerifier.Verify(mClosed, srcPl, 4).Verified, "Case 8b: LWPOLYLINE wrong vertex coordinate must fail");
+
+            var mOpen = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                prePl, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["PL_OPEN"], OffsetDistance = 10.0 }],
+                ["PL_O_OUT"], [], []);
+            var srcOpen = new FakeReadbackSource();
+            srcOpen.LiveHandles.Add("PL_O_OUT");
+            srcOpen.Entities["PL_O_OUT"] = new EntityPostconditionSnapshot
+            {
+                Handle = "PL_O_OUT",
+                EntityType = "LWPOLYLINE",
+                Layer = "WALL",
+                Normal = [0, 0, 1],
+                Elevation = 0.0,
+                IsClosed = false,
+                Vertices =
+                [
+                    new() { X = 0, Y = -10 },
+                    new() { X = 110, Y = -10 },
+                    new() { X = 110, Y = 100 }
+                ]
+            };
+            Assert(AutoCadPostconditionVerifier.Verify(mOpen, srcOpen, 4).Verified, "Case 9: Open LWPOLYLINE +10 mitered offset must verify");
+
+            var mCollapse = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                prePl, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["PL_CLOSED"], OffsetDistance = -60.0 }],
+                ["PL_COLLAPSE"], [], []);
+            Assert(!AutoCadPostconditionVerifier.Verify(mCollapse, new FakeReadbackSource(), 4).Verified
+                && mCollapse.MissingPostconditions.Any(s => s.StartsWith("PL_COLLAPSE:", StringComparison.Ordinal)),
+                "Case 10: Collapsed inward LWPOLYLINE offset must fail closed");
+        }
+
+        // 11-12. Bulged LWPOLYLINE and unsupported entity fail closed
+        {
+            var preBad = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["PL_BULGE"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "PL_BULGE",
+                    EntityType = "LWPOLYLINE",
+                    Layer = "0",
+                    IsClosed = false,
+                    Vertices = [new() { X = 0, Y = 0, Bulge = 0.5 }, new() { X = 10, Y = 0 }]
+                },
+                ["TXT1"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "TXT1",
+                    EntityType = "TEXT",
+                    Layer = "0",
+                    TextPosition = [0, 0, 0],
+                    TextValue = "HELLO",
+                    TextHeight = 2.5
+                }
+            };
+            var mBulge = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                preBad, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["PL_BULGE"], OffsetDistance = 5.0 }],
+                ["B1"], [], []);
+            Assert(!AutoCadPostconditionVerifier.Verify(mBulge, new FakeReadbackSource(), 4).Verified
+                && mBulge.MissingPostconditions.Any(s => s.StartsWith("B1:", StringComparison.Ordinal)),
+                "Case 11: Bulged LWPOLYLINE offset must fail closed");
+
+            var mUnsupp = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                preBad, new Dictionary<string, LayerPostconditionSnapshot>(),
+                [new AutoCadEditOpDto { Op = "offset", Handles = ["TXT1"], OffsetDistance = 5.0 }],
+                ["U1"], [], []);
+            Assert(!AutoCadPostconditionVerifier.Verify(mUnsupp, new FakeReadbackSource(), 4).Verified
+                && mUnsupp.MissingPostconditions.Any(s => s.StartsWith("U1:", StringComparison.Ordinal)),
+                "Case 12: Unsupported entity type offset must fail closed");
         }
 
         return Task.CompletedTask;
