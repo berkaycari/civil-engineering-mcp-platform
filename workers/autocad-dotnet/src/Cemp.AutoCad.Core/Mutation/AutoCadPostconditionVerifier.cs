@@ -921,6 +921,13 @@ public static class AutoCadPostconditionVerifier
         dst.Center = MirrorPt(dst.Center, p1, ux, uy);
         dst.InsertionPoint = MirrorPt(dst.InsertionPoint, p1, ux, uy);
         dst.TextPosition = MirrorPt(dst.TextPosition, p1, ux, uy);
+        if (dst.Normal is { Length: >= 3 })
+        {
+            // AutoCAD Matrix3d.Mirroring(Line3d) rotates 180 deg around the XY axis (ux, uy, 0):
+            // n' = 2 * (n . u) * u - n (negating Z normal [0,0,1] -> [0,0,-1]).
+            double dotN = dst.Normal[0] * ux + dst.Normal[1] * uy;
+            dst.Normal = [2.0 * dotN * ux - dst.Normal[0], 2.0 * dotN * uy - dst.Normal[1], -dst.Normal[2]];
+        }
         if (dst.StartAngleRad.HasValue && dst.EndAngleRad.HasValue)
         {
             double axisAngle = Math.Atan2(uy, ux);

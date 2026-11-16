@@ -362,24 +362,45 @@ public static class AutoCadDocumentLifecycleManager
         string tempLogDir = Path.Combine(Path.GetTempPath(), $"cemp_audit_{Guid.NewGuid():N}");
         object? prevLogMode = null;
         object? prevLogPath = null;
+        object? prevAuditCtl = null;
         bool isActive = ReferenceEquals(targetDoc, Application.DocumentManager?.MdiActiveDocument);
 
         try
         {
             using (DocumentLock _ = targetDoc.LockDocument())
             {
-                if (isActive && targetDoc.Editor is not null)
+                bool logEnabled = false;
+                string? adtPath = null;
+                try
                 {
-                    Directory.CreateDirectory(tempLogDir);
-                    prevLogMode = Application.GetSystemVariable("LOGFILEMODE");
-                    prevLogPath = Application.GetSystemVariable("LOGFILEPATH");
+                    prevAuditCtl = Application.GetSystemVariable("AUDITCTL");
+                    Application.SetSystemVariable("AUDITCTL", 1);
+                }
+                catch { }
+
+                if (isActive)
+                {
                     try
                     {
+                        Directory.CreateDirectory(tempLogDir);
+                        prevLogMode = Application.GetSystemVariable("LOGFILEMODE");
+                        prevLogPath = Application.GetSystemVariable("LOGFILEPATH");
                         Application.SetSystemVariable("LOGFILEPATH", tempLogDir);
                         Application.SetSystemVariable("LOGFILEMODE", 1);
-                        targetDoc.Editor.Command("_.AUDIT", fix ? "_Y" : "_N");
+                        logEnabled = true;
                     }
-                    finally
+                    catch { }
+                }
+
+                try
+                {
+                    // Note: DatabaseExtension.Audit(fix, true) echoes audit counts when log/echo is active
+                    // without colliding with an already-running command context (unlike Editor.Command).
+                    db.Audit(fix, logEnabled);
+                }
+                finally
+                {
+                    if (logEnabled)
                     {
                         try { Application.SetSystemVariable("LOGFILEMODE", 0); } catch { }
                         if (prevLogPath is not null)
@@ -391,7 +412,33 @@ public static class AutoCadDocumentLifecycleManager
                             try { Application.SetSystemVariable("LOGFILEMODE", prevLogMode); } catch { }
                         }
                     }
+                    if (prevAuditCtl is not null)
+                    {
+                        try { Application.SetSystemVariable("AUDITCTL", prevAuditCtl); } catch { }
+                    }
+                }
 
+                if (!string.IsNullOrWhiteSpace(db.Filename) && File.Exists(db.Filename))
+                {
+                    string candidateAdt = Path.ChangeExtension(db.Filename, ".adt");
+                    if (File.Exists(candidateAdt))
+                    {
+                        adtPath = candidateAdt;
+                    }
+                }
+
+                if (adtPath is not null)
+                {
+                    string rawAdt = Encoding.UTF8.GetString(ReadAllBytesShared(adtPath));
+                    var parsedAdt = AuditResultHelper.ParseAuditOutput(rawAdt, fix, "autocad_adt_file");
+                    if (parsedAdt.AuditStatus == "measured")
+                    {
+                        return parsedAdt;
+                    }
+                }
+
+                if (logEnabled && Directory.Exists(tempLogDir))
+                {
                     string? logFile = Directory.EnumerateFiles(tempLogDir, "*.log")
                         .OrderByDescending(File.GetLastWriteTimeUtc)
                         .FirstOrDefault();
@@ -400,21 +447,13 @@ public static class AutoCadDocumentLifecycleManager
                         string rawLog = Encoding.UTF8.GetString(ReadAllBytesShared(logFile));
                         return AuditResultHelper.ParseAuditOutput(rawLog, fix, "autocad_command_log");
                     }
-
-                    return AuditResultHelper.Unavailable(
-                        fix,
-                        "autocad_command_log",
-                        "missing_log_file",
-                        $"AUDIT command executed (fixErrors={fix}), but no command log file was produced; counts unavailable.");
                 }
 
-                // Non-active database fallback: DatabaseExtension.Audit returns void and does not expose aggregate counts.
-                db.Audit(fix, false);
                 return AuditResultHelper.Unavailable(
                     fix,
                     "managed_db_audit_only",
                     "managed_api_no_counts",
-                    $"Database.Audit(fixErrors={fix}) executed on non-active database; managed API does not expose aggregate error counts.");
+                    $"Database.Audit(fixErrors={fix}) completed; AutoCAD managed API returns void and no .adt/log summary was available, so aggregate counts are unavailable.");
             }
         }
         catch (Exception ex)

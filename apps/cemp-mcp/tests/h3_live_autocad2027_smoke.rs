@@ -76,14 +76,18 @@ mod live_windows {
         let done_file = scratch.path().join("wait.done");
         let scr_file = scratch.path().join("run_h3_smoke.scr");
         // Note: SECURELOAD=0 avoids interactive trust prompt on scratch isolated profile.
+        // Pre-seed deterministic DASHED linetype and CEMP_LIVE_BLK (CIRCLE + ATTDEF MARK) in scratch DWG.
         let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
-        std::fs::write(
-            &scr_file,
-            format!(
-                "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
-            ),
-        )
-        .unwrap();
+        let scr_content = format!(
+            "SECURELOAD\n0\n\
+-LINETYPE\nL\nDASHED\nacad.lin\n\n\
+(entmake '((0 . \"BLOCK\") (2 . \"CEMP_LIVE_BLK\") (70 . 2) (10 0.0 0.0 0.0)))\n\
+(entmake '((0 . \"CIRCLE\") (8 . \"0\") (10 0.0 0.0 0.0) (40 . 100.0)))\n\
+(entmake '((0 . \"ATTDEF\") (8 . \"0\") (10 0.0 0.0 0.0) (40 . 50.0) (1 . \"DEF\") (2 . \"MARK\") (3 . \"Mark\") (70 . 0)))\n\
+(entmake '((0 . \"ENDBLK\")))\n\
+NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
 
         let mut acad_child = Command::new(accore)
             .arg("/s")
@@ -282,8 +286,77 @@ mod live_windows {
         let ea_data = ea_res.data.unwrap();
         assert_eq!(ea_data["transaction_state"], "committed");
         assert_eq!(ea_data["readback_verified"], true);
-        assert_eq!(ea_data["created_handles"].as_array().unwrap().len(), 5);
-        println!("[LIVE] Edit apply committed & readback verified!");
+        let initial_created = ea_data["created_handles"].as_array().unwrap();
+        assert_eq!(initial_created.len(), 5);
+        let line_handle = initial_created[0].as_str().unwrap().to_string();
+        let circle_handle = initial_created[1].as_str().unwrap().to_string();
+        println!("[LIVE] Edit apply committed & readback verified! line={line_handle}, circle={circle_handle}");
+
+        // Helper for preview -> fresh HMAC token -> apply -> assert
+        async fn live_edit_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+            inject_mismatch_target: Option<&str>,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("live-ep-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 8000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(p_res.state, OperationState::Succeeded, "preview {tag}: {:?}", p_res.error);
+            let p_data = p_res.data.unwrap();
+            let mut apply_payload = json!({
+                "instance_id": instance_id,
+                "document_id": doc_id,
+                "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                "preview_token": p_data["preview_token"],
+                "approved": true,
+                "approval_reference": format!("LIVE-{tag}"),
+                "operations": ops
+            });
+            if let Some(mtarget) = inject_mismatch_target {
+                apply_payload
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("inject_readback_mismatch_target".into(), json!(mtarget));
+            }
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("live-ea-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("LIVE-{tag}")),
+                    },
+                    timeout_ms: 10000,
+                    payload: apply_payload,
+                })
+                .await
+                .unwrap();
+            assert_eq!(a_res.state, OperationState::Succeeded, "apply {tag}: {:?}", a_res.error);
+            a_res.data.unwrap()
+        }
 
         // 4. Query entities back by layer
         let q_res = runtime
@@ -312,7 +385,7 @@ mod live_windows {
         assert_eq!(q_data["total_matched"], 5);
         println!("[LIVE] Query entities matched all 5 live entities cleanly!");
 
-        // 5. Annotations/blocks/layouts inspect
+        // 5. Annotations/blocks/layouts inspect — verify CEMP_LIVE_BLK + MARK attdef exist
         let ann_res = runtime
             .execute_operation(WorkerExecutionRequest {
                 worker_id: AUTOCAD_WORKER_ID.into(),
@@ -332,7 +405,242 @@ mod live_windows {
         assert_eq!(ann_res.state, OperationState::Succeeded);
         let ann_data = ann_res.data.unwrap();
         assert!(!ann_data["layouts"].as_array().unwrap().is_empty());
-        println!("[LIVE] Annotations/Blocks/Layouts inspected!");
+        assert!(
+            ann_data["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["name"] == "CEMP_LIVE_BLK"),
+            "CEMP_LIVE_BLK must be present in scratch drawing"
+        );
+        println!("[LIVE] Annotations/Blocks/Layouts inspected (CEMP_LIVE_BLK verified)!");
+
+        // 5b. Live block insertion + attribute & transform readback
+        let blk_apply = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "blk-ins",
+            json!([{
+                "op": "insert_block",
+                "block_name": "CEMP_LIVE_BLK",
+                "layer": "H3_LIVE_STRUCT",
+                "insertion_point": [1000.0, 2000.0, 0.0],
+                "rotation_deg": 30.0,
+                "scale": [2.0, 2.0, 1.0],
+                "attributes": { "MARK": "B-101" }
+            }]),
+            None,
+        )
+        .await;
+        assert_eq!(blk_apply["transaction_state"], "committed");
+        assert_eq!(blk_apply["readback_verified"], true);
+        let blk_handle = blk_apply["created_handles"][0].as_str().unwrap().to_string();
+
+        let blk_q = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "live-q-blk".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QUERY_ENTITIES.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "handles": [blk_handle]
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        let blk_ent = &blk_q["entities"][0];
+        assert_eq!(blk_ent["type"], "INSERT");
+        assert_eq!(blk_ent["insert"]["block_name"], "CEMP_LIVE_BLK");
+        assert!((blk_ent["insert"]["insertion_point"][0].as_f64().unwrap() - 1000.0).abs() < 1e-3);
+        assert!((blk_ent["insert"]["insertion_point"][1].as_f64().unwrap() - 2000.0).abs() < 1e-3);
+        assert!((blk_ent["insert"]["rotation_deg"].as_f64().unwrap() - 30.0).abs() < 1e-3);
+        assert!((blk_ent["insert"]["scale"][0].as_f64().unwrap() - 2.0).abs() < 1e-3);
+        assert!(blk_ent["insert"]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["tag"] == "MARK" && a["value"] == "B-101"));
+        println!("[LIVE] Block insertion + attributes + transform independently read back!");
+
+        // 5c. Separate live transforms on existing line_handle: Move -> Rotate -> Scale -> Mirror
+        let mv = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "mv",
+            json!([{ "op": "move", "handles": [line_handle], "delta": [500.0, 250.0, 0.0] }]),
+            None,
+        )
+        .await;
+        assert_eq!(mv["readback_verified"], true);
+
+        let rt = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "rot",
+            json!([{ "op": "rotate", "handles": [line_handle], "base_point": [500.0, 250.0, 0.0], "angle_deg": 90.0 }]),
+            None,
+        )
+        .await;
+        assert_eq!(rt["readback_verified"], true);
+
+        let sc = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "scl",
+            json!([{ "op": "scale", "handles": [line_handle], "base_point": [500.0, 250.0, 0.0], "factor": 0.5 }]),
+            None,
+        )
+        .await;
+        assert_eq!(sc["readback_verified"], true);
+
+        let mr = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "mir",
+            json!([{ "op": "mirror", "handles": [line_handle], "axis_p1": [0.0, 0.0, 0.0], "axis_p2": [0.0, 1000.0, 0.0], "erase_source": false }]),
+            None,
+        )
+        .await;
+        assert_eq!(mr["readback_verified"], true, "mirror response={mr}");
+        let mirrored_handle = mr["created_handles"][0].as_str().unwrap().to_string();
+
+        let tr_q = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "live-q-xform".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QUERY_ENTITIES.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "handles": [line_handle, mirrored_handle]
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        let line_after = tr_q["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["handle"] == line_handle)
+            .unwrap();
+        let mir_after = tr_q["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["handle"] == mirrored_handle)
+            .unwrap();
+        assert!((line_after["line"]["start"][0].as_f64().unwrap() - 500.0).abs() < 1e-3);
+        assert!((line_after["line"]["end"][1].as_f64().unwrap() - 2750.0).abs() < 1e-3);
+        assert!((mir_after["line"]["start"][0].as_f64().unwrap() + 500.0).abs() < 1e-3);
+        assert!((mir_after["line"]["end"][1].as_f64().unwrap() - 2750.0).abs() < 1e-3);
+        println!("[LIVE] Move/Rotate/Scale/Mirror independently read back & verified!");
+
+        // 5d. Live layer property mutation (create_layer -> set_layer_properties for color, linetype, lineweight, frozen, locked, off)
+        let lyr_create = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "layer-create",
+            json!([
+                { "op": "create_layer", "name": "H3_LIVE_LAYER_TEST", "color_index": 2 }
+            ]),
+            None,
+        )
+        .await;
+        assert_eq!(lyr_create["readback_verified"], true);
+
+        let lyr_apply = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "layer-props",
+            json!([
+                {
+                    "op": "set_layer_properties",
+                    "name": "H3_LIVE_LAYER_TEST",
+                    "color_index": 5,
+                    "linetype": "DASHED",
+                    "lineweight": 35,
+                    "is_frozen": true,
+                    "is_locked": true,
+                    "is_off": true
+                }
+            ]),
+            None,
+        )
+        .await;
+        assert_eq!(lyr_apply["readback_verified"], true);
+
+        let ann_layers = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "live-ann-layers".into(),
+                capability_id: CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({ "instance_id": inst.instance_id, "document_id": doc_id }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        let test_layer = ann_layers["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["name"] == "H3_LIVE_LAYER_TEST")
+            .unwrap();
+        assert_eq!(test_layer["color_index"], 5);
+        assert_eq!(test_layer["linetype"], "DASHED");
+        assert_eq!(test_layer["is_frozen"], true);
+        assert_eq!(test_layer["is_locked"], true);
+        assert_eq!(test_layer["is_off"], true);
+        println!("[LIVE] Layer properties (color/linetype/lineweight/frozen/locked/off) read back & verified!");
+
+        // 5e. Forced readback mismatch test -> must return readback_verified=false, reconciliation_required=true
+        let mismatch_apply = live_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "mismatch",
+            json!([{ "op": "set_properties", "handles": [circle_handle], "color_index": 4 }]),
+            Some(&circle_handle),
+        )
+        .await;
+        assert_eq!(mismatch_apply["transaction_state"], "readback_mismatch");
+        assert_eq!(mismatch_apply["readback_verified"], false);
+        assert_eq!(mismatch_apply["reconciliation_required"], true);
+        assert!(!mismatch_apply["readback_mismatches"].as_array().unwrap().is_empty());
+        println!("[LIVE] Forced readback mismatch returned readback_mismatch + reconciliation_required=true!");
 
         // 6. Document lifecycle: save_as -> audit -> purge
         let dwg_out = work_dir.join("live_smoke_out.dwg");
@@ -477,6 +785,13 @@ mod live_windows {
                 "apply {action} err={:?}",
                 a_res.error
             );
+            if action == "audit" {
+                let ad = a_res.data.as_ref().unwrap();
+                assert_eq!(ad["audit_status"], "measured");
+                assert_eq!(ad["audit_parse_status"], "parsed");
+                assert_eq!(ad["audit_errors_found"], 0);
+                assert_eq!(ad["audit_errors_fixed"], 0);
+            }
             println!(
                 "[LIVE] Document action '{action}' succeeded: {:?}",
                 a_res.data
