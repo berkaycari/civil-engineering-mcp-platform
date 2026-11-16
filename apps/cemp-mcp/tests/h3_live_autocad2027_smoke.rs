@@ -285,8 +285,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         );
         let ea_data = ea_res.data.unwrap();
         assert_eq!(
-            ea_data["transaction_state"],
-            "committed",
+            ea_data["transaction_state"], "committed",
             "ea_data={ea_data:?}"
         );
         assert_eq!(ea_data["readback_verified"], true);
