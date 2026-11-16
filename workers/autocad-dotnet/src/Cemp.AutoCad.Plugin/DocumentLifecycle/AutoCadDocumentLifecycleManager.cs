@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Core.DocumentLifecycle;
 using Cemp.AutoCad.Core.Mutation;
 using Cemp.AutoCad.Plugin.Inspection;
 
@@ -300,20 +301,8 @@ public static class AutoCadDocumentLifecycleManager
             case "audit":
             {
                 bool fix = inner.FixErrors ?? false;
-                using (DocumentLock _ = targetDoc.LockDocument())
-                {
-                    db.Audit(fix, false);
-                }
-                return new AutoCadDocumentApplyResponse
-                {
-                    InstanceId = instanceId,
-                    DocumentId = targetDocId,
-                    Action = "audit",
-                    Succeeded = true,
-                    AuditErrorsFound = 0,
-                    AuditErrorsFixed = fix ? 0 : 0,
-                    Summary = $"Completed Database.Audit(fixErrors={fix})."
-                };
+                AuditMeasurementResult auditRes = ExecuteMeasuredAudit(targetDoc, db, fix);
+                return auditRes.ToResponse(instanceId, targetDocId);
             }
 
             case "inspect_xrefs":
@@ -344,6 +333,16 @@ public static class AutoCadDocumentLifecycleManager
             signingKey, consumedNonces, request.PreviewToken, instanceId, docId,
             inner.ProjectId, inner.ProjectRevision, planSha, expectedDigest);
 
+        if (inner.Action == "audit")
+        {
+            return AuditResultHelper.Unavailable(
+                inner.FixErrors ?? false,
+                "simulated_session",
+                "simulated_no_counts",
+                $"Simulated audit (fixErrors={inner.FixErrors ?? false}); real counts unavailable in simulated session."
+            ).ToResponse(instanceId, docId);
+        }
+
         return new AutoCadDocumentApplyResponse
         {
             InstanceId = instanceId,
@@ -358,6 +357,80 @@ public static class AutoCadDocumentLifecycleManager
     }
 
 #if AUTOCAD_SDK_AVAILABLE
+    private static AuditMeasurementResult ExecuteMeasuredAudit(Document targetDoc, Database db, bool fix)
+    {
+        string tempLogDir = Path.Combine(Path.GetTempPath(), $"cemp_audit_{Guid.NewGuid():N}");
+        object? prevLogMode = null;
+        object? prevLogPath = null;
+        bool isActive = ReferenceEquals(targetDoc, Application.DocumentManager?.MdiActiveDocument);
+
+        try
+        {
+            using (DocumentLock _ = targetDoc.LockDocument())
+            {
+                if (isActive && targetDoc.Editor is not null)
+                {
+                    Directory.CreateDirectory(tempLogDir);
+                    prevLogMode = Application.GetSystemVariable("LOGFILEMODE");
+                    prevLogPath = Application.GetSystemVariable("LOGFILEPATH");
+                    try
+                    {
+                        Application.SetSystemVariable("LOGFILEPATH", tempLogDir);
+                        Application.SetSystemVariable("LOGFILEMODE", 1);
+                        targetDoc.Editor.Command("_.AUDIT", fix ? "_Y" : "_N");
+                    }
+                    finally
+                    {
+                        try { Application.SetSystemVariable("LOGFILEMODE", 0); } catch { }
+                        if (prevLogPath is not null)
+                        {
+                            try { Application.SetSystemVariable("LOGFILEPATH", prevLogPath); } catch { }
+                        }
+                        if (prevLogMode is not null)
+                        {
+                            try { Application.SetSystemVariable("LOGFILEMODE", prevLogMode); } catch { }
+                        }
+                    }
+
+                    string? logFile = Directory.EnumerateFiles(tempLogDir, "*.log")
+                        .OrderByDescending(File.GetLastWriteTimeUtc)
+                        .FirstOrDefault();
+                    if (logFile is not null)
+                    {
+                        string rawLog = Encoding.UTF8.GetString(ReadAllBytesShared(logFile));
+                        return AuditResultHelper.ParseAuditOutput(rawLog, fix, "autocad_command_log");
+                    }
+
+                    return AuditResultHelper.Unavailable(
+                        fix,
+                        "autocad_command_log",
+                        "missing_log_file",
+                        $"AUDIT command executed (fixErrors={fix}), but no command log file was produced; counts unavailable.");
+                }
+
+                // Non-active database fallback: DatabaseExtension.Audit returns void and does not expose aggregate counts.
+                db.Audit(fix, false);
+                return AuditResultHelper.Unavailable(
+                    fix,
+                    "managed_db_audit_only",
+                    "managed_api_no_counts",
+                    $"Database.Audit(fixErrors={fix}) executed on non-active database; managed API does not expose aggregate error counts.");
+            }
+        }
+        catch (Exception ex)
+        {
+            return AuditResultHelper.Failed(fix, ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempLogDir)) Directory.Delete(tempLogDir, recursive: true);
+            }
+            catch { }
+        }
+    }
+
     private static ObjectIdCollection CollectPurgeableIds(Database db)
     {
         var ids = new ObjectIdCollection();

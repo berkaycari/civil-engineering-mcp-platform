@@ -1299,6 +1299,22 @@ public sealed class AutoCadDocumentApplyResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? AuditErrorsFixed { get; set; }
 
+    [JsonPropertyName("audit_status")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditStatus { get; set; }
+
+    [JsonPropertyName("audit_fix_errors_enabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AuditFixErrorsEnabled { get; set; }
+
+    [JsonPropertyName("audit_evidence_source")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditEvidenceSource { get; set; }
+
+    [JsonPropertyName("audit_parse_status")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AuditParseStatus { get; set; }
+
     [JsonPropertyName("xrefs")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AutoCadXrefInfoDto>? Xrefs { get; set; }

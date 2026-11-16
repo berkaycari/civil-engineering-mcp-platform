@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Core.DocumentLifecycle;
 using Cemp.AutoCad.Core.Inspection;
 using Cemp.AutoCad.Core.Mutation;
 using Cemp.AutoCad.Worker;
@@ -256,7 +257,8 @@ public static class Program
             ("H3ContractsAndRichEntityRoundTrip", TestH3ContractsAndRichEntityRoundTripAsync),
             ("H3HashBoundTokenAndSingleUseReplayProtection", TestH3HashBoundTokenAndReplayProtectionAsync),
             ("H3WorkerHostEndToEndEditLifecycleAndArtifactTransportV1", TestH3WorkerHostEditLifecycleAndArtifactTransportAsync),
-            ("H3FixAPostconditionVerificationSuite", TestH3FixAPostconditionVerificationAsync)
+            ("H3FixAPostconditionVerificationSuite", TestH3FixAPostconditionVerificationAsync),
+            ("H3FixBAuditMeasurementSuite", TestH3FixBAuditMeasurementAsync)
         };
 
         int passed = 0;
@@ -2261,6 +2263,65 @@ public static class Program
             var res = AutoCadPostconditionVerifier.Verify(manifest, new FakeReadbackSource(), 6);
             Assert(!res.Verified && res.Mismatches.Any(m => m.Kind == "missing_postcondition"), "Missing postcondition must block ReadbackVerified");
         }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestH3FixBAuditMeasurementAsync()
+    {
+        // 1. Measured clean audit (fix_errors = false)
+        var measuredZero = AuditResultHelper.ParseAuditOutput(
+            "Auditing Header\nAudited 42 objects\nTotal errors found 0 fixed 0\n",
+            fixErrors: false,
+            "autocad_command_log");
+        Assert(measuredZero.Succeeded && measuredZero.AuditStatus == "measured"
+            && measuredZero.ErrorsFound == 0 && measuredZero.ErrorsFixed == 0 && !measuredZero.FixErrorsEnabled,
+            "Clean measured audit must report 0/0 measured");
+
+        // 2-3. Nonzero measured errors and measured fixed counts (fix_errors = true)
+        var measuredNonZero = AuditResultHelper.ParseAuditOutput(
+            "Auditing Entities\nTotal errors found 5 fixed 3\n",
+            fixErrors: true,
+            "autocad_command_log");
+        Assert(measuredNonZero.Succeeded && measuredNonZero.AuditStatus == "measured"
+            && measuredNonZero.ErrorsFound == 5 && measuredNonZero.ErrorsFixed == 3 && measuredNonZero.FixErrorsEnabled,
+            "Nonzero measured audit must report 5 found / 3 fixed");
+
+        // 4. Audit operation failure
+        var failed = AuditResultHelper.Failed(true, "Database locked");
+        Assert(!failed.Succeeded && failed.AuditStatus == "failed"
+            && failed.ErrorsFound is null && failed.ErrorsFixed is null,
+            "Failed audit must set Succeeded=false and null counts (never fabricate 0)");
+
+        // 5-6. Counts unavailable & missing/malformed output -> must NEVER fabricate 0
+        var emptyOut = AuditResultHelper.ParseAuditOutput("", fixErrors: false, "autocad_command_log");
+        Assert(emptyOut.Succeeded && emptyOut.AuditStatus == "unavailable"
+            && emptyOut.ErrorsFound is null && emptyOut.ErrorsFixed is null,
+            "Empty audit output must be unavailable with null counts, not 0");
+
+        var malformed = AuditResultHelper.ParseAuditOutput("Command completed.", fixErrors: true, "autocad_command_log");
+        Assert(malformed.Succeeded && malformed.AuditStatus == "unavailable"
+            && malformed.ErrorsFound is null && malformed.ErrorsFixed is null,
+            "Malformed audit output must be unavailable with null counts, not 0");
+
+        // 7. Contradictory output (fixed > 0 while fix_errors=false) rejected
+        var contradictory = AuditResultHelper.ParseAuditOutput("Total errors found 2 fixed 2", fixErrors: false, "autocad_command_log");
+        Assert(contradictory.AuditStatus == "unavailable" && contradictory.ErrorsFound is null,
+            "Contradictory fixed>0 when fix_errors=false must not be accepted as measured");
+
+        // 8-9. Response serialization preserves nullable counts and new status fields cleanly
+        var respUnavailable = emptyOut.ToResponse("acad-1", "doc-1");
+        string jsonUnavailable = JsonSerializer.Serialize(respUnavailable, JsonFraming.DefaultOptions);
+        Assert(jsonUnavailable.Contains("\"audit_status\":\"unavailable\"")
+            && !jsonUnavailable.Contains("\"audit_errors_found\"")
+            && !jsonUnavailable.Contains("\"audit_errors_fixed\""),
+            "Unavailable audit response must omit null counts rather than serializing 0");
+
+        var respMeasured = measuredNonZero.ToResponse("acad-1", "doc-1");
+        string jsonMeasured = JsonSerializer.Serialize(respMeasured, JsonFraming.DefaultOptions);
+        var roundTrip = JsonSerializer.Deserialize<AutoCadDocumentApplyResponse>(jsonMeasured, JsonFraming.DefaultOptions)!;
+        Assert(roundTrip.AuditStatus == "measured" && roundTrip.AuditErrorsFound == 5 && roundTrip.AuditErrorsFixed == 3 && roundTrip.AuditFixErrorsEnabled == true,
+            "Measured audit response must round-trip cleanly");
 
         return Task.CompletedTask;
     }
