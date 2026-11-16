@@ -45,8 +45,9 @@ pub use query::{
     DxfQueryResponse, DEFAULT_DXF_QUERY_LIMIT, MAX_DXF_QUERY_LIMIT,
 };
 pub use raw_scan::{
-    compute_bytes_sha256, scan_raw_dxf_bytes, DxfRawCodePair, RawDxfScan, RawHatchEntity,
-    RawLayerMeta, RawPreservedEntity,
+    classify_dxf_entity, compute_bytes_sha256, scan_raw_dxf_bytes, DxfEntitySupportClass,
+    DxfPreservationSummary, DxfRawCodePair, RawDxfScan, RawHatchEntity, RawLayerMeta,
+    RawPreservedEntity,
 };
 pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;

@@ -1,7 +1,10 @@
 use crate::cad_model::{resolve_drawing_units, DxfDimensionSubtype, DxfVertex2D};
 use crate::error::DxfError;
 use crate::query::{load_dxf_document, MAX_DXF_QUERY_LIMIT};
-use crate::raw_scan::{compute_bytes_sha256, RawHatchEntity, RawPreservedEntity};
+use crate::raw_scan::{
+    classify_dxf_entity, compute_bytes_sha256, DxfEntitySupportClass, DxfPreservationSummary,
+    RawHatchEntity, RawPreservedEntity,
+};
 use crate::units::DxfDrawingUnits;
 use cemp_project::security::{
     write_file_atomically, SignedApprovalToken, DEFAULT_APPROVAL_TTL_SECONDS,
@@ -486,6 +489,7 @@ pub struct DxfBatchPreviewResponse {
     pub modified_operations_estimate: usize,
     pub erased_operations_estimate: usize,
     pub preserved_raw_entities_count: usize,
+    pub preservation: DxfPreservationSummary,
     pub diff_summary: String,
 }
 
@@ -544,6 +548,7 @@ pub struct DxfBatchApplyReport {
     pub reconciliation_required: bool,
     pub readback_verified: bool,
     pub preserved_raw_entities_count: usize,
+    pub preservation: DxfPreservationSummary,
     pub created_handles: Vec<String>,
     pub modified_handles: Vec<String>,
     pub erased_handles: Vec<String>,
@@ -594,6 +599,24 @@ pub fn compute_dxf_plan_sha256(
     Ok(hex::encode(hasher.finalize()))
 }
 
+fn ensure_ascii_dxf_for_mutation(path: &Path) -> Result<(), DxfError> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| {
+        DxfError::MutationError(format!("failed to open '{}': {e}", path.display()))
+    })?;
+    let mut head = [0u8; 20];
+    let n = f.read(&mut head).map_err(|e| {
+        DxfError::MutationError(format!("failed to read '{}': {e}", path.display()))
+    })?;
+    if head[..n].starts_with(b"AutoCAD Binary DXF") {
+        return Err(DxfError::MutationError(
+            "binary DXF mutation/export is blocked because raw entity preservation is only supported for ASCII DXF"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Validates operations against the live DXF state, computes a canonical diff summary,
 /// and issues a signed HMAC-SHA256 preview token bound to the source DXF fingerprint.
 pub fn preview_dxf_batch(
@@ -601,7 +624,14 @@ pub fn preview_dxf_batch(
     request: &DxfBatchPreviewRequest,
 ) -> Result<DxfBatchPreviewResponse, DxfError> {
     let chunk_size = validate_chunk_and_ops(&request.operations, request.chunk_size)?;
+    ensure_ascii_dxf_for_mutation(input_path.as_ref())?;
     let doc = load_dxf_document(input_path)?;
+    if !doc.raw_scan.is_ascii || !doc.raw_scan.preservation.mutation_eligible {
+        return Err(DxfError::MutationError(
+            "binary DXF mutation/export is blocked because raw entity preservation is only supported for ASCII DXF"
+                .into(),
+        ));
+    }
     let (source_units, _scale) = resolve_drawing_units(&doc.drawing, request.unit_override)?;
 
     let known_blocks: BTreeSet<String> = doc.drawing.blocks().map(|b| b.name.clone()).collect();
@@ -693,8 +723,20 @@ pub fn preview_dxf_batch(
     )
     .map_err(DxfError::MutationError)?;
 
-    let preserved_raw_entities_count =
-        doc.raw_scan.model_hatches.len() + doc.raw_scan.model_unsupported.len();
+    let preserved_raw_entities_count = doc.raw_scan.model_hatches.len()
+        + doc.raw_scan.model_unsupported.len()
+        + doc
+            .raw_scan
+            .block_hatches
+            .values()
+            .map(Vec::len)
+            .sum::<usize>()
+        + doc
+            .raw_scan
+            .block_unsupported
+            .values()
+            .map(Vec::len)
+            .sum::<usize>();
     let diff_summary = format!(
         "{total_operations} ops in {planned_chunk_count} chunk(s) (chunk_size={chunk_size}, globally_atomic={globally_atomic}): +{created_est} create, ~{modified_est} modify, -{erased_est} erase"
     );
@@ -712,6 +754,7 @@ pub fn preview_dxf_batch(
         modified_operations_estimate: modified_est,
         erased_operations_estimate: erased_est,
         preserved_raw_entities_count,
+        preservation: doc.raw_scan.preservation,
         diff_summary,
     })
 }
@@ -751,7 +794,14 @@ pub fn apply_dxf_batch(
     }
 
     let chunk_size = validate_chunk_and_ops(&request.operations, request.chunk_size)?;
+    ensure_ascii_dxf_for_mutation(input_path.as_ref())?;
     let doc = load_dxf_document(input_path.as_ref())?;
+    if !doc.raw_scan.is_ascii || !doc.raw_scan.preservation.mutation_eligible {
+        return Err(DxfError::MutationError(
+            "binary DXF mutation/export is blocked because raw entity preservation is only supported for ASCII DXF"
+                .into(),
+        ));
+    }
     if !doc
         .fingerprint
         .eq_ignore_ascii_case(request.expected_source_fingerprint.trim())
@@ -789,7 +839,12 @@ pub fn apply_dxf_batch(
     let mut drawing = doc.drawing;
     let mut preserved_hatches = doc.raw_scan.model_hatches.clone();
     let mut preserved_unsupported = doc.raw_scan.model_unsupported.clone();
+    let block_hatches = doc.raw_scan.block_hatches.clone();
+    let block_unsupported = doc.raw_scan.block_unsupported.clone();
     let layer_flags = doc.raw_scan.layer_flags.clone();
+    let preservation_summary = doc.raw_scan.preservation.clone();
+    let block_preserved_count: usize = block_hatches.values().map(Vec::len).sum::<usize>()
+        + block_unsupported.values().map(Vec::len).sum::<usize>();
 
     let inv_scale = 1.0 / scale;
     let chunk_slices: Vec<&[DxfMutationOp]> = request.operations.chunks(chunk_size).collect();
@@ -814,6 +869,8 @@ pub fn apply_dxf_batch(
             &drawing,
             &working_hatches,
             &working_unsupported,
+            &block_hatches,
+            &block_unsupported,
             &layer_flags,
         )?;
         let mut working_drawing = Drawing::load(&mut std::io::Cursor::new(&bytes_before_chunk))?;
@@ -839,6 +896,8 @@ pub fn apply_dxf_batch(
                     &working_drawing,
                     &working_hatches,
                     &working_unsupported,
+                    &block_hatches,
+                    &block_unsupported,
                     &layer_flags,
                 )?;
                 let expected_fp = compute_bytes_sha256(&staged_bytes);
@@ -904,7 +963,9 @@ pub fn apply_dxf_batch(
                     reconciliation_required: any_committed,
                     readback_verified: false,
                     preserved_raw_entities_count: preserved_hatches.len()
-                        + preserved_unsupported.len(),
+                        + preserved_unsupported.len()
+                        + block_preserved_count,
+                    preservation: preservation_summary.clone(),
                     created_handles: all_created,
                     modified_handles: all_modified,
                     erased_handles: all_erased,
@@ -926,7 +987,10 @@ pub fn apply_dxf_batch(
         transaction_state: "committed".to_string(),
         reconciliation_required: false,
         readback_verified: true,
-        preserved_raw_entities_count: preserved_hatches.len() + preserved_unsupported.len(),
+        preserved_raw_entities_count: preserved_hatches.len()
+            + preserved_unsupported.len()
+            + block_preserved_count,
+        preservation: preservation_summary,
         created_handles: all_created,
         modified_handles: all_modified,
         erased_handles: all_erased,
@@ -1805,62 +1869,219 @@ fn create_offset_entity(
     Ok(cloned)
 }
 
+fn dxf_specific_type_name(specific: &EntityType) -> &'static str {
+    match specific {
+        EntityType::Line(_) => "LINE",
+        EntityType::Circle(_) => "CIRCLE",
+        EntityType::Arc(_) => "ARC",
+        EntityType::LwPolyline(_) => "LWPOLYLINE",
+        EntityType::Polyline(_) => "POLYLINE",
+        EntityType::Vertex(_) => "VERTEX",
+        EntityType::Seqend(_) => "SEQEND",
+        EntityType::Text(_) => "TEXT",
+        EntityType::MText(_) => "MTEXT",
+        EntityType::Insert(_) => "INSERT",
+        EntityType::Attribute(_) => "ATTRIB",
+        EntityType::AttributeDefinition(_) => "ATTDEF",
+        EntityType::ModelPoint(_) => "POINT",
+        EntityType::RotatedDimension(_)
+        | EntityType::RadialDimension(_)
+        | EntityType::DiameterDimension(_)
+        | EntityType::AngularThreePointDimension(_)
+        | EntityType::OrdinateDimension(_) => "DIMENSION",
+        EntityType::Spline(_) => "SPLINE",
+        EntityType::Ellipse(_) => "ELLIPSE",
+        EntityType::Face3D(_) => "3DFACE",
+        EntityType::Solid3D(_) => "3DSOLID",
+        EntityType::ProxyEntity(_) => "ACAD_PROXY_ENTITY",
+        EntityType::Body(_) => "BODY",
+        EntityType::Region(_) => "REGION",
+        EntityType::Ray(_) => "RAY",
+        EntityType::XLine(_) => "XLINE",
+        EntityType::Wipeout(_) => "WIPEOUT",
+        EntityType::Leader(_) => "LEADER",
+        EntityType::MLine(_) => "MLINE",
+        EntityType::Solid(_) => "SOLID",
+        EntityType::Trace(_) => "TRACE",
+        EntityType::Tolerance(_) => "TOLERANCE",
+        EntityType::Helix(_) => "HELIX",
+        EntityType::Light(_) => "LIGHT",
+        EntityType::Shape(_) => "SHAPE",
+        EntityType::OleFrame(_) => "OLEFRAME",
+        EntityType::Ole2Frame(_) => "OLE2FRAME",
+        EntityType::ArcAlignedText(_) => "ARCALIGNEDTEXT",
+        EntityType::RText(_) => "RTEXT",
+        EntityType::DgnUnderlay(_) => "DGNUNDERLAY",
+        EntityType::DwfUnderlay(_) => "DWFUNDERLAY",
+        EntityType::PdfUnderlay(_) => "PDFUNDERLAY",
+        _ => "OTHER_UNSUPPORTED",
+    }
+}
+
+fn format_raw_preserved_block(
+    hatches: &[RawHatchEntity],
+    unsupported: &[RawPreservedEntity],
+    eol: &str,
+) -> String {
+    let mut injected = String::new();
+    for h in hatches {
+        injected.push_str(&format!("  0{eol}HATCH{eol}"));
+        for pair in &h.raw_pairs {
+            injected.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
+        }
+    }
+    for u in unsupported {
+        injected.push_str(&format!("  0{eol}{}{eol}", u.entity_type));
+        for pair in &u.raw_pairs {
+            injected.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
+        }
+    }
+    injected
+}
+
 fn serialize_drawing_with_preserved(
     drawing: &Drawing,
     raw_hatches: &[RawHatchEntity],
     raw_unsupported: &[RawPreservedEntity],
+    block_hatches: &BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &BTreeMap<String, Vec<RawPreservedEntity>>,
     layer_flags: &BTreeMap<String, crate::raw_scan::RawLayerMeta>,
 ) -> Result<Vec<u8>, DxfError> {
+    // Strip any `dxf` 0.6.2-recognized-but-unhandled entities before calling `drawing.save`
+    // so our lossless raw records are never duplicated or degraded by stub serializers.
+    let mut drawing_for_save = drawing.clone();
+    let keep_entity = |e: &Entity| {
+        classify_dxf_entity(dxf_specific_type_name(&e.specific), true)
+            != DxfEntitySupportClass::UnsupportedRawPreserved
+    };
+    let remove_indices: Vec<usize> = drawing_for_save
+        .entities()
+        .enumerate()
+        .filter(|(_, e)| !keep_entity(e))
+        .map(|(i, _)| i)
+        .collect();
+    for idx in remove_indices.into_iter().rev() {
+        let _ = drawing_for_save.remove_entity(idx);
+    }
+    for b in drawing_for_save.blocks_mut() {
+        b.entities.retain(keep_entity);
+    }
+
     let mut out = Vec::new();
-    drawing.save(&mut out)?;
+    drawing_for_save.save(&mut out)?;
     let _ = MAX_DXF_QUERY_LIMIT;
     let mut text = String::from_utf8(out)
         .map_err(|e| DxfError::ExportError(format!("saved DXF was not valid UTF-8: {e}")))?;
 
-    // Re-inject lossless raw HATCH and unsupported entities inside ENTITIES before ENDSEC.
-    if !raw_hatches.is_empty() || !raw_unsupported.is_empty() {
-        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-        let mut injected = String::new();
-        for h in raw_hatches {
-            injected.push_str(&format!("  0{eol}HATCH{eol}"));
-            for pair in &h.raw_pairs {
-                injected.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
-            }
-        }
-        for u in raw_unsupported {
-            injected.push_str(&format!("  0{eol}{}{eol}", u.entity_type));
-            for pair in &u.raw_pairs {
-                injected.push_str(&format!("{:>3}{eol}{}{eol}", pair.code, pair.value));
-            }
-        }
-        // Locate the `ENTITIES` section's `ENDSEC` line reliably across LF/CRLF and spacing variants.
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+
+    // Collect (byte_offset, payload_to_insert) pairs across BLOCKS and ENTITIES, then insert in reverse offset order.
+    let mut insertions: Vec<(usize, String)> = Vec::new();
+
+    if !raw_hatches.is_empty()
+        || !raw_unsupported.is_empty()
+        || !block_hatches.is_empty()
+        || !block_unsupported.is_empty()
+    {
         let mut line_offsets = Vec::new();
         let mut offset = 0usize;
         for chunk in text.split_inclusive('\n') {
             line_offsets.push((offset, chunk.trim()));
             offset += chunk.len();
         }
-        let mut in_entities = false;
-        let mut insert_at = None;
-        for i in 0..line_offsets.len() {
-            if line_offsets[i].1 == "ENTITIES" {
-                in_entities = true;
-            } else if in_entities
-                && line_offsets[i].1 == "ENDSEC"
-                && i > 0
-                && line_offsets[i - 1].1 == "0"
-            {
-                insert_at = Some(line_offsets[i - 1].0);
-                break;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Sec {
+            None,
+            Blocks,
+            Entities,
+        }
+        let mut sec = Sec::None;
+        let mut cur_block_name: Option<String> = None;
+        let mut reading_block_header = false;
+        let mut entities_endsec_pos = None;
+
+        let mut i = 0usize;
+        while i + 1 < line_offsets.len() {
+            let code_pos = line_offsets[i].0;
+            let code = line_offsets[i].1;
+            let val = line_offsets[i + 1].1;
+            i += 2;
+
+            if code == "0" && val == "SECTION" {
+                continue;
+            }
+            if code == "2" && sec == Sec::None {
+                match val {
+                    "BLOCKS" => {
+                        sec = Sec::Blocks;
+                        cur_block_name = None;
+                        reading_block_header = false;
+                    }
+                    "ENTITIES" => {
+                        sec = Sec::Entities;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if code == "0" && val == "ENDSEC" {
+                if sec == Sec::Entities {
+                    entities_endsec_pos = Some(code_pos);
+                    break;
+                }
+                sec = Sec::None;
+                cur_block_name = None;
+                reading_block_header = false;
+                continue;
+            }
+
+            if sec == Sec::Blocks {
+                if code == "0" && val == "BLOCK" {
+                    cur_block_name = Some(String::new());
+                    reading_block_header = true;
+                } else if code == "0" && val == "ENDBLK" {
+                    if let Some(ref bname) = cur_block_name {
+                        let bh = block_hatches.get(bname).map(Vec::as_slice).unwrap_or(&[]);
+                        let bu = block_unsupported
+                            .get(bname)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        if !bh.is_empty() || !bu.is_empty() {
+                            insertions.push((code_pos, format_raw_preserved_block(bh, bu, eol)));
+                        }
+                    }
+                    cur_block_name = None;
+                    reading_block_header = false;
+                } else if code == "0" {
+                    reading_block_header = false;
+                } else if reading_block_header
+                    && code == "2"
+                    && cur_block_name.as_deref() == Some("")
+                {
+                    cur_block_name = Some(val.to_string());
+                }
             }
         }
-        if let Some(pos) = insert_at {
-            text.insert_str(pos, &injected);
-        } else {
-            return Err(DxfError::ExportError(
-                "failed to locate ENTITIES ENDSEC marker while preserving raw DXF entities".into(),
-            ));
+
+        if !raw_hatches.is_empty() || !raw_unsupported.is_empty() {
+            if let Some(pos) = entities_endsec_pos {
+                insertions.push((
+                    pos,
+                    format_raw_preserved_block(raw_hatches, raw_unsupported, eol),
+                ));
+            } else {
+                return Err(DxfError::ExportError(
+                    "failed to locate ENTITIES ENDSEC marker while preserving raw DXF entities"
+                        .into(),
+                ));
+            }
         }
+    }
+
+    insertions.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (pos, payload) in insertions {
+        text.insert_str(pos, &payload);
     }
 
     // Preserve layer frozen/locked flags (70) when known from source scan

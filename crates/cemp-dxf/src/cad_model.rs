@@ -1158,6 +1158,11 @@ pub fn extract_block_definitions(
 
         for ent in &b.entities {
             let cad_ent = convert_dxf_entity(ent, scale, tol)?;
+            if crate::raw_scan::classify_dxf_entity(&cad_ent.entity_type, scan.is_ascii)
+                == crate::raw_scan::DxfEntitySupportClass::UnsupportedRawPreserved
+            {
+                continue;
+            }
             *counts_by_type
                 .entry(cad_ent.entity_type.clone())
                 .or_insert(0) += 1;
@@ -1192,6 +1197,18 @@ pub fn extract_block_definitions(
         if let Some(raw_hatches) = scan.block_hatches.get(&b.name) {
             for h in raw_hatches {
                 let cad_ent = convert_raw_hatch(h, scale, tol)?;
+                *counts_by_type
+                    .entry(cad_ent.entity_type.clone())
+                    .or_insert(0) += 1;
+                if include_entities {
+                    entities.push(cad_ent);
+                }
+            }
+        }
+
+        if let Some(raw_unsup) = scan.block_unsupported.get(&b.name) {
+            for u in raw_unsup {
+                let cad_ent = crate::query::convert_raw_preserved(u);
                 *counts_by_type
                     .entry(cad_ent.entity_type.clone())
                     .or_insert(0) += 1;

@@ -410,3 +410,182 @@ fn h3_3_rejects_stale_source_nan_values_and_unapproved_requests() {
     .unwrap_err();
     assert!(matches!(stale, DxfError::StaleDrawingRevision { .. }));
 }
+
+#[test]
+fn h3_cf3_preserves_unsupported_entities_in_blocks_and_entities_and_blocks_binary() {
+    ensure_test_key();
+    use cemp_dxf::{
+        classify_dxf_entity, load_dxf_document, scan_raw_dxf_bytes, DxfEntitySupportClass,
+    };
+
+    // 1. Explicit support classification must NOT confuse parser recognition with full handling
+    assert_eq!(
+        classify_dxf_entity("LINE", true),
+        DxfEntitySupportClass::FullyStructured
+    );
+    assert_eq!(
+        classify_dxf_entity("HATCH", true),
+        DxfEntitySupportClass::StructuredWithRawSupplement
+    );
+    assert_eq!(
+        classify_dxf_entity("3DSOLID", true),
+        DxfEntitySupportClass::UnsupportedRawPreserved
+    );
+    assert_eq!(
+        classify_dxf_entity("ACAD_PROXY_ENTITY", true),
+        DxfEntitySupportClass::UnsupportedRawPreserved
+    );
+    assert_eq!(
+        classify_dxf_entity("MULTILEADER", true),
+        DxfEntitySupportClass::UnsupportedRawPreserved
+    );
+    assert_eq!(
+        classify_dxf_entity("LINE", false),
+        DxfEntitySupportClass::UnsupportedMutationBlocking
+    );
+
+    // 2. Binary DXF must fail closed (never appear as empty valid ASCII scan)
+    let mut binary_bytes = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+    binary_bytes.extend_from_slice(&[0u8; 32]);
+    let bin_scan = scan_raw_dxf_bytes(&binary_bytes);
+    assert!(!bin_scan.is_ascii && bin_scan.is_binary);
+    assert!(!bin_scan.preservation.mutation_eligible);
+    assert!(!bin_scan.preservation.lossless);
+    assert!(bin_scan.preservation.unsupported_blocking_count > 0);
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let bin_path = ws.join("binary_sample.dxf");
+    std::fs::write(&bin_path, &binary_bytes).unwrap();
+    let bin_err = preview_dxf_batch(
+        &bin_path,
+        &DxfBatchPreviewRequest {
+            unit_override: Some(cemp_dxf::units::DxfDrawingUnits::Meters),
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::CreateLine {
+                start_m: [0.0, 0.0, 0.0],
+                end_m: [1.0, 0.0, 0.0],
+                layer: "0".into(),
+                color_index: None,
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(bin_err, DxfError::MutationError(_)));
+    assert_eq!(std::fs::read(&bin_path).unwrap(), binary_bytes);
+
+    // 3. Rich ASCII fixture covering model-space & block-space (nested + multiple + 3DSOLID +
+    //    ACAD_PROXY_ENTITY + MULTILEADER + interleaved supported + handles + 330 owner refs)
+    let dxf_path = ws.join("preserve_blocks_and_model.dxf");
+    let fixture = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n8\n0\n2\nINNER_BLK\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nLINE\n5\nB1\n330\n1F\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n1.0\n21\n0.0\n31\n0.0\n\
+0\n3DSOLID\n5\nB2\n330\n1F\n8\n0\n1\nACIS_INNER_PAYLOAD\n\
+0\nENDBLK\n\
+0\nBLOCK\n8\n0\n2\nOUTER_BLK\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nINSERT\n5\nB3\n330\n2F\n8\n0\n2\nINNER_BLK\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nMULTILEADER\n5\nB4\n330\n2F\n8\n0\n302\nBLOCK_ML_KEEP\n\
+0\nACAD_PROXY_ENTITY\n5\nB5\n330\n2F\n8\n0\n310\nAABBCCDD\n\
+0\nENDBLK\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n5\nE1\n330\n10\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n5.0\n21\n0.0\n31\n0.0\n\
+0\n3DSOLID\n5\nE2\n330\n10\n8\n0\n1\nACIS_MODEL_PAYLOAD\n\
+0\nINSERT\n5\nE3\n330\n10\n8\n0\n2\nOUTER_BLK\n10\n2.0\n20\n2.0\n30\n0.0\n\
+0\nACAD_PROXY_ENTITY\n5\nE4\n330\n10\n8\n0\n310\n11223344\n\
+0\nMULTILEADER\n5\nE5\n330\n10\n8\n0\n302\nMODEL_ML_KEEP\n\
+0\nENDSEC\n\
+0\nEOF\n";
+    std::fs::write(&dxf_path, fixture).unwrap();
+
+    let ops = vec![DxfMutationOp::CreateLine {
+        start_m: [0.0, 1.0, 0.0],
+        end_m: [5.0, 1.0, 0.0],
+        layer: "0".into(),
+        color_index: Some(1),
+    }];
+    let preview = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops.clone(),
+        },
+    )
+    .unwrap();
+    assert!(preview.preservation.lossless);
+    assert!(preview.preservation.mutation_eligible);
+    assert_eq!(preview.preserved_raw_entities_count, 6);
+
+    let out_path = ws.join("preserve_out.dxf");
+    let report = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: preview.source_fingerprint,
+            preview_token: preview.preview_token,
+            approved: true,
+            approval_reference: "CF3-ROUNDTRIP".into(),
+            output_path: Some(out_path.to_string_lossy().into_owned()),
+            fail_on_chunk_index: None,
+            operations: ops,
+        },
+    )
+    .unwrap();
+    assert!(report.readback_verified);
+    assert_eq!(report.preserved_raw_entities_count, 6);
+
+    // Reopen saved DXF and verify model-space & block-space unsupported entities survived with ZERO duplicates
+    let reloaded = load_dxf_document(&out_path).unwrap();
+    assert_eq!(reloaded.raw_scan.model_unsupported.len(), 3);
+    let inner_unsup = reloaded
+        .raw_scan
+        .block_unsupported
+        .get("INNER_BLK")
+        .unwrap_or_else(|| {
+            panic!(
+                "missing INNER_BLK in block_unsupported={:?}; model_unsupported={:?}\nDXF:\n{}",
+                reloaded.raw_scan.block_unsupported,
+                reloaded.raw_scan.model_unsupported,
+                std::fs::read_to_string(&out_path).unwrap()
+            )
+        });
+    assert_eq!(inner_unsup.len(), 1);
+    assert_eq!(inner_unsup[0].entity_type, "3DSOLID");
+    assert_eq!(inner_unsup[0].owner_handle.as_deref(), Some("1F"));
+
+    let outer_unsup = reloaded
+        .raw_scan
+        .block_unsupported
+        .get("OUTER_BLK")
+        .unwrap();
+    assert_eq!(outer_unsup.len(), 2);
+    assert_eq!(outer_unsup[0].entity_type, "MULTILEADER");
+    assert_eq!(outer_unsup[1].entity_type, "ACAD_PROXY_ENTITY");
+    assert_eq!(outer_unsup[1].owner_handle.as_deref(), Some("2F"));
+
+    // Verify block entities were NOT leaked into model space or duplicated
+    let queried = query_dxf_entities(&out_path, &DxfQueryRequest::default()).unwrap();
+    let solid_count = queried
+        .entities
+        .iter()
+        .filter(|e| e.entity_type == "3DSOLID")
+        .count();
+    assert_eq!(
+        solid_count, 1,
+        "only model-space 3DSOLID must appear in model query (no block leak, no duplicate)"
+    );
+}

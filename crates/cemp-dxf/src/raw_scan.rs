@@ -1,7 +1,31 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::BufRead;
+
+/// Explicit audit classification for every entity encountered in a DXF file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DxfEntitySupportClass {
+    FullyStructured,
+    StructuredWithRawSupplement,
+    UnsupportedRawPreserved,
+    UnsupportedMutationBlocking,
+}
+
+/// Summary of DXF entity preservation and mutation eligibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfPreservationSummary {
+    pub format: String,
+    pub total_encountered_entities: usize,
+    pub fully_structured_count: usize,
+    pub raw_preserved_count: usize,
+    pub unsupported_blocking_count: usize,
+    pub mutation_eligible: bool,
+    pub lossless: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
 
 /// Single DXF group code + raw string value pair preserved for lossless entity round-trip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,24 +67,31 @@ pub struct RawHatchEntity {
     pub raw_pairs: Vec<DxfRawCodePair>,
 }
 
-/// Lossless raw record for any entity inside `ENTITIES` that is unsupported by `dxf` 0.6.2
-/// or preserved outside `cemp-dxf`'s structured mutation builders.
+/// Lossless raw record for any entity inside `ENTITIES` or `BLOCKS` that is unsupported
+/// or partially handled by `dxf` 0.6.2 / `cemp-dxf` structured builders.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawPreservedEntity {
     pub entity_type: String,
     pub handle: Option<String>,
     pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_block_name: Option<String>,
     pub raw_pairs: Vec<DxfRawCodePair>,
 }
 
-/// Result of a single-pass raw ASCII DXF scan.
+/// Result of a single-pass raw DXF scan.
 #[derive(Debug, Clone, Default)]
 pub struct RawDxfScan {
     pub is_ascii: bool,
+    pub is_binary: bool,
     pub layer_flags: BTreeMap<String, RawLayerMeta>,
     pub model_hatches: Vec<RawHatchEntity>,
     pub block_hatches: BTreeMap<String, Vec<RawHatchEntity>>,
     pub model_unsupported: Vec<RawPreservedEntity>,
+    pub block_unsupported: BTreeMap<String, Vec<RawPreservedEntity>>,
+    pub preservation: DxfPreservationSummary,
 }
 
 pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
@@ -69,89 +100,59 @@ pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn dxf_062_recognized_entity_types() -> HashSet<&'static str> {
-    [
-        "3DFACE",
-        "3DSOLID",
-        "ACAD_PROXY_ENTITY",
-        "ARC",
-        "ARCALIGNEDTEXT",
-        "ATTDEF",
-        "ATTRIB",
-        "BODY",
-        "CIRCLE",
-        "DIMENSION",
-        "ELLIPSE",
-        "HELIX",
-        "INSERT",
-        "LEADER",
-        "LIGHT",
-        "LINE",
-        "LWPOLYLINE",
-        "MLINE",
-        "MTEXT",
-        "OLEFRAME",
-        "OLE2FRAME",
-        "POINT",
-        "POLYLINE",
-        "RAY",
-        "REGION",
-        "RTEXT",
-        "SECTION",
-        "SEQEND",
-        "SHAPE",
-        "SOLID",
-        "SPLINE",
-        "TEXT",
-        "TOLERANCE",
-        "TRACE",
-        "DGNUNDERLAY",
-        "DWFUNDERLAY",
-        "PDFUNDERLAY",
-        "VERTEX",
-        "WIPEOUT",
-        "XLINE",
-    ]
-    .into_iter()
-    .collect()
-}
-
-/// Entity types that `dxf` 0.6.2 reads into `dxf::Drawing` as stubs or unsupported wrappers,
-/// or skips completely, whose raw DXF code pairs should be preserved losslessly on re-save.
-fn is_handled_structured_dxf_type(entity_type: &str) -> bool {
-    matches!(
-        entity_type.to_ascii_uppercase().as_str(),
-        "LINE"
-            | "CIRCLE"
-            | "ARC"
-            | "LWPOLYLINE"
-            | "POLYLINE"
-            | "VERTEX"
-            | "SEQEND"
-            | "TEXT"
-            | "MTEXT"
-            | "INSERT"
-            | "ATTRIB"
-            | "ATTDEF"
-            | "DIMENSION"
-            | "SPLINE"
-            | "ELLIPSE"
-            | "3DFACE"
-            | "POINT"
-    )
+/// Deterministic entity support classification used to decide structured modeling vs
+/// lossless raw preservation vs mutation blocking.
+pub fn classify_dxf_entity(entity_type: &str, is_ascii: bool) -> DxfEntitySupportClass {
+    if !is_ascii {
+        return DxfEntitySupportClass::UnsupportedMutationBlocking;
+    }
+    match entity_type.to_ascii_uppercase().as_str() {
+        "LINE" | "CIRCLE" | "ARC" | "LWPOLYLINE" | "POLYLINE" | "3DPOLY" | "VERTEX" | "SEQEND"
+        | "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF" | "POINT" => {
+            DxfEntitySupportClass::FullyStructured
+        }
+        "HATCH" | "DIMENSION" | "SPLINE" | "ELLIPSE" | "3DFACE" => {
+            DxfEntitySupportClass::StructuredWithRawSupplement
+        }
+        // Recognized-but-unhandled (3DSOLID, ACAD_PROXY_ENTITY, BODY, REGION, WIPEOUT, RAY,
+        // XLINE, LEADER, MLINE, etc.) AND unrecognized (MULTILEADER, AEC custom entities):
+        _ => DxfEntitySupportClass::UnsupportedRawPreserved,
+    }
 }
 
 pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
     if bytes.starts_with(b"AutoCAD Binary DXF") {
-        return RawDxfScan::default();
+        return RawDxfScan {
+            is_ascii: false,
+            is_binary: true,
+            preservation: DxfPreservationSummary {
+                format: "binary".to_string(),
+                total_encountered_entities: 0,
+                fully_structured_count: 0,
+                raw_preserved_count: 0,
+                unsupported_blocking_count: 1,
+                mutation_eligible: false,
+                lossless: false,
+                warnings: vec![
+                    "Binary DXF detected: raw entity preservation is not implemented for binary DXF; mutation/export is blocked fail-closed to prevent silent data loss.".to_string(),
+                ],
+            },
+            ..Default::default()
+        };
     }
 
     let mut scan = RawDxfScan {
         is_ascii: true,
+        is_binary: false,
+        preservation: DxfPreservationSummary {
+            format: "ascii".to_string(),
+            mutation_eligible: true,
+            lossless: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
 
-    let recognized = dxf_062_recognized_entity_types();
     let mut cursor = std::io::Cursor::new(bytes);
     let mut code_line = String::new();
     let mut val_line = String::new();
@@ -187,17 +188,24 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
                         block_name: &Option<String>,
                         etype: &mut Option<String>,
                         pairs: &mut Vec<DxfRawCodePair>,
-                        scan: &mut RawDxfScan,
-                        recognized: &HashSet<&'static str>| {
+                        scan: &mut RawDxfScan| {
         let Some(entity_type) = etype.take() else {
             pairs.clear();
             return;
         };
         let taken_pairs = std::mem::take(pairs);
         let upper = entity_type.to_ascii_uppercase();
+        if section != Section::Entities && section != Section::Blocks {
+            return;
+        }
+        // VERTEX/SEQEND belong to parent POLYLINE/INSERT containers, not standalone entity count.
+        if !matches!(upper.as_str(), "VERTEX" | "SEQEND") {
+            scan.preservation.total_encountered_entities += 1;
+        }
 
         if upper == "HATCH" {
             let hatch = parse_raw_hatch(taken_pairs, block_name.clone());
+            scan.preservation.raw_preserved_count += 1;
             if section == Section::Blocks {
                 if let Some(bname) = block_name {
                     scan.block_hatches
@@ -205,33 +213,66 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
                         .or_default()
                         .push(hatch);
                 }
-            } else if section == Section::Entities {
+            } else {
                 scan.model_hatches.push(hatch);
             }
             return;
         }
 
-        if section == Section::Entities
-            && (!recognized.contains(upper.as_str()) || !is_handled_structured_dxf_type(&upper))
-        {
-            // Keep lossless raw entity pairs for entities skipped by `dxf` 0.6.2 (e.g. MULTILEADER,
-            // custom AEC entities) and unsupported structured DXF types.
-            if !recognized.contains(upper.as_str()) {
+        let support_class = classify_dxf_entity(&upper, scan.is_ascii);
+        match support_class {
+            DxfEntitySupportClass::FullyStructured
+            | DxfEntitySupportClass::StructuredWithRawSupplement => {
+                if !matches!(upper.as_str(), "VERTEX" | "SEQEND") {
+                    scan.preservation.fully_structured_count += 1;
+                }
+            }
+            DxfEntitySupportClass::UnsupportedRawPreserved => {
+                scan.preservation.raw_preserved_count += 1;
                 let mut handle = None;
+                let mut owner_handle = None;
                 let mut layer = "0".to_string();
                 for p in &taken_pairs {
                     match p.code {
                         5 if !p.value.is_empty() => handle = Some(p.value.to_ascii_uppercase()),
+                        330 if !p.value.is_empty() => {
+                            owner_handle = Some(p.value.to_ascii_uppercase())
+                        }
                         8 if !p.value.is_empty() => layer = p.value.clone(),
                         _ => {}
                     }
                 }
-                scan.model_unsupported.push(RawPreservedEntity {
+                let preserved = RawPreservedEntity {
                     entity_type: upper,
                     handle,
                     layer,
+                    owner_handle,
+                    in_block_name: block_name.clone(),
                     raw_pairs: taken_pairs,
-                });
+                };
+                if section == Section::Blocks {
+                    if let Some(bname) = block_name {
+                        scan.block_unsupported
+                            .entry(bname.clone())
+                            .or_default()
+                            .push(preserved);
+                    } else {
+                        scan.preservation.unsupported_blocking_count += 1;
+                        scan.preservation.lossless = false;
+                        scan.preservation.mutation_eligible = false;
+                        scan.preservation.warnings.push(
+                            "Encountered unsupported entity inside BLOCKS without active block name."
+                                .into(),
+                        );
+                    }
+                } else {
+                    scan.model_unsupported.push(preserved);
+                }
+            }
+            DxfEntitySupportClass::UnsupportedMutationBlocking => {
+                scan.preservation.unsupported_blocking_count += 1;
+                scan.preservation.lossless = false;
+                scan.preservation.mutation_eligible = false;
             }
         }
     };
@@ -266,7 +307,6 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
                 &mut current_entity_type,
                 &mut current_entity_pairs,
                 &mut scan,
-                &recognized,
             );
             flush_layer(&mut current_layer, &mut scan.layer_flags);
             expecting_section_name = false;
@@ -380,7 +420,6 @@ pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
         &mut current_entity_type,
         &mut current_entity_pairs,
         &mut scan,
-        &recognized,
     );
     flush_layer(&mut current_layer, &mut scan.layer_flags);
 

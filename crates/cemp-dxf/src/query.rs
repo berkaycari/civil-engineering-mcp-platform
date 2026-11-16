@@ -131,6 +131,7 @@ pub struct DxfQueryResponse {
     pub layers_count: usize,
     pub counts_by_type: BTreeMap<String, usize>,
     pub matched_counts_by_type: BTreeMap<String, usize>,
+    pub preservation: crate::raw_scan::DxfPreservationSummary,
     pub entities: Vec<DxfCadEntity>,
 }
 
@@ -304,6 +305,11 @@ pub fn query_dxf_entities(
 
     for e in doc.drawing.entities() {
         let cad = convert_dxf_entity(e, scale, tol)?;
+        if crate::raw_scan::classify_dxf_entity(&cad.entity_type, doc.raw_scan.is_ascii)
+            == crate::raw_scan::DxfEntitySupportClass::UnsupportedRawPreserved
+        {
+            continue;
+        }
         consider_entity(cad);
     }
 
@@ -340,6 +346,7 @@ pub fn query_dxf_entities(
         layers_count,
         counts_by_type,
         matched_counts_by_type,
+        preservation: doc.raw_scan.preservation,
         entities: page_entities,
     })
 }
@@ -465,7 +472,7 @@ pub fn inspect_dxf_blocks_and_text(
     })
 }
 
-fn convert_raw_preserved(u: &RawPreservedEntity) -> DxfCadEntity {
+pub(crate) fn convert_raw_preserved(u: &RawPreservedEntity) -> DxfCadEntity {
     DxfCadEntity {
         handle: u.handle.clone(),
         entity_type: u.entity_type.clone(),
