@@ -86,7 +86,17 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_python_runtime_info"));
     assert!(tool_names.contains(&"cemp_python_list_capabilities"));
     assert!(tool_names.contains(&"cemp_python_worker_execute"));
-    assert_eq!(tools.len(), 39);
+    assert!(tool_names.contains(&"cemp_dxf_query_entities"));
+    assert!(tool_names.contains(&"cemp_dxf_blocks_and_text_inspect"));
+    assert!(tool_names.contains(&"cemp_dxf_batch_preview"));
+    assert!(tool_names.contains(&"cemp_dxf_batch_apply"));
+    assert!(tool_names.contains(&"cemp_autocad_query_entities"));
+    assert!(tool_names.contains(&"cemp_autocad_annotations_and_blocks_inspect"));
+    assert!(tool_names.contains(&"cemp_autocad_edit_preview"));
+    assert!(tool_names.contains(&"cemp_autocad_edit_apply"));
+    assert!(tool_names.contains(&"cemp_autocad_document_preview"));
+    assert!(tool_names.contains(&"cemp_autocad_document_apply"));
+    assert_eq!(tools.len(), 49);
 
     // Call cemp_system_info over real stdio
     stdin
