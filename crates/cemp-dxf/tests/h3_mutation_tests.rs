@@ -3,12 +3,21 @@ use cemp_dxf::{
     DxfBatchPreviewRequest, DxfCadEntityKind, DxfDimensionSubtype, DxfError, DxfMutationOp,
     DxfQueryRequest, DxfVertex2D,
 };
-use cemp_project::security::set_test_approval_signing_key;
 use std::collections::BTreeMap;
+use std::sync::Once;
 use tempfile::tempdir;
 
 fn ensure_test_key() {
-    set_test_approval_signing_key(Some(vec![0x5Au8; 32])).unwrap();
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        #[cfg(debug_assertions)]
+        cemp_project::security::set_test_approval_signing_key(Some(vec![0x5Au8; 32])).unwrap();
+        #[cfg(not(debug_assertions))]
+        std::env::set_var(
+            cemp_project::security::ENV_PLATFORM_APPROVAL_KEY,
+            "cemp_test_approval_secret_key_32_bytes_long!",
+        );
+    });
 }
 
 fn write_base_dxf(dir: &std::path::Path) -> std::path::PathBuf {

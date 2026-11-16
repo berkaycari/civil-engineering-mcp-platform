@@ -9,9 +9,22 @@ use cemp_mcp::workers::autocad::{
     CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
 };
 use cemp_mcp::CempServer;
-use cemp_project::security::set_test_approval_signing_key;
 use serde_json::json;
+use std::sync::Once;
 use tempfile::tempdir;
+
+fn ensure_test_signing_key() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        #[cfg(debug_assertions)]
+        cemp_project::security::set_test_approval_signing_key(Some(vec![0x7Cu8; 32])).unwrap();
+        #[cfg(not(debug_assertions))]
+        std::env::set_var(
+            cemp_project::security::ENV_PLATFORM_APPROVAL_KEY,
+            "cemp_test_approval_secret_key_32_bytes_long!",
+        );
+    });
+}
 
 #[test]
 fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
@@ -66,7 +79,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
 
 #[test]
 fn h3_mcp_dxf_handlers_enforce_containment_and_round_trip() {
-    set_test_approval_signing_key(Some(vec![0x7Cu8; 32])).unwrap();
+    ensure_test_signing_key();
     let dir = tempdir().unwrap();
     let ws = dir.path();
 
