@@ -743,6 +743,223 @@ class TestPythonWorkerRuntime(unittest.TestCase):
         self.assertEqual(op_body["state"], "succeeded")
         self.assertNotIn("output_artifacts", op_body)
 
+    def test_29_pdf_schedule_extraction_and_fail_closed_guards(self) -> None:
+        from cemp_python_worker.pdf_schedule import (
+            OP_PDF_EXTRACT_SCHEDULE,
+            probe_pdf_backend,
+        )
+
+        # Helper to build a minimal valid uncompressed PDF with text lines
+        def build_minimal_text_pdf(lines: list[str], *, encrypt: bool = False) -> bytes:
+            stream_lines = ["BT", "/F1 10 Tf", "40 740 Td", "14 TL"]
+            for idx, ln in enumerate(lines):
+                escaped = ln.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                if idx == 0:
+                    stream_lines.append(f"({escaped}) Tj")
+                else:
+                    stream_lines.append(f"T* ({escaped}) Tj")
+            stream_lines.append("ET")
+            stream_data = "\n".join(stream_lines).encode("latin-1", errors="replace")
+
+            objs = [
+                b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+                b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+                b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+                b"4 0 obj\n<< /Length "
+                + str(len(stream_data)).encode("ascii")
+                + b" >>\nstream\n"
+                + stream_data
+                + b"\nendstream\nendobj\n",
+                b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+            ]
+            buf = bytearray(b"%PDF-1.4\n")
+            offsets = [0]
+            for obj in objs:
+                offsets.append(len(buf))
+                buf.extend(obj)
+            xref_pos = len(buf)
+            buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+            for off in offsets[1:]:
+                buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+            buf.extend(
+                f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+                    "ascii"
+                )
+            )
+            raw_pdf = bytes(buf)
+            if encrypt:
+                import pypdf
+
+                writer = pypdf.PdfWriter()
+                reader = pypdf.PdfReader(io.BytesIO(raw_pdf))
+                for p in reader.pages:
+                    writer.add_page(p)
+                writer.encrypt("secret123")
+                out = io.BytesIO()
+                writer.write(out)
+                return out.getvalue()
+            return raw_pdf
+
+        import io
+
+        backend = probe_pdf_backend()
+        if not backend["pdf_schedule_available"]:
+            # Zero-dependency core CI pass: verify fail-closed ERR_DEPENDENCY_MISSING
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td)
+                (ws / "schedule.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+                state_dep, _, err_dep, _ = execute_python_operation(
+                    WORKER_ID_CORE,
+                    OP_PDF_EXTRACT_SCHEDULE,
+                    {
+                        "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                        "request_id": "req-pdf-nodep",
+                        "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                        "payload": {
+                            "workspace_root": str(ws),
+                            "input_file": "schedule.pdf",
+                        },
+                    },
+                )
+                self.assertEqual(state_dep, "failed")
+                self.assertEqual(err_dep["code"], "ERR_DEPENDENCY_MISSING")
+            return
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            # 1. Valid digital PDF with pipe-delimited schedule table + advisory CPM + conflict
+            valid_pdf = build_minimal_text_pdf(
+                [
+                    "Activity ID | Activity Name | Duration | Predecessors | WBS | Early Finish",
+                    "A100 | Mobilization | 16h | - | WBS-1 | 2026-03-04",
+                    "A200 | Excavation | 24h | A100FS | WBS-1 | 2026-03-09",
+                    "A200 | Excavation | 32h | A100FS | WBS-1 | 2026-03-10",
+                ]
+            )
+            (ws / "schedule.pdf").write_bytes(valid_pdf)
+            state, data, err, ver = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_PDF_EXTRACT_SCHEDULE,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pdf-valid",
+                    "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "input_file": "schedule.pdf",
+                        "output_batch_file": "out/batch.json",
+                    },
+                },
+                allow_large_collections=True,
+            )
+            self.assertEqual(state, "succeeded", f"err={err}")
+            self.assertIsNone(err)
+            self.assertEqual(ver, "ContractVerified")
+            batch = data["result"]["extraction_batch"]
+            self.assertEqual(batch["schema_version"], "cemp.schedule.extraction_batch.v1")
+            self.assertEqual(len(batch["activities"]), 2)
+            self.assertEqual(len(batch["dependencies"]), 1)
+            self.assertEqual(batch["activities"][0]["original_duration"]["status"], "explicit")
+            self.assertEqual(batch["activities"][1]["original_duration"]["status"], "conflicting")
+            self.assertTrue(len(batch["external_cpm_notes"]) >= 2)
+            ev0 = batch["activities"][0]["activity_code"]["evidence"][0]
+            self.assertEqual(ev0["pdf_page"], 1)
+            self.assertGreaterEqual(ev0["row_index"], 2)
+            self.assertIn("bounding_region", ev0)
+            self.assertTrue((ws / "out/batch.json").is_file())
+
+            # 2. Encrypted PDF fails closed with ERR_ENCRYPTED_PDF
+            (ws / "encrypted.pdf").write_bytes(
+                build_minimal_text_pdf(["Activity ID | Activity Name | Duration"], encrypt=True)
+            )
+            state_enc, _, err_enc, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_PDF_EXTRACT_SCHEDULE,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pdf-enc",
+                    "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "input_file": "encrypted.pdf",
+                    },
+                },
+            )
+            self.assertEqual(state_enc, "failed")
+            self.assertEqual(err_enc["code"], "ERR_ENCRYPTED_PDF")
+
+            # 3. Corrupted PDF fails closed with ERR_CORRUPTED_PDF
+            (ws / "corrupt.pdf").write_bytes(b"not a pdf file at all")
+            state_cor, _, err_cor, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_PDF_EXTRACT_SCHEDULE,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pdf-cor",
+                    "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "input_file": "corrupt.pdf",
+                    },
+                },
+            )
+            self.assertEqual(state_cor, "failed")
+            self.assertEqual(err_cor["code"], "ERR_CORRUPTED_PDF")
+
+            # 4. Empty 0-byte PDF fails closed with ERR_EMPTY_PDF
+            (ws / "empty.pdf").write_bytes(b"")
+            state_emp, _, err_emp, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_PDF_EXTRACT_SCHEDULE,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pdf-emp",
+                    "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "input_file": "empty.pdf",
+                    },
+                },
+            )
+            self.assertEqual(state_emp, "failed")
+            self.assertEqual(err_emp["code"], "ERR_EMPTY_PDF")
+
+            # 5. Scanned/image-only PDF (valid PDF with zero extractable text) fails closed
+            (ws / "scanned.pdf").write_bytes(build_minimal_text_pdf([]))
+            state_scan, _, err_scan, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_PDF_EXTRACT_SCHEDULE,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pdf-scan",
+                    "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "input_file": "scanned.pdf",
+                    },
+                },
+            )
+            self.assertEqual(state_scan, "failed")
+            self.assertEqual(err_scan["code"], "ERR_SCANNED_IMAGE_ONLY_PDF")
+
+            # 6. Simulated missing pypdf reports unavailable & ERR_DEPENDENCY_MISSING
+            with mock.patch.dict(os.environ, {"CEMP_PYTHON_DISABLED_PACKAGES": "pypdf"}):
+                state_dep, _, err_dep, _ = execute_python_operation(
+                    WORKER_ID_CORE,
+                    OP_PDF_EXTRACT_SCHEDULE,
+                    {
+                        "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                        "request_id": "req-pdf-dep",
+                        "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+                        "payload": {
+                            "workspace_root": str(ws),
+                            "input_file": "schedule.pdf",
+                        },
+                    },
+                )
+                self.assertEqual(state_dep, "failed")
+                self.assertEqual(err_dep["code"], "ERR_DEPENDENCY_MISSING")
+
 
 if __name__ == "__main__":
     unittest.main()

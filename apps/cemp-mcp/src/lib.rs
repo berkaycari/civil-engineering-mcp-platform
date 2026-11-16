@@ -1222,6 +1222,22 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_schedule_pdf_extract",
+        description = "Extract evidence-backed schedule candidates (WBS, activities, dependencies, resources) from a digital PDF via the isolated Python PDF worker into cemp.schedule.extraction_batch.v1, failing closed on encrypted/corrupted/empty/scanned PDFs and enforcing HumanReviewRecord approval before Primavera export."
+    )]
+    pub async fn cemp_schedule_pdf_extract(
+        &self,
+        params: Parameters<workflows::scheduling::ExtractPdfScheduleParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::scheduling::execute_extract_pdf_schedule(
+            &self.workspace,
+            &self.python_runtime,
+            params.0,
+        )
+        .await
+    }
+
+    #[tool(
         name = "cemp_python_runtime_info",
         description = "Inspect discovered Python interpreter, runtime profile, protocol version, installed packages, and managed worker health without executing arbitrary code."
     )]

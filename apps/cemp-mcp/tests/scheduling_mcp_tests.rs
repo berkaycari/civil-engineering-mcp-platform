@@ -1287,3 +1287,256 @@ async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
 
     h.shutdown().await;
 }
+
+fn build_minimal_schedule_pdf_bytes(lines: &[&str]) -> Vec<u8> {
+    let mut stream_lines = vec![
+        "BT".to_string(),
+        "/F1 10 Tf".to_string(),
+        "40 740 Td".to_string(),
+        "14 TL".to_string(),
+    ];
+    for (idx, ln) in lines.iter().enumerate() {
+        let escaped = ln
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        if idx == 0 {
+            stream_lines.push(format!("({escaped}) Tj"));
+        } else {
+            stream_lines.push(format!("T* ({escaped}) Tj"));
+        }
+    }
+    stream_lines.push("ET".to_string());
+    let stream_data = stream_lines.join("\n");
+
+    let objs = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n".to_string(),
+        format!(
+            "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+            stream_data.len(),
+            stream_data
+        ),
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
+    ];
+
+    let mut buf = Vec::from(b"%PDF-1.4\n".as_slice());
+    let mut offsets = vec![0usize];
+    for obj in &objs {
+        offsets.push(buf.len());
+        buf.extend_from_slice(obj.as_bytes());
+    }
+    let xref_pos = buf.len();
+    buf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for off in &offsets[1..] {
+        buf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    buf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            objs.len() + 1,
+            xref_pos
+        )
+        .as_bytes(),
+    );
+    buf
+}
+
+#[tokio::test]
+async fn h6_03_pdf_extract_through_human_review_to_primavera_export() {
+    use cemp_project::manifest::{ArtifactManifest, ArtifactType};
+    use cemp_schedule::{
+        compute_bytes_sha256, materialize_extraction_draft, ExtractionBatch, ExtractionLimits,
+        HumanReviewId, HumanReviewRecord, MaterializationConfig, MaterializationStatus, ProjectId,
+        ReviewDecision, ReviewerId, ReviewerIdentity, ScheduleAuthorityStatus, TimestampUtc,
+        HUMAN_REVIEW_SCHEMA_VERSION,
+    };
+    use std::collections::BTreeMap;
+
+    let h = McpHarness::start().await;
+    ArtifactManifest::new("PROJ-H6-PDF", 1)
+        .save_atomically(&h.workspace.join("manifest.json"))
+        .unwrap();
+
+    // 1. Write a clean digital PDF with schedule table + advisory CPM column
+    let pdf_bytes = build_minimal_schedule_pdf_bytes(&[
+        "Activity ID | Activity Name | Duration | Predecessors | WBS | Early Finish",
+        "A100 | Foundation Formwork | 16h | - | WBS-1 | 2026-03-04",
+        "A200 | Concrete Pour | 8h | A100FS | WBS-1 | 2026-03-05",
+    ]);
+    let expected_pdf_sha = compute_bytes_sha256(&pdf_bytes);
+    fs::write(h.workspace.join("schedule.pdf"), &pdf_bytes).unwrap();
+
+    // 2. Call cemp_schedule_pdf_extract -> ExtractionBatch + ScheduleModel draft (unapproved)
+    let (is_err_ext, res_ext) = h
+        .call_json(
+            "cemp_schedule_pdf_extract",
+            json!({
+                "pdf_file": "schedule.pdf",
+                "output_batch_file": "drafts/batch.json",
+                "output_schedule_model_file": "drafts/model.json",
+                "project_id": "PROJ-H6-PDF",
+                "materialize_model": true
+            }),
+        )
+        .await;
+    assert!(!is_err_ext, "PDF extract failed: {res_ext}");
+    assert_eq!(res_ext["result"]["verified_pdf_sha256"], expected_pdf_sha);
+    assert_eq!(res_ext["result"]["activity_candidate_count"], 2);
+    assert_eq!(res_ext["result"]["dependency_candidate_count"], 1);
+    assert_eq!(
+        res_ext["result"]["export_eligibility"]["status"],
+        "blocked_missing_review"
+    );
+    assert_eq!(
+        res_ext["result"]["export_eligibility"]["is_eligible"],
+        false
+    );
+
+    // 3. Unreviewed Primavera export MUST fail closed
+    let (is_err_unrev, res_unrev) = h
+        .call_json(
+            "cemp_schedule_primavera_export",
+            json!({
+                "schedule_model_file": "drafts/model.json",
+                "extraction_batch_file": "drafts/batch.json",
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/unreviewed.xer",
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(is_err_unrev);
+    assert!(
+        matches!(
+            res_unrev["error_kind"].as_str(),
+            Some("human_review_required") | Some("stale_approval")
+        ),
+        "unexpected error_kind for unreviewed export: {res_unrev}"
+    );
+
+    // 4. Bind a HumanReviewRecord to exact PDF SHA-256, ExtractionBatch SHA-256, and HumanReviewed model SHA-256
+    let batch_raw = fs::read_to_string(h.workspace.join("drafts/batch.json")).unwrap();
+    let batch = ExtractionBatch::from_json_str(&batch_raw, &ExtractionLimits::default()).unwrap();
+    let project_id = ProjectId::new("PROJ-H6-PDF").unwrap();
+    let mat = materialize_extraction_draft(
+        &batch,
+        None,
+        &MaterializationConfig {
+            project_id: project_id.clone(),
+            revision_number: 1,
+            model_version: Some("PROJ-H6-PDF".to_string()),
+            limits: ExtractionLimits::default(),
+        },
+    );
+    assert_eq!(mat.status, MaterializationStatus::MaterializedValid);
+    let mut model = mat.model.unwrap();
+    model.authority_status = ScheduleAuthorityStatus::HumanReviewed;
+    let model_sha = model.canonical_sha256().unwrap();
+    model.revision.model_sha256 = Some(model_sha.clone());
+    fs::write(
+        h.workspace.join("drafts/reviewed_model.json"),
+        serde_json::to_vec_pretty(&model).unwrap(),
+    )
+    .unwrap();
+
+    let mut doc_hashes = BTreeMap::new();
+    doc_hashes.insert(
+        batch.source_documents[0].source_document_id.clone(),
+        expected_pdf_sha.clone(),
+    );
+
+    let rejected_review = HumanReviewRecord {
+        schema_version: HUMAN_REVIEW_SCHEMA_VERSION.to_string(),
+        review_id: HumanReviewId::new("rev-pdf-reject").unwrap(),
+        reviewer: ReviewerIdentity {
+            reviewer_id: ReviewerId::new("eng-berkay").unwrap(),
+            display_name: "Berkay Engineer".to_string(),
+            role: Some("Lead Planner".to_string()),
+        },
+        decision: ReviewDecision::Rejected,
+        reviewed_at: TimestampUtc::from_ymd_hms(2026, 3, 2, 10, 0, 0).unwrap(),
+        decision_rationale: Some("Rejected for test".to_string()),
+        review_policy_version: cemp_schedule::CURRENT_REVIEW_POLICY_VERSION.to_string(),
+        bound_source_document_hashes: doc_hashes.clone(),
+        bound_extraction_batch_sha256: batch.canonical_sha256().unwrap(),
+        bound_reviewed_model_sha256: model_sha.clone(),
+        bound_project_id: project_id.clone(),
+        bound_schedule_revision: 1,
+        field_decisions: Vec::new(),
+    };
+    let (is_err_rej, res_rej) = h
+        .call_json(
+            "cemp_schedule_primavera_export",
+            json!({
+                "schedule_model_file": "drafts/reviewed_model.json",
+                "extraction_batch_file": "drafts/batch.json",
+                "human_review": rejected_review,
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/rejected.xer",
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(is_err_rej);
+    assert!(
+        matches!(
+            res_rej["error_kind"].as_str(),
+            Some("human_review_required") | Some("stale_approval")
+        ),
+        "unexpected error_kind for rejected review: {res_rej}"
+    );
+
+    let approved_review = HumanReviewRecord {
+        review_id: HumanReviewId::new("rev-pdf-approve").unwrap(),
+        decision: ReviewDecision::Approved,
+        decision_rationale: Some("Verified against PDF schedule table".to_string()),
+        ..rejected_review
+    };
+    let (is_err_ok, res_ok) = h
+        .call_json(
+            "cemp_schedule_primavera_export",
+            json!({
+                "schedule_model_file": "drafts/reviewed_model.json",
+                "extraction_batch_file": "drafts/batch.json",
+                "human_review": approved_review,
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/from_pdf.xer",
+                "require_manifest_registration": true,
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(!is_err_ok, "Approved PDF-to-XER export failed: {res_ok}");
+    assert_eq!(res_ok["result"]["manifest_registered"], true);
+
+    let saved_manifest =
+        ArtifactManifest::load_from_file(&h.workspace.join("manifest.json")).unwrap();
+    assert!(saved_manifest
+        .artifacts
+        .iter()
+        .any(|a| a.path == "exports/from_pdf.xer" && a.artifact_type == ArtifactType::ScheduleXer));
+
+    // 5. Fail-closed check on empty/corrupted PDF over MCP
+    fs::write(h.workspace.join("corrupt.pdf"), b"not-a-pdf").unwrap();
+    let (is_err_bad_pdf, res_bad_pdf) = h
+        .call_json(
+            "cemp_schedule_pdf_extract",
+            json!({ "pdf_file": "corrupt.pdf" }),
+        )
+        .await;
+    assert!(is_err_bad_pdf);
+    assert!(res_bad_pdf["error_message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("ERR_CORRUPTED_PDF"));
+
+    h.shutdown().await;
+}

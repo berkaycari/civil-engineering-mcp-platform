@@ -8,6 +8,11 @@ from typing import Any, Callable, Dict, List, Tuple
 
 from . import __version__
 from .parametric import MODEL_ID_RECTANGULAR_SECTION, evaluate_rectangular_section
+from .pdf_schedule import (
+    OP_PDF_EXTRACT_SCHEDULE,
+    extract_schedule_candidates,
+    probe_pdf_backend,
+)
 from .probe import collect_probe_info
 from .protocol import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -75,6 +80,16 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
         if sci_available
         else "Optional dependency 'numpy' is missing; install scientific extra to enable."
     )
+    pdf = probe_pdf_backend()
+    pdf_available = bool(pdf["pdf_schedule_available"])
+    pdf_reason = (
+        None
+        if pdf_available
+        else (
+            f"Optional PDF package(s) {pdf['missing_required']} are missing; "
+            "install with: pip install -e \"workers/python-runtime[pdf]\""
+        )
+    )
 
     return {
         OP_RUNTIME_HEALTH: {
@@ -84,7 +99,7 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "input_schema_id": "cemp.runtime.health.in.v1",
             "output_schema_id": "cemp.runtime.health.out.v1",
             "required_dependencies": [],
-            "optional_dependencies": ["numpy", "scipy"],
+            "optional_dependencies": ["numpy", "scipy", "pypdf", "pdfplumber"],
             "deterministic": True,
             "available": True,
             "unavailability_reason": None,
@@ -115,6 +130,19 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "available": True,
             "unavailability_reason": None,
             "handler": evaluate_rectangular_section,
+        },
+        OP_PDF_EXTRACT_SCHEDULE: {
+            "operation_id": OP_PDF_EXTRACT_SCHEDULE,
+            "worker_id": WORKER_ID_CORE,
+            "description": "Extract evidence-backed schedule candidates (WBS, activities, dependencies, resources) from a digital PDF into cemp.schedule.extraction_batch.v1.",
+            "input_schema_id": "cemp.pdf.extract_schedule_candidates.in.v1",
+            "output_schema_id": "cemp.schedule.extraction_batch.v1",
+            "required_dependencies": ["pypdf", "pdfplumber"],
+            "optional_dependencies": [],
+            "deterministic": True,
+            "available": pdf_available,
+            "unavailability_reason": pdf_reason,
+            "handler": extract_schedule_candidates,
         },
         OP_LINEAR_SYSTEM_SOLVE: {
             "operation_id": OP_LINEAR_SYSTEM_SOLVE,
@@ -240,7 +268,7 @@ def build_python_handshake_info(worker_id: str) -> Dict[str, Any]:
                 opt_deps.append(d)
 
     installed = dict(probe["packages"])
-    for blocked in ("numpy", "scipy", "pandas", "sympy"):
+    for blocked in ("numpy", "scipy", "pandas", "sympy", "pypdf", "pdfplumber"):
         from .protocol import is_env_var_blocked_test_override
 
         if is_env_var_blocked_test_override(blocked):

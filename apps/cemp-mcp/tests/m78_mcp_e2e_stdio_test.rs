@@ -265,7 +265,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
     let mut list_line = String::new();
     reader.read_line(&mut list_line).unwrap();
     let list_resp: Value = serde_json::from_str(&list_line).unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 49);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 50);
 
     // 2. build_and_calculate_schedule
     let (err_calc, res_calc) = rpc_call_tool(

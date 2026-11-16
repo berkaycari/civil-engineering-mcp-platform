@@ -89,6 +89,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_schedule_xer_audit"));
     assert!(tool_names.contains(&"cemp_schedule_what_if"));
     assert!(tool_names.contains(&"cemp_schedule_compare"));
+    assert!(tool_names.contains(&"cemp_schedule_pdf_extract"));
     for old_name in [
         "build_and_calculate_schedule",
         "validate_schedule_model",
@@ -115,7 +116,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_autocad_edit_apply"));
     assert!(tool_names.contains(&"cemp_autocad_document_preview"));
     assert!(tool_names.contains(&"cemp_autocad_document_apply"));
-    assert_eq!(tools.len(), 49);
+    assert_eq!(tools.len(), 50);
 
     // Call cemp_system_info over real stdio
     stdin

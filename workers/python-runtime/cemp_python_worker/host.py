@@ -96,8 +96,8 @@ def execute_python_operation(
     except ValueError as exc:
         msg = redact_secrets(str(exc))
         code = "ERR_NUMERICAL_INPUT_INVALID"
-        if msg.startswith("ERR_SINGULAR_SYSTEM") or msg.startswith("ERR_SOLVER") or msg.startswith("ERR_RESIDUAL"):
-            code = msg.split(":", 1)[0]
+        if msg.startswith("ERR_"):
+            code = msg.split(":", 1)[0].strip()
         diag = make_diagnostic(code, "error", msg)
         resp_obj = build_python_worker_response(
             request_id=request_id,

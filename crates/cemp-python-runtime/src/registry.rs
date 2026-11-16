@@ -420,6 +420,18 @@ pub fn builtin_core_worker_spec() -> PythonWorkerSpec {
                 permission_scope: PermissionScope::ReadOnly,
                 allow_arbitrary_code: false,
             },
+            PythonOperationSpec {
+                operation_id: "cemp.pdf.extract_schedule_candidates.v1".to_string(),
+                worker_id: WORKER_ID_PYTHON_CORE.to_string(),
+                description: "Extract evidence-backed schedule candidates (WBS, activities, dependencies, resources) from a digital PDF into cemp.schedule.extraction_batch.v1.".to_string(),
+                input_schema_id: "cemp.pdf.extract_schedule_candidates.in.v1".to_string(),
+                output_schema_id: "cemp.schedule.extraction_batch.v1".to_string(),
+                required_dependencies: vec!["pypdf".to_string(), "pdfplumber".to_string()],
+                optional_dependencies: vec![],
+                deterministic: true,
+                permission_scope: PermissionScope::ReadOnly,
+                allow_arbitrary_code: false,
+            },
         ],
     }
 }

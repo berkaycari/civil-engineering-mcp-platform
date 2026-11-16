@@ -18,6 +18,8 @@ TRACKED_PACKAGES: tuple[str, ...] = (
     "scipy",
     "pandas",
     "sympy",
+    "pypdf",
+    "pdfplumber",
     "dlubal.api",
     "shapely",
     "cemp-python-worker",

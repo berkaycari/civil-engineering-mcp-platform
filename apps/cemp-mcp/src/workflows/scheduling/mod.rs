@@ -6,10 +6,12 @@
 //! P6 serialization logic.
 
 pub mod build_and_validate;
+pub mod pdf_extract;
 pub mod primavera;
 pub mod scenario_and_compare;
 
 pub use build_and_validate::*;
+pub use pdf_extract::*;
 pub use primavera::*;
 pub use scenario_and_compare::*;
 
