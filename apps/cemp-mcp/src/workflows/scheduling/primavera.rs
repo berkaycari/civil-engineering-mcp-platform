@@ -1,4 +1,4 @@
-//! MCP handlers for `export_primavera_file` and `read_and_audit_schedule`.
+//! MCP handlers for `cemp_schedule_primavera_export` and `cemp_schedule_xer_audit`.
 
 use super::build_and_validate::{summarize_cpm_output, CpmSummaryView};
 use super::{
@@ -530,7 +530,7 @@ pub fn handle_export_primavera_file(
     Ok(SchedulingToolResponse {
         schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
         success: true,
-        operation: "export_primavera_file".to_string(),
+        operation: "cemp_schedule_primavera_export".to_string(),
         outcome,
         error_kind: None,
         error_code: None,
@@ -693,7 +693,7 @@ pub fn handle_read_and_audit_schedule(
     Ok(SchedulingToolResponse {
         schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
         success: true,
-        operation: "read_and_audit_schedule".to_string(),
+        operation: "cemp_schedule_xer_audit".to_string(),
         outcome,
         error_kind: None,
         error_code: None,

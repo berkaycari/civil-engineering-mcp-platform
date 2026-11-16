@@ -342,12 +342,12 @@ async fn m77_01_discovery_schema_and_existing_tools_preserved() {
     let h = McpHarness::start().await;
     let list = h.client.list_tools(None).await.expect("list_tools");
     let expected_new = [
-        "build_and_calculate_schedule",
-        "validate_schedule_model",
-        "export_primavera_file",
-        "read_and_audit_schedule",
-        "simulate_what_if_scenario",
-        "compare_schedules",
+        "cemp_schedule_build",
+        "cemp_schedule_validate",
+        "cemp_schedule_primavera_export",
+        "cemp_schedule_xer_audit",
+        "cemp_schedule_what_if",
+        "cemp_schedule_compare",
     ];
     for name in expected_new {
         let tool = list
@@ -384,7 +384,7 @@ async fn m77_02_malformed_parameters_and_stdio_frame_limits() {
     let err = h
         .client
         .call_tool(CallToolRequestParam {
-            name: "validate_schedule_model".into(),
+            name: "cemp_schedule_validate".into(),
             arguments: Some(
                 json!({ "unknown_rogue_field": 42 })
                     .as_object()
@@ -399,7 +399,7 @@ async fn m77_02_malformed_parameters_and_stdio_frame_limits() {
     let err2 = h
         .client
         .call_tool(CallToolRequestParam {
-            name: "build_and_calculate_schedule".into(),
+            name: "cemp_schedule_build".into(),
             arguments: Some(
                 json!({ "compute_cpm": "not_a_bool" })
                     .as_object()
@@ -463,7 +463,7 @@ async fn m77_03_build_and_calculate_schedule_inline_file_unknown_cost_and_cycle_
     // 1. Inline model with unknown ACT-B cost preserved separately from 0 actual cost.
     let (is_err, res) = h
         .call_json(
-            "build_and_calculate_schedule",
+            "cemp_schedule_build",
             json!({
                 "schedule_model": model,
                 "include_cash_flow": true,
@@ -508,7 +508,7 @@ async fn m77_03_build_and_calculate_schedule_inline_file_unknown_cost_and_cycle_
     .unwrap();
     let (is_err2, res2) = h
         .call_json(
-            "build_and_calculate_schedule",
+            "cemp_schedule_build",
             json!({ "schedule_model_file": "sched.json" }),
         )
         .await;
@@ -536,10 +536,7 @@ async fn m77_03_build_and_calculate_schedule_inline_file_unknown_cost_and_cycle_
         adapter_extensions: ExtensionMap::new(),
     });
     let (is_err3, res3) = h
-        .call_json(
-            "build_and_calculate_schedule",
-            json!({ "schedule_model": cyclic }),
-        )
+        .call_json("cemp_schedule_build", json!({ "schedule_model": cyclic }))
         .await;
     assert!(is_err3);
     assert_eq!(res3["error_kind"], "invalid_schedule");
@@ -554,7 +551,7 @@ async fn m77_04_validate_schedule_model_separates_authority_layers() {
     // Structurally valid but unapproved -> must NOT claim human review, import ready, or EngineeringChecked.
     let (is_err, res) = h
         .call_json(
-            "validate_schedule_model",
+            "cemp_schedule_validate",
             json!({
                 "schedule_model": model,
                 "check_cpm_feasibility": true,
@@ -592,7 +589,7 @@ async fn m77_04_validate_schedule_model_separates_authority_layers() {
     // Unsupported Primavera version fails explicitly.
     let (is_err2, res2) = h
         .call_json(
-            "validate_schedule_model",
+            "cemp_schedule_validate",
             json!({
                 "schedule_model": model,
                 "target_primavera_version": "18.8"
@@ -628,7 +625,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     // 1. Refused without HumanReviewRecord.
     let (is_err, res) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "format": "xer",
@@ -648,7 +645,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     stale_review.bound_reviewed_model_sha256 = "0".repeat(64);
     let (is_err_stale, res_stale) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review": stale_review,
@@ -672,7 +669,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     .unwrap();
     let (is_err_xer, res_xer) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review_file": "review.json",
@@ -694,7 +691,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     // 4. Overwrite without authorization fails; overwrite WITH authorization succeeds.
     let (is_err_ov1, res_ov1) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review": valid_review,
@@ -711,7 +708,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
 
     let (is_err_ov2, _) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review": valid_review,
@@ -729,7 +726,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     // 5. Protected source file cannot be overwritten even with overwrite_authorized = true.
     let (is_err_prot, res_prot) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review": valid_review,
@@ -748,7 +745,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     // 6. PMXML export fails closed under RequireVerifiedNativeCompatibility (no XSD), succeeds cleanly under AllowSyntheticProfileOnly and writes <APIBusinessObjects>.
     let (is_err_pmxml_block, res_pmxml_block) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review": valid_review,
@@ -764,7 +761,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
 
     let (is_err_pmxml_ok, res_pmxml_ok) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review": valid_review,
@@ -791,7 +788,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     ] {
         let (is_err_bad, res_bad) = h
             .call_json(
-                "export_primavera_file",
+                "cemp_schedule_primavera_export",
                 json!({
                     "schedule_model_file": "model.json",
                     "human_review": valid_review,
@@ -819,7 +816,7 @@ async fn m77_05_export_primavera_file_gates_formats_and_workspace_security() {
     if link_created {
         let (is_err_link, res_link) = h
             .call_json(
-                "export_primavera_file",
+                "cemp_schedule_primavera_export",
                 json!({
                     "schedule_model_file": "model.json",
                     "human_review": valid_review,
@@ -867,7 +864,7 @@ async fn m77_06_read_and_audit_schedule_isolation_multiproject_and_limits() {
     // 1. Clean single project with compute_cpm_after_import = true keeps P6 pre-calc dates separate.
     let (is_err, res) = h
         .call_json(
-            "read_and_audit_schedule",
+            "cemp_schedule_xer_audit",
             json!({
                 "xer_file": "single.xer",
                 "compute_cpm_after_import": true
@@ -887,7 +884,7 @@ async fn m77_06_read_and_audit_schedule_isolation_multiproject_and_limits() {
     // 2. Multi-project XER without selected_project_id fails cleanly.
     let (is_err_mp, res_mp) = h
         .call_json(
-            "read_and_audit_schedule",
+            "cemp_schedule_xer_audit",
             json!({ "xer_file": "multi.xer" }),
         )
         .await;
@@ -897,7 +894,7 @@ async fn m77_06_read_and_audit_schedule_isolation_multiproject_and_limits() {
     // 3. Multi-project XER WITH selected_project_id = "2" isolates Project 2 strictly.
     let (is_err_p2, res_p2) = h
         .call_json(
-            "read_and_audit_schedule",
+            "cemp_schedule_xer_audit",
             json!({ "xer_file": "multi.xer", "selected_project_id": "2" }),
         )
         .await;
@@ -912,7 +909,7 @@ async fn m77_06_read_and_audit_schedule_isolation_multiproject_and_limits() {
     // 4. Oversize file check via limits.max_file_bytes.
     let (is_err_big, res_big) = h
         .call_json(
-            "read_and_audit_schedule",
+            "cemp_schedule_xer_audit",
             json!({
                 "xer_file": "single.xer",
                 "limits": { "max_file_bytes": 32 }
@@ -925,7 +922,7 @@ async fn m77_06_read_and_audit_schedule_isolation_multiproject_and_limits() {
     // 5. Workspace traversal blocked.
     let (is_err_esc, res_esc) = h
         .call_json(
-            "read_and_audit_schedule",
+            "cemp_schedule_xer_audit",
             json!({ "xer_file": "../secret.xer" }),
         )
         .await;
@@ -945,7 +942,7 @@ async fn m77_07_simulate_what_if_scenario_and_compare_schedules() {
     // 1. Duration extension shifts finish date cleanly without mutating baseline file.
     let (is_err, res) = h
         .call_json(
-            "simulate_what_if_scenario",
+            "cemp_schedule_what_if",
             json!({
                 "baseline_model_file": "baseline.json",
                 "scenario_name": "Extend Footings +2d",
@@ -993,7 +990,7 @@ async fn m77_07_simulate_what_if_scenario_and_compare_schedules() {
     // 2. Compare baseline vs scenario deterministically.
     let (is_err_cmp, res_cmp) = h
         .call_json(
-            "compare_schedules",
+            "cemp_schedule_compare",
             json!({
                 "baseline_model_file": "baseline.json",
                 "target_model": scenario_model,
@@ -1023,7 +1020,7 @@ async fn m77_07_simulate_what_if_scenario_and_compare_schedules() {
     // 3. Unknown entity ID in what-if fails cleanly.
     let (is_err_unk, res_unk) = h
         .call_json(
-            "simulate_what_if_scenario",
+            "cemp_schedule_what_if",
             json!({
                 "baseline_model": baseline,
                 "changes": [
@@ -1042,7 +1039,7 @@ async fn m77_07_simulate_what_if_scenario_and_compare_schedules() {
     // 4. Dependency cycle introduced by scenario fails cleanly.
     let (is_err_cyc, res_cyc) = h
         .call_json(
-            "simulate_what_if_scenario",
+            "cemp_schedule_what_if",
             json!({
                 "baseline_model": baseline,
                 "changes": [
@@ -1075,7 +1072,7 @@ async fn m77_08_security_bounds_depth_output_size_and_collection_limits() {
     // 1. max_activities bound enforced cleanly.
     let (is_err_act, res_act) = h
         .call_json(
-            "build_and_calculate_schedule",
+            "cemp_schedule_build",
             json!({
                 "schedule_model": model,
                 "limits": { "max_activities": 2 }
@@ -1088,7 +1085,7 @@ async fn m77_08_security_bounds_depth_output_size_and_collection_limits() {
     // 2. max_output_bytes bound enforced cleanly with bounded error envelope.
     let (is_err_out, res_out) = h
         .call_json(
-            "build_and_calculate_schedule",
+            "cemp_schedule_build",
             json!({
                 "schedule_model": model,
                 "limits": { "max_output_bytes": 128 }
@@ -1107,7 +1104,7 @@ async fn m77_08_security_bounds_depth_output_size_and_collection_limits() {
     fs::write(h.workspace.join("deep.json"), deep_file).unwrap();
     let (is_err_dep, res_dep) = h
         .call_json(
-            "validate_schedule_model",
+            "cemp_schedule_validate",
             json!({
                 "schedule_model_file": "deep.json",
                 "limits": { "max_json_depth": 16 }
@@ -1145,7 +1142,7 @@ async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
     // 1. require_manifest_registration = true fails closed when manifest.json does not exist.
     let (is_err_no_man, res_no_man) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review_file": "review.json",
@@ -1171,7 +1168,7 @@ async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
     // Export XER & PMXML and verify both register cleanly into manifest.json.
     let (is_err_xer, res_xer) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review_file": "review.json",
@@ -1192,7 +1189,7 @@ async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
 
     let (is_err_xml, res_xml) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review_file": "review.json",
@@ -1240,7 +1237,7 @@ async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
         .unwrap();
     let (is_err_rev, res_rev) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review_file": "review.json",
@@ -1266,7 +1263,7 @@ async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
     fs::create_dir_all(h.workspace.join(".cemp/manifest.lock")).unwrap();
     let (is_err_rb, res_rb) = h
         .call_json(
-            "export_primavera_file",
+            "cemp_schedule_primavera_export",
             json!({
                 "schedule_model_file": "model.json",
                 "human_review_file": "review.json",

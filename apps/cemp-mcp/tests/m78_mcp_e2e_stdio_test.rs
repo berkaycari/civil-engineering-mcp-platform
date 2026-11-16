@@ -272,7 +272,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         3,
-        "build_and_calculate_schedule",
+        "cemp_schedule_build",
         json!({
             "schedule_model_file": "schedule_model.json",
             "include_cash_flow": false,
@@ -290,7 +290,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         4,
-        "validate_schedule_model",
+        "cemp_schedule_validate",
         json!({
             "schedule_model_file": "schedule_model.json",
             "check_cpm_feasibility": true,
@@ -314,7 +314,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         5,
-        "export_primavera_file",
+        "cemp_schedule_primavera_export",
         json!({
             "schedule_model_file": "schedule_model.json",
             "human_review_file": "human_review.json",
@@ -336,7 +336,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         6,
-        "export_primavera_file",
+        "cemp_schedule_primavera_export",
         json!({
             "schedule_model_file": "schedule_model.json",
             "human_review_file": "human_review.json",
@@ -355,7 +355,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         7,
-        "read_and_audit_schedule",
+        "cemp_schedule_xer_audit",
         json!({
             "xer_file": "exports/project_25_12.xer",
             "compute_cpm_after_import": true
@@ -371,7 +371,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         8,
-        "simulate_what_if_scenario",
+        "cemp_schedule_what_if",
         json!({
             "baseline_model_file": "schedule_model.json",
             "scenario_name": "Extend Clearing +8h",
@@ -401,7 +401,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         9,
-        "compare_schedules",
+        "cemp_schedule_compare",
         json!({
             "baseline_model_file": "schedule_model.json",
             "target_model": scenario_model,
@@ -420,7 +420,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         10,
-        "export_primavera_file",
+        "cemp_schedule_primavera_export",
         json!({
             "schedule_model_file": "schedule_model.json",
             "human_review_file": "human_review.json",
@@ -441,7 +441,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         11,
-        "export_primavera_file",
+        "cemp_schedule_primavera_export",
         json!({
             "schedule_model_file": "schedule_model.json",
             "human_review_file": "human_review.json",
@@ -459,7 +459,7 @@ fn m78_real_subprocess_stdio_end_to_end_scheduling_workflow() {
         &mut stdin,
         &mut reader,
         12,
-        "export_primavera_file",
+        "cemp_schedule_primavera_export",
         json!({
             "schedule_model_file": "schedule_model.json",
             "human_review_file": "human_review.json",

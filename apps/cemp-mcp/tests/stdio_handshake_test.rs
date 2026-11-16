@@ -69,6 +69,12 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         .as_array()
         .expect("tools array");
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let unique_names: std::collections::BTreeSet<&str> = tool_names.iter().copied().collect();
+    assert_eq!(
+        unique_names.len(),
+        tool_names.len(),
+        "tools/list must never contain duplicate tool names"
+    );
     assert!(tool_names.contains(&"cemp_system_info"));
     assert!(tool_names.contains(&"cemp_project_init"));
     assert!(tool_names.contains(&"cemp_manifest_verify"));
@@ -77,12 +83,25 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_rfem_results_extract"));
     assert!(tool_names.contains(&"cemp_structural_verify"));
     assert!(tool_names.contains(&"cemp_rfem_analysis_provenance"));
-    assert!(tool_names.contains(&"build_and_calculate_schedule"));
-    assert!(tool_names.contains(&"validate_schedule_model"));
-    assert!(tool_names.contains(&"export_primavera_file"));
-    assert!(tool_names.contains(&"read_and_audit_schedule"));
-    assert!(tool_names.contains(&"simulate_what_if_scenario"));
-    assert!(tool_names.contains(&"compare_schedules"));
+    assert!(tool_names.contains(&"cemp_schedule_build"));
+    assert!(tool_names.contains(&"cemp_schedule_validate"));
+    assert!(tool_names.contains(&"cemp_schedule_primavera_export"));
+    assert!(tool_names.contains(&"cemp_schedule_xer_audit"));
+    assert!(tool_names.contains(&"cemp_schedule_what_if"));
+    assert!(tool_names.contains(&"cemp_schedule_compare"));
+    for old_name in [
+        "build_and_calculate_schedule",
+        "validate_schedule_model",
+        "export_primavera_file",
+        "read_and_audit_schedule",
+        "simulate_what_if_scenario",
+        "compare_schedules",
+    ] {
+        assert!(
+            !tool_names.contains(&old_name),
+            "Old unnamespaced tool '{old_name}' must not remain in tools/list"
+        );
+    }
     assert!(tool_names.contains(&"cemp_python_runtime_info"));
     assert!(tool_names.contains(&"cemp_python_list_capabilities"));
     assert!(tool_names.contains(&"cemp_python_worker_execute"));

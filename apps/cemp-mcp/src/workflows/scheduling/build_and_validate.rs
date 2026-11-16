@@ -1,4 +1,4 @@
-//! MCP handlers for `build_and_calculate_schedule` and `validate_schedule_model`.
+//! MCP handlers for `cemp_schedule_build` and `cemp_schedule_validate`.
 
 use super::{
     build_provenance_summary, calc_diags_to_scheduling, enforce_request_bounds, map_cpm_error,
@@ -359,7 +359,7 @@ pub fn handle_build_and_calculate_schedule(
     Ok(SchedulingToolResponse {
         schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
         success: true,
-        operation: "build_and_calculate_schedule".to_string(),
+        operation: "cemp_schedule_build".to_string(),
         outcome,
         error_kind: None,
         error_code: None,
@@ -567,7 +567,7 @@ pub fn handle_validate_schedule_model(
     Ok(SchedulingToolResponse {
         schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
         success: true,
-        operation: "validate_schedule_model".to_string(),
+        operation: "cemp_schedule_validate".to_string(),
         outcome,
         error_kind: None,
         error_code: None,

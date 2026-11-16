@@ -1,4 +1,4 @@
-//! MCP handlers for `simulate_what_if_scenario` and `compare_schedules`.
+//! MCP handlers for `cemp_schedule_what_if` and `cemp_schedule_compare`.
 
 use super::build_and_validate::{
     map_cost_error, summarize_cost_output, summarize_cpm_output, CostSummaryView, CpmSummaryView,
@@ -399,7 +399,7 @@ pub fn handle_simulate_what_if_scenario(
     Ok(SchedulingToolResponse {
         schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
         success: true,
-        operation: "simulate_what_if_scenario".to_string(),
+        operation: "cemp_schedule_what_if".to_string(),
         outcome: if warnings.is_empty() {
             SchedulingOutcomeKind::Succeeded
         } else {
@@ -539,7 +539,7 @@ pub fn handle_compare_schedules(
     Ok(SchedulingToolResponse {
         schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
         success: true,
-        operation: "compare_schedules".to_string(),
+        operation: "cemp_schedule_compare".to_string(),
         outcome: if warnings.is_empty() {
             SchedulingOutcomeKind::Succeeded
         } else {
