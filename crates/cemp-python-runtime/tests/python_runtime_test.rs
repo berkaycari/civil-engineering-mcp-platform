@@ -1361,3 +1361,411 @@ async fn test_convergence_vendor_only_discovery_requires_allow_vendor_runtime() 
         PythonRuntimeProfile::VendorProvided
     );
 }
+
+#[tokio::test]
+async fn test_convergence_m8_faulted_recovery_and_graceful_shutdown_parity() {
+    use cemp_adapter_api::supervision::{WorkerAuditEventKind, WorkerLifecycleState};
+
+    let base_info =
+        InterpreterDiscovery::discover(&PythonRuntimeConfig::for_worker_root(repo_worker_root()))
+            .await;
+    let Some(interp) = base_info.selected_interpreter else {
+        return;
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    copy_probe_to_temp(tmp.path());
+    let script = r#"
+import json, sys, os
+flag = os.path.join(os.path.dirname(__file__), "should_crash.flag")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    env = json.loads(line)
+    kind = env["message"]["kind"]
+    if kind == "host_handshake":
+        sys.stdout.write(json.dumps({
+            "protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0},
+            "correlation_id": env["correlation_id"],
+            "extensions": {"cemp.python.worker.v1": {"worker_protocol_version": "cemp.python.worker.v1"}},
+            "message": {
+                "kind": "worker_hello",
+                "body": {
+                    "descriptor": {
+                        "worker_id": "cemp-python-core",
+                        "display_name": "Recovery Test Worker",
+                        "implementation_version": "0.1.0",
+                        "runtime": "Python",
+                        "target": "Generic",
+                        "supported_platforms": [
+                            {"os": "windows", "arch": "x86_64"},
+                            {"os": "linux", "arch": "x86_64"},
+                            {"os": "macos", "arch": "aarch64"},
+                            {"os": "macos", "arch": "x86_64"}
+                        ],
+                        "protocol_range": {"protocol_id": "cemp.worker.ipc", "major": 1, "min_minor": 0, "max_minor": 0},
+                        "startup_requirements": {"requires_installed_application": False, "required_runtime_version": "Python 3.12+", "single_flight_only": True, "max_frame_bytes": 1048576},
+                        "capabilities": [{
+                            "id": "cemp.runtime.health.v1",
+                            "description": "health",
+                            "required_permission": "ReadOnly",
+                            "requires_approval": False,
+                            "supports_preview": False,
+                            "input_schema_id": "cemp.runtime.health.in.v1",
+                            "output_schema_id": "cemp.runtime.health.out.v1",
+                            "idempotency": "idempotent_read_only",
+                            "retry_policy": "safe_read_only_retry",
+                            "platform_constraints": []
+                        }],
+                        "health": {"state": "healthy"}
+                    },
+                    "required_features": []
+                }
+            }
+        }) + "\n")
+        sys.stdout.flush()
+    elif kind == "operation_request":
+        if os.path.exists(flag):
+            sys.stderr.write("fatal failure Authorization: Bearer secret_recovery_tok\n")
+            sys.stderr.flush()
+            sys.exit(9)
+        sys.stdout.write(json.dumps({
+            "protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0},
+            "correlation_id": env["correlation_id"],
+            "operation_id": env["operation_id"],
+            "message": {
+                "kind": "operation_response",
+                "body": {
+                    "capability_id": "cemp.runtime.health.v1",
+                    "state": "succeeded",
+                    "data": {
+                        "protocol_version": "cemp.python.worker.v1",
+                        "request_id": env["message"]["body"]["payload"]["request_id"],
+                        "operation_id": "cemp.runtime.health.v1",
+                        "status": "success",
+                        "verification_state": "Computed",
+                        "result": {"status": "ok"},
+                        "diagnostics": [],
+                        "provenance": {}
+                    },
+                    "warnings": [],
+                    "verification_level": "ContractVerified",
+                    "output_artifacts": []
+                }
+            }
+        }) + "\n")
+        sys.stdout.flush()
+    elif kind == "shutdown_request":
+        sys.stdout.write(json.dumps({
+            "protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0},
+            "correlation_id": env["correlation_id"],
+            "message": {"kind": "shutdown_ack", "body": {"accepted": True, "detail": "bye"}}
+        }) + "\n")
+        sys.stdout.flush()
+        break
+"#;
+    std::fs::write(tmp.path().join("run_worker.py"), script).unwrap();
+    let flag_path = tmp.path().join("should_crash.flag");
+    std::fs::write(&flag_path, "crash").unwrap();
+
+    let mut cfg = PythonRuntimeConfig::for_worker_root(tmp.path());
+    cfg.explicit_interpreter = Some(interp.canonical_executable);
+    cfg.managed_venv_dirs.clear();
+    cfg.limits.max_restarts_before_unhealthy = 1;
+    let mgr = PythonWorkerManager::with_default_registry(cfg).unwrap();
+
+    // 1st crash -> RestartScheduled -> Stopped
+    assert!(mgr
+        .execute("cemp.runtime.health.v1", json!({}))
+        .await
+        .is_err());
+    assert_eq!(
+        mgr.worker_lifecycle_state("cemp-python-core").await,
+        Some(WorkerLifecycleState::Stopped)
+    );
+    // 2nd crash -> Restart limit exhausted -> Faulted
+    assert!(mgr
+        .execute("cemp.runtime.health.v1", json!({}))
+        .await
+        .is_err());
+    assert_eq!(
+        mgr.worker_lifecycle_state("cemp-python-core").await,
+        Some(WorkerLifecycleState::Faulted)
+    );
+    // Faulted blocks execution
+    assert!(mgr
+        .execute("cemp.runtime.health.v1", json!({}))
+        .await
+        .is_err());
+
+    // Manual recovery via shared ConvergedWorkerSlotState::reset_faulted
+    std::fs::remove_file(&flag_path).unwrap();
+    mgr.reset_faulted_worker("cemp-python-core").await.unwrap();
+    let (state_after_reset, restart_cnt, last_backoff, _) = mgr
+        .worker_supervision_snapshot("cemp-python-core")
+        .await
+        .unwrap();
+    assert_eq!(state_after_reset, WorkerLifecycleState::Stopped);
+    assert_eq!(restart_cnt, 0);
+    assert_eq!(last_backoff, None);
+
+    // Recovered worker runs normally & transitions to Ready
+    let ok = mgr
+        .execute("cemp.runtime.health.v1", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(ok.result["status"], "ok");
+    assert_eq!(
+        mgr.worker_lifecycle_state("cemp-python-core").await,
+        Some(WorkerLifecycleState::Ready)
+    );
+
+    // Graceful shutdown transitions through Stopping -> Stopped via shared supervisor
+    mgr.shutdown_all().await;
+    assert_eq!(
+        mgr.worker_lifecycle_state("cemp-python-core").await,
+        Some(WorkerLifecycleState::Stopped)
+    );
+
+    let events = mgr.audit_snapshot();
+    assert!(events.iter().any(|e| {
+        e.event_kind == WorkerAuditEventKind::WorkerFaulted
+            && e.lifecycle_transition
+                .as_deref()
+                .is_some_and(|t| t.contains("Faulted"))
+    }));
+    assert!(events.iter().any(|e| {
+        e.event_kind == WorkerAuditEventKind::WorkerShutdown
+            && e.lifecycle_transition.as_deref() == Some("Stopping -> Stopped")
+    }));
+    let serialized = serde_json::to_string(&events).unwrap();
+    assert!(!serialized.contains("secret_recovery_tok"));
+}
+
+#[tokio::test]
+async fn test_convergence_m8_non_idempotent_timeout_locks_reconciliation_and_redacts_audit() {
+    use cemp_adapter_api::supervision::{WorkerAuditEventKind, WorkerLifecycleState};
+    use cemp_adapter_api::{
+        ApplicationTarget, OperationState, PermissionScope, PlatformConstraint, WorkerRuntime,
+    };
+    use cemp_python_runtime::registry::{
+        PythonOperationSpec, PythonWorkerRegistry, PythonWorkerSpec, WorkerLifecycleMode,
+    };
+
+    let base_info =
+        InterpreterDiscovery::discover(&PythonRuntimeConfig::for_worker_root(repo_worker_root()))
+            .await;
+    let Some(interp) = base_info.selected_interpreter else {
+        return;
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    copy_probe_to_temp(tmp.path());
+    let script = r#"
+import json, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    env = json.loads(line)
+    kind = env["message"]["kind"]
+    if kind == "host_handshake":
+        sys.stdout.write(json.dumps({
+            "protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0},
+            "correlation_id": env["correlation_id"],
+            "extensions": {"cemp.python.worker.v1": {"worker_protocol_version": "cemp.python.worker.v1"}},
+            "message": {
+                "kind": "worker_hello",
+                "body": {
+                    "descriptor": {
+                        "worker_id": "cemp-python-mut",
+                        "display_name": "Mutation Timeout Test Worker",
+                        "implementation_version": "0.1.0",
+                        "runtime": "Python",
+                        "target": "Generic",
+                        "supported_platforms": [
+                            {"os": "windows", "arch": "x86_64"},
+                            {"os": "linux", "arch": "x86_64"},
+                            {"os": "macos", "arch": "aarch64"},
+                            {"os": "macos", "arch": "x86_64"}
+                        ],
+                        "protocol_range": {"protocol_id": "cemp.worker.ipc", "major": 1, "min_minor": 0, "max_minor": 0},
+                        "startup_requirements": {"requires_installed_application": False, "required_runtime_version": "Python 3.12+", "single_flight_only": True, "max_frame_bytes": 1048576},
+                        "capabilities": [
+                            {
+                                "id": "cemp.runtime.health.v1",
+                                "description": "health",
+                                "required_permission": "ReadOnly",
+                                "requires_approval": False,
+                                "supports_preview": False,
+                                "input_schema_id": "cemp.runtime.health.in.v1",
+                                "output_schema_id": "cemp.runtime.health.out.v1",
+                                "idempotency": "idempotent_read_only",
+                                "retry_policy": "safe_read_only_retry",
+                                "platform_constraints": []
+                            },
+                            {
+                                "id": "cemp.test.mutate.v1",
+                                "description": "mutate",
+                                "required_permission": "MutationApply",
+                                "requires_approval": True,
+                                "supports_preview": False,
+                                "input_schema_id": "cemp.test.mutate.in.v1",
+                                "output_schema_id": "cemp.test.mutate.out.v1",
+                                "idempotency": "non_idempotent_mutation",
+                                "retry_policy": "reconciliation_required_before_retry",
+                                "platform_constraints": []
+                            }
+                        ],
+                        "health": {"state": "healthy"}
+                    },
+                    "required_features": []
+                }
+            }
+        }) + "\n")
+        sys.stdout.flush()
+    elif kind == "operation_request":
+        cap = env["message"]["body"]["capability_id"]
+        if cap == "cemp.test.mutate.v1":
+            sys.stderr.write("mutating with token=m8_secret_mut_val\n")
+            sys.stderr.flush()
+            time.sleep(5)
+        sys.stdout.write(json.dumps({
+            "protocol_version": {"protocol_id": "cemp.worker.ipc", "major": 1, "minor": 0, "patch": 0},
+            "correlation_id": env["correlation_id"],
+            "operation_id": env["operation_id"],
+            "message": {
+                "kind": "operation_response",
+                "body": {
+                    "capability_id": cap,
+                    "state": "succeeded",
+                    "data": {
+                        "protocol_version": "cemp.python.worker.v1",
+                        "request_id": env["message"]["body"]["payload"]["request_id"],
+                        "operation_id": cap,
+                        "status": "success",
+                        "verification_state": "Computed",
+                        "result": {"ok": True},
+                        "diagnostics": [],
+                        "provenance": {}
+                    },
+                    "warnings": [],
+                    "verification_level": "ContractVerified",
+                    "output_artifacts": []
+                }
+            }
+        }) + "\n")
+        sys.stdout.flush()
+"#;
+    std::fs::write(tmp.path().join("run_worker.py"), script).unwrap();
+
+    let mut reg = PythonWorkerRegistry::new();
+    reg.register_worker(PythonWorkerSpec {
+        worker_id: "cemp-python-mut".into(),
+        display_name: "Mutation Test Worker".into(),
+        worker_mode_arg: "core".into(),
+        runtime: WorkerRuntime::Python,
+        target: ApplicationTarget::Generic,
+        supported_platforms: PlatformConstraint::all_desktop_platforms(),
+        allowed_profiles: vec![
+            interp.profile,
+            PythonRuntimeProfile::ExplicitProject,
+            PythonRuntimeProfile::ConfiguredSystem,
+            PythonRuntimeProfile::ManagedVenv,
+        ],
+        lifecycle_mode: WorkerLifecycleMode::ReuseWarmWorker,
+        operations: vec![
+            PythonOperationSpec {
+                operation_id: "cemp.runtime.health.v1".into(),
+                worker_id: "cemp-python-mut".into(),
+                description: "health".into(),
+                input_schema_id: "cemp.runtime.health.in.v1".into(),
+                output_schema_id: "cemp.runtime.health.out.v1".into(),
+                required_dependencies: vec![],
+                optional_dependencies: vec![],
+                deterministic: true,
+                permission_scope: PermissionScope::ReadOnly,
+                allow_arbitrary_code: false,
+            },
+            PythonOperationSpec {
+                operation_id: "cemp.test.mutate.v1".into(),
+                worker_id: "cemp-python-mut".into(),
+                description: "mutate".into(),
+                input_schema_id: "cemp.test.mutate.in.v1".into(),
+                output_schema_id: "cemp.test.mutate.out.v1".into(),
+                required_dependencies: vec![],
+                optional_dependencies: vec![],
+                deterministic: true,
+                permission_scope: PermissionScope::MutationApply,
+                allow_arbitrary_code: false,
+            },
+        ],
+    })
+    .unwrap();
+
+    let mut cfg = PythonRuntimeConfig::for_worker_root(tmp.path());
+    cfg.explicit_interpreter = Some(interp.canonical_executable);
+    cfg.managed_venv_dirs.clear();
+    cfg.limits.execution_timeout_ms = 250;
+    let mgr = PythonWorkerManager::new(cfg, reg).unwrap();
+
+    // Timeout on non-idempotent MutationApply operation -> ReconciliationRequired
+    let timeout_err = mgr
+        .execute("cemp.test.mutate.v1", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(timeout_err.code, codes::ERR_PYTHON_EXECUTION_TIMEOUT);
+
+    let (state, _, _, unrec_op) = mgr
+        .worker_supervision_snapshot("cemp-python-mut")
+        .await
+        .unwrap();
+    assert_eq!(state, WorkerLifecycleState::ReconciliationRequired);
+    let unrec_id = unrec_op.expect("unreconciled_operation_id must be recorded");
+
+    // Both execution and faulted-reset must be blocked until reconciled
+    assert!(mgr
+        .execute("cemp.runtime.health.v1", json!({}))
+        .await
+        .is_err());
+    assert!(mgr.reset_faulted_worker("cemp-python-mut").await.is_err());
+
+    // Reconcile unlocks worker back to Stopped and allows clean re-execution
+    mgr.reconcile_operation(
+        "cemp-python-mut",
+        &unrec_id,
+        OperationState::Succeeded,
+        "verified mutation outcome",
+    )
+    .await
+    .unwrap();
+    let (resolved_state, _, _, cleared) = mgr
+        .worker_supervision_snapshot("cemp-python-mut")
+        .await
+        .unwrap();
+    assert_eq!(resolved_state, WorkerLifecycleState::Stopped);
+    assert_eq!(cleared, None);
+
+    let after_ok = mgr
+        .execute("cemp.runtime.health.v1", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(after_ok.result["ok"], true);
+
+    let events = mgr.audit_snapshot();
+    assert!(events.iter().any(|e| {
+        e.event_kind == WorkerAuditEventKind::OperationTimeout
+            && e.permission_scope == Some(PermissionScope::MutationApply)
+    }));
+    assert!(events
+        .iter()
+        .any(|e| e.event_kind == WorkerAuditEventKind::OperationUncertain));
+    assert!(events
+        .iter()
+        .any(|e| e.event_kind == WorkerAuditEventKind::ReconciliationPerformed));
+    let serialized = serde_json::to_string(&events).unwrap();
+    assert!(!serialized.contains("m8_secret_mut_val"));
+
+    mgr.shutdown_all().await;
+}

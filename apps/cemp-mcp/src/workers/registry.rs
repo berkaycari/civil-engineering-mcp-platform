@@ -321,55 +321,8 @@ impl WorkerConcurrencyPolicy {
     }
 }
 
-/// Crash restart policy enforced by the host runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "policy", rename_all = "snake_case", deny_unknown_fields)]
-pub enum WorkerRestartPolicy {
-    /// Do not automatically restart after a crash.
-    Never,
-    /// Allow up to `max_restarts` restarts with deterministic bounded backoff.
-    Bounded {
-        max_restarts: u32,
-        initial_backoff_ms: u64,
-        max_backoff_ms: u64,
-    },
-}
-
-impl WorkerRestartPolicy {
-    /// Converts M4 registry restart policy into the canonical converged `cemp-adapter-api` policy.
-    pub fn to_converged_policy(self) -> cemp_adapter_api::supervision::WorkerRestartPolicy {
-        match self {
-            Self::Never => cemp_adapter_api::supervision::WorkerRestartPolicy::Never,
-            Self::Bounded {
-                max_restarts,
-                initial_backoff_ms,
-                max_backoff_ms,
-            } => cemp_adapter_api::supervision::WorkerRestartPolicy::Bounded {
-                max_restarts,
-                initial_backoff_ms,
-                max_backoff_ms,
-            },
-        }
-    }
-
-    pub fn validate(self) -> Result<(), WorkerRegistryError> {
-        if let Self::Bounded { max_restarts, .. } = self {
-            if max_restarts == 0 || max_restarts > MAX_ALLOWED_RESTART_ATTEMPTS {
-                return Err(WorkerRegistryError::InvalidResourcePolicy(format!(
-                    "max_restarts ({max_restarts}) must be between 1 and {MAX_ALLOWED_RESTART_ATTEMPTS}"
-                )));
-            }
-        }
-        self.to_converged_policy()
-            .validate()
-            .map_err(WorkerRegistryError::InvalidResourcePolicy)
-    }
-
-    /// Computes deterministic exponential backoff in milliseconds for `attempt` (1-indexed).
-    pub fn backoff_ms_for_attempt(self, attempt: u32) -> Option<u64> {
-        self.to_converged_policy().backoff_ms_for_attempt(attempt)
-    }
-}
+/// Crash restart policy enforced by the host runtime (converged with `cemp-adapter-api`).
+pub use cemp_adapter_api::supervision::WorkerRestartPolicy;
 
 // -----------------------------------------------------------------------------
 // 4.1 Trusted Registered Worker Definition
@@ -448,7 +401,15 @@ impl RegisteredWorkerSpec {
 
         self.environment_policy.validate()?;
         self.concurrency_policy.validate()?;
-        self.restart_policy.validate()?;
+        self.restart_policy
+            .validate()
+            .map_err(WorkerRegistryError::InvalidResourcePolicy)?;
+        if self.restart_policy.max_restarts() > MAX_ALLOWED_RESTART_ATTEMPTS {
+            return Err(WorkerRegistryError::InvalidResourcePolicy(format!(
+                "max_restarts ({}) must be between 1 and {MAX_ALLOWED_RESTART_ATTEMPTS}",
+                self.restart_policy.max_restarts()
+            )));
+        }
 
         if self.startup_timeout_ms == 0 || self.startup_timeout_ms > MAX_LIFECYCLE_TIMEOUT_MS {
             return Err(WorkerRegistryError::InvalidResourcePolicy(format!(

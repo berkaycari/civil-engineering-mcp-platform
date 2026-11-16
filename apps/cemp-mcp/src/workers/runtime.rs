@@ -9,6 +9,7 @@ use crate::workers::process::{
 use crate::workers::registry::{
     RegisteredWorkerSpec, WorkerRegistry, WorkerRegistryError, MAX_OPERATION_TIMEOUT_MS,
 };
+use cemp_adapter_api::supervision::{ConvergedWorkerSlotState, RestartDecision};
 use cemp_adapter_api::transport::{
     ArtifactStagingConfig, ArtifactTransportError, ArtifactTransportSession,
 };
@@ -228,48 +229,42 @@ pub struct OperationReconciliationReport {
 
 struct ManagedWorkerSlot {
     spec: RegisteredWorkerSpec,
-    state: WorkerLifecycleState,
+    supervision: ConvergedWorkerSlotState,
     process: Option<ManagedWorkerProcess>,
     negotiated_version: Option<ProtocolVersion>,
     negotiated_descriptor: Option<WorkerDescriptor>,
     negotiated_capabilities: BTreeMap<String, CapabilityContract>,
     negotiated_max_frame_bytes: usize,
     completed_correlation_ids: HashSet<String>,
-    unreconciled_operation_id: Option<String>,
-    restart_count: u32,
-    last_backoff_ms: Option<u64>,
     last_exit_status: Option<WorkerExitStatus>,
 }
 
 impl ManagedWorkerSlot {
     fn new(spec: RegisteredWorkerSpec) -> Self {
         let max_frame_bytes = spec.max_frame_bytes;
+        let supervision = ConvergedWorkerSlotState::new(&spec.worker_id, spec.restart_policy);
         Self {
             spec,
-            state: WorkerLifecycleState::Stopped,
+            supervision,
             process: None,
             negotiated_version: None,
             negotiated_descriptor: None,
             negotiated_capabilities: BTreeMap::new(),
             negotiated_max_frame_bytes: max_frame_bytes,
             completed_correlation_ids: HashSet::new(),
-            unreconciled_operation_id: None,
-            restart_count: 0,
-            last_backoff_ms: None,
             last_exit_status: None,
         }
     }
 
     fn transition_to(&mut self, next: WorkerLifecycleState) -> Result<(), WorkerRuntimeError> {
-        if !self.state.can_transition_to(next) {
-            return Err(WorkerRuntimeError::InvalidStateTransition {
+        let from = self.supervision.lifecycle_state;
+        self.supervision.transition_to(next).map_err(|_| {
+            WorkerRuntimeError::InvalidStateTransition {
                 worker_id: self.spec.worker_id.clone(),
-                from: self.state,
+                from,
                 to: next,
-            });
-        }
-        self.state = next;
-        Ok(())
+            }
+        })
     }
 }
 
@@ -338,7 +333,7 @@ impl WorkerRuntime {
             .slots
             .get(worker_id)
             .ok_or_else(|| WorkerRegistryError::UnknownWorker(worker_id.to_string()))?;
-        Ok(slot.state)
+        Ok(slot.supervision.lifecycle_state)
     }
 
     pub fn worker_snapshot(
@@ -351,12 +346,12 @@ impl WorkerRuntime {
             .ok_or_else(|| WorkerRegistryError::UnknownWorker(worker_id.to_string()))?;
         Ok(WorkerSlotSnapshot {
             worker_id: slot.spec.worker_id.clone(),
-            state: slot.state,
+            state: slot.supervision.lifecycle_state,
             negotiated_version: slot.negotiated_version.clone(),
             negotiated_capabilities: slot.negotiated_capabilities.keys().cloned().collect(),
-            unreconciled_operation_id: slot.unreconciled_operation_id.clone(),
-            restart_count: slot.restart_count,
-            last_backoff_ms: slot.last_backoff_ms,
+            unreconciled_operation_id: slot.supervision.unreconciled_operation_id.clone(),
+            restart_count: slot.supervision.restart_count,
+            last_backoff_ms: slot.supervision.last_backoff_ms,
             last_exit_status: slot.last_exit_status.clone(),
         })
     }
@@ -405,16 +400,25 @@ impl WorkerRuntime {
             }
 
             if let Some(exit) = exited_info {
+                let corr_id = next_correlation_id("corr-idle-exit");
+                let exit_code = exit.as_ref().and_then(|e| e.exit_code);
+                let detail = format!("Worker exited unexpectedly while idle: {exit:?}");
                 {
                     let slot = self.slots.get_mut(worker_id).unwrap();
                     slot.process = None;
                     slot.negotiated_capabilities.clear();
                     slot.negotiated_version = None;
                     slot.negotiated_descriptor = None;
-                    let _ = slot.transition_to(WorkerLifecycleState::Crashed);
+                    slot.supervision.record_crash(
+                        None,
+                        None,
+                        Some(&corr_id),
+                        exit_code,
+                        detail,
+                        Vec::new(),
+                        self.registry.audit_log(),
+                    );
                 }
-                let corr_id = next_correlation_id("corr-idle-exit");
-                self.record_crash_audit(worker_id, &corr_id, exit);
                 return self.start_worker(worker_id).await;
             }
 
@@ -430,15 +434,20 @@ impl WorkerRuntime {
             .slots
             .get_mut(worker_id)
             .ok_or_else(|| WorkerRegistryError::UnknownWorker(worker_id.to_string()))?;
-        if slot.unreconciled_operation_id.is_some() {
+        if let Some(op_id) = &slot.supervision.unreconciled_operation_id {
             return Err(WorkerRuntimeError::WorkerReconciliationRequired {
                 worker_id: worker_id.to_string(),
-                operation_id: slot.unreconciled_operation_id.clone().unwrap_or_default(),
+                operation_id: op_id.clone(),
             });
         }
-        slot.transition_to(WorkerLifecycleState::Stopped)?;
-        slot.restart_count = 0;
-        slot.last_backoff_ms = None;
+        let from = slot.supervision.lifecycle_state;
+        slot.supervision
+            .reset_faulted(self.registry.audit_log())
+            .map_err(|_| WorkerRuntimeError::InvalidStateTransition {
+                worker_id: worker_id.to_string(),
+                from,
+                to: WorkerLifecycleState::Stopped,
+            })?;
         Ok(())
     }
 
@@ -464,7 +473,7 @@ impl WorkerRuntime {
 
         {
             let slot = self.slots.get_mut(worker_id).unwrap();
-            if let Some(op_id) = &slot.unreconciled_operation_id {
+            if let Some(op_id) = &slot.supervision.unreconciled_operation_id {
                 return Err(WorkerRuntimeError::WorkerReconciliationRequired {
                     worker_id: worker_id.to_string(),
                     operation_id: op_id.clone(),
@@ -783,7 +792,7 @@ impl WorkerRuntime {
         slot.process = Some(proc);
         slot.transition_to(WorkerLifecycleState::Ready)?;
 
-        let mut hs_ok = WorkerAuditEvent::new(WorkerAuditEventKind::HandshakeSucceeded, worker_id);
+        let mut hs_ok = WorkerAuditEvent::new(WorkerAuditEventKind::HandshakeCompleted, worker_id);
         hs_ok.correlation_id = Some(hs_corr_id);
         hs_ok.duration_ms = Some(hs_start.elapsed().as_millis() as u64);
         hs_ok.verification_level = Some(VerificationLevel::Discovered);
@@ -847,8 +856,9 @@ impl WorkerRuntime {
         correlation_id: &str,
         exit: Option<WorkerExitStatus>,
     ) {
-        let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::WorkerCrashed, worker_id);
+        let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::WorkerCrash, worker_id);
         ev.correlation_id = Some(correlation_id.to_string());
+        ev.exit_code = exit.as_ref().and_then(|e| e.exit_code);
         ev.error_code = Some("ERR_WORKER_CRASHED".into());
         ev.detail = Some(format!("Worker exited unexpectedly: {exit:?}"));
         self.registry.audit_log().record(ev);
@@ -973,7 +983,8 @@ impl WorkerRuntime {
         }
     }
 
-    /// Attempts a bounded restart of a `Crashed` worker according to its `WorkerRestartPolicy`.
+    /// Attempts a bounded restart of a `Crashed` worker according to the shared
+    /// `ConvergedWorkerSlotState::decide_restart` supervisor and `WorkerRestartPolicy`.
     ///
     /// Never restarts a worker that has an unreconciled operation, and transitions the worker
     /// to `Faulted` if the configured restart limit is exhausted.
@@ -981,76 +992,42 @@ impl WorkerRuntime {
         &mut self,
         worker_id: &str,
     ) -> Result<WorkerSlotSnapshot, WorkerRuntimeError> {
-        let (attempt, backoff_opt, max_restarts) = {
+        let decision = {
             let slot = self
                 .slots
                 .get_mut(worker_id)
                 .ok_or_else(|| WorkerRegistryError::UnknownWorker(worker_id.to_string()))?;
 
-            if let Some(op_id) = &slot.unreconciled_operation_id {
+            if let Some(op_id) = &slot.supervision.unreconciled_operation_id {
                 return Err(WorkerRuntimeError::WorkerReconciliationRequired {
                     worker_id: worker_id.to_string(),
                     operation_id: op_id.clone(),
                 });
             }
 
-            if slot.state != WorkerLifecycleState::Crashed {
+            if slot.supervision.lifecycle_state != WorkerLifecycleState::Crashed {
                 return Err(WorkerRuntimeError::InvalidStateTransition {
                     worker_id: worker_id.to_string(),
-                    from: slot.state,
+                    from: slot.supervision.lifecycle_state,
                     to: WorkerLifecycleState::Starting,
                 });
             }
 
-            let next_attempt = slot.restart_count + 1;
-            let max_r = match slot.spec.restart_policy {
-                crate::workers::registry::WorkerRestartPolicy::Never => 0,
-                crate::workers::registry::WorkerRestartPolicy::Bounded { max_restarts, .. } => {
-                    max_restarts
-                }
-            };
-            (
-                next_attempt,
-                slot.spec
-                    .restart_policy
-                    .backoff_ms_for_attempt(next_attempt),
-                max_r,
-            )
+            slot.supervision.decide_restart(self.registry.audit_log())
         };
 
-        let Some(backoff_ms) = backoff_opt else {
-            let slot = self.slots.get_mut(worker_id).unwrap();
-            let _ = slot.transition_to(WorkerLifecycleState::Faulted);
-            let mut ev =
-                WorkerAuditEvent::new(WorkerAuditEventKind::WorkerRestartExhausted, worker_id);
-            ev.error_code = Some("ERR_RESTART_LIMIT_EXHAUSTED".into());
-            ev.detail = Some(format!(
-                "Restart limit ({max_restarts}) reached after {} restarts",
-                slot.restart_count
-            ));
-            self.registry.audit_log().record(ev);
-            return Err(WorkerRuntimeError::RestartLimitExhausted {
-                worker_id: worker_id.to_string(),
-                max_restarts,
-            });
-        };
-
-        {
-            let slot = self.slots.get_mut(worker_id).unwrap();
-            slot.restart_count = attempt;
-            slot.last_backoff_ms = Some(backoff_ms);
+        match decision {
+            RestartDecision::Schedule { backoff_ms, .. } => {
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                self.start_worker(worker_id).await
+            }
+            RestartDecision::Exhausted { max_restarts } => {
+                Err(WorkerRuntimeError::RestartLimitExhausted {
+                    worker_id: worker_id.to_string(),
+                    max_restarts,
+                })
+            }
         }
-
-        let mut sched_ev =
-            WorkerAuditEvent::new(WorkerAuditEventKind::WorkerRestartScheduled, worker_id);
-        sched_ev.duration_ms = Some(backoff_ms);
-        sched_ev.detail = Some(format!(
-            "Restart attempt {attempt}/{max_restarts} with backoff {backoff_ms} ms"
-        ));
-        self.registry.audit_log().record(sched_ev);
-
-        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-        self.start_worker(worker_id).await
     }
 
     // -------------------------------------------------------------------------
@@ -1087,14 +1064,14 @@ impl WorkerRuntime {
                 .get_mut(&request.worker_id)
                 .ok_or_else(|| WorkerRegistryError::UnknownWorker(request.worker_id.clone()))?;
 
-            if let Some(unrec_id) = &slot.unreconciled_operation_id {
+            if let Some(unrec_id) = &slot.supervision.unreconciled_operation_id {
                 return Err(WorkerRuntimeError::WorkerReconciliationRequired {
                     worker_id: request.worker_id.clone(),
                     operation_id: unrec_id.clone(),
                 });
             }
 
-            if slot.state == WorkerLifecycleState::Busy {
+            if slot.supervision.lifecycle_state == WorkerLifecycleState::Busy {
                 return Err(WorkerRuntimeError::ConcurrencyLimitReached {
                     worker_id: request.worker_id.clone(),
                     active: 1,
@@ -1102,10 +1079,10 @@ impl WorkerRuntime {
                 });
             }
 
-            if slot.state != WorkerLifecycleState::Ready {
+            if slot.supervision.lifecycle_state != WorkerLifecycleState::Ready {
                 return Err(WorkerRuntimeError::WorkerNotReady {
                     worker_id: request.worker_id.clone(),
-                    state: slot.state,
+                    state: slot.supervision.lifecycle_state,
                 });
             }
 
@@ -1274,7 +1251,7 @@ impl WorkerRuntime {
         accepted_ev.correlation_id = Some(corr_id.clone());
         accepted_ev.capability_id = Some(request.capability_id.clone());
         accepted_ev.permission_scope = Some(capability.required_permission);
-        accepted_ev.operation_state = Some(OperationState::Accepted);
+        accepted_ev.outcome_state = Some(format!("{:?}", OperationState::Accepted));
         self.registry.audit_log().record(accepted_ev);
 
         let op_start = Instant::now();
@@ -1286,8 +1263,15 @@ impl WorkerRuntime {
                 let exit = proc.force_kill_and_reap().await.ok();
                 slot.process = None;
                 slot.last_exit_status = exit.clone();
-                let _ = slot.transition_to(WorkerLifecycleState::Crashed);
-                self.record_crash_audit(&request.worker_id, &corr_id, exit);
+                slot.supervision.record_crash(
+                    None,
+                    None,
+                    Some(&corr_id),
+                    exit.as_ref().and_then(|e| e.exit_code),
+                    format!("Failed to write request to stdin: {send_err}"),
+                    Vec::new(),
+                    self.registry.audit_log(),
+                );
                 // Because send_envelope failed before flushing request, external state is untouched
                 if let Some(entry) = self.operation_ledger.get_mut(&request.operation_id) {
                     entry.state = OperationState::Failed;
@@ -1306,7 +1290,7 @@ impl WorkerRuntime {
         started_ev.correlation_id = Some(corr_id.clone());
         started_ev.capability_id = Some(request.capability_id.clone());
         started_ev.permission_scope = Some(capability.required_permission);
-        started_ev.operation_state = Some(OperationState::Running);
+        started_ev.outcome_state = Some(format!("{:?}", OperationState::Running));
         self.registry.audit_log().record(started_ev);
 
         // Wait for OperationResponse (or progress events) within timeout_ms
@@ -1463,9 +1447,11 @@ impl WorkerRuntime {
                             let slot = self.slots.get_mut(&request.worker_id).unwrap();
                             let re_req = resp.state.requires_reconciliation();
                             if re_req {
-                                slot.unreconciled_operation_id = Some(request.operation_id.clone());
+                                slot.supervision.unreconciled_operation_id =
+                                    Some(request.operation_id.clone());
                                 slot.transition_to(WorkerLifecycleState::ReconciliationRequired)?;
                             } else {
+                                slot.supervision.operations_executed += 1;
                                 slot.transition_to(WorkerLifecycleState::Ready)?;
                             }
 
@@ -1491,7 +1477,7 @@ impl WorkerRuntime {
                             done_ev.capability_id = Some(request.capability_id.clone());
                             done_ev.permission_scope = Some(capability.required_permission);
                             done_ev.duration_ms = Some(op_start.elapsed().as_millis() as u64);
-                            done_ev.operation_state = Some(resp.state);
+                            done_ev.outcome_state = Some(format!("{:?}", resp.state));
                             done_ev.error_code = resp.error.as_ref().map(|e| e.code.clone());
                             done_ev.verification_level = Some(resp.verification_level);
                             done_ev.evidence_sha256 = resp.evidence_sha256.clone();
@@ -1585,7 +1571,7 @@ impl WorkerRuntime {
             };
             slot.last_exit_status = exit.clone();
             if capability.timeout_produces_uncertainty() {
-                slot.unreconciled_operation_id = Some(operation_id.to_string());
+                slot.supervision.unreconciled_operation_id = Some(operation_id.to_string());
                 let _ = slot.transition_to(WorkerLifecycleState::ReconciliationRequired);
             } else {
                 let _ = slot.transition_to(WorkerLifecycleState::Faulted);
@@ -1605,7 +1591,7 @@ impl WorkerRuntime {
         ev.operation_id = Some(operation_id.to_string());
         ev.correlation_id = Some(correlation_id.to_string());
         ev.capability_id = Some(capability.id.clone());
-        ev.operation_state = Some(outcome_state);
+        ev.outcome_state = Some(format!("{outcome_state:?}"));
         ev.error_code = Some("ERR_PROTOCOL_VIOLATION".into());
         ev.detail = Some(err.to_string());
         self.registry.audit_log().record(ev);
@@ -1621,7 +1607,6 @@ impl WorkerRuntime {
         progress_events: Vec<OperationProgressPayload>,
         op_start: Instant,
     ) -> WorkerExecutionOutcome {
-        let uncertain = capability.timeout_produces_uncertainty();
         let exit = {
             let slot = self.slots.get_mut(&request.worker_id).unwrap();
             let exit = if let Some(mut p) = slot.process.take() {
@@ -1630,22 +1615,22 @@ impl WorkerRuntime {
                 None
             };
             slot.last_exit_status = exit.clone();
-            if uncertain {
-                slot.unreconciled_operation_id = Some(request.operation_id.clone());
-                let _ = slot.transition_to(WorkerLifecycleState::ReconciliationRequired);
-            } else {
-                let _ = slot.transition_to(WorkerLifecycleState::Crashed);
-            }
             exit
         };
 
-        self.record_crash_audit(&request.worker_id, corr_id, exit.clone());
-
-        let final_state = if uncertain {
-            OperationState::Uncertain
-        } else {
-            OperationState::Failed
+        let final_state = {
+            let slot = self.slots.get_mut(&request.worker_id).unwrap();
+            slot.supervision.record_crash(
+                Some(&request.operation_id),
+                Some(capability),
+                Some(corr_id),
+                exit.as_ref().and_then(|e| e.exit_code),
+                format!("Worker crashed during operation execution: {exit:?}"),
+                Vec::new(),
+                self.registry.audit_log(),
+            )
         };
+        let uncertain = final_state == OperationState::Uncertain;
 
         if let Some(entry) = self.operation_ledger.get_mut(&request.operation_id) {
             entry.state = final_state;
@@ -1654,21 +1639,19 @@ impl WorkerRuntime {
             ));
         }
 
-        let audit_kind = if uncertain {
-            WorkerAuditEventKind::OperationUncertain
-        } else {
-            WorkerAuditEventKind::OperationFailed
-        };
-        let mut ev = WorkerAuditEvent::new(audit_kind, &request.worker_id);
-        ev.operation_id = Some(request.operation_id.clone());
-        ev.correlation_id = Some(corr_id.to_string());
-        ev.capability_id = Some(request.capability_id.clone());
-        ev.permission_scope = Some(capability.required_permission);
-        ev.duration_ms = Some(op_start.elapsed().as_millis() as u64);
-        ev.operation_state = Some(final_state);
-        ev.error_code = Some("ERR_WORKER_CRASHED_DURING_OP".into());
-        ev.verification_level = Some(VerificationLevel::Called);
-        self.registry.audit_log().record(ev);
+        if !uncertain {
+            let mut ev =
+                WorkerAuditEvent::new(WorkerAuditEventKind::OperationFailed, &request.worker_id);
+            ev.operation_id = Some(request.operation_id.clone());
+            ev.correlation_id = Some(corr_id.to_string());
+            ev.capability_id = Some(request.capability_id.clone());
+            ev.permission_scope = Some(capability.required_permission);
+            ev.duration_ms = Some(op_start.elapsed().as_millis() as u64);
+            ev.outcome_state = Some(format!("{final_state:?}"));
+            ev.error_code = Some("ERR_WORKER_CRASHED_DURING_OP".into());
+            ev.verification_level = Some(VerificationLevel::Called);
+            self.registry.audit_log().record(ev);
+        }
 
         WorkerExecutionOutcome {
             worker_id: request.worker_id.clone(),
@@ -1708,16 +1691,16 @@ impl WorkerRuntime {
         capability: &CapabilityContract,
         cancellation_grace_ms: u64,
         progress_events: Vec<OperationProgressPayload>,
-        op_start: Instant,
+        _op_start: Instant,
     ) -> WorkerExecutionOutcome {
-        let mut timeout_ev =
-            WorkerAuditEvent::new(WorkerAuditEventKind::OperationTimedOut, &request.worker_id);
-        timeout_ev.operation_id = Some(request.operation_id.clone());
-        timeout_ev.correlation_id = Some(corr_id.to_string());
-        timeout_ev.capability_id = Some(request.capability_id.clone());
-        timeout_ev.permission_scope = Some(capability.required_permission);
-        timeout_ev.duration_ms = Some(op_start.elapsed().as_millis() as u64);
-        self.registry.audit_log().record(timeout_ev);
+        {
+            let slot = self.slots.get_mut(&request.worker_id).unwrap();
+            let _ = slot.supervision.record_operation_timeout(
+                &request.operation_id,
+                capability,
+                self.registry.audit_log(),
+            );
+        }
 
         if let Some(entry) = self.operation_ledger.get_mut(&request.operation_id) {
             entry.state = OperationState::CancellationRequested;
@@ -1770,7 +1753,7 @@ impl WorkerRuntime {
                         ack_ev.operation_id = Some(request.operation_id.clone());
                         ack_ev.correlation_id = Some(cancel_corr.clone());
                         ack_ev.capability_id = Some(request.capability_id.clone());
-                        ack_ev.operation_state = Some(ack.state);
+                        ack_ev.outcome_state = Some(format!("{:?}", ack.state));
                         ack_ev.detail = ack.detail.clone();
                         self.registry.audit_log().record(ack_ev);
 
@@ -1779,29 +1762,19 @@ impl WorkerRuntime {
                             || (capability.timeout_produces_uncertainty()
                                 && ack.state != OperationState::Cancelled);
 
-                        let final_state = if uncertain {
-                            OperationState::Uncertain
-                        } else {
-                            OperationState::Cancelled
+                        let final_state = {
+                            let slot = self.slots.get_mut(&request.worker_id).unwrap();
+                            slot.completed_correlation_ids.insert(cancel_corr.clone());
+                            slot.supervision.record_cancellation_outcome(
+                                &request.operation_id,
+                                &cancel_corr,
+                                capability,
+                                true,
+                                uncertain,
+                                ack.detail.clone(),
+                                self.registry.audit_log(),
+                            )
                         };
-
-                        let slot = self.slots.get_mut(&request.worker_id).unwrap();
-                        slot.completed_correlation_ids.insert(cancel_corr);
-                        if uncertain {
-                            slot.unreconciled_operation_id = Some(request.operation_id.clone());
-                            let _ =
-                                slot.transition_to(WorkerLifecycleState::ReconciliationRequired);
-                            let mut unc_ev = WorkerAuditEvent::new(
-                                WorkerAuditEventKind::OperationUncertain,
-                                &request.worker_id,
-                            );
-                            unc_ev.operation_id = Some(request.operation_id.clone());
-                            unc_ev.capability_id = Some(request.capability_id.clone());
-                            unc_ev.operation_state = Some(OperationState::Uncertain);
-                            self.registry.audit_log().record(unc_ev);
-                        } else {
-                            let _ = slot.transition_to(WorkerLifecycleState::Ready);
-                        }
 
                         if let Some(entry) = self.operation_ledger.get_mut(&request.operation_id) {
                             entry.state = final_state;
@@ -1854,19 +1827,22 @@ impl WorkerRuntime {
                 None
             };
             slot.last_exit_status = exit.clone();
-            if uncertain {
-                slot.unreconciled_operation_id = Some(request.operation_id.clone());
-                let _ = slot.transition_to(WorkerLifecycleState::ReconciliationRequired);
-            } else {
-                let _ = slot.transition_to(WorkerLifecycleState::Crashed);
-            }
             exit
         };
 
-        let final_state = if uncertain {
-            OperationState::Uncertain
-        } else {
-            OperationState::TimedOut
+        let final_state = {
+            let slot = self.slots.get_mut(&request.worker_id).unwrap();
+            slot.supervision.record_cancellation_outcome(
+                &request.operation_id,
+                corr_id,
+                capability,
+                false,
+                uncertain,
+                Some(format!(
+                    "Timed out without cancellation ack; worker terminated ({exit:?})"
+                )),
+                self.registry.audit_log(),
+            )
         };
 
         if let Some(entry) = self.operation_ledger.get_mut(&request.operation_id) {
@@ -1874,17 +1850,6 @@ impl WorkerRuntime {
             entry.detail = Some(format!(
                 "Timed out without cancellation ack; worker terminated ({exit:?})"
             ));
-        }
-
-        if uncertain {
-            let mut unc_ev =
-                WorkerAuditEvent::new(WorkerAuditEventKind::OperationUncertain, &request.worker_id);
-            unc_ev.operation_id = Some(request.operation_id.clone());
-            unc_ev.correlation_id = Some(corr_id.to_string());
-            unc_ev.capability_id = Some(request.capability_id.clone());
-            unc_ev.operation_state = Some(OperationState::Uncertain);
-            unc_ev.error_code = Some("ERR_TIMEOUT_UNACKNOWLEDGED_CANCEL".into());
-            self.registry.audit_log().record(unc_ev);
         }
 
         WorkerExecutionOutcome {
@@ -2099,17 +2064,27 @@ impl WorkerRuntime {
             entry.detail = status_resp.detail.clone();
         }
 
-        if resolved {
-            let slot = self.slots.get_mut(worker_id).unwrap();
-            if slot.unreconciled_operation_id.as_deref() == Some(operation_id) {
-                slot.unreconciled_operation_id = None;
-                if slot.state == WorkerLifecycleState::ReconciliationRequired
-                    && slot.process.is_some()
-                {
-                    let _ = slot.transition_to(WorkerLifecycleState::Ready);
-                }
+        let detail_text = status_resp.detail.unwrap_or_else(|| {
+            if resolved {
+                "Operation state reconciled".into()
+            } else {
+                "Insufficient evidence to resolve operation state; uncertainty preserved".into()
             }
-        }
+        });
+
+        let slot = self.slots.get_mut(worker_id).unwrap();
+        let process_alive = slot.process.is_some();
+        slot.supervision.resolve_reconciliation(
+            operation_id,
+            effective_state,
+            Some(status_resp.verification_level),
+            status_resp.evidence_sha256.clone(),
+            process_alive,
+            WorkerLifecycleState::Crashed,
+            resolved,
+            Some(format!("resolved={resolved}, detail={detail_text}")),
+            self.registry.audit_log(),
+        );
 
         let report = OperationReconciliationReport {
             worker_id: worker_id.to_string(),
@@ -2119,15 +2094,8 @@ impl WorkerRuntime {
             state: effective_state,
             verification_level: status_resp.verification_level,
             evidence_sha256: status_resp.evidence_sha256,
-            detail: status_resp.detail.unwrap_or_else(|| {
-                if resolved {
-                    "Operation state reconciled".into()
-                } else {
-                    "Insufficient evidence to resolve operation state; uncertainty preserved".into()
-                }
-            }),
+            detail: detail_text,
         };
-        self.record_reconciliation_audit(&report);
         Ok(report)
     }
 
@@ -2168,16 +2136,28 @@ impl WorkerRuntime {
         let verification_level = entry.verification_level;
 
         if let Some(slot) = self.slots.get_mut(worker_id) {
-            if slot.unreconciled_operation_id.as_deref() == Some(operation_id) {
-                slot.unreconciled_operation_id = None;
-                if slot.state == WorkerLifecycleState::ReconciliationRequired {
-                    if slot.process.is_some() {
-                        let _ = slot.transition_to(WorkerLifecycleState::Ready);
-                    } else {
-                        let _ = slot.transition_to(WorkerLifecycleState::Crashed);
-                    }
-                }
-            }
+            let process_alive = slot.process.is_some();
+            slot.supervision.resolve_reconciliation(
+                operation_id,
+                verified_state,
+                Some(verification_level),
+                evidence_sha256.clone(),
+                process_alive,
+                WorkerLifecycleState::Crashed,
+                true,
+                Some(format!("resolved=true, detail={detail_str}")),
+                self.registry.audit_log(),
+            );
+        } else {
+            let mut ev =
+                WorkerAuditEvent::new(WorkerAuditEventKind::ReconciliationPerformed, worker_id);
+            ev.operation_id = Some(operation_id.to_string());
+            ev.capability_id = Some(capability_id.clone());
+            ev.outcome_state = Some(format!("{verified_state:?}"));
+            ev.verification_level = Some(verification_level);
+            ev.evidence_sha256 = evidence_sha256.clone();
+            ev.detail = Some(format!("resolved=true, detail={detail_str}"));
+            self.registry.audit_log().record(ev);
         }
 
         let report = OperationReconciliationReport {
@@ -2190,18 +2170,17 @@ impl WorkerRuntime {
             evidence_sha256,
             detail: detail_str,
         };
-        self.record_reconciliation_audit(&report);
         Ok(report)
     }
 
     fn record_reconciliation_audit(&self, report: &OperationReconciliationReport) {
         let mut ev = WorkerAuditEvent::new(
-            WorkerAuditEventKind::ReconciliationResult,
+            WorkerAuditEventKind::ReconciliationPerformed,
             &report.worker_id,
         );
         ev.operation_id = Some(report.operation_id.clone());
         ev.capability_id = Some(report.capability_id.clone());
-        ev.operation_state = Some(report.state);
+        ev.outcome_state = Some(format!("{:?}", report.state));
         ev.verification_level = Some(report.verification_level);
         ev.evidence_sha256 = report.evidence_sha256.clone();
         ev.detail = Some(format!(
@@ -2227,15 +2206,22 @@ impl WorkerRuntime {
             .ok_or_else(|| WorkerRegistryError::UnknownWorker(worker_id.to_string()))?;
 
         if slot.process.is_none() {
-            if slot.state != WorkerLifecycleState::Stopped
-                && slot.unreconciled_operation_id.is_none()
+            if slot.supervision.lifecycle_state != WorkerLifecycleState::Stopped
+                && slot.supervision.unreconciled_operation_id.is_none()
             {
                 let _ = slot.transition_to(WorkerLifecycleState::Stopped);
             }
             return Ok(slot.last_exit_status.clone());
         }
 
-        slot.transition_to(WorkerLifecycleState::Stopping)?;
+        let from = slot.supervision.lifecycle_state;
+        slot.supervision.begin_shutdown().map_err(|_| {
+            WorkerRuntimeError::InvalidStateTransition {
+                worker_id: worker_id.to_string(),
+                from,
+                to: WorkerLifecycleState::Stopping,
+            }
+        })?;
         let mut proc = slot.process.take().unwrap();
         let corr_id = next_correlation_id("corr-stop");
         let exit = proc.graceful_shutdown(&corr_id, reason).await?;
@@ -2243,7 +2229,14 @@ impl WorkerRuntime {
         slot.negotiated_capabilities.clear();
         slot.negotiated_version = None;
         slot.negotiated_descriptor = None;
-        slot.transition_to(WorkerLifecycleState::Stopped)?;
+        let from_stopping = slot.supervision.lifecycle_state;
+        slot.supervision
+            .complete_shutdown(Some(reason.to_string()), self.registry.audit_log())
+            .map_err(|_| WorkerRuntimeError::InvalidStateTransition {
+                worker_id: worker_id.to_string(),
+                from: from_stopping,
+                to: WorkerLifecycleState::Stopped,
+            })?;
         Ok(Some(exit))
     }
 

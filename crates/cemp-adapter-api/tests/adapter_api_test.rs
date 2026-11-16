@@ -1181,7 +1181,17 @@ fn test_supervision_timeout_uncertainty_reconciliation_lockout_and_resolution() 
     ));
 
     // Resolving reconciliation clears lockout and transitions to Stopped
-    slot.resolve_reconciliation("op-mut-1", OperationState::Failed, &audit);
+    slot.resolve_reconciliation(
+        "op-mut-1",
+        OperationState::Failed,
+        None,
+        None,
+        false,
+        WorkerLifecycleState::Stopped,
+        true,
+        Some("reconciled as failed".into()),
+        &audit,
+    );
     assert_eq!(slot.unreconciled_operation_id, None);
     assert_eq!(slot.lifecycle_state, WorkerLifecycleState::Stopped);
 }

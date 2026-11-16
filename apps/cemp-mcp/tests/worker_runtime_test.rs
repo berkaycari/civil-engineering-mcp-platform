@@ -577,13 +577,13 @@ async fn test_process_launcher_graceful_shutdown_forced_kill_and_stderr_draining
     let events = registry.audit_log().snapshot();
     assert!(events
         .iter()
-        .any(|e| e.kind == WorkerAuditEventKind::WorkerDiscovery));
+        .any(|e| e.event_kind == WorkerAuditEventKind::WorkerDiscovery));
     assert!(events
         .iter()
-        .any(|e| e.kind == WorkerAuditEventKind::WorkerStartup));
+        .any(|e| e.event_kind == WorkerAuditEventKind::WorkerStartup));
     assert!(events
         .iter()
-        .any(|e| e.kind == WorkerAuditEventKind::WorkerShutdown));
+        .any(|e| e.event_kind == WorkerAuditEventKind::WorkerShutdown));
 }
 
 #[tokio::test]
@@ -1660,9 +1660,7 @@ fn test_convergence_worker_runtime_shared_audit_log_redacts_secrets_and_evicts_c
         audit.record(ev);
     }
 
-    let local_snap = audit.snapshot();
-    let shared_snap = audit.shared_log().snapshot();
-    assert_eq!(local_snap.len(), 4);
+    let shared_snap = audit.snapshot();
     assert_eq!(shared_snap.len(), 4);
 
     for ev in &shared_snap {
@@ -1755,7 +1753,7 @@ async fn test_convergence_worker_runtime_timeout_locks_uncertain_mutation_until_
         WorkerLifecycleState::Ready
     );
 
-    let shared_events = rt.audit_log().shared_log().snapshot();
+    let shared_events = rt.audit_log().snapshot();
     assert!(shared_events
         .iter()
         .any(|e| e.event_kind == SharedAuditKind::OperationTimeout));
@@ -1812,4 +1810,161 @@ fn test_convergence_restart_policy_validation_and_backoff_consistency() {
     }
     .validate()
     .is_err());
+}
+
+#[tokio::test]
+async fn test_convergence_m4_shared_supervisor_parity_and_evidence_preservation() {
+    use cemp_adapter_api::supervision::{
+        ConvergedWorkerSlotState, RestartDecision, WorkerAuditEventKind as SharedAuditKind,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let exe = test_worker_exe();
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+    let audit = WorkerAuditLog::default();
+    let mut reg =
+        WorkerRegistry::new(vec![exe_dir], vec![temp.path().to_path_buf()], audit).unwrap();
+
+    let policy = WorkerRestartPolicy::Bounded {
+        max_restarts: 2,
+        initial_backoff_ms: 10,
+        max_backoff_ms: 25,
+    };
+    let mut spec = default_registered_worker_spec(
+        "cemp-test-worker",
+        "Parity Test Worker",
+        PathBuf::from(exe.file_name().unwrap()),
+        temp.path().to_path_buf(),
+        WorkerRuntime::Rust,
+        ApplicationTarget::Generic,
+        test_capabilities(),
+    );
+    spec.restart_policy = policy;
+    spec.cancellation_grace_timeout_ms = 200;
+    reg.register(spec).unwrap();
+
+    // Direct ConvergedWorkerSlotState parity oracle for restart budget & backoff
+    let oracle_audit = WorkerAuditLog::default();
+    let mut oracle = ConvergedWorkerSlotState::new("oracle", policy);
+    assert_eq!(
+        oracle.decide_restart(&oracle_audit),
+        RestartDecision::Schedule {
+            attempt: 1,
+            backoff_ms: 10
+        }
+    );
+    assert_eq!(
+        oracle.decide_restart(&oracle_audit),
+        RestartDecision::Schedule {
+            attempt: 2,
+            backoff_ms: 20
+        }
+    );
+    assert_eq!(
+        oracle.decide_restart(&oracle_audit),
+        RestartDecision::Exhausted { max_restarts: 2 }
+    );
+
+    let mut rt = HostWorkerRuntime::new(reg, Some(temp.path().to_path_buf()));
+    rt.start_worker("cemp-test-worker").await.unwrap();
+
+    // 1. Crash twice -> bounded restarts; 3rd crash -> Faulted
+    for idx in 1..=3 {
+        let crash_out = rt
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: "cemp-test-worker".into(),
+                operation_id: format!("op-parity-crash-{idx}"),
+                capability_id: "test.echo".into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 1_000,
+                payload: serde_json::json!({ "behavior": "crash" }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(crash_out.state, OperationState::Failed);
+
+        let restart_res = rt.try_restart_worker("cemp-test-worker").await;
+        if idx <= 2 {
+            let snap = restart_res.unwrap();
+            assert_eq!(snap.restart_count, idx as u32);
+        } else {
+            assert!(matches!(
+                restart_res.unwrap_err(),
+                WorkerRuntimeError::RestartLimitExhausted {
+                    max_restarts: 2,
+                    ..
+                }
+            ));
+        }
+    }
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Faulted
+    );
+
+    // 2. Manual reset via shared ConvergedWorkerSlotState::reset_faulted -> start & mutate
+    rt.reset_faulted_worker("cemp-test-worker").unwrap();
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Stopped
+    );
+    assert_eq!(
+        rt.worker_snapshot("cemp-test-worker")
+            .unwrap()
+            .restart_count,
+        0
+    );
+
+    rt.start_worker("cemp-test-worker").await.unwrap();
+    let mut_ok = rt
+        .execute_operation(WorkerExecutionRequest {
+            worker_id: "cemp-test-worker".into(),
+            operation_id: "op-parity-mut-ok".into(),
+            capability_id: "test.mutate".into(),
+            operation_context: OperationContext::default(),
+            permission_context: PermissionContext {
+                granted_scope: PermissionScope::MutationApply,
+                approved: true,
+                approval_reference: Some("APR-PARITY".into()),
+            },
+            timeout_ms: 1_000,
+            payload: serde_json::json!({ "beam": "B1" }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(mut_ok.state, OperationState::Succeeded);
+    assert!(mut_ok.evidence_sha256.is_some());
+
+    // 3. Graceful shutdown emits WorkerShutdown + Stopping -> Stopped transition
+    rt.stop_worker("cemp-test-worker", "parity shutdown")
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.worker_state("cemp-test-worker").unwrap(),
+        WorkerLifecycleState::Stopped
+    );
+
+    // 4. Single authoritative audit log retains M4 evidence fields without duplicate buffers
+    let events = rt.audit_log().snapshot();
+    assert!(events.iter().any(|e| {
+        e.event_kind == SharedAuditKind::OperationCompleted
+            && e.permission_scope == Some(PermissionScope::MutationApply)
+            && e.verification_level == Some(VerificationLevel::ContractVerified)
+            && e.evidence_sha256.is_some()
+    }));
+    assert!(events.iter().any(|e| {
+        e.event_kind == SharedAuditKind::WorkerFaulted
+            && e.lifecycle_transition
+                .as_deref()
+                .is_some_and(|t| t.contains("Faulted"))
+    }));
+    assert!(events.iter().any(|e| {
+        e.event_kind == SharedAuditKind::WorkerShutdown
+            && e.lifecycle_transition.as_deref() == Some("Stopping -> Stopped")
+    }));
 }

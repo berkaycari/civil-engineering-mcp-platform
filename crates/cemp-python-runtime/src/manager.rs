@@ -1437,7 +1437,8 @@ impl PythonWorkerManager {
         reject_client_override_fields(&payload)?;
 
         // Resolve operation & enforce static whitelist.
-        let (worker_spec, _op_spec) = self.registry.resolve_operation(operation_id)?;
+        let (worker_spec, op_spec) = self.registry.resolve_operation(operation_id)?;
+        let op_capability = op_spec.to_capability_contract();
 
         // Enforce JSON depth, and inline collection/string limits when payload fits inline.
         let approx_json_len = serde_json::to_vec(&payload).map(|b| b.len()).unwrap_or(0);
@@ -1571,6 +1572,17 @@ impl PythonWorkerManager {
         // ReuseWarmWorker path converged onto ConvergedWorkerSlotState & WorkerRestartPolicy
         let slot_arc = self.get_or_create_slot(&worker_spec.worker_id);
         let mut slot = slot_arc.lock().await;
+        if let Some(unrec_op_id) = &slot.supervision.unreconciled_operation_id {
+            return Err(PythonRuntimeError::new(
+                codes::ERR_PYTHON_PROCESS_CRASHED,
+                format!(
+                    "Python worker '{}' requires reconciliation for operation '{}' before executing new operations",
+                    worker_spec.worker_id, unrec_op_id
+                ),
+                false,
+                Some("Reconcile the uncertain operation before restarting or reusing this worker."),
+            ));
+        }
         if slot.supervision.lifecycle_state == WorkerLifecycleState::Faulted {
             return Err(PythonRuntimeError::new(
                 codes::ERR_PYTHON_PROCESS_CRASHED,
@@ -1594,17 +1606,15 @@ impl PythonWorkerManager {
                     dead.force_kill().await;
                 }
                 self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
-                let _ = slot
-                    .supervision
-                    .transition_to(WorkerLifecycleState::Crashed);
-                let mut crash_ev = WorkerAuditEvent::new(
-                    WorkerAuditEventKind::WorkerCrash,
-                    &worker_spec.worker_id,
+                slot.supervision.record_crash(
+                    None,
+                    None,
+                    None,
+                    None,
+                    "Warm Python worker exited unexpectedly before reuse",
+                    tail,
+                    &self.audit_log,
                 );
-                crash_ev.detail =
-                    Some("Warm Python worker exited unexpectedly before reuse".into());
-                crash_ev.stderr_tail = tail;
-                self.audit_log.record(crash_ev);
 
                 match slot.supervision.decide_restart(&self.audit_log) {
                     RestartDecision::Schedule { backoff_ms, .. } => {
@@ -1733,27 +1743,42 @@ impl PythonWorkerManager {
                         bad.force_kill().await;
                     }
                     self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
-                    let _ = slot
-                        .supervision
-                        .transition_to(WorkerLifecycleState::Crashed);
-                    let kind = if err.code == codes::ERR_PYTHON_EXECUTION_TIMEOUT {
-                        WorkerAuditEventKind::OperationTimeout
+                    let synthetic_op_id = format!("pyop-{}", Uuid::new_v4().simple());
+                    if err.code == codes::ERR_PYTHON_EXECUTION_TIMEOUT {
+                        let _ = slot.supervision.record_operation_timeout(
+                            &synthetic_op_id,
+                            &op_capability,
+                            &self.audit_log,
+                        );
+                        let _ = slot.supervision.record_cancellation_outcome(
+                            &synthetic_op_id,
+                            &synthetic_op_id,
+                            &op_capability,
+                            false,
+                            op_capability.timeout_produces_uncertainty(),
+                            Some(err.message.clone()),
+                            &self.audit_log,
+                        );
                     } else {
-                        WorkerAuditEventKind::WorkerCrash
-                    };
-                    let mut ev = WorkerAuditEvent::new(kind, &worker_spec.worker_id);
-                    ev.capability_id = Some(operation_id.to_string());
-                    ev.error_code = Some(err.code.clone());
-                    ev.detail = Some(err.message.clone());
-                    ev.stderr_tail = tail;
-                    self.audit_log.record(ev);
-                    match slot.supervision.decide_restart(&self.audit_log) {
-                        RestartDecision::Schedule { .. } => {
-                            let _ = slot
-                                .supervision
-                                .transition_to(WorkerLifecycleState::Stopped);
+                        let _ = slot.supervision.record_crash(
+                            Some(&synthetic_op_id),
+                            Some(&op_capability),
+                            None,
+                            None,
+                            err.message.clone(),
+                            tail,
+                            &self.audit_log,
+                        );
+                    }
+                    if slot.supervision.unreconciled_operation_id.is_none() {
+                        match slot.supervision.decide_restart(&self.audit_log) {
+                            RestartDecision::Schedule { .. } => {
+                                let _ = slot
+                                    .supervision
+                                    .transition_to(WorkerLifecycleState::Stopped);
+                            }
+                            RestartDecision::Exhausted { .. } => {}
                         }
-                        RestartDecision::Exhausted { .. } => {}
                     }
                 } else {
                     let _ = slot.supervision.transition_to(WorkerLifecycleState::Ready);
@@ -1889,24 +1914,94 @@ impl PythonWorkerManager {
                 .map(|(k, v)| (k.clone(), Arc::clone(v)))
                 .collect()
         };
-        for (worker_id, slot_arc) in slots {
+        for (_worker_id, slot_arc) in slots {
             let mut slot = slot_arc.lock().await;
             if let Some(proc) = slot.process.take() {
-                let _ = slot
-                    .supervision
-                    .transition_to(WorkerLifecycleState::Stopping);
+                let _ = slot.supervision.begin_shutdown();
                 let _ = proc.shutdown(self.config.limits.shutdown_timeout_ms).await;
                 self.active_workers_count.fetch_sub(1, Ordering::SeqCst);
-                let _ = slot
-                    .supervision
-                    .transition_to(WorkerLifecycleState::Stopped);
-                self.audit_log.record(WorkerAuditEvent::new(
-                    WorkerAuditEventKind::WorkerShutdown,
-                    worker_id,
-                ));
+                let _ = slot.supervision.complete_shutdown(
+                    Some("PythonWorkerManager shutdown".into()),
+                    &self.audit_log,
+                );
             }
         }
         self.shutting_down.store(false, Ordering::SeqCst);
+    }
+
+    /// Manually resets a `Faulted` or `Stopped` worker slot through the shared supervisor.
+    pub async fn reset_faulted_worker(&self, worker_id: &str) -> Result<(), PythonRuntimeError> {
+        let slot_arc = {
+            let guard = self.workers.lock().expect("workers lock");
+            guard.get(worker_id).cloned()
+        }
+        .ok_or_else(|| {
+            PythonRuntimeError::new(
+                codes::ERR_PYTHON_WORKER_NOT_FOUND,
+                format!("Unknown Python worker '{}'", worker_id),
+                false,
+                None,
+            )
+        })?;
+        let mut slot = slot_arc.lock().await;
+        slot.supervision
+            .reset_faulted(&self.audit_log)
+            .map_err(|msg| {
+                PythonRuntimeError::new(codes::ERR_PYTHON_PROCESS_CRASHED, msg, false, None)
+            })
+    }
+
+    /// Resolves an unreconciled operation on a Python worker slot through the shared supervisor.
+    pub async fn reconcile_operation(
+        &self,
+        worker_id: &str,
+        operation_id: &str,
+        resolved_state: OperationState,
+        detail: impl Into<String>,
+    ) -> Result<(), PythonRuntimeError> {
+        let slot_arc = {
+            let guard = self.workers.lock().expect("workers lock");
+            guard.get(worker_id).cloned()
+        }
+        .ok_or_else(|| {
+            PythonRuntimeError::new(
+                codes::ERR_PYTHON_WORKER_NOT_FOUND,
+                format!("Unknown Python worker '{}'", worker_id),
+                false,
+                None,
+            )
+        })?;
+        let mut slot = slot_arc.lock().await;
+        let alive = slot.process.as_mut().is_some_and(|p| p.is_alive());
+        slot.supervision.resolve_reconciliation(
+            operation_id,
+            resolved_state,
+            None,
+            None,
+            alive,
+            WorkerLifecycleState::Stopped,
+            resolved_state.is_terminal_known(),
+            Some(detail.into()),
+            &self.audit_log,
+        );
+        Ok(())
+    }
+
+    pub async fn worker_supervision_snapshot(
+        &self,
+        worker_id: &str,
+    ) -> Option<(WorkerLifecycleState, u32, Option<u64>, Option<String>)> {
+        let slot_arc = {
+            let guard = self.workers.lock().expect("workers lock");
+            guard.get(worker_id).cloned()
+        }?;
+        let guard = slot_arc.lock().await;
+        Some((
+            guard.supervision.lifecycle_state,
+            guard.supervision.restart_count,
+            guard.supervision.last_backoff_ms,
+            guard.supervision.unreconciled_operation_id.clone(),
+        ))
     }
 
     fn get_or_create_slot(&self, worker_id: &str) -> Arc<Mutex<WorkerSlot>> {

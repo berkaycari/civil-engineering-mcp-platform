@@ -7,10 +7,10 @@
 //! - Structured, secret-redacting audit trail (`WorkerAuditEvent`, `WorkerAuditLog`)
 //! - Bounded async JSONL framing reader (`read_bounded_line`, `BoundedLineRead`)
 //! - Bounded stderr ring buffer (`BoundedStderrBuffer`)
-//! - Shared operation/timeout/reconciliation slot tracking (`WorkerSupervisorTracker`)
+//! - Shared slot lifecycle, restart, timeout, cancellation, shutdown, and reconciliation supervisor (`ConvergedWorkerSlotState`)
 
 use crate::protocol::{CapabilityContract, OperationState};
-use crate::PermissionScope;
+use crate::{PermissionScope, VerificationLevel};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,9 @@ use tokio::io::AsyncBufReadExt;
 
 /// Maximum length in bytes of a single captured stderr diagnostic line.
 pub const MAX_STDERR_LINE_BYTES: usize = 4096;
+
+/// Default maximum number of audit events retained in memory per runtime instance.
+pub const DEFAULT_MAX_AUDIT_EVENTS: usize = 1024;
 
 /// Deterministic lifecycle state of a managed worker in the host runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -202,13 +205,22 @@ pub fn sanitize_audit_text(raw: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkerAuditEventKind {
+    WorkerDiscovery,
     WorkerStartup,
     HandshakeCompleted,
     HandshakeFailed,
+    CapabilityNegotiated,
+    OperationAccepted,
+    OperationStarted,
+    OperationCompleted,
+    OperationFailed,
     CapabilityExecution,
     PermissionDenied,
     OperationTimeout,
     OperationCancelled,
+    CancellationRequested,
+    CancellationAcknowledged,
+    OperationUncertain,
     WorkerCrash,
     RestartScheduled,
     WorkerFaulted,
@@ -229,6 +241,8 @@ pub struct WorkerAuditEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_scope: Option<PermissionScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
@@ -237,9 +251,17 @@ pub struct WorkerAuditEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_level: Option<VerificationLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle_transition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stderr_tail: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, serde_json::Value>,
 }
 
 impl WorkerAuditEvent {
@@ -251,12 +273,17 @@ impl WorkerAuditEvent {
             operation_id: None,
             correlation_id: None,
             capability_id: None,
+            permission_scope: None,
             duration_ms: None,
             error_code: None,
             exit_code: None,
             outcome_state: None,
+            verification_level: None,
+            evidence_sha256: None,
+            lifecycle_transition: None,
             detail: None,
             stderr_tail: Vec::new(),
+            metadata: BTreeMap::new(),
         }
     }
 }
@@ -268,7 +295,17 @@ pub struct WorkerAuditLog {
     events: Arc<Mutex<VecDeque<WorkerAuditEvent>>>,
 }
 
+impl Default for WorkerAuditLog {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_AUDIT_EVENTS)
+    }
+}
+
 impl WorkerAuditLog {
+    pub fn new(capacity: usize) -> Self {
+        Self::with_capacity(capacity)
+    }
+
     pub fn with_capacity(capacity: usize) -> Self {
         let cap = capacity.max(1);
         Self {
@@ -488,6 +525,101 @@ impl ConvergedWorkerSlotState {
         Ok(())
     }
 
+    /// Resets a `Faulted` or stopped worker back to `Stopped` with clean restart counters,
+    /// refusing to clear if an unreconciled operation is still pending.
+    pub fn reset_faulted(&mut self, audit_log: &WorkerAuditLog) -> Result<(), String> {
+        if let Some(op_id) = &self.unreconciled_operation_id {
+            return Err(format!(
+                "Worker '{}' requires reconciliation for operation '{}' before reset",
+                self.worker_id, op_id
+            ));
+        }
+        let from = self.lifecycle_state;
+        self.transition_to(WorkerLifecycleState::Stopped)?;
+        self.restart_count = 0;
+        self.last_backoff_ms = None;
+        self.last_error = None;
+        if from != WorkerLifecycleState::Stopped {
+            let mut ev =
+                WorkerAuditEvent::new(WorkerAuditEventKind::WorkerShutdown, &self.worker_id);
+            ev.lifecycle_transition = Some(format!("{from:?} -> Stopped"));
+            ev.detail = Some("Worker faulted state manually reset to Stopped".into());
+            audit_log.record(ev);
+        }
+        Ok(())
+    }
+
+    /// Records an unexpected worker crash (idle or mid-operation) through the shared supervisor.
+    ///
+    /// When `operation_id` and `capability` indicate external side-effect uncertainty, locks the
+    /// slot in `WorkerLifecycleState::ReconciliationRequired` with `OperationState::Uncertain`;
+    /// otherwise transitions to `WorkerLifecycleState::Crashed`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_crash(
+        &mut self,
+        operation_id: Option<&str>,
+        capability: Option<&CapabilityContract>,
+        correlation_id: Option<&str>,
+        exit_code: Option<i32>,
+        detail: impl Into<String>,
+        stderr_tail: Vec<String>,
+        audit_log: &WorkerAuditLog,
+    ) -> OperationState {
+        let detail_str = detail.into();
+        self.last_error = Some(detail_str.clone());
+        let uncertain = capability.is_some_and(CapabilityContract::timeout_produces_uncertainty)
+            && operation_id.is_some();
+
+        let prev = self.lifecycle_state;
+        let outcome_state = if uncertain {
+            let op_id = operation_id.expect("checked is_some");
+            let cap = capability.expect("checked is_some");
+            self.unreconciled_operation_id = Some(op_id.to_string());
+            self.operation_states.insert(
+                op_id.to_string(),
+                (OperationState::Uncertain, cap.required_permission),
+            );
+            let _ = self.transition_to(WorkerLifecycleState::ReconciliationRequired);
+            OperationState::Uncertain
+        } else {
+            let _ = self.transition_to(WorkerLifecycleState::Crashed);
+            OperationState::Failed
+        };
+
+        let mut crash_ev =
+            WorkerAuditEvent::new(WorkerAuditEventKind::WorkerCrash, &self.worker_id);
+        crash_ev.operation_id = operation_id.map(str::to_string);
+        crash_ev.correlation_id = correlation_id.map(str::to_string);
+        crash_ev.capability_id = capability.map(|c| c.id.clone());
+        crash_ev.permission_scope = capability.map(|c| c.required_permission);
+        crash_ev.exit_code = exit_code;
+        crash_ev.outcome_state = Some(format!("{outcome_state:?}"));
+        crash_ev.error_code = Some(if operation_id.is_some() {
+            "ERR_WORKER_CRASHED_DURING_OP".into()
+        } else {
+            "ERR_WORKER_CRASHED".into()
+        });
+        crash_ev.lifecycle_transition = Some(format!("{prev:?} -> {:?}", self.lifecycle_state));
+        crash_ev.detail = Some(detail_str);
+        crash_ev.stderr_tail = stderr_tail;
+        audit_log.record(crash_ev);
+
+        if uncertain {
+            let mut unc_ev =
+                WorkerAuditEvent::new(WorkerAuditEventKind::OperationUncertain, &self.worker_id);
+            unc_ev.operation_id = operation_id.map(str::to_string);
+            unc_ev.correlation_id = correlation_id.map(str::to_string);
+            unc_ev.capability_id = capability.map(|c| c.id.clone());
+            unc_ev.permission_scope = capability.map(|c| c.required_permission);
+            unc_ev.outcome_state = Some("Uncertain".into());
+            unc_ev.verification_level = Some(VerificationLevel::Called);
+            unc_ev.error_code = Some("ERR_WORKER_CRASHED_DURING_OP".into());
+            audit_log.record(unc_ev);
+        }
+
+        outcome_state
+    }
+
     /// Evaluates restart policy and records either scheduled restart backoff or Faulted exhaustion.
     pub fn decide_restart(&mut self, audit_log: &WorkerAuditLog) -> RestartDecision {
         if self.unreconciled_operation_id.is_some() {
@@ -515,11 +647,13 @@ impl ConvergedWorkerSlotState {
                 }
             }
             None => {
+                let prev = self.lifecycle_state;
                 let _ = self.transition_to(WorkerLifecycleState::Faulted);
                 let max_restarts = self.restart_policy.max_restarts();
                 let mut ev =
                     WorkerAuditEvent::new(WorkerAuditEventKind::WorkerFaulted, &self.worker_id);
                 ev.error_code = Some("ERR_RESTART_LIMIT_EXHAUSTED".into());
+                ev.lifecycle_transition = Some(format!("{prev:?} -> Faulted"));
                 ev.detail = Some(format!(
                     "Worker exhausted restart policy (max_restarts={max_restarts})"
                 ));
@@ -549,6 +683,7 @@ impl ConvergedWorkerSlotState {
         let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::OperationTimeout, &self.worker_id);
         ev.operation_id = Some(operation_id.to_string());
         ev.capability_id = Some(capability.id.clone());
+        ev.permission_scope = Some(capability.required_permission);
         ev.outcome_state = Some(format!("{state:?}"));
         ev.detail = Some(if state == OperationState::Uncertain {
             "Timeout occurred during non-idempotent/external capability; reconciliation required before retry"
@@ -560,18 +695,82 @@ impl ConvergedWorkerSlotState {
         state
     }
 
+    /// Applies timeout/cancellation outcome uniformly for both acknowledged and unacknowledged
+    /// cancellations across M4 and M8 runtimes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_cancellation_outcome(
+        &mut self,
+        operation_id: &str,
+        correlation_id: &str,
+        capability: &CapabilityContract,
+        acknowledged: bool,
+        uncertain: bool,
+        detail: Option<String>,
+        audit_log: &WorkerAuditLog,
+    ) -> OperationState {
+        let final_state = if uncertain {
+            OperationState::Uncertain
+        } else if acknowledged {
+            OperationState::Cancelled
+        } else {
+            OperationState::TimedOut
+        };
+        self.operation_states.insert(
+            operation_id.to_string(),
+            (final_state, capability.required_permission),
+        );
+        let prev = self.lifecycle_state;
+        if uncertain {
+            self.unreconciled_operation_id = Some(operation_id.to_string());
+            let _ = self.transition_to(WorkerLifecycleState::ReconciliationRequired);
+            let mut unc_ev =
+                WorkerAuditEvent::new(WorkerAuditEventKind::OperationUncertain, &self.worker_id);
+            unc_ev.operation_id = Some(operation_id.to_string());
+            unc_ev.correlation_id = Some(correlation_id.to_string());
+            unc_ev.capability_id = Some(capability.id.clone());
+            unc_ev.permission_scope = Some(capability.required_permission);
+            unc_ev.outcome_state = Some("Uncertain".into());
+            unc_ev.lifecycle_transition = Some(format!("{prev:?} -> {:?}", self.lifecycle_state));
+            if !acknowledged {
+                unc_ev.error_code = Some("ERR_TIMEOUT_UNACKNOWLEDGED_CANCEL".into());
+            }
+            unc_ev.detail = detail;
+            audit_log.record(unc_ev);
+        } else if acknowledged {
+            let _ = self.transition_to(WorkerLifecycleState::Ready);
+        } else {
+            let _ = self.transition_to(WorkerLifecycleState::Crashed);
+        }
+        final_state
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve_reconciliation(
         &mut self,
         operation_id: &str,
         resolved_state: OperationState,
+        verification_level: Option<VerificationLevel>,
+        evidence_sha256: Option<String>,
+        process_alive: bool,
+        offline_next: WorkerLifecycleState,
+        resolved: bool,
+        detail: Option<String>,
         audit_log: &WorkerAuditLog,
     ) {
         if let Some(entry) = self.operation_states.get_mut(operation_id) {
             entry.0 = resolved_state;
         }
-        if self.unreconciled_operation_id.as_deref() == Some(operation_id) {
+        let prev = self.lifecycle_state;
+        if resolved && self.unreconciled_operation_id.as_deref() == Some(operation_id) {
             self.unreconciled_operation_id = None;
-            let _ = self.transition_to(WorkerLifecycleState::Stopped);
+            if self.lifecycle_state == WorkerLifecycleState::ReconciliationRequired {
+                let next = if process_alive {
+                    WorkerLifecycleState::Ready
+                } else {
+                    offline_next
+                };
+                let _ = self.transition_to(next);
+            }
         }
         let mut ev = WorkerAuditEvent::new(
             WorkerAuditEventKind::ReconciliationPerformed,
@@ -579,6 +778,28 @@ impl ConvergedWorkerSlotState {
         );
         ev.operation_id = Some(operation_id.to_string());
         ev.outcome_state = Some(format!("{resolved_state:?}"));
+        ev.verification_level = verification_level;
+        ev.evidence_sha256 = evidence_sha256;
+        ev.lifecycle_transition = Some(format!("{prev:?} -> {:?}", self.lifecycle_state));
+        ev.detail = detail;
         audit_log.record(ev);
+    }
+
+    pub fn begin_shutdown(&mut self) -> Result<(), String> {
+        self.transition_to(WorkerLifecycleState::Stopping)
+    }
+
+    pub fn complete_shutdown(
+        &mut self,
+        detail: Option<String>,
+        audit_log: &WorkerAuditLog,
+    ) -> Result<(), String> {
+        let prev = self.lifecycle_state;
+        self.transition_to(WorkerLifecycleState::Stopped)?;
+        let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::WorkerShutdown, &self.worker_id);
+        ev.lifecycle_transition = Some(format!("{prev:?} -> Stopped"));
+        ev.detail = detail;
+        audit_log.record(ev);
+        Ok(())
     }
 }

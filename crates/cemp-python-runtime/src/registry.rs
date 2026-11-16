@@ -71,6 +71,22 @@ impl PythonOperationSpec {
     }
 
     pub fn to_capability_contract(&self) -> CapabilityContract {
+        let (idempotency, retry_policy) = match self.permission_scope {
+            PermissionScope::ReadOnly | PermissionScope::MutationPreview => (
+                IdempotencyClassification::IdempotentReadOnly,
+                RetryClassification::SafeReadOnlyRetry,
+            ),
+            PermissionScope::AnalysisRun => (
+                IdempotencyClassification::NonIdempotentAnalysis,
+                RetryClassification::ReconciliationRequiredBeforeRetry,
+            ),
+            PermissionScope::MutationApply
+            | PermissionScope::Destructive
+            | PermissionScope::DeliverableExport => (
+                IdempotencyClassification::NonIdempotentMutation,
+                RetryClassification::ReconciliationRequiredBeforeRetry,
+            ),
+        };
         CapabilityContract {
             id: self.operation_id.clone(),
             description: self.description.clone(),
@@ -79,8 +95,8 @@ impl PythonOperationSpec {
             supports_preview: false,
             input_schema_id: self.input_schema_id.clone(),
             output_schema_id: self.output_schema_id.clone(),
-            idempotency: IdempotencyClassification::IdempotentReadOnly,
-            retry_policy: RetryClassification::SafeReadOnlyRetry,
+            idempotency,
+            retry_policy,
             platform_constraints: Vec::new(),
         }
     }
