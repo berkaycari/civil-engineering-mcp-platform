@@ -20,6 +20,8 @@ use cemp_primavera::{
     XerMappingError, XerParseError, XerParseMode, XerReadOptions, XerScheduleAuditReport,
     XerSecurityLimits, XerTemplateOrigin, XerTemplateSpec,
 };
+use cemp_project::manifest::{ArtifactManifest, ArtifactType, ManifestError};
+use cemp_project::security::write_file_atomically;
 use cemp_schedule::{
     compute_bytes_sha256, enforce_json_nesting_depth, ExtractionBatch, ExtractionLimits,
     HumanReviewRecord, ScheduleModel, TimestampUtc,
@@ -109,6 +111,9 @@ pub struct ExportPrimaveraFileParams {
     /// Optional deterministic timestamp recorded solely in runtime execution metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_at: Option<TimestampUtc>,
+    /// When `true`, fail closed unless `manifest.json` exists and artifact registration commits cleanly.
+    #[serde(default)]
+    pub require_manifest_registration: bool,
     /// Optional security/resource bounds override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<SchedulingMcpLimits>,
@@ -123,6 +128,14 @@ pub struct ExportPrimaveraFileData {
     pub verified_sha256: String,
     pub certification: ExportArtifactCertification,
     pub format_note: String,
+    #[serde(default)]
+    pub manifest_registered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_artifact_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_project_revision: Option<u64>,
     pub manifest: PrimaveraExportManifest,
     pub validation_report: PrimaveraExportValidationReport,
 }
@@ -277,6 +290,52 @@ pub fn handle_export_primavera_file(
         (_, None) => None,
     };
 
+    let manifest_path = workspace.join("manifest.json");
+    if manifest_path.exists() {
+        protected_canon_paths
+            .push(std::fs::canonicalize(&manifest_path).unwrap_or_else(|_| manifest_path.clone()));
+    } else if params.require_manifest_registration {
+        return Err(SchedulingToolError::new(
+            SchedulingErrorKind::InvalidRequest,
+            "PROJECT_MANIFEST_REQUIRED",
+            "Workspace 'manifest.json' does not exist while require_manifest_registration=true; initialize the CEMP project manifest first.",
+        ));
+    }
+
+    if manifest_path.is_file() {
+        let existing_manifest = ArtifactManifest::load_from_file(&manifest_path).map_err(|e| {
+            SchedulingToolError::new(
+                SchedulingErrorKind::ExportWriteFailure,
+                "INVALID_PROJECT_MANIFEST",
+                format!("Failed to load workspace 'manifest.json': {e}"),
+            )
+        })?;
+        if let Some(ref model_pid) = model.revision.cemp_project_id {
+            if model_pid != &existing_manifest.project_id {
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::StaleApproval,
+                    "MANIFEST_PROJECT_MISMATCH",
+                    format!(
+                        "ScheduleModel revision.cemp_project_id '{}' does not match workspace manifest.json project_id '{}'.",
+                        model_pid, existing_manifest.project_id
+                    ),
+                ));
+            }
+        }
+        if let Some(model_rev) = model.revision.cemp_project_revision {
+            if model_rev != existing_manifest.project_revision {
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::StaleApproval,
+                    "MANIFEST_REVISION_MISMATCH",
+                    format!(
+                        "ScheduleModel revision.cemp_project_revision {} does not match workspace manifest.json project_revision {}.",
+                        model_rev, existing_manifest.project_revision
+                    ),
+                ));
+            }
+        }
+    }
+
     let protected_refs: Vec<&Path> = protected_canon_paths.iter().map(PathBuf::as_path).collect();
 
     // Validate output destination path & overwrite permission BEFORE generating/writing artifact.
@@ -345,6 +404,22 @@ pub fn handle_export_primavera_file(
         }
     };
 
+    let previous_dest_bytes: Option<Vec<u8>> =
+        if params.overwrite_authorized && canon_dest.is_file() {
+            Some(std::fs::read(&canon_dest).map_err(|e| {
+                SchedulingToolError::new(
+                    SchedulingErrorKind::ExportWriteFailure,
+                    "EXPORT_BACKUP_READ_FAILED",
+                    format!(
+                        "Failed to snapshot existing destination '{}' prior to overwrite: {e}",
+                        norm_out
+                    ),
+                )
+            })?)
+        } else {
+            None
+        };
+
     let written = write_export_artifact_atomic(
         &export_result,
         &canon_dest,
@@ -352,6 +427,56 @@ pub fn handle_export_primavera_file(
         &protected_refs,
     )
     .map_err(map_export_write_error)?;
+
+    let artifact_type = match params.format {
+        PrimaveraExportFormat::Xer => ArtifactType::ScheduleXer,
+        PrimaveraExportFormat::Pmxml => ArtifactType::SchedulePmxml,
+    };
+    let artifact_type_label = match artifact_type {
+        ArtifactType::ScheduleXer => "ScheduleXer",
+        ArtifactType::SchedulePmxml => "SchedulePmxml",
+        _ => "Other",
+    };
+
+    let mut manifest_registered = false;
+    let mut manifest_artifact_type = None;
+    let mut registered_project_id = None;
+    let mut registered_project_revision = None;
+
+    if manifest_path.exists() || params.require_manifest_registration {
+        let reg_res = register_primavera_manifest_checked(
+            workspace,
+            &manifest_path,
+            &norm_out,
+            artifact_type,
+            &model,
+        );
+        match reg_res {
+            Ok(Some((proj_id, proj_rev))) => {
+                manifest_registered = true;
+                manifest_artifact_type = Some(artifact_type_label.to_string());
+                registered_project_id = Some(proj_id);
+                registered_project_revision = Some(proj_rev);
+            }
+            Ok(None) => {
+                rollback_exported_file(&canon_dest, previous_dest_bytes.as_deref());
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::ExportWriteFailure,
+                    "PROJECT_MANIFEST_REQUIRED",
+                    "Workspace 'manifest.json' disappeared before Primavera export registration; exported file rolled back.",
+                ));
+            }
+            Err(err_msg) => {
+                let rollback_note =
+                    rollback_exported_file(&canon_dest, previous_dest_bytes.as_deref());
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::ExportWriteFailure,
+                    "MANIFEST_REGISTRATION_FAILED",
+                    format!("{err_msg} ({rollback_note})"),
+                ));
+            }
+        }
+    }
 
     let diagnostics: Vec<SchedulingDiagnostic> = export_result
         .manifest
@@ -397,7 +522,7 @@ pub fn handle_export_primavera_file(
         model_file_opt.map(|(r, _)| r),
         None,
         format!(
-            "{format_note} Export certification: {:?}.",
+            "{format_note} Export certification: {:?}. Manifest registered: {manifest_registered}.",
             export_result.manifest.certification
         ),
     );
@@ -416,6 +541,10 @@ pub fn handle_export_primavera_file(
             verified_sha256: written.verified_sha256,
             certification: export_result.manifest.certification,
             format_note,
+            manifest_registered,
+            manifest_artifact_type,
+            registered_project_id,
+            registered_project_revision,
             manifest: export_result.manifest,
             validation_report: export_result.validation_report,
         }),
@@ -591,6 +720,59 @@ pub fn handle_read_and_audit_schedule(
         revision: Some(0),
         warnings,
     })
+}
+
+fn register_primavera_manifest_checked(
+    workspace: &Path,
+    manifest_path: &Path,
+    norm_out: &str,
+    artifact_type: ArtifactType,
+    model: &ScheduleModel,
+) -> Result<Option<(String, u64)>, String> {
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let loaded = ArtifactManifest::load_from_file(manifest_path).map_err(|e| {
+        format!("Failed to load workspace manifest.json for Primavera registration: {e}")
+    })?;
+    if let Some(ref model_pid) = model.revision.cemp_project_id {
+        if model_pid != &loaded.project_id {
+            return Err(format!(
+                "Manifest project_id '{}' mismatch vs model '{}'.",
+                loaded.project_id, model_pid
+            ));
+        }
+    }
+    if let Some(model_rev) = model.revision.cemp_project_revision {
+        if model_rev != loaded.project_revision {
+            return Err(format!(
+                "Manifest project_revision {} mismatch vs model {}.",
+                loaded.project_revision, model_rev
+            ));
+        }
+    }
+    let committed =
+        ArtifactManifest::register_artifact_with_lock(workspace, norm_out, artifact_type)
+            .map_err(|e: ManifestError| format!("ArtifactManifest registration failed: {e}"))?;
+    if !committed {
+        return Ok(None);
+    }
+    let verified = ArtifactManifest::load_from_file(manifest_path)
+        .map_err(|e| format!("Failed to re-read manifest.json after commit: {e}"))?;
+    Ok(Some((verified.project_id, verified.project_revision)))
+}
+
+fn rollback_exported_file(dest: &Path, previous_bytes: Option<&[u8]>) -> String {
+    match previous_bytes {
+        Some(prev) => match write_file_atomically(dest, prev) {
+            Ok(()) => "rolled back destination to pre-overwrite bytes".to_string(),
+            Err(e) => format!("rollback restore failed: {e}"),
+        },
+        None => match std::fs::remove_file(dest) {
+            Ok(()) => "removed uncommitted output file during rollback".to_string(),
+            Err(e) => format!("rollback delete failed: {e}"),
+        },
+    }
 }
 
 fn resolve_optional_json_input<T: for<'de> Deserialize<'de> + Clone>(

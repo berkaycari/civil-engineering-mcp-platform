@@ -23,6 +23,8 @@ pub struct XerImportProvenance {
     pub source_sha256: String,
     pub byte_len: usize,
     pub detected_encoding: DetectedEncoding,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encoding_warnings: Vec<String>,
     pub xer_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_export_date: Option<String>,
@@ -64,6 +66,7 @@ impl XerImportProvenance {
             source_sha256: doc.source_sha256.clone(),
             byte_len: doc.byte_len,
             detected_encoding: doc.detected_encoding,
+            encoding_warnings: doc.encoding_warnings.clone(),
             xer_version: doc.header.version.clone(),
             header_export_date: doc.header.export_date.clone(),
             header_application: doc.header.application.clone(),

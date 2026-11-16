@@ -11,7 +11,7 @@
 use crate::encoding::compute_xer_bytes_sha256;
 use crate::export_canonical::{
     build_canonical_export_package, CanonicalExportPackage, ExportActivity,
-    ExportAuthorizationContext, ExportCalendar, ReservedP6Ids,
+    ExportAuthorizationContext, ExportCalendar, ExportUdfValue, ReservedP6Ids,
 };
 use crate::export_profile::{
     ComparisonEquivalence, CompatibilityGatePolicy, ExportArtifactCertification,
@@ -21,6 +21,7 @@ use crate::export_profile::{
     PrimaveraExportValidationReport, PrimaveraExportVersion,
     PRIMAVERA_EXPORT_MANIFEST_SCHEMA_VERSION, PRIMAVERA_EXPORT_VALIDATION_SCHEMA_VERSION,
 };
+use crate::p6_extensions::{PrimaveraUdfDataType, PrimaveraUdfTargetTable};
 use cemp_schedule::{
     ExtractionBatch, ExtractionLimits, HumanReviewRecord, RelationshipType, ScheduleModel, Weekday,
 };
@@ -342,6 +343,24 @@ fn check_disallowed_xml_chars(pkg: &mut CanonicalExportPackage, mode: PrimaveraE
             scan("Resource", &r.cemp_id, n);
         }
     }
+    for ca in &pkg.cost_accounts {
+        scan("CostAccount", &ca.cemp_id, &ca.account_code);
+        scan("CostAccount", &ca.cemp_id, &ca.name);
+        if let Some(d) = &ca.description {
+            scan("CostAccount", &ca.cemp_id, d);
+        }
+    }
+    for ct in &pkg.activity_code_types {
+        scan("ActivityCodeType", &ct.cemp_id, &ct.name);
+    }
+    for cv in &pkg.activity_code_values {
+        scan("ActivityCode", &cv.cemp_id, &cv.short_name);
+        scan("ActivityCode", &cv.cemp_id, &cv.name);
+    }
+    for ut in &pkg.udf_types {
+        scan("UDFType", &ut.cemp_id, &ut.name);
+        scan("UDFType", &ut.cemp_id, &ut.label);
+    }
 }
 
 fn is_disallowed_xml10_char(c: char) -> bool {
@@ -385,6 +404,66 @@ fn serialize_pmxml(
         write_pmxml_calendar(&mut writer, cal)?;
     }
 
+    // 2b. Cost Accounts.
+    for ca in &pkg.cost_accounts {
+        writer.write_event(Event::Start(BytesStart::new("CostAccount")))?;
+        write_text_elem(&mut writer, "ObjectId", &ca.p6_acct_id.to_string())?;
+        if let Some(pid) = ca.parent_p6_acct_id {
+            write_text_elem(&mut writer, "ParentObjectId", &pid.to_string())?;
+        }
+        write_text_elem(&mut writer, "Id", &ca.account_code)?;
+        write_text_elem(&mut writer, "Name", &ca.name)?;
+        if let Some(desc) = &ca.description {
+            write_text_elem(&mut writer, "Description", desc)?;
+        }
+        write_text_elem(&mut writer, "SequenceNumber", &ca.seq_num.to_string())?;
+        writer.write_event(Event::End(BytesEnd::new("CostAccount")))?;
+    }
+
+    // 2c. Activity Code Types & Values.
+    for ct in &pkg.activity_code_types {
+        writer.write_event(Event::Start(BytesStart::new("ActivityCodeType")))?;
+        write_text_elem(
+            &mut writer,
+            "ObjectId",
+            &ct.p6_actv_code_type_id.to_string(),
+        )?;
+        if let Some(pid) = ct.p6_proj_id {
+            write_text_elem(&mut writer, "ProjectObjectId", &pid.to_string())?;
+        }
+        write_text_elem(&mut writer, "Name", &ct.name)?;
+        write_text_elem(&mut writer, "Scope", ct.pmxml_scope)?;
+        write_text_elem(&mut writer, "Length", &ct.short_len.to_string())?;
+        write_text_elem(&mut writer, "SequenceNumber", &ct.seq_num.to_string())?;
+        writer.write_event(Event::End(BytesEnd::new("ActivityCodeType")))?;
+    }
+    for cv in &pkg.activity_code_values {
+        writer.write_event(Event::Start(BytesStart::new("ActivityCode")))?;
+        write_text_elem(&mut writer, "ObjectId", &cv.p6_actv_code_id.to_string())?;
+        write_text_elem(
+            &mut writer,
+            "CodeTypeObjectId",
+            &cv.p6_actv_code_type_id.to_string(),
+        )?;
+        if let Some(pid) = cv.parent_p6_actv_code_id {
+            write_text_elem(&mut writer, "ParentObjectId", &pid.to_string())?;
+        }
+        write_text_elem(&mut writer, "CodeValue", &cv.short_name)?;
+        write_text_elem(&mut writer, "Description", &cv.name)?;
+        write_text_elem(&mut writer, "SequenceNumber", &cv.seq_num.to_string())?;
+        writer.write_event(Event::End(BytesEnd::new("ActivityCode")))?;
+    }
+
+    // 2d. User Defined Field Definitions.
+    for ut in &pkg.udf_types {
+        writer.write_event(Event::Start(BytesStart::new("UDFType")))?;
+        write_text_elem(&mut writer, "ObjectId", &ut.p6_udf_type_id.to_string())?;
+        write_text_elem(&mut writer, "Title", &ut.label)?;
+        write_text_elem(&mut writer, "SubjectArea", ut.pmxml_subject_area)?;
+        write_text_elem(&mut writer, "DataType", ut.pmxml_data_type)?;
+        writer.write_event(Event::End(BytesEnd::new("UDFType")))?;
+    }
+
     // 3. Resources.
     for rsrc in &pkg.resources {
         writer.write_event(Event::Start(BytesStart::new("Resource")))?;
@@ -417,6 +496,12 @@ fn serialize_pmxml(
         if let Some(notes) = &rsrc.notes {
             write_text_elem(&mut writer, "ResourceNotes", notes)?;
         }
+        write_pmxml_udfs(
+            &mut writer,
+            &pkg.udf_values,
+            PrimaveraUdfTargetTable::Rsrc,
+            rsrc.p6_rsrc_id,
+        )?;
         writer.write_event(Event::End(BytesEnd::new("Resource")))?;
     }
 
@@ -433,6 +518,13 @@ fn serialize_pmxml(
     if let Some(def_cal) = pkg.project.default_p6_clndr_id {
         write_text_elem(&mut writer, "DefaultCalendarObjectId", &def_cal.to_string())?;
     }
+    if let Some(bl_id) = pkg.project.sum_base_p6_proj_id {
+        write_text_elem(
+            &mut writer,
+            "CurrentBaselineProjectObjectId",
+            &bl_id.to_string(),
+        )?;
+    }
     if let Some(ps) = &pkg.project.planned_start {
         write_text_elem(&mut writer, "PlannedStartDate", ps)?;
     }
@@ -442,6 +534,12 @@ fn serialize_pmxml(
     if let Some(dd) = &pkg.project.data_date {
         write_text_elem(&mut writer, "DataDate", dd)?;
     }
+    write_pmxml_udfs(
+        &mut writer,
+        &pkg.udf_values,
+        PrimaveraUdfTargetTable::Project,
+        pkg.project.p6_proj_id,
+    )?;
 
     for w in &pkg.wbs {
         writer.write_event(Event::Start(BytesStart::new("WBS")))?;
@@ -457,11 +555,17 @@ fn serialize_pmxml(
         write_text_elem(&mut writer, "Code", &w.wbs_code)?;
         write_text_elem(&mut writer, "Name", &w.name)?;
         write_text_elem(&mut writer, "SequenceNumber", &w.seq_num.to_string())?;
+        write_pmxml_udfs(
+            &mut writer,
+            &pkg.udf_values,
+            PrimaveraUdfTargetTable::ProjWbs,
+            w.p6_wbs_id,
+        )?;
         writer.write_event(Event::End(BytesEnd::new("WBS")))?;
     }
 
     for a in &pkg.activities {
-        write_pmxml_activity(&mut writer, pkg.project.p6_proj_id, a)?;
+        write_pmxml_activity(&mut writer, pkg, a)?;
     }
 
     for d in &pkg.dependencies {
@@ -512,6 +616,9 @@ fn serialize_pmxml(
         write_text_elem(&mut writer, "ActivityObjectId", &ra.p6_task_id.to_string())?;
         write_text_elem(&mut writer, "ResourceObjectId", &ra.p6_rsrc_id.to_string())?;
         write_text_elem(&mut writer, "CurrencyObjectId", &ra.p6_curr_id.to_string())?;
+        if let Some(acct_id) = ra.p6_acct_id {
+            write_text_elem(&mut writer, "CostAccountObjectId", &acct_id.to_string())?;
+        }
         if let Some(v) = ra.planned_qty {
             write_text_elem(&mut writer, "PlannedUnits", &v.to_string())?;
         }
@@ -530,10 +637,64 @@ fn serialize_pmxml(
         if let Some(v) = ra.remaining_cost {
             write_text_elem(&mut writer, "RemainingCost", &v.to_string())?;
         }
+        write_pmxml_udfs(
+            &mut writer,
+            &pkg.udf_values,
+            PrimaveraUdfTargetTable::TaskRsrc,
+            ra.p6_taskrsrc_id,
+        )?;
         writer.write_event(Event::End(BytesEnd::new("ResourceAssignment")))?;
     }
 
     writer.write_event(Event::End(BytesEnd::new("Project")))?;
+
+    if let Some(base) = &pkg.baseline {
+        if !base.activities.is_empty() {
+            writer.write_event(Event::Start(BytesStart::new("BaselineProject")))?;
+            write_text_elem(&mut writer, "ObjectId", &base.p6_proj_id.to_string())?;
+            write_text_elem(&mut writer, "Id", &base.short_name)?;
+            write_text_elem(&mut writer, "Name", &base.name)?;
+            write_text_elem(
+                &mut writer,
+                "OriginalProjectObjectId",
+                &pkg.project.p6_proj_id.to_string(),
+            )?;
+            if let Some(ps) = base.planned_start.as_deref().and_then(normalize_pmxml_dt) {
+                write_text_elem(&mut writer, "PlannedStartDate", &ps)?;
+            }
+            if let Some(pf) = base.planned_finish.as_deref().and_then(normalize_pmxml_dt) {
+                write_text_elem(&mut writer, "MustFinishByDate", &pf)?;
+            }
+            if let Some(dd) = base.data_date.as_deref().and_then(normalize_pmxml_dt) {
+                write_text_elem(&mut writer, "DataDate", &dd)?;
+            }
+            for ba in &base.activities {
+                writer.write_event(Event::Start(BytesStart::new("Activity")))?;
+                write_text_elem(&mut writer, "ObjectId", &ba.p6_task_id.to_string())?;
+                write_text_elem(&mut writer, "ProjectObjectId", &base.p6_proj_id.to_string())?;
+                write_text_elem(&mut writer, "Id", &ba.activity_code)?;
+                write_text_elem(&mut writer, "Name", &ba.name)?;
+                if let Some(dur) = ba.planned_duration_hours {
+                    write_text_elem(&mut writer, "PlannedDuration", &dur.to_string())?;
+                }
+                if let Some(ps) = ba.planned_start.as_deref().and_then(normalize_pmxml_dt) {
+                    write_text_elem(&mut writer, "PlannedStartDate", &ps)?;
+                }
+                if let Some(pf) = ba.planned_finish.as_deref().and_then(normalize_pmxml_dt) {
+                    write_text_elem(&mut writer, "PlannedFinishDate", &pf)?;
+                }
+                if let Some(acs) = ba.actual_start.as_deref().and_then(normalize_pmxml_dt) {
+                    write_text_elem(&mut writer, "ActualStartDate", &acs)?;
+                }
+                if let Some(acf) = ba.actual_finish.as_deref().and_then(normalize_pmxml_dt) {
+                    write_text_elem(&mut writer, "ActualFinishDate", &acf)?;
+                }
+                writer.write_event(Event::End(BytesEnd::new("Activity")))?;
+            }
+            writer.write_event(Event::End(BytesEnd::new("BaselineProject")))?;
+        }
+    }
+
     writer.write_event(Event::End(BytesEnd::new("APIBusinessObjects")))?;
     Ok(writer.into_inner().into_inner())
 }
@@ -627,17 +788,24 @@ fn write_pmxml_calendar<W: std::io::Write>(
 
 fn write_pmxml_activity<W: std::io::Write>(
     writer: &mut Writer<W>,
-    p6_proj_id: u64,
+    pkg: &CanonicalExportPackage,
     a: &ExportActivity,
 ) -> Result<(), std::io::Error> {
     writer.write_event(Event::Start(BytesStart::new("Activity")))?;
     write_text_elem(writer, "ObjectId", &a.p6_task_id.to_string())?;
-    write_text_elem(writer, "ProjectObjectId", &p6_proj_id.to_string())?;
+    write_text_elem(
+        writer,
+        "ProjectObjectId",
+        &pkg.project.p6_proj_id.to_string(),
+    )?;
     if let Some(wid) = a.p6_wbs_id {
         write_text_elem(writer, "WBSObjectId", &wid.to_string())?;
     }
     if let Some(cid) = a.p6_clndr_id {
         write_text_elem(writer, "CalendarObjectId", &cid.to_string())?;
+    }
+    if let Some(aid) = a.p6_acct_id {
+        write_text_elem(writer, "CostAccountObjectId", &aid.to_string())?;
     }
     write_text_elem(writer, "Id", &a.activity_code)?;
     write_text_elem(writer, "Name", &a.name)?;
@@ -717,8 +885,104 @@ fn write_pmxml_activity<W: std::io::Write>(
             write_text_elem(writer, "SecondaryConstraintDate", dt)?;
         }
     }
+    for assign in pkg
+        .activity_code_assignments
+        .iter()
+        .filter(|ta| ta.p6_task_id == a.p6_task_id)
+    {
+        writer.write_event(Event::Start(BytesStart::new("Code")))?;
+        write_text_elem(
+            writer,
+            "TypeObjectId",
+            &assign.p6_actv_code_type_id.to_string(),
+        )?;
+        write_text_elem(writer, "ValueObjectId", &assign.p6_actv_code_id.to_string())?;
+        writer.write_event(Event::End(BytesEnd::new("Code")))?;
+    }
+    write_pmxml_udfs(
+        writer,
+        &pkg.udf_values,
+        PrimaveraUdfTargetTable::Task,
+        a.p6_task_id,
+    )?;
     writer.write_event(Event::End(BytesEnd::new("Activity")))?;
     Ok(())
+}
+
+fn write_pmxml_udfs<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    all_values: &[ExportUdfValue],
+    table: PrimaveraUdfTargetTable,
+    fk_p6_id: u64,
+) -> Result<(), std::io::Error> {
+    for uv in all_values
+        .iter()
+        .filter(|v| v.target_table == table && v.fk_p6_id == fk_p6_id)
+    {
+        writer.write_event(Event::Start(BytesStart::new("UDF")))?;
+        write_text_elem(writer, "TypeObjectId", &uv.p6_udf_type_id.to_string())?;
+        match uv.data_type {
+            PrimaveraUdfDataType::Integer => {
+                if let Some(num) = uv.number_value {
+                    write_text_elem(writer, "IntegerValue", &num.to_string())?;
+                }
+            }
+            PrimaveraUdfDataType::Number => {
+                if let Some(num) = uv.number_value {
+                    write_text_elem(writer, "DoubleValue", &num.to_string())?;
+                }
+            }
+            PrimaveraUdfDataType::Cost => {
+                if let Some(num) = uv.number_value {
+                    write_text_elem(writer, "CostValue", &num.to_string())?;
+                }
+            }
+            PrimaveraUdfDataType::StartDate => {
+                if let Some(dt) = uv.date_value.as_deref().and_then(normalize_pmxml_dt) {
+                    write_text_elem(writer, "StartDateValue", &dt)?;
+                } else if let Some(raw) = &uv.date_value {
+                    write_text_elem(writer, "TextValue", raw)?;
+                }
+            }
+            PrimaveraUdfDataType::FinishDate => {
+                if let Some(dt) = uv.date_value.as_deref().and_then(normalize_pmxml_dt) {
+                    write_text_elem(writer, "FinishDateValue", &dt)?;
+                } else if let Some(raw) = &uv.date_value {
+                    write_text_elem(writer, "TextValue", raw)?;
+                }
+            }
+            PrimaveraUdfDataType::Text | PrimaveraUdfDataType::Indicator => {
+                if let Some(txt) = &uv.text_value {
+                    write_text_elem(writer, "TextValue", txt)?;
+                } else if let Some(cid) = &uv.code_id {
+                    write_text_elem(writer, "CodeValue", cid)?;
+                }
+            }
+        }
+        writer.write_event(Event::End(BytesEnd::new("UDF")))?;
+    }
+    Ok(())
+}
+
+fn normalize_pmxml_dt(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if DateTime::parse_from_rfc3339(trimmed).is_ok()
+        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S").is_ok()
+    {
+        return Some(trimmed.to_string());
+    }
+    for fmt in ["%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Some(ndt.format("%Y-%m-%dT%H:%M:%S").to_string());
+        }
+    }
+    if let Ok(nd) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return Some(format!("{}T00:00:00", nd.format("%Y-%m-%d")));
+    }
+    None
 }
 
 fn pmxml_constraint_label(code: &str) -> &'static str {
@@ -783,16 +1047,25 @@ fn validate_pmxml_bytes(
                         }
                     }
                 }
-                if matches!(
+                let is_in_baseline = stack.iter().any(|s| s == "BaselineProject");
+                if name == "Activity" && is_in_baseline {
+                    current_entity = Some("BaselineActivity".to_string());
+                    *counts.entry("BaselineActivity".to_string()).or_insert(0) += 1;
+                } else if matches!(
                     name.as_str(),
                     "Currency"
                         | "Calendar"
+                        | "CostAccount"
+                        | "ActivityCodeType"
+                        | "ActivityCode"
+                        | "UDFType"
                         | "Resource"
                         | "Project"
                         | "WBS"
                         | "Activity"
                         | "Relationship"
                         | "ResourceAssignment"
+                        | "BaselineProject"
                 ) {
                     current_entity = Some(name.clone());
                     *counts.entry(name.clone()).or_insert(0) += 1;
@@ -804,11 +1077,22 @@ fn validate_pmxml_bytes(
             Ok(Event::Text(e)) => {
                 if let (Some(ent), Some(field)) = (&current_entity, &current_field) {
                     let val = e.as_ref().trim().to_string();
+                    let parent_tag = stack
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|idx| stack.get(idx))
+                        .map(String::as_str)
+                        .unwrap_or("");
                     if !val.is_empty() {
-                        match (ent.as_str(), field.as_str()) {
-                            (_, "ObjectId") => {
-                                // Only top-level entity ObjectId (parent of ObjectId == entity name)
-                                if stack.len() >= 2 && stack[stack.len() - 2] == *ent {
+                        match (ent.as_str(), parent_tag, field.as_str()) {
+                            (_, _, "ObjectId") => {
+                                let expected_parent = if ent == "BaselineActivity" {
+                                    "Activity"
+                                } else {
+                                    ent.as_str()
+                                };
+                                // Only top-level entity ObjectId (parent of ObjectId == entity element)
+                                if parent_tag == expected_parent {
                                     if let Ok(id) = val.parse::<u64>() {
                                         if !ids_by_entity.entry(ent.clone()).or_default().insert(id)
                                         {
@@ -819,43 +1103,117 @@ fn validate_pmxml_bytes(
                                     }
                                 }
                             }
-                            ("Project", "CurrencyObjectId")
-                            | ("Resource", "CurrencyObjectId")
-                            | ("ResourceAssignment", "CurrencyObjectId") => {
+                            (
+                                "Project" | "Resource" | "ResourceAssignment",
+                                _,
+                                "CurrencyObjectId",
+                            ) => {
                                 if let Ok(id) = val.parse::<u64>() {
                                     fks_to_check.push((ent.clone(), "Currency".to_string(), id));
                                 }
                             }
-                            ("Project", "DefaultCalendarObjectId")
-                            | ("Activity", "CalendarObjectId")
-                            | ("Resource", "CalendarObjectId") => {
+                            (
+                                "Project" | "Activity" | "Resource",
+                                _,
+                                "DefaultCalendarObjectId" | "CalendarObjectId",
+                            ) => {
                                 if let Ok(id) = val.parse::<u64>() {
                                     fks_to_check.push((ent.clone(), "Calendar".to_string(), id));
                                 }
                             }
-                            ("WBS", "ParentObjectId") => {
+                            ("CostAccount", _, "ParentObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((ent.clone(), "CostAccount".to_string(), id));
+                                }
+                            }
+                            ("Activity" | "ResourceAssignment", _, "CostAccountObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((ent.clone(), "CostAccount".to_string(), id));
+                                }
+                            }
+                            ("ActivityCode", _, "CodeTypeObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((
+                                        ent.clone(),
+                                        "ActivityCodeType".to_string(),
+                                        id,
+                                    ));
+                                }
+                            }
+                            ("ActivityCode", _, "ParentObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((
+                                        ent.clone(),
+                                        "ActivityCode".to_string(),
+                                        id,
+                                    ));
+                                }
+                            }
+                            ("Activity", "Code", "TypeObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((
+                                        ent.clone(),
+                                        "ActivityCodeType".to_string(),
+                                        id,
+                                    ));
+                                }
+                            }
+                            ("Activity", "Code", "ValueObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((
+                                        ent.clone(),
+                                        "ActivityCode".to_string(),
+                                        id,
+                                    ));
+                                }
+                            }
+                            (_, "UDF", "TypeObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((ent.clone(), "UDFType".to_string(), id));
+                                }
+                            }
+                            ("Project", _, "CurrentBaselineProjectObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((
+                                        ent.clone(),
+                                        "BaselineProject".to_string(),
+                                        id,
+                                    ));
+                                }
+                            }
+                            ("BaselineProject", _, "OriginalProjectObjectId") => {
+                                if let Ok(id) = val.parse::<u64>() {
+                                    fks_to_check.push((ent.clone(), "Project".to_string(), id));
+                                }
+                            }
+                            ("WBS", _, "ParentObjectId") => {
                                 if let Ok(id) = val.parse::<u64>() {
                                     fks_to_check.push((ent.clone(), "WBS".to_string(), id));
                                 }
                             }
-                            ("Activity", "WBSObjectId") => {
+                            ("Activity", _, "WBSObjectId") => {
                                 if let Ok(id) = val.parse::<u64>() {
                                     fks_to_check.push((ent.clone(), "WBS".to_string(), id));
                                 }
                             }
-                            ("Relationship", "PredecessorActivityObjectId")
-                            | ("Relationship", "SuccessorActivityObjectId")
-                            | ("ResourceAssignment", "ActivityObjectId") => {
+                            (
+                                "Relationship" | "ResourceAssignment",
+                                _,
+                                "PredecessorActivityObjectId"
+                                | "SuccessorActivityObjectId"
+                                | "ActivityObjectId",
+                            ) => {
                                 if let Ok(id) = val.parse::<u64>() {
                                     fks_to_check.push((ent.clone(), "Activity".to_string(), id));
                                 }
                             }
-                            ("ResourceAssignment", "ResourceObjectId") => {
+                            ("ResourceAssignment", _, "ResourceObjectId") => {
                                 if let Ok(id) = val.parse::<u64>() {
                                     fks_to_check.push((ent.clone(), "Resource".to_string(), id));
                                 }
                             }
                             (
+                                _,
                                 _,
                                 "PlannedStartDate"
                                 | "PlannedFinishDate"
@@ -885,10 +1243,14 @@ fn validate_pmxml_bytes(
                 if stack.pop().as_deref() != Some(name.as_str()) {
                     return (false, false, false);
                 }
+                let matches_entity = current_entity.as_deref() == Some(name.as_str())
+                    || (current_entity.as_deref() == Some("BaselineActivity")
+                        && name == "Activity");
                 if current_field.as_deref() == Some(name.as_str()) {
                     current_field = None;
-                } else if current_entity.as_deref() == Some(name.as_str()) {
-                    // Restore outer entity when finishing a child inside `<Project>`
+                } else if matches_entity {
+                    let is_in_baseline = stack.iter().any(|s| s == "BaselineProject");
+                    // Restore outer entity when finishing a child inside `<Project>` / `<BaselineProject>`
                     current_entity = stack
                         .iter()
                         .rev()
@@ -897,15 +1259,26 @@ fn validate_pmxml_bytes(
                                 s.as_str(),
                                 "Currency"
                                     | "Calendar"
+                                    | "CostAccount"
+                                    | "ActivityCodeType"
+                                    | "ActivityCode"
+                                    | "UDFType"
                                     | "Resource"
                                     | "Project"
                                     | "WBS"
                                     | "Activity"
                                     | "Relationship"
                                     | "ResourceAssignment"
+                                    | "BaselineProject"
                             )
                         })
-                        .cloned();
+                        .map(|s| {
+                            if s == "Activity" && is_in_baseline {
+                                "BaselineActivity".to_string()
+                            } else {
+                                s.clone()
+                            }
+                        });
                 }
             }
             Ok(Event::Eof) => break,
@@ -925,13 +1298,22 @@ fn validate_pmxml_bytes(
             .is_some_and(|set| set.contains(id))
     });
 
+    let expected_bl_acts = pkg.baseline.as_ref().map_or(0, |b| b.activities.len());
+    let expected_bl_proj = usize::from(expected_bl_acts > 0);
+
     let counts_ok = counts.get("Project").copied().unwrap_or(0) == 1
         && counts.get("WBS").copied().unwrap_or(0) == pkg.wbs.len()
         && counts.get("Calendar").copied().unwrap_or(0) == pkg.calendars.len()
+        && counts.get("CostAccount").copied().unwrap_or(0) == pkg.cost_accounts.len()
+        && counts.get("ActivityCodeType").copied().unwrap_or(0) == pkg.activity_code_types.len()
+        && counts.get("ActivityCode").copied().unwrap_or(0) == pkg.activity_code_values.len()
+        && counts.get("UDFType").copied().unwrap_or(0) == pkg.udf_types.len()
         && counts.get("Activity").copied().unwrap_or(0) == pkg.activities.len()
         && counts.get("Relationship").copied().unwrap_or(0) == pkg.dependencies.len()
         && counts.get("Resource").copied().unwrap_or(0) == pkg.resources.len()
-        && counts.get("ResourceAssignment").copied().unwrap_or(0) == pkg.resource_assignments.len();
+        && counts.get("ResourceAssignment").copied().unwrap_or(0) == pkg.resource_assignments.len()
+        && counts.get("BaselineProject").copied().unwrap_or(0) == expected_bl_proj
+        && counts.get("BaselineActivity").copied().unwrap_or(0) == expected_bl_acts;
 
     (true, fks_ok, root_verified && valid_dates && counts_ok)
 }

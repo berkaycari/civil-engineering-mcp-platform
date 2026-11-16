@@ -939,3 +939,277 @@ fn xer_enforces_m74_human_review_and_revision_hash_gates() {
     strict_rev_opts.authorization_policy = ExportAuthorizationPolicy::RequireHumanReview;
     assert!(export_schedule_model_to_xer(&non_pdf, &strict_rev_opts, None, None).is_err());
 }
+
+#[test]
+fn xer_and_pmxml_round_trip_cost_accounts_activity_codes_udfs_and_baselines() {
+    use cemp_primavera::{
+        export_schedule_model_to_pmxml,
+        p6_extensions::{
+            read_p6_extension_field, write_p6_extension_field, PrimaveraActivityCodeAssignment,
+            PrimaveraActivityCodeScope, PrimaveraActivityCodeType, PrimaveraActivityCodeValue,
+            PrimaveraBaselineActivitySnapshot, PrimaveraBaselineSummary, PrimaveraUdfDataType,
+            PrimaveraUdfDefinition, PrimaveraUdfTargetTable, PrimaveraUdfValue, EXT_ACTIVITY_CODES,
+            EXT_ACTIVITY_CODE_TYPES, EXT_ACTIVITY_CODE_VALUES, EXT_BASELINE, EXT_UDFS,
+            EXT_UDF_DEFINITIONS,
+        },
+        PmxmlExportOptions,
+    };
+    use cemp_schedule::{CostAccount, CostAccountId};
+
+    let mut model = build_rich_canonical_model();
+    let proj_id = model.project.project_id.clone();
+
+    let ca_root_id = CostAccountId::new("CA-STRUCT").unwrap();
+    let ca_child_id = CostAccountId::new("CA-REBAR").unwrap();
+    model.cost_accounts = vec![
+        CostAccount {
+            cost_account_id: ca_root_id.clone(),
+            project_id: proj_id.clone(),
+            account_code: "STRUCT".to_string(),
+            name: "Structural Works".to_string(),
+            parent_cost_account_id: None,
+            description: Some("Root structural cost account".to_string()),
+            adapter_extensions: BTreeMap::new(),
+        },
+        CostAccount {
+            cost_account_id: ca_child_id.clone(),
+            project_id: proj_id.clone(),
+            account_code: "REBAR".to_string(),
+            name: "Reinforcement Steel".to_string(),
+            parent_cost_account_id: Some(ca_root_id.clone()),
+            description: None,
+            adapter_extensions: BTreeMap::new(),
+        },
+    ];
+    model.activities[1].cost_account_id = Some(ca_child_id.clone());
+    model.resource_assignments[0].cost_account_id = Some(ca_child_id.clone());
+
+    let code_types = vec![PrimaveraActivityCodeType {
+        code_type_id: "CT-PHASE".to_string(),
+        p6_actv_code_type_id: Some("10".to_string()),
+        name: "Construction Phase".to_string(),
+        scope: PrimaveraActivityCodeScope::Project,
+        short_len: 12,
+        seq_num: 1,
+    }];
+    let code_values = vec![PrimaveraActivityCodeValue {
+        code_value_id: "CV-SUB".to_string(),
+        p6_actv_code_id: Some("101".to_string()),
+        code_type_id: "CT-PHASE".to_string(),
+        parent_code_value_id: None,
+        short_name: "SUB".to_string(),
+        name: "Substructure".to_string(),
+        seq_num: 1,
+    }];
+    write_p6_extension_field(
+        &mut model.adapter_extensions,
+        EXT_ACTIVITY_CODE_TYPES,
+        &code_types,
+    )
+    .unwrap();
+    write_p6_extension_field(
+        &mut model.adapter_extensions,
+        EXT_ACTIVITY_CODE_VALUES,
+        &code_values,
+    )
+    .unwrap();
+    write_p6_extension_field(
+        &mut model.activities[1].adapter_extensions,
+        EXT_ACTIVITY_CODES,
+        &vec![PrimaveraActivityCodeAssignment {
+            code_type_id: "CT-PHASE".to_string(),
+            code_value_id: "CV-SUB".to_string(),
+            type_name: None,
+            short_name: None,
+            name: None,
+        }],
+    )
+    .unwrap();
+
+    let udf_defs = vec![PrimaveraUdfDefinition {
+        udf_type_id: "UDF-SECTOR".to_string(),
+        p6_udf_type_id: Some("77".to_string()),
+        table: PrimaveraUdfTargetTable::Task,
+        name: "SectorCode".to_string(),
+        label: "Building Sector".to_string(),
+        data_type: PrimaveraUdfDataType::Text,
+        super_flag: false,
+    }];
+    write_p6_extension_field(
+        &mut model.adapter_extensions,
+        EXT_UDF_DEFINITIONS,
+        &udf_defs,
+    )
+    .unwrap();
+    write_p6_extension_field(
+        &mut model.activities[1].adapter_extensions,
+        EXT_UDFS,
+        &vec![PrimaveraUdfValue {
+            udf_type_id: "UDF-SECTOR".to_string(),
+            text_value: Some("ZONE-A1".to_string()),
+            number_value: None,
+            date_value: None,
+            code_id: None,
+        }],
+    )
+    .unwrap();
+
+    let baseline = PrimaveraBaselineSummary {
+        baseline_id: "BL-01".to_string(),
+        p6_baseline_proj_id: Some("999".to_string()),
+        short_name: "KULE-A-BL1".to_string(),
+        name: "Yıldırım Kule Baseline 1".to_string(),
+        baseline_type: Some("Project Baseline".to_string()),
+        is_embedded_in_source: true,
+        data_date: Some("2026-06-01 08:00".to_string()),
+        planned_start: Some("2026-06-01 08:00".to_string()),
+        planned_finish: Some("2026-06-28 17:00".to_string()),
+        activities: vec![PrimaveraBaselineActivitySnapshot {
+            activity_code: model.activities[1].activity_code.clone(),
+            name: model.activities[1].name.clone(),
+            p6_task_id: Some("9001".to_string()),
+            planned_start: Some("2026-06-02 08:00".to_string()),
+            planned_finish: Some("2026-06-05 17:00".to_string()),
+            planned_duration_hours: Some(ExactDecimal::from_i64(24)),
+            actual_start: None,
+            actual_finish: None,
+        }],
+    };
+    write_p6_extension_field(&mut model.adapter_extensions, EXT_BASELINE, &baseline).unwrap();
+    model.revision.model_sha256 = Some(model.canonical_sha256().unwrap());
+
+    // 1. Export to XER (25.12 synthetic profile) and re-import strictly selecting main project ID.
+    let opts = synthetic_strict_options(PrimaveraExportVersion::P6R25_12);
+    let xer_res = export_schedule_model_to_xer(&model, &opts, None, None)
+        .expect("XER export with cost accounts, activity codes, UDFs, and baseline succeeds");
+    assert_eq!(xer_res.manifest.entity_counts.cost_account_count, 2);
+    assert_eq!(xer_res.manifest.entity_counts.activity_code_type_count, 1);
+    assert_eq!(xer_res.manifest.entity_counts.activity_code_value_count, 1);
+    assert_eq!(
+        xer_res
+            .manifest
+            .entity_counts
+            .activity_code_assignment_count,
+        1
+    );
+    assert_eq!(xer_res.manifest.entity_counts.udf_type_count, 1);
+    assert_eq!(xer_res.manifest.entity_counts.udf_value_count, 1);
+    assert_eq!(xer_res.manifest.entity_counts.baseline_activity_count, 1);
+    assert!(xer_res.text_utf8.contains("%T\tACCOUNT"));
+    assert!(xer_res.text_utf8.contains("%T\tACTVTYPE"));
+    assert!(xer_res.text_utf8.contains("%T\tTASKACTV"));
+    assert!(xer_res.text_utf8.contains("%T\tUDFTYPE"));
+    assert!(xer_res.text_utf8.contains("%T\tUDFVALUE"));
+
+    let main_p6_proj_id = xer_res
+        .manifest
+        .id_mapping
+        .entries
+        .iter()
+        .find(|e| e.entity_type == "Project")
+        .unwrap()
+        .p6_internal_id
+        .to_string();
+
+    let read_opts = XerReadOptions {
+        selected_project_id: Some(main_p6_proj_id),
+        ..Default::default()
+    };
+    let rt = read_and_map_xer_bytes(&xer_res.bytes, &read_opts)
+        .expect("re-importing exported XER selects primary project cleanly");
+    assert!(
+        rt.audit.is_valid,
+        "re-imported audit must be clean: {:?}",
+        rt.audit.issues
+    );
+    assert_eq!(rt.model.cost_accounts.len(), 2);
+    assert_eq!(
+        rt.model.cost_accounts[1].parent_cost_account_id,
+        Some(rt.model.cost_accounts[0].cost_account_id.clone())
+    );
+    let rt_act = rt
+        .model
+        .activities
+        .iter()
+        .find(|a| a.activity_code == model.activities[1].activity_code)
+        .unwrap();
+    assert!(rt_act.cost_account_id.is_some());
+    assert!(rt.model.resource_assignments[0].cost_account_id.is_some());
+
+    let rt_codes: Vec<PrimaveraActivityCodeAssignment> =
+        read_p6_extension_field(&rt_act.adapter_extensions, EXT_ACTIVITY_CODES)
+            .unwrap()
+            .unwrap();
+    assert_eq!(rt_codes.len(), 1);
+    assert_eq!(rt_codes[0].short_name.as_deref(), Some("SUB"));
+
+    let rt_udfs: Vec<PrimaveraUdfValue> =
+        read_p6_extension_field(&rt_act.adapter_extensions, EXT_UDFS)
+            .unwrap()
+            .unwrap();
+    assert_eq!(rt_udfs.len(), 1);
+    assert_eq!(rt_udfs[0].text_value.as_deref(), Some("ZONE-A1"));
+
+    let rt_bl: PrimaveraBaselineSummary =
+        read_p6_extension_field(&rt.model.adapter_extensions, EXT_BASELINE)
+            .unwrap()
+            .unwrap();
+    assert_eq!(rt_bl.activities.len(), 1);
+    assert_eq!(
+        rt_bl.activities[0].activity_code,
+        model.activities[1].activity_code
+    );
+
+    // 2. Export same model to PMXML and verify native Oracle tags & entity count parity.
+    let pmxml_opts = PmxmlExportOptions {
+        target_version: PrimaveraExportVersion::P6R25_12,
+        compatibility_policy: CompatibilityGatePolicy::AllowSyntheticProfileOnly,
+        ..Default::default()
+    };
+    let pmxml_res = export_schedule_model_to_pmxml(&model, &pmxml_opts, None, None)
+        .expect("PMXML export with full P6 extensions succeeds");
+    assert_eq!(
+        pmxml_res.manifest.entity_counts.cost_account_count,
+        xer_res.manifest.entity_counts.cost_account_count
+    );
+    assert_eq!(
+        pmxml_res.manifest.entity_counts.activity_code_type_count,
+        xer_res.manifest.entity_counts.activity_code_type_count
+    );
+    assert_eq!(
+        pmxml_res.manifest.entity_counts.activity_code_value_count,
+        xer_res.manifest.entity_counts.activity_code_value_count
+    );
+    assert_eq!(
+        pmxml_res
+            .manifest
+            .entity_counts
+            .activity_code_assignment_count,
+        xer_res
+            .manifest
+            .entity_counts
+            .activity_code_assignment_count
+    );
+    assert_eq!(
+        pmxml_res.manifest.entity_counts.udf_type_count,
+        xer_res.manifest.entity_counts.udf_type_count
+    );
+    assert_eq!(
+        pmxml_res.manifest.entity_counts.udf_value_count,
+        xer_res.manifest.entity_counts.udf_value_count
+    );
+    assert_eq!(
+        pmxml_res.manifest.entity_counts.baseline_activity_count,
+        xer_res.manifest.entity_counts.baseline_activity_count
+    );
+    assert!(pmxml_res.text_utf8.contains("<CostAccount>"));
+    assert!(pmxml_res.text_utf8.contains("<CostAccountObjectId>"));
+    assert!(pmxml_res.text_utf8.contains("<ActivityCodeType>"));
+    assert!(pmxml_res.text_utf8.contains("<ActivityCode>"));
+    assert!(pmxml_res.text_utf8.contains("<UDFType>"));
+    assert!(pmxml_res.text_utf8.contains("<UDF>"));
+    assert!(pmxml_res.text_utf8.contains("<BaselineProject>"));
+    assert!(pmxml_res
+        .text_utf8
+        .contains("<CurrentBaselineProjectObjectId>"));
+}

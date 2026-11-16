@@ -56,6 +56,16 @@ pub struct XerAuditSummary {
     pub resource_count: usize,
     pub resource_assignment_count: usize,
     pub constraint_count: usize,
+    #[serde(default)]
+    pub cost_account_count: usize,
+    #[serde(default)]
+    pub activity_code_type_count: usize,
+    #[serde(default)]
+    pub activity_code_assignment_count: usize,
+    #[serde(default)]
+    pub udf_type_count: usize,
+    #[serde(default)]
+    pub udf_value_count: usize,
 }
 
 /// Deterministic machine-readable and human-renderable Primavera P6 XER audit report.
@@ -251,11 +261,17 @@ pub(crate) fn collect_raw_xer_audit(
 
     let projects_table = doc.table("PROJECT");
     let wbs_table = doc.table("PROJWBS");
+    let acct_table = doc.table("ACCOUNT");
     let tasks_table = doc.table("TASK");
     let preds_table = doc.table("TASKPRED");
     let cals_table = doc.table("CALENDAR");
     let rsrcs_table = doc.table("RSRC");
     let task_rsrcs_table = doc.table("TASKRSRC");
+    let actv_type_table = doc.table("ACTVTYPE");
+    let actv_code_table = doc.table("ACTVCODE");
+    let task_actv_table = doc.table("TASKACTV");
+    let udf_type_table = doc.table("UDFTYPE");
+    let udf_val_table = doc.table("UDFVALUE");
 
     if projects_table.is_none() {
         issues.push(XerAuditIssue {
@@ -308,6 +324,22 @@ pub(crate) fn collect_raw_xer_audit(
         resolve_selected_project_id(&project_ids, selected_project_id, &mut issues);
 
     // Collect global calendars, project-filtered entities, and check duplicates/orphans.
+    let mut account_ids = BTreeSet::new();
+    let mut cost_account_count = 0usize;
+    if let Some(acct_tbl) = acct_table {
+        for row in &acct_tbl.rows {
+            cost_account_count += 1;
+            match row.get_non_empty("acct_id") {
+                Some(aid) => {
+                    if !account_ids.insert(aid.to_string()) {
+                        issues.push(duplicate_pk_issue("ACCOUNT", row, "acct_id", aid));
+                    }
+                }
+                None => issues.push(missing_pk_issue("ACCOUNT", row, "acct_id")),
+            }
+        }
+    }
+
     let mut calendar_ids = BTreeSet::new();
     if let Some(cal_tbl) = cals_table {
         for row in &cal_tbl.rows {
@@ -472,6 +504,22 @@ pub(crate) fn collect_raw_xer_audit(
                         field: Some("clndr_id".to_string()),
                         entity_id: Some(id.to_string()),
                         message: format!("TASK '{id}' references missing clndr_id '{clndr_id}'."),
+                        remediation: None,
+                    });
+                }
+            }
+            if let Some(acct_id) = row.get_non_empty("acct_id") {
+                if acct_table.is_some() && !account_ids.contains(acct_id) {
+                    issues.push(XerAuditIssue {
+                        severity: XerAuditSeverity::Warning,
+                        category: XerAuditCategory::Cost,
+                        code: "XER_ORPHAN_TASK_COST_ACCOUNT".to_string(),
+                        table: Some("TASK".to_string()),
+                        row_index: Some(row.row_index),
+                        source_line: Some(row.source_line),
+                        field: Some("acct_id".to_string()),
+                        entity_id: Some(id.to_string()),
+                        message: format!("TASK '{id}' references missing acct_id '{acct_id}'."),
                         remediation: None,
                     });
                 }
@@ -653,6 +701,147 @@ pub(crate) fn collect_raw_xer_audit(
                     });
                 }
             }
+            if let Some(acct_id) = row.get_non_empty("acct_id") {
+                if acct_table.is_some() && !account_ids.contains(acct_id) {
+                    issues.push(XerAuditIssue {
+                        severity: XerAuditSeverity::Warning,
+                        category: XerAuditCategory::Cost,
+                        code: "XER_ORPHAN_ASSIGNMENT_COST_ACCOUNT".to_string(),
+                        table: Some("TASKRSRC".to_string()),
+                        row_index: Some(row.row_index),
+                        source_line: Some(row.source_line),
+                        field: Some("acct_id".to_string()),
+                        entity_id: pk.map(ToString::to_string),
+                        message: format!("TASKRSRC references missing acct_id '{acct_id}'."),
+                        remediation: None,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut actv_type_ids = BTreeSet::new();
+    let mut activity_code_type_count = 0usize;
+    if let Some(tbl) = actv_type_table {
+        for row in &tbl.rows {
+            activity_code_type_count += 1;
+            match row.get_non_empty("actv_code_type_id") {
+                Some(tid) => {
+                    if !actv_type_ids.insert(tid.to_string()) {
+                        issues.push(duplicate_pk_issue(
+                            "ACTVTYPE",
+                            row,
+                            "actv_code_type_id",
+                            tid,
+                        ));
+                    }
+                }
+                None => issues.push(missing_pk_issue("ACTVTYPE", row, "actv_code_type_id")),
+            }
+        }
+    }
+
+    let mut actv_code_ids = BTreeSet::new();
+    if let Some(tbl) = actv_code_table {
+        for row in &tbl.rows {
+            if let Some(cid) = row.get_non_empty("actv_code_id") {
+                if !actv_code_ids.insert(cid.to_string()) {
+                    issues.push(duplicate_pk_issue("ACTVCODE", row, "actv_code_id", cid));
+                }
+            } else {
+                issues.push(missing_pk_issue("ACTVCODE", row, "actv_code_id"));
+            }
+            if let Some(tid) = row.get_non_empty("actv_code_type_id") {
+                if actv_type_table.is_some() && !actv_type_ids.contains(tid) {
+                    issues.push(XerAuditIssue {
+                        severity: XerAuditSeverity::Error,
+                        category: XerAuditCategory::Activity,
+                        code: "XER_ORPHAN_ACTIVITY_CODE_TYPE".to_string(),
+                        table: Some("ACTVCODE".to_string()),
+                        row_index: Some(row.row_index),
+                        source_line: Some(row.source_line),
+                        field: Some("actv_code_type_id".to_string()),
+                        entity_id: row.get_non_empty("actv_code_id").map(ToString::to_string),
+                        message: format!("ACTVCODE references missing actv_code_type_id '{tid}'."),
+                        remediation: None,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut activity_code_assignment_count = 0usize;
+    if let Some(tbl) = task_actv_table {
+        for row in &tbl.rows {
+            let tid = row.get_non_empty("task_id");
+            let in_proj = tid.is_some_and(|t| task_ids_selected.contains(t))
+                || row_belongs_to_project(row, resolved_proj_id.as_deref());
+            if !in_proj {
+                continue;
+            }
+            activity_code_assignment_count += 1;
+            if let Some(cid) = row.get_non_empty("actv_code_id") {
+                if actv_code_table.is_some() && !actv_code_ids.contains(cid) {
+                    issues.push(XerAuditIssue {
+                        severity: XerAuditSeverity::Error,
+                        category: XerAuditCategory::Activity,
+                        code: "XER_ORPHAN_TASK_ACTIVITY_CODE".to_string(),
+                        table: Some("TASKACTV".to_string()),
+                        row_index: Some(row.row_index),
+                        source_line: Some(row.source_line),
+                        field: Some("actv_code_id".to_string()),
+                        entity_id: tid.map(ToString::to_string),
+                        message: format!("TASKACTV references missing actv_code_id '{cid}'."),
+                        remediation: None,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut udf_type_ids = BTreeSet::new();
+    let mut udf_type_count = 0usize;
+    if let Some(tbl) = udf_type_table {
+        for row in &tbl.rows {
+            udf_type_count += 1;
+            match row.get_non_empty("udf_type_id") {
+                Some(uid) => {
+                    if !udf_type_ids.insert(uid.to_string()) {
+                        issues.push(duplicate_pk_issue("UDFTYPE", row, "udf_type_id", uid));
+                    }
+                }
+                None => issues.push(missing_pk_issue("UDFTYPE", row, "udf_type_id")),
+            }
+        }
+    }
+
+    let mut udf_value_count = 0usize;
+    if let Some(tbl) = udf_val_table {
+        for row in &tbl.rows {
+            let in_proj = row
+                .get_non_empty("fk_id")
+                .is_some_and(|f| task_ids_selected.contains(f) || wbs_ids.contains(f))
+                || row_belongs_to_project(row, resolved_proj_id.as_deref());
+            if !in_proj {
+                continue;
+            }
+            udf_value_count += 1;
+            if let Some(uid) = row.get_non_empty("udf_type_id") {
+                if udf_type_table.is_some() && !udf_type_ids.contains(uid) {
+                    issues.push(XerAuditIssue {
+                        severity: XerAuditSeverity::Error,
+                        category: XerAuditCategory::StructuralIntegrity,
+                        code: "XER_ORPHAN_UDF_TYPE".to_string(),
+                        table: Some("UDFVALUE".to_string()),
+                        row_index: Some(row.row_index),
+                        source_line: Some(row.source_line),
+                        field: Some("udf_type_id".to_string()),
+                        entity_id: row.get_non_empty("fk_id").map(ToString::to_string),
+                        message: format!("UDFVALUE references missing udf_type_id '{uid}'."),
+                        remediation: None,
+                    });
+                }
+            }
         }
     }
 
@@ -687,6 +876,11 @@ pub(crate) fn collect_raw_xer_audit(
         resource_count,
         resource_assignment_count: taskrsrc_count,
         constraint_count: 0,
+        cost_account_count,
+        activity_code_type_count,
+        activity_code_assignment_count,
+        udf_type_count,
+        udf_value_count,
     };
 
     (summary, issues)

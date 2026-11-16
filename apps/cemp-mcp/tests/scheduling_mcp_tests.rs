@@ -1118,3 +1118,175 @@ async fn m77_08_security_bounds_depth_output_size_and_collection_limits() {
     assert_eq!(res_dep["error_kind"], "resource_limit_exceeded");
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn h6_01_primavera_export_registers_manifest_and_rolls_back_on_error() {
+    use cemp_project::manifest::{ArtifactManifest, ArtifactType};
+
+    let h = McpHarness::start().await;
+    let mut model = build_p6_exportable_schedule();
+    model.revision.cemp_project_id = Some("PROJ-H6-REG".to_string());
+    model.revision.cemp_project_revision = Some(1);
+    let model_sha = model.canonical_sha256().unwrap();
+    model.revision.model_sha256 = Some(model_sha.clone());
+
+    let review = build_matching_review(&model);
+    fs::write(
+        h.workspace.join("model.json"),
+        serde_json::to_vec_pretty(&model).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        h.workspace.join("review.json"),
+        serde_json::to_vec_pretty(&review).unwrap(),
+    )
+    .unwrap();
+
+    // 1. require_manifest_registration = true fails closed when manifest.json does not exist.
+    let (is_err_no_man, res_no_man) = h
+        .call_json(
+            "export_primavera_file",
+            json!({
+                "schedule_model_file": "model.json",
+                "human_review_file": "review.json",
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/no_manifest.xer",
+                "require_manifest_registration": true,
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(is_err_no_man);
+    assert_eq!(res_no_man["error_code"], "PROJECT_MANIFEST_REQUIRED");
+    assert!(!h.workspace.join("exports/no_manifest.xer").exists());
+
+    // 2. Initialize project manifest matching model project_id & revision 1.
+    let manifest = ArtifactManifest::new("PROJ-H6-REG", 1);
+    manifest
+        .save_atomically(&h.workspace.join("manifest.json"))
+        .unwrap();
+
+    // Export XER & PMXML and verify both register cleanly into manifest.json.
+    let (is_err_xer, res_xer) = h
+        .call_json(
+            "export_primavera_file",
+            json!({
+                "schedule_model_file": "model.json",
+                "human_review_file": "review.json",
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/tower.xer",
+                "require_manifest_registration": true,
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(!is_err_xer, "{res_xer}");
+    assert_eq!(res_xer["result"]["manifest_registered"], true);
+    assert_eq!(res_xer["result"]["manifest_artifact_type"], "ScheduleXer");
+    assert_eq!(res_xer["result"]["registered_project_id"], "PROJ-H6-REG");
+    assert_eq!(res_xer["result"]["registered_project_revision"], 1);
+
+    let (is_err_xml, res_xml) = h
+        .call_json(
+            "export_primavera_file",
+            json!({
+                "schedule_model_file": "model.json",
+                "human_review_file": "review.json",
+                "format": "pmxml",
+                "target_version": "25.12",
+                "output_file": "exports/tower.xml",
+                "require_manifest_registration": true,
+                "compatibility_policy": "allow_synthetic_profile_only"
+            }),
+        )
+        .await;
+    assert!(!is_err_xml, "{res_xml}");
+    assert_eq!(res_xml["result"]["manifest_registered"], true);
+    assert_eq!(res_xml["result"]["manifest_artifact_type"], "SchedulePmxml");
+
+    let saved_manifest =
+        ArtifactManifest::load_from_file(&h.workspace.join("manifest.json")).unwrap();
+    let xer_entry = saved_manifest
+        .artifacts
+        .iter()
+        .find(|a| a.path == "exports/tower.xer")
+        .expect("XER artifact registered");
+    assert_eq!(xer_entry.artifact_type, ArtifactType::ScheduleXer);
+    assert_eq!(xer_entry.sha256, res_xer["result"]["verified_sha256"]);
+
+    let xml_entry = saved_manifest
+        .artifacts
+        .iter()
+        .find(|a| a.path == "exports/tower.xml")
+        .expect("PMXML artifact registered");
+    assert_eq!(xml_entry.artifact_type, ArtifactType::SchedulePmxml);
+    assert_eq!(xml_entry.sha256, res_xml["result"]["verified_sha256"]);
+
+    let report = saved_manifest.verify_on_disk(&h.workspace);
+    assert!(
+        report.is_all_valid,
+        "manifest verification must pass: {report:?}"
+    );
+
+    // 3. Revision mismatch refuses export cleanly without touching disk or manifest.
+    let mut bumped = saved_manifest.clone();
+    bumped.project_revision = 2;
+    bumped
+        .save_atomically(&h.workspace.join("manifest.json"))
+        .unwrap();
+    let (is_err_rev, res_rev) = h
+        .call_json(
+            "export_primavera_file",
+            json!({
+                "schedule_model_file": "model.json",
+                "human_review_file": "review.json",
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/stale_rev.xer",
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(is_err_rev);
+    assert_eq!(res_rev["error_code"], "MANIFEST_REVISION_MISMATCH");
+    assert!(!h.workspace.join("exports/stale_rev.xer").exists());
+
+    // 4. Post-write manifest lock failure rolls back overwritten file cleanly.
+    saved_manifest
+        .save_atomically(&h.workspace.join("manifest.json"))
+        .unwrap();
+    let sentinel = b"PRE_OVERWRITE_SENTINEL";
+    fs::write(h.workspace.join("exports/rollback_target.xer"), sentinel).unwrap();
+    let _ = fs::remove_file(h.workspace.join(".cemp/manifest.lock"));
+    fs::create_dir_all(h.workspace.join(".cemp/manifest.lock")).unwrap();
+    let (is_err_rb, res_rb) = h
+        .call_json(
+            "export_primavera_file",
+            json!({
+                "schedule_model_file": "model.json",
+                "human_review_file": "review.json",
+                "format": "xer",
+                "target_version": "25.12",
+                "output_file": "exports/rollback_target.xer",
+                "overwrite_authorized": true,
+                "require_manifest_registration": true,
+                "compatibility_policy": "allow_synthetic_profile_only",
+                "template": { "use_synthetic_test_template": true }
+            }),
+        )
+        .await;
+    assert!(is_err_rb);
+    assert_eq!(res_rb["error_code"], "MANIFEST_REGISTRATION_FAILED");
+    assert_eq!(
+        fs::read(h.workspace.join("exports/rollback_target.xer")).unwrap(),
+        sentinel,
+        "overwritten file must roll back to previous bytes on manifest failure"
+    );
+
+    h.shutdown().await;
+}

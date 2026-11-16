@@ -13,6 +13,13 @@
 //! - Optional M7.2 CPM recalculation can run separately into `recalculated_cpm` without
 //!   overwriting imported P6 reference notes or marking the model human-approved.
 
+use crate::p6_extensions::{
+    write_p6_extension_field, PrimaveraActivityCodeAssignment, PrimaveraActivityCodeScope,
+    PrimaveraActivityCodeType, PrimaveraActivityCodeValue, PrimaveraBaselineActivitySnapshot,
+    PrimaveraBaselineSummary, PrimaveraUdfDataType, PrimaveraUdfDefinition,
+    PrimaveraUdfTargetTable, PrimaveraUdfValue, EXT_ACTIVITY_CODES, EXT_ACTIVITY_CODE_TYPES,
+    EXT_ACTIVITY_CODE_VALUES, EXT_BASELINE, EXT_P6_ACCT_ID, EXT_UDFS, EXT_UDF_DEFINITIONS,
+};
 use crate::xer_audit::{
     collect_raw_xer_audit, convert_domain_validation_issues, XerScheduleAuditReport,
 };
@@ -25,10 +32,10 @@ use crate::xer_provenance::XerImportProvenance;
 use cemp_schedule::{
     Activity, ActivityId, ActivityStatus, ActivityType, Calendar, CalendarDate, CalendarId,
     CempRevisionBinding, ConstraintId, ConstraintScope, ConstraintStrength, ConstraintType,
-    CostAmount, CurrencyCode, Dependency, DependencyId, ExactDecimal, ExchangeRateRecord,
-    ExtensionMap, LagCalendarBasis, LocalCalendarDateTime, Money, PercentComplete,
-    PercentCompleteType, Project, ProjectId, RelationshipType, Resource, ResourceAssignment,
-    ResourceAssignmentId, ResourceId, ResourceType, ResourceUnit, RoundingMode,
+    CostAccount, CostAccountId, CostAmount, CurrencyCode, Dependency, DependencyId, ExactDecimal,
+    ExchangeRateRecord, ExtensionMap, LagCalendarBasis, LocalCalendarDateTime, Money,
+    PercentComplete, PercentCompleteType, Project, ProjectId, RelationshipType, Resource,
+    ResourceAssignment, ResourceAssignmentId, ResourceId, ResourceType, ResourceUnit, RoundingMode,
     ScheduleAuthorityStatus, ScheduleCalculationOutput, ScheduleConstraint, ScheduleDateTime,
     ScheduleDuration, ScheduleEngine, ScheduleEngineError, ScheduleMode, ScheduleModel,
     ScheduleValidationError, SignedDuration, SourceProvenance, TimeZoneId, WbsElement, WbsId,
@@ -375,6 +382,9 @@ pub fn map_xer_to_schedule_model(
         });
     }
 
+    // 3b. Map ACCOUNT rows (global/project Cost Accounts).
+    let (cost_accounts, p6_to_canonical_acct) = map_cost_accounts(doc, &project_id);
+
     // 4. Map TASK rows + TASK constraints.
     let mut activities: Vec<Activity> = Vec::new();
     let mut constraints: Vec<ScheduleConstraint> = Vec::new();
@@ -419,6 +429,7 @@ pub fn map_xer_to_schedule_model(
                 &project_id,
                 &p6_to_canonical_wbs,
                 &p6_to_canonical_calendar,
+                &p6_to_canonical_acct,
                 &mut issues,
             );
             activities.push(mapped.activity);
@@ -512,6 +523,7 @@ pub fn map_xer_to_schedule_model(
 
     // 6. Map TASKRSRC rows (scoped to selected activities) + referenced RSRC rows.
     let mut assignments: Vec<ResourceAssignment> = Vec::new();
+    let mut p6_to_canonical_tr: BTreeMap<String, ResourceAssignmentId> = BTreeMap::new();
     let mut referenced_p6_rsrc_ids = BTreeSet::new();
     let mut seen_assign_pks = BTreeSet::new();
 
@@ -611,18 +623,20 @@ pub fn map_xer_to_schedule_model(
             p6_ext.insert("p6_taskrsrc_id".to_string(), json!(raw_pk));
             p6_ext.insert("p6_task_id".to_string(), json!(raw_tid));
             p6_ext.insert("p6_rsrc_id".to_string(), json!(raw_rid));
-            if let Some(acct_id) = row.get_non_empty("acct_id") {
-                p6_ext.insert("p6_acct_id".to_string(), json!(acct_id));
-            }
+            let cost_account_id = row.get_non_empty("acct_id").and_then(|acct_id| {
+                p6_ext.insert(EXT_P6_ACCT_ID.to_string(), json!(acct_id));
+                p6_to_canonical_acct.get(acct_id).cloned()
+            });
             let mut adapter_extensions = ExtensionMap::new();
             adapter_extensions.insert("primavera_p6".to_string(), p6_ext);
 
+            p6_to_canonical_tr.insert(raw_pk.clone(), assign_id.clone());
             assignments.push(ResourceAssignment {
                 resource_assignment_id: assign_id,
                 project_id: project_id.clone(),
                 activity_id: act_id.clone(),
                 resource_id: rsrc_id,
-                cost_account_id: None,
+                cost_account_id,
                 unit_of_measure: ResourceUnit::Hours, // refined below after reading RSRC
                 planned_quantity: planned_qty,
                 actual_quantity: actual_qty,
@@ -636,6 +650,7 @@ pub fn map_xer_to_schedule_model(
     }
 
     let mut resources: Vec<Resource> = Vec::new();
+    let mut p6_to_canonical_rsrc: BTreeMap<String, ResourceId> = BTreeMap::new();
     let mut rsrc_units: BTreeMap<ResourceId, ResourceUnit> = BTreeMap::new();
     let mut seen_rsrc_pks = BTreeSet::new();
     if let Some(rsrc_tbl) = doc.table("RSRC") {
@@ -731,6 +746,7 @@ pub fn map_xer_to_schedule_model(
             let mut adapter_extensions = ExtensionMap::new();
             adapter_extensions.insert("primavera_p6".to_string(), p6_ext);
 
+            p6_to_canonical_rsrc.insert(raw_rid.to_string(), rsrc_id.clone());
             resources.push(Resource {
                 resource_id: rsrc_id,
                 project_id: project_id.clone(),
@@ -767,6 +783,7 @@ pub fn map_xer_to_schedule_model(
     model.calendars = calendars;
     model.resources = resources;
     model.resource_assignments = assignments;
+    model.cost_accounts = cost_accounts;
     model.constraints = constraints;
     model.exchange_rates = exchange_rates;
     // CRITICAL INVARIANT: never populate ScheduleModel.calculation_results with imported P6 CPM values.
@@ -803,6 +820,21 @@ pub fn map_xer_to_schedule_model(
     model
         .adapter_extensions
         .insert("primavera_p6".to_string(), root_p6_ext);
+
+    attach_activity_codes(doc, &selected_p6_proj_id, &p6_to_canonical_task, &mut model);
+    attach_udfs(
+        doc,
+        &selected_p6_proj_id,
+        &p6_to_canonical_wbs,
+        &p6_to_canonical_task,
+        &p6_to_canonical_rsrc,
+        &p6_to_canonical_tr,
+        &mut model,
+        &mut issues,
+    );
+    if let Some(baseline) = extract_baseline_summary(doc, project_row, &selected_p6_proj_id) {
+        let _ = write_p6_extension_field(&mut model.adapter_extensions, EXT_BASELINE, &baseline);
+    }
 
     // Run canonical cemp-schedule structural & domain validation.
     let domain_validation = model.validate();
@@ -1280,6 +1312,7 @@ fn map_task_row(
     project_id: &ProjectId,
     p6_to_canonical_wbs: &BTreeMap<String, WbsId>,
     p6_to_canonical_calendar: &BTreeMap<String, CalendarId>,
+    p6_to_canonical_acct: &BTreeMap<String, CostAccountId>,
     issues: &mut Vec<XerAuditIssue>,
 ) -> MappedTask {
     let activity_code = row
@@ -1467,6 +1500,10 @@ fn map_task_row(
     if let Some(wid) = row.get_non_empty("wbs_id") {
         p6_ext.insert("p6_wbs_id".to_string(), json!(wid));
     }
+    let cost_account_id = row.get_non_empty("acct_id").and_then(|acct_id| {
+        p6_ext.insert(EXT_P6_ACCT_ID.to_string(), json!(acct_id));
+        p6_to_canonical_acct.get(acct_id).cloned()
+    });
     let mut reference_notes = Vec::new();
     for (col, label) in [
         ("early_start_date", "P6 exported early_start_date"),
@@ -1553,7 +1590,7 @@ fn map_task_row(
         budgeted_cost,
         actual_cost,
         remaining_cost,
-        cost_account_id: None,
+        cost_account_id,
         status,
         source_provenance: Some(source_provenance),
         adapter_extensions,
@@ -2054,4 +2091,593 @@ fn make_wbs_id(raw: &str) -> Option<WbsId> {
 
 fn make_activity_id(raw: &str) -> Option<ActivityId> {
     ActivityId::new(format!("P6-ACT-{raw}")).ok()
+}
+
+fn make_cost_account_id(raw: &str) -> Option<CostAccountId> {
+    CostAccountId::new(format!("P6-ACCT-{raw}")).ok()
+}
+
+fn map_cost_accounts(
+    doc: &XerDocument,
+    project_id: &ProjectId,
+) -> (Vec<CostAccount>, BTreeMap<String, CostAccountId>) {
+    let mut accounts = Vec::new();
+    let mut p6_to_canonical = BTreeMap::new();
+    let Some(acct_tbl) = doc.table("ACCOUNT") else {
+        return (accounts, p6_to_canonical);
+    };
+
+    let mut seen_pks = BTreeSet::new();
+    let mut rows: Vec<&XerRow> = Vec::new();
+    let mut raw_short_by_id = BTreeMap::new();
+    let mut raw_parent_by_id = BTreeMap::new();
+    let mut short_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for row in &acct_tbl.rows {
+        let Some(raw_aid) = row.get_non_empty("acct_id") else {
+            continue;
+        };
+        if !seen_pks.insert(raw_aid.to_string()) {
+            continue;
+        }
+        let Some(ca_id) = make_cost_account_id(raw_aid) else {
+            continue;
+        };
+        p6_to_canonical.insert(raw_aid.to_string(), ca_id);
+        let raw_short = row
+            .get_non_empty("acct_short_name")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("ACCT-{raw_aid}"));
+        *short_counts.entry(raw_short.clone()).or_insert(0) += 1;
+        raw_short_by_id.insert(raw_aid.to_string(), raw_short);
+        if let Some(pid) = row.get_non_empty("parent_acct_id") {
+            raw_parent_by_id.insert(raw_aid.to_string(), pid.to_string());
+        }
+        rows.push(row);
+    }
+
+    let mut used_codes = BTreeSet::new();
+    for row in rows {
+        let Some(raw_aid) = row.get_non_empty("acct_id") else {
+            continue;
+        };
+        let ca_id = p6_to_canonical[raw_aid].clone();
+        let raw_short = raw_short_by_id[raw_aid].clone();
+        let mut account_code = if short_counts.get(&raw_short).copied().unwrap_or(0) <= 1 {
+            raw_short.clone()
+        } else {
+            let mut segments = Vec::new();
+            let mut visited = BTreeSet::new();
+            let mut cursor = Some(raw_aid);
+            while let Some(c) = cursor {
+                if !visited.insert(c) {
+                    break;
+                }
+                if let Some(s) = raw_short_by_id.get(c) {
+                    segments.push(s.as_str());
+                }
+                cursor = raw_parent_by_id.get(c).map(String::as_str);
+            }
+            segments.reverse();
+            if segments.is_empty() {
+                raw_short.clone()
+            } else {
+                segments.join(".")
+            }
+        };
+        if !used_codes.insert(account_code.clone()) {
+            account_code = format!("{account_code}#{raw_aid}");
+            used_codes.insert(account_code.clone());
+        }
+
+        let name = row
+            .get_non_empty("acct_name")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| account_code.clone());
+        let description = row.get_non_empty("acct_descr").map(ToString::to_string);
+        let parent_cost_account_id = row
+            .get_non_empty("parent_acct_id")
+            .and_then(|pid| p6_to_canonical.get(pid).cloned());
+
+        let mut p6_ext = BTreeMap::new();
+        p6_ext.insert(EXT_P6_ACCT_ID.to_string(), json!(raw_aid));
+        p6_ext.insert("p6_acct_short_name".to_string(), json!(raw_short));
+        if let Some(seq) = row
+            .get_non_empty("acct_seq_num")
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            p6_ext.insert("acct_seq_num".to_string(), json!(seq));
+        }
+        let mut adapter_extensions = ExtensionMap::new();
+        adapter_extensions.insert("primavera_p6".to_string(), p6_ext);
+
+        accounts.push(CostAccount {
+            cost_account_id: ca_id,
+            project_id: project_id.clone(),
+            account_code,
+            name,
+            parent_cost_account_id,
+            description,
+            adapter_extensions,
+        });
+    }
+
+    (accounts, p6_to_canonical)
+}
+
+fn attach_activity_codes(
+    doc: &XerDocument,
+    selected_p6_proj_id: &str,
+    p6_to_canonical_task: &BTreeMap<String, ActivityId>,
+    model: &mut ScheduleModel,
+) {
+    let mut act_by_id: BTreeMap<ActivityId, usize> = BTreeMap::new();
+    for (idx, act) in model.activities.iter().enumerate() {
+        act_by_id.insert(act.activity_id.clone(), idx);
+    }
+
+    let mut assigned_by_act: BTreeMap<ActivityId, Vec<PrimaveraActivityCodeAssignment>> =
+        BTreeMap::new();
+    let mut referenced_type_pks = BTreeSet::new();
+
+    if let Some(ta_tbl) = doc.table("TASKACTV") {
+        for row in &ta_tbl.rows {
+            let Some(tid) = row.get_non_empty("task_id") else {
+                continue;
+            };
+            let Some(act_id) = p6_to_canonical_task.get(tid) else {
+                continue;
+            };
+            let Some(cid) = row.get_non_empty("actv_code_id") else {
+                continue;
+            };
+            let type_pk = row.get_non_empty("actv_code_type_id").unwrap_or("");
+            if !type_pk.is_empty() {
+                referenced_type_pks.insert(type_pk.to_string());
+            }
+            assigned_by_act.entry(act_id.clone()).or_default().push(
+                PrimaveraActivityCodeAssignment {
+                    code_type_id: if type_pk.is_empty() {
+                        String::new()
+                    } else {
+                        format!("P6-ACTVT-{type_pk}")
+                    },
+                    code_value_id: format!("P6-ACTVC-{cid}"),
+                    type_name: None,
+                    short_name: None,
+                    name: None,
+                },
+            );
+        }
+    }
+
+    let mut types_by_pk: BTreeMap<String, PrimaveraActivityCodeType> = BTreeMap::new();
+    if let Some(at_tbl) = doc.table("ACTVTYPE") {
+        for row in &at_tbl.rows {
+            let Some(pk) = row.get_non_empty("actv_code_type_id") else {
+                continue;
+            };
+            let row_proj = row.get_non_empty("proj_id");
+            let scope = row
+                .get_non_empty("actv_code_type_scope")
+                .map(PrimaveraActivityCodeScope::from_p6_xer)
+                .unwrap_or(if row_proj.is_some() {
+                    PrimaveraActivityCodeScope::Project
+                } else {
+                    PrimaveraActivityCodeScope::Global
+                });
+            let relevant = row_proj.is_none()
+                || row_proj == Some(selected_p6_proj_id)
+                || referenced_type_pks.contains(pk);
+            if !relevant {
+                continue;
+            }
+            let type_id = format!("P6-ACTVT-{pk}");
+            let name = row
+                .get_non_empty("actv_code_type")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| type_id.clone());
+            let short_len = row
+                .get_non_empty("actv_short_len")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(20);
+            let seq_num = row
+                .get_non_empty("seq_num")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            types_by_pk.insert(
+                pk.to_string(),
+                PrimaveraActivityCodeType {
+                    code_type_id: type_id,
+                    p6_actv_code_type_id: Some(pk.to_string()),
+                    name,
+                    scope,
+                    short_len,
+                    seq_num,
+                },
+            );
+        }
+    }
+
+    let mut values_by_pk: BTreeMap<String, PrimaveraActivityCodeValue> = BTreeMap::new();
+    if let Some(ac_tbl) = doc.table("ACTVCODE") {
+        for row in &ac_tbl.rows {
+            let Some(pk) = row.get_non_empty("actv_code_id") else {
+                continue;
+            };
+            let Some(type_pk) = row.get_non_empty("actv_code_type_id") else {
+                continue;
+            };
+            if !types_by_pk.contains_key(type_pk) {
+                continue;
+            }
+            let value_id = format!("P6-ACTVC-{pk}");
+            let short_name = row
+                .get_non_empty("short_name")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| pk.to_string());
+            let name = row
+                .get_non_empty("actv_code_name")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| short_name.clone());
+            let seq_num = row
+                .get_non_empty("seq_num")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            let parent_code_value_id = row
+                .get_non_empty("parent_actv_code_id")
+                .map(|p| format!("P6-ACTVC-{p}"));
+            values_by_pk.insert(
+                pk.to_string(),
+                PrimaveraActivityCodeValue {
+                    code_value_id: value_id,
+                    p6_actv_code_id: Some(pk.to_string()),
+                    code_type_id: format!("P6-ACTVT-{type_pk}"),
+                    parent_code_value_id,
+                    short_name,
+                    name,
+                    seq_num,
+                },
+            );
+        }
+    }
+
+    let mut val_lookup: BTreeMap<String, PrimaveraActivityCodeValue> = values_by_pk
+        .values()
+        .map(|v| (v.code_value_id.clone(), v.clone()))
+        .collect();
+    let mut type_lookup: BTreeMap<String, PrimaveraActivityCodeType> = types_by_pk
+        .values()
+        .map(|t| (t.code_type_id.clone(), t.clone()))
+        .collect();
+
+    for (act_id, mut list) in assigned_by_act {
+        for item in &mut list {
+            if let Some(val) = val_lookup.get(&item.code_value_id) {
+                if item.code_type_id.is_empty() {
+                    item.code_type_id = val.code_type_id.clone();
+                }
+                item.short_name = Some(val.short_name.clone());
+                item.name = Some(val.name.clone());
+            }
+            if let Some(tp) = type_lookup.get(&item.code_type_id) {
+                item.type_name = Some(tp.name.clone());
+            }
+        }
+        list.sort();
+        list.dedup();
+        if let Some(&idx) = act_by_id.get(&act_id) {
+            let _ = write_p6_extension_field(
+                &mut model.activities[idx].adapter_extensions,
+                EXT_ACTIVITY_CODES,
+                &list,
+            );
+        }
+    }
+
+    let mut types_vec: Vec<PrimaveraActivityCodeType> = types_by_pk.into_values().collect();
+    types_vec.sort();
+    let mut vals_vec: Vec<PrimaveraActivityCodeValue> = values_by_pk.into_values().collect();
+    vals_vec.sort();
+    val_lookup.clear();
+    type_lookup.clear();
+
+    if !types_vec.is_empty() {
+        let _ = write_p6_extension_field(
+            &mut model.adapter_extensions,
+            EXT_ACTIVITY_CODE_TYPES,
+            &types_vec,
+        );
+    }
+    if !vals_vec.is_empty() {
+        let _ = write_p6_extension_field(
+            &mut model.adapter_extensions,
+            EXT_ACTIVITY_CODE_VALUES,
+            &vals_vec,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_udfs(
+    doc: &XerDocument,
+    selected_p6_proj_id: &str,
+    p6_to_canonical_wbs: &BTreeMap<String, WbsId>,
+    p6_to_canonical_task: &BTreeMap<String, ActivityId>,
+    p6_to_canonical_rsrc: &BTreeMap<String, ResourceId>,
+    p6_to_canonical_tr: &BTreeMap<String, ResourceAssignmentId>,
+    model: &mut ScheduleModel,
+    issues: &mut Vec<XerAuditIssue>,
+) {
+    let mut defs_by_pk: BTreeMap<String, PrimaveraUdfDefinition> = BTreeMap::new();
+    if let Some(ut_tbl) = doc.table("UDFTYPE") {
+        for row in &ut_tbl.rows {
+            let Some(pk) = row.get_non_empty("udf_type_id") else {
+                continue;
+            };
+            let Some(table) = row
+                .get_non_empty("table_name")
+                .and_then(PrimaveraUdfTargetTable::from_p6_xer)
+            else {
+                continue;
+            };
+            let name = row
+                .get_non_empty("udf_type_name")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("UDF-{pk}"));
+            let label = row
+                .get_non_empty("udf_type_label")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| name.clone());
+            let data_type = row
+                .get_non_empty("logical_data_type")
+                .map(PrimaveraUdfDataType::from_p6_xer)
+                .unwrap_or(PrimaveraUdfDataType::Text);
+            let super_flag = row
+                .get_non_empty("super_flag")
+                .is_some_and(|s| s.eq_ignore_ascii_case("Y"));
+            defs_by_pk.insert(
+                pk.to_string(),
+                PrimaveraUdfDefinition {
+                    udf_type_id: format!("P6-UDF-{pk}"),
+                    p6_udf_type_id: Some(pk.to_string()),
+                    table,
+                    name,
+                    label,
+                    data_type,
+                    super_flag,
+                },
+            );
+        }
+    }
+
+    if let Some(uv_tbl) = doc.table("UDFVALUE") {
+        let mut proj_udfs: Vec<PrimaveraUdfValue> = Vec::new();
+        let mut wbs_udfs: BTreeMap<WbsId, Vec<PrimaveraUdfValue>> = BTreeMap::new();
+        let mut task_udfs: BTreeMap<ActivityId, Vec<PrimaveraUdfValue>> = BTreeMap::new();
+        let mut rsrc_udfs: BTreeMap<ResourceId, Vec<PrimaveraUdfValue>> = BTreeMap::new();
+        let mut tr_udfs: BTreeMap<ResourceAssignmentId, Vec<PrimaveraUdfValue>> = BTreeMap::new();
+
+        for row in &uv_tbl.rows {
+            let Some(type_pk) = row.get_non_empty("udf_type_id") else {
+                continue;
+            };
+            let Some(def) = defs_by_pk.get(type_pk) else {
+                continue;
+            };
+            let Some(fk_id) = row.get_non_empty("fk_id") else {
+                continue;
+            };
+            if let Some(rp) = row.get_non_empty("proj_id") {
+                if rp != selected_p6_proj_id && def.table != PrimaveraUdfTargetTable::Rsrc {
+                    continue;
+                }
+            }
+
+            let number_value = row.get_non_empty("udf_number").and_then(|raw| {
+                ExactDecimal::parse(raw)
+                    .map_err(|_| {
+                        issues.push(XerAuditIssue {
+                            severity: XerAuditSeverity::Warning,
+                            category: XerAuditCategory::StructuralIntegrity,
+                            code: "XER_INVALID_UDF_NUMBER".to_string(),
+                            table: Some("UDFVALUE".to_string()),
+                            row_index: Some(row.row_index),
+                            source_line: Some(row.source_line),
+                            field: Some("udf_number".to_string()),
+                            entity_id: Some(fk_id.to_string()),
+                            message: format!("Malformed numeric UDF '{raw}' on fk_id '{fk_id}'."),
+                            remediation: None,
+                        });
+                    })
+                    .ok()
+            });
+
+            let val = PrimaveraUdfValue {
+                udf_type_id: def.udf_type_id.clone(),
+                text_value: row.get_non_empty("udf_text").map(ToString::to_string),
+                number_value,
+                date_value: row.get_non_empty("udf_date").map(ToString::to_string),
+                code_id: row.get_non_empty("udf_code_id").map(ToString::to_string),
+            };
+
+            match def.table {
+                PrimaveraUdfTargetTable::Project if fk_id == selected_p6_proj_id => {
+                    proj_udfs.push(val);
+                }
+                PrimaveraUdfTargetTable::ProjWbs => {
+                    if let Some(wid) = p6_to_canonical_wbs.get(fk_id) {
+                        wbs_udfs.entry(wid.clone()).or_default().push(val);
+                    }
+                }
+                PrimaveraUdfTargetTable::Task => {
+                    if let Some(aid) = p6_to_canonical_task.get(fk_id) {
+                        task_udfs.entry(aid.clone()).or_default().push(val);
+                    }
+                }
+                PrimaveraUdfTargetTable::Rsrc => {
+                    if let Some(rid) = p6_to_canonical_rsrc.get(fk_id) {
+                        rsrc_udfs.entry(rid.clone()).or_default().push(val);
+                    }
+                }
+                PrimaveraUdfTargetTable::TaskRsrc => {
+                    if let Some(trid) = p6_to_canonical_tr.get(fk_id) {
+                        tr_udfs.entry(trid.clone()).or_default().push(val);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !proj_udfs.is_empty() {
+            proj_udfs.sort();
+            let _ = write_p6_extension_field(
+                &mut model.project.adapter_extensions,
+                EXT_UDFS,
+                &proj_udfs,
+            );
+        }
+        for w in &mut model.wbs {
+            if let Some(mut list) = wbs_udfs.remove(&w.wbs_id) {
+                list.sort();
+                let _ = write_p6_extension_field(&mut w.adapter_extensions, EXT_UDFS, &list);
+            }
+        }
+        for act in &mut model.activities {
+            if let Some(mut list) = task_udfs.remove(&act.activity_id) {
+                list.sort();
+                let _ = write_p6_extension_field(&mut act.adapter_extensions, EXT_UDFS, &list);
+            }
+        }
+        for r in &mut model.resources {
+            if let Some(mut list) = rsrc_udfs.remove(&r.resource_id) {
+                list.sort();
+                let _ = write_p6_extension_field(&mut r.adapter_extensions, EXT_UDFS, &list);
+            }
+        }
+        for asn in &mut model.resource_assignments {
+            if let Some(mut list) = tr_udfs.remove(&asn.resource_assignment_id) {
+                list.sort();
+                let _ = write_p6_extension_field(&mut asn.adapter_extensions, EXT_UDFS, &list);
+            }
+        }
+    }
+
+    if !defs_by_pk.is_empty() {
+        let mut defs_vec: Vec<PrimaveraUdfDefinition> = defs_by_pk.into_values().collect();
+        defs_vec.sort();
+        let _ = write_p6_extension_field(
+            &mut model.adapter_extensions,
+            EXT_UDF_DEFINITIONS,
+            &defs_vec,
+        );
+    }
+}
+
+fn extract_baseline_summary(
+    doc: &XerDocument,
+    project_row: &XerRow,
+    selected_p6_proj_id: &str,
+) -> Option<PrimaveraBaselineSummary> {
+    let proj_tbl = doc.table("PROJECT")?;
+    let linked_row = project_row
+        .get_non_empty("sum_base_proj_id")
+        .and_then(|base_id| {
+            proj_tbl
+                .rows
+                .iter()
+                .find(|r| r.get_non_empty("proj_id") == Some(base_id))
+        })
+        .or_else(|| {
+            proj_tbl
+                .rows
+                .iter()
+                .find(|r| r.get_non_empty("orig_proj_id") == Some(selected_p6_proj_id))
+        });
+
+    if let Some(bl_row) = linked_row {
+        let bl_pid = bl_row.get_non_empty("proj_id")?.to_string();
+        let short_name = bl_row
+            .get_non_empty("proj_short_name")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("BL-{bl_pid}"));
+        let name = bl_row
+            .get_non_empty("proj_name")
+            .or_else(|| bl_row.get_non_empty("proj_short_name"))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| short_name.clone());
+
+        let mut snapshots = Vec::new();
+        if let Some(task_tbl) = doc.table("TASK") {
+            for trow in &task_tbl.rows {
+                if trow.get_non_empty("proj_id") != Some(bl_pid.as_str()) {
+                    continue;
+                }
+                let raw_tid = trow.get_non_empty("task_id").map(ToString::to_string);
+                let code = trow
+                    .get_non_empty("task_code")
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| raw_tid.clone().unwrap_or_default());
+                let tname = trow
+                    .get_non_empty("task_name")
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| code.clone());
+                let planned_duration_hours = trow
+                    .get_non_empty("target_drtn_hr_cnt")
+                    .and_then(|s| ExactDecimal::parse(s).ok());
+                snapshots.push(PrimaveraBaselineActivitySnapshot {
+                    activity_code: code,
+                    name: tname,
+                    p6_task_id: raw_tid,
+                    planned_start: trow
+                        .get_non_empty("target_start_date")
+                        .map(ToString::to_string),
+                    planned_finish: trow
+                        .get_non_empty("target_end_date")
+                        .map(ToString::to_string),
+                    planned_duration_hours,
+                    actual_start: trow
+                        .get_non_empty("act_start_date")
+                        .map(ToString::to_string),
+                    actual_finish: trow.get_non_empty("act_end_date").map(ToString::to_string),
+                });
+            }
+        }
+        snapshots.sort();
+
+        return Some(PrimaveraBaselineSummary {
+            baseline_id: format!("P6-BLPROJ-{bl_pid}"),
+            p6_baseline_proj_id: Some(bl_pid),
+            short_name,
+            name,
+            baseline_type: bl_row
+                .get_non_empty("orig_proj_id")
+                .map(|_| "Project Baseline".to_string()),
+            is_embedded_in_source: true,
+            data_date: bl_row
+                .get_non_empty("last_recalc_date")
+                .map(ToString::to_string),
+            planned_start: bl_row
+                .get_non_empty("plan_start_date")
+                .map(ToString::to_string),
+            planned_finish: bl_row
+                .get_non_empty("plan_end_date")
+                .map(ToString::to_string),
+            activities: snapshots,
+        });
+    }
+
+    let external_bl_id = project_row.get_non_empty("sum_base_proj_id")?;
+    Some(PrimaveraBaselineSummary {
+        baseline_id: format!("P6-BLREF-{external_bl_id}"),
+        p6_baseline_proj_id: Some(external_bl_id.to_string()),
+        short_name: format!("EXT-BL-{external_bl_id}"),
+        name: format!("External Primavera P6 Baseline Reference {external_bl_id}"),
+        baseline_type: Some("ExternalReferenceOnly".to_string()),
+        is_embedded_in_source: false,
+        data_date: None,
+        planned_start: None,
+        planned_finish: None,
+        activities: Vec::new(),
+    })
 }

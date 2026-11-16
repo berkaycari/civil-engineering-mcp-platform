@@ -452,7 +452,10 @@ fn serialize_canonical_package_to_xer(
     // 3. CALENDAR (with deterministic P6 S-expression `clndr_data`).
     write_calendar_table(&mut out, pkg, options, diagnostics_buffer);
 
-    // 4. PROJECT (single isolated exported project).
+    // 3b. ACCOUNT (hierarchical project Cost Accounts).
+    write_account_table(&mut out, pkg, options, diagnostics_buffer);
+
+    // 4. PROJECT (primary project + optional linked baseline project).
     write_project_table(&mut out, pkg, options, diagnostics_buffer);
 
     // 5. PROJWBS (topologically ordered root -> children).
@@ -559,7 +562,11 @@ fn serialize_canonical_package_to_xer(
     }
 
     // 7. TASK.
-    if !pkg.activities.is_empty() {
+    let baseline_tasks_exist = pkg
+        .baseline
+        .as_ref()
+        .is_some_and(|b| !b.activities.is_empty());
+    if !pkg.activities.is_empty() || baseline_tasks_exist {
         write_table_header(
             &mut out,
             "TASK",
@@ -568,6 +575,7 @@ fn serialize_canonical_package_to_xer(
                 "proj_id",
                 "wbs_id",
                 "clndr_id",
+                "acct_id",
                 "task_code",
                 "task_name",
                 "task_type",
@@ -597,6 +605,17 @@ fn serialize_canonical_package_to_xer(
                 options.mode,
                 diagnostics_buffer,
             );
+        }
+        if let Some(base) = &pkg.baseline {
+            for ba in &base.activities {
+                write_baseline_task_row(
+                    &mut out,
+                    base.p6_proj_id,
+                    ba,
+                    options.mode,
+                    diagnostics_buffer,
+                );
+            }
         }
     }
 
@@ -645,6 +664,7 @@ fn serialize_canonical_package_to_xer(
                 "task_id",
                 "proj_id",
                 "rsrc_id",
+                "acct_id",
                 "curr_id",
                 "target_qty",
                 "act_reg_qty",
@@ -666,6 +686,7 @@ fn serialize_canonical_package_to_xer(
                     ra.p6_task_id.to_string(),
                     pkg.project.p6_proj_id.to_string(),
                     ra.p6_rsrc_id.to_string(),
+                    ra.p6_acct_id.map(|v| v.to_string()).unwrap_or_default(),
                     ra.p6_curr_id.to_string(),
                     ra.planned_qty.map(|v| v.to_string()).unwrap_or_default(),
                     ra.actual_qty.map(|v| v.to_string()).unwrap_or_default(),
@@ -677,6 +698,12 @@ fn serialize_canonical_package_to_xer(
             );
         }
     }
+
+    // 10. Activity Codes (ACTVTYPE, ACTVCODE, TASKACTV).
+    write_activity_code_tables(&mut out, pkg, options, diagnostics_buffer);
+
+    // 11. User Defined Fields (UDFTYPE, UDFVALUE).
+    write_udf_tables(&mut out, pkg, options, diagnostics_buffer);
 
     out.push_str("%E\n");
     out
@@ -847,6 +874,48 @@ fn write_calendar_table(
     }
 }
 
+fn write_account_table(
+    out: &mut String,
+    pkg: &CanonicalExportPackage,
+    options: &XerExportOptions,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    if pkg.cost_accounts.is_empty() {
+        return;
+    }
+    write_table_header(
+        out,
+        "ACCOUNT",
+        &[
+            "acct_id",
+            "parent_acct_id",
+            "acct_short_name",
+            "acct_name",
+            "acct_descr",
+            "acct_seq_num",
+        ],
+    );
+    for ca in &pkg.cost_accounts {
+        write_row(
+            out,
+            options.mode,
+            "ACCOUNT",
+            &ca.cemp_id,
+            diags,
+            &[
+                ca.p6_acct_id.to_string(),
+                ca.parent_p6_acct_id
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                ca.account_code.clone(),
+                ca.name.clone(),
+                ca.description.clone().unwrap_or_default(),
+                ca.seq_num.to_string(),
+            ],
+        );
+    }
+}
+
 fn write_project_table(
     out: &mut String,
     pkg: &CanonicalExportPackage,
@@ -865,6 +934,8 @@ fn write_project_table(
             "last_recalc_date",
             "clndr_id",
             "curr_id",
+            "sum_base_proj_id",
+            "orig_proj_id",
         ],
     );
     write_row(
@@ -885,8 +956,249 @@ fn write_project_table(
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
             pkg.project.base_currency_id.to_string(),
+            pkg.project
+                .sum_base_p6_proj_id
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            String::new(),
         ],
     );
+    if let Some(base) = &pkg.baseline {
+        if !base.activities.is_empty() {
+            write_row(
+                out,
+                options.mode,
+                "PROJECT",
+                &base.baseline_id,
+                diags,
+                &[
+                    base.p6_proj_id.to_string(),
+                    base.short_name.clone(),
+                    base.name.clone(),
+                    base.planned_start.clone().unwrap_or_default(),
+                    base.planned_finish.clone().unwrap_or_default(),
+                    base.data_date.clone().unwrap_or_default(),
+                    pkg.project
+                        .default_p6_clndr_id
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    pkg.project.base_currency_id.to_string(),
+                    String::new(),
+                    pkg.project.p6_proj_id.to_string(),
+                ],
+            );
+        }
+    }
+}
+
+fn write_baseline_task_row(
+    out: &mut String,
+    bl_proj_id: u64,
+    ba: &crate::export_canonical::ExportBaselineActivity,
+    mode: PrimaveraExportMode,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    write_row(
+        out,
+        mode,
+        "TASK",
+        &ba.activity_code,
+        diags,
+        &[
+            ba.p6_task_id.to_string(),
+            bl_proj_id.to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+            ba.activity_code.clone(),
+            ba.name.clone(),
+            "TT_Task".to_string(),
+            "TK_NotStart".to_string(),
+            "CP_Drtn".to_string(),
+            ba.planned_duration_hours
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "0".to_string()),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            ba.planned_start.clone().unwrap_or_default(),
+            ba.planned_finish.clone().unwrap_or_default(),
+            ba.actual_start.clone().unwrap_or_default(),
+            ba.actual_finish.clone().unwrap_or_default(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+    );
+}
+
+fn write_activity_code_tables(
+    out: &mut String,
+    pkg: &CanonicalExportPackage,
+    options: &XerExportOptions,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    if !pkg.activity_code_types.is_empty() {
+        write_table_header(
+            out,
+            "ACTVTYPE",
+            &[
+                "actv_code_type_id",
+                "proj_id",
+                "actv_code_type",
+                "actv_short_len",
+                "seq_num",
+                "actv_code_type_scope",
+            ],
+        );
+        for ct in &pkg.activity_code_types {
+            write_row(
+                out,
+                options.mode,
+                "ACTVTYPE",
+                &ct.cemp_id,
+                diags,
+                &[
+                    ct.p6_actv_code_type_id.to_string(),
+                    ct.p6_proj_id.map(|v| v.to_string()).unwrap_or_default(),
+                    ct.name.clone(),
+                    ct.short_len.to_string(),
+                    ct.seq_num.to_string(),
+                    ct.xer_scope.to_string(),
+                ],
+            );
+        }
+    }
+    if !pkg.activity_code_values.is_empty() {
+        write_table_header(
+            out,
+            "ACTVCODE",
+            &[
+                "actv_code_id",
+                "actv_code_type_id",
+                "parent_actv_code_id",
+                "short_name",
+                "actv_code_name",
+                "seq_num",
+            ],
+        );
+        for cv in &pkg.activity_code_values {
+            write_row(
+                out,
+                options.mode,
+                "ACTVCODE",
+                &cv.cemp_id,
+                diags,
+                &[
+                    cv.p6_actv_code_id.to_string(),
+                    cv.p6_actv_code_type_id.to_string(),
+                    cv.parent_p6_actv_code_id
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    cv.short_name.clone(),
+                    cv.name.clone(),
+                    cv.seq_num.to_string(),
+                ],
+            );
+        }
+    }
+    if !pkg.activity_code_assignments.is_empty() {
+        write_table_header(
+            out,
+            "TASKACTV",
+            &["task_id", "actv_code_type_id", "actv_code_id", "proj_id"],
+        );
+        for ta in &pkg.activity_code_assignments {
+            write_row(
+                out,
+                options.mode,
+                "TASKACTV",
+                &format!("{}:{}", ta.p6_task_id, ta.p6_actv_code_id),
+                diags,
+                &[
+                    ta.p6_task_id.to_string(),
+                    ta.p6_actv_code_type_id.to_string(),
+                    ta.p6_actv_code_id.to_string(),
+                    pkg.project.p6_proj_id.to_string(),
+                ],
+            );
+        }
+    }
+}
+
+fn write_udf_tables(
+    out: &mut String,
+    pkg: &CanonicalExportPackage,
+    options: &XerExportOptions,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    if !pkg.udf_types.is_empty() {
+        write_table_header(
+            out,
+            "UDFTYPE",
+            &[
+                "udf_type_id",
+                "table_name",
+                "udf_type_name",
+                "udf_type_label",
+                "logical_data_type",
+                "super_flag",
+            ],
+        );
+        for ut in &pkg.udf_types {
+            write_row(
+                out,
+                options.mode,
+                "UDFTYPE",
+                &ut.cemp_id,
+                diags,
+                &[
+                    ut.p6_udf_type_id.to_string(),
+                    ut.xer_table_name.to_string(),
+                    ut.name.clone(),
+                    ut.label.clone(),
+                    ut.xer_logical_data_type.to_string(),
+                    if ut.super_flag { "Y" } else { "N" }.to_string(),
+                ],
+            );
+        }
+    }
+    if !pkg.udf_values.is_empty() {
+        write_table_header(
+            out,
+            "UDFVALUE",
+            &[
+                "udf_type_id",
+                "fk_id",
+                "proj_id",
+                "udf_date",
+                "udf_number",
+                "udf_text",
+                "udf_code_id",
+            ],
+        );
+        for uv in &pkg.udf_values {
+            write_row(
+                out,
+                options.mode,
+                "UDFVALUE",
+                &format!("{}:{}", uv.p6_udf_type_id, uv.fk_p6_id),
+                diags,
+                &[
+                    uv.p6_udf_type_id.to_string(),
+                    uv.fk_p6_id.to_string(),
+                    uv.p6_proj_id.to_string(),
+                    uv.date_value.clone().unwrap_or_default(),
+                    uv.number_value.map(|d| d.to_string()).unwrap_or_default(),
+                    uv.text_value.clone().unwrap_or_default(),
+                    uv.code_id.clone().unwrap_or_default(),
+                ],
+            );
+        }
+    }
 }
 
 fn write_task_row(
@@ -937,6 +1249,7 @@ fn write_task_row(
             p6_proj_id.to_string(),
             a.p6_wbs_id.map(|v| v.to_string()).unwrap_or_default(),
             a.p6_clndr_id.map(|v| v.to_string()).unwrap_or_default(),
+            a.p6_acct_id.map(|v| v.to_string()).unwrap_or_default(),
             a.activity_code.clone(),
             a.name.clone(),
             a.p6_task_type.to_string(),
@@ -1230,8 +1543,41 @@ fn verify_package_foreign_keys(pkg: &mut CanonicalExportPackage) -> bool {
     let cal_ids: BTreeSet<u64> = pkg.calendars.iter().map(|c| c.p6_clndr_id).collect();
     let curr_ids: BTreeSet<u64> = pkg.currencies.iter().map(|c| c.p6_curr_id).collect();
     let unit_ids: BTreeSet<u64> = pkg.units.iter().map(|u| u.p6_unit_id).collect();
+    let acct_ids: BTreeSet<u64> = pkg.cost_accounts.iter().map(|c| c.p6_acct_id).collect();
+    let actv_type_ids: BTreeSet<u64> = pkg
+        .activity_code_types
+        .iter()
+        .map(|t| t.p6_actv_code_type_id)
+        .collect();
+    let actv_code_ids: BTreeSet<u64> = pkg
+        .activity_code_values
+        .iter()
+        .map(|v| v.p6_actv_code_id)
+        .collect();
+    let udf_type_ids: BTreeSet<u64> = pkg.udf_types.iter().map(|u| u.p6_udf_type_id).collect();
     let mut task_ids = BTreeSet::new();
     let mut rsrc_ids = BTreeSet::new();
+
+    if acct_ids.len() != pkg.cost_accounts.len() {
+        ok = false;
+        pkg.diagnostics.push(fk_diag(
+            "ACCOUNT",
+            "acct_id",
+            "Duplicate exported p6_acct_id detected.",
+        ));
+    }
+    for ca in &pkg.cost_accounts {
+        if let Some(pid) = ca.parent_p6_acct_id {
+            if !acct_ids.contains(&pid) {
+                ok = false;
+                pkg.diagnostics.push(fk_diag(
+                    "ACCOUNT",
+                    "parent_acct_id",
+                    &format!("Parent cost account {pid} missing."),
+                ));
+            }
+        }
+    }
 
     if wbs_ids.len() != pkg.wbs.len() {
         ok = false;
@@ -1311,6 +1657,19 @@ fn verify_package_foreign_keys(pkg: &mut CanonicalExportPackage) -> bool {
                 ));
             }
         }
+        if let Some(aid) = a.p6_acct_id {
+            if !acct_ids.contains(&aid) {
+                ok = false;
+                pkg.diagnostics.push(fk_diag(
+                    "TASK",
+                    "acct_id",
+                    &format!(
+                        "Task '{}' references missing acct_id {aid}",
+                        a.activity_code
+                    ),
+                ));
+            }
+        }
     }
     for d in &pkg.dependencies {
         if !task_ids.contains(&d.pred_p6_task_id) || !task_ids.contains(&d.succ_p6_task_id) {
@@ -1362,6 +1721,59 @@ fn verify_package_foreign_keys(pkg: &mut CanonicalExportPackage) -> bool {
                 "Assignment references missing task, resource, or currency.",
             ));
         }
+        if let Some(aid) = ra.p6_acct_id {
+            if !acct_ids.contains(&aid) {
+                ok = false;
+                pkg.diagnostics.push(fk_diag(
+                    "TASKRSRC",
+                    "acct_id",
+                    "Resource assignment references missing cost account acct_id.",
+                ));
+            }
+        }
+    }
+    for cv in &pkg.activity_code_values {
+        if !actv_type_ids.contains(&cv.p6_actv_code_type_id) {
+            ok = false;
+            pkg.diagnostics.push(fk_diag(
+                "ACTVCODE",
+                "actv_code_type_id",
+                "Activity code value references missing actv_code_type_id.",
+            ));
+        }
+        if let Some(pid) = cv.parent_p6_actv_code_id {
+            if !actv_code_ids.contains(&pid) {
+                ok = false;
+                pkg.diagnostics.push(fk_diag(
+                    "ACTVCODE",
+                    "parent_actv_code_id",
+                    "Activity code value references missing parent_actv_code_id.",
+                ));
+            }
+        }
+    }
+    for ta in &pkg.activity_code_assignments {
+        if !task_ids.contains(&ta.p6_task_id)
+            || !actv_type_ids.contains(&ta.p6_actv_code_type_id)
+            || !actv_code_ids.contains(&ta.p6_actv_code_id)
+        {
+            ok = false;
+            pkg.diagnostics.push(fk_diag(
+                "TASKACTV",
+                "task_id/actv_code_id",
+                "Activity code assignment references missing task or code definition.",
+            ));
+        }
+    }
+    for uv in &pkg.udf_values {
+        if !udf_type_ids.contains(&uv.p6_udf_type_id) {
+            ok = false;
+            pkg.diagnostics.push(fk_diag(
+                "UDFVALUE",
+                "udf_type_id",
+                "UDF value references missing udf_type_id.",
+            ));
+        }
     }
     ok
 }
@@ -1402,6 +1814,11 @@ pub fn compare_xer_round_trip(
             "ResourceAssignment",
             source.resource_assignments.len(),
             rt.resource_assignments.len(),
+        ),
+        (
+            "CostAccount",
+            source.cost_accounts.len(),
+            rt.cost_accounts.len(),
         ),
     ];
     for (kind, expected, actual) in pairs {
@@ -1461,6 +1878,101 @@ pub fn compare_xer_round_trip(
                     remediation: None,
                 });
             }
+            if src_act.cost_account_id.is_some() != rt_act.cost_account_id.is_some() {
+                pkg.diagnostics.push(PrimaveraExportDiagnostic {
+                    severity: ExportDiagnosticSeverity::Error,
+                    code: "XER_ROUNDTRIP_COST_ACCOUNT_DRIFT".to_string(),
+                    entity_kind: Some("Activity".to_string()),
+                    entity_id: Some(src_act.activity_id.as_str().to_string()),
+                    field: Some("cost_account_id".to_string()),
+                    message: format!(
+                        "Activity '{}' cost_account_id presence drifted across XER round-trip.",
+                        src_act.activity_code
+                    ),
+                    remediation: None,
+                });
+            }
+        }
+    }
+
+    if !pkg.activity_code_assignments.is_empty() {
+        let rt_ta_count: usize = rt
+            .activities
+            .iter()
+            .filter_map(|a| {
+                crate::p6_extensions::read_p6_extension_field::<
+                    Vec<crate::p6_extensions::PrimaveraActivityCodeAssignment>,
+                >(
+                    &a.adapter_extensions,
+                    crate::p6_extensions::EXT_ACTIVITY_CODES,
+                )
+                .ok()
+                .flatten()
+            })
+            .map(|v| v.len())
+            .sum();
+        notes.push(FeatureLossRecord {
+            entity_kind: "ActivityCodeAssignment".to_string(),
+            entity_id: None,
+            field: "activity_codes".to_string(),
+            equivalence: if rt_ta_count == pkg.activity_code_assignments.len() {
+                ComparisonEquivalence::ExactPreserved
+            } else {
+                ComparisonEquivalence::UnsupportedDroppedOrBlocked
+            },
+            detail: format!(
+                "Exported {} TASKACTV record(s), round-tripped {}.",
+                pkg.activity_code_assignments.len(),
+                rt_ta_count
+            ),
+        });
+    }
+
+    if !pkg.udf_values.is_empty() {
+        notes.push(FeatureLossRecord {
+            entity_kind: "UdfValue".to_string(),
+            entity_id: None,
+            field: "udfs".to_string(),
+            equivalence: if rt
+                .adapter_extensions
+                .contains_key(crate::p6_extensions::PRIMAVERA_EXT_KEY)
+            {
+                ComparisonEquivalence::ExactPreserved
+            } else {
+                ComparisonEquivalence::UnsupportedDroppedOrBlocked
+            },
+            detail: format!(
+                "Exported {} UDFTYPE / {} UDFVALUE record(s).",
+                pkg.udf_types.len(),
+                pkg.udf_values.len()
+            ),
+        });
+    }
+
+    if let Some(base) = &pkg.baseline {
+        if !base.activities.is_empty() {
+            let rt_bl_count =
+                crate::p6_extensions::read_p6_extension_field::<
+                    crate::p6_extensions::PrimaveraBaselineSummary,
+                >(&rt.adapter_extensions, crate::p6_extensions::EXT_BASELINE)
+                .ok()
+                .flatten()
+                .map_or(0, |b| b.activities.len());
+            notes.push(FeatureLossRecord {
+                entity_kind: "BaselineProject".to_string(),
+                entity_id: Some(base.baseline_id.clone()),
+                field: "baseline.activities".to_string(),
+                equivalence: if rt_bl_count == base.activities.len() {
+                    ComparisonEquivalence::ExactPreserved
+                } else {
+                    ComparisonEquivalence::UnsupportedDroppedOrBlocked
+                },
+                detail: format!(
+                    "Exported {} linked baseline activity snapshot(s), round-tripped {}.",
+                    base.activities.len(),
+                    rt_bl_count
+                ),
+            });
         }
     }
 

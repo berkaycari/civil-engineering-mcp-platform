@@ -15,6 +15,7 @@ pub mod encoding;
 pub mod export_canonical;
 pub mod export_fs;
 pub mod export_profile;
+pub mod p6_extensions;
 pub mod pmxml_export;
 pub mod xer_audit;
 pub mod xer_calendar;
@@ -26,14 +27,16 @@ pub mod xer_provenance;
 pub mod xer_template;
 
 pub use encoding::{
-    compute_xer_bytes_sha256, decode_xer_bytes, DetectedEncoding, XerEncoding, XerEncodingError,
-    XerSecurityLimits,
+    compute_xer_bytes_sha256, decode_xer_bytes, decode_xer_bytes_with_warnings, DetectedEncoding,
+    XerEncoding, XerEncodingError, XerSecurityLimits,
 };
 pub use export_canonical::{
     build_canonical_export_package, CanonicalExportPackage, ExportActivity,
-    ExportAuthorizationContext, ExportCalendar, ExportCalendarException, ExportConstraintInfo,
-    ExportCurrency, ExportDependency, ExportProject, ExportResource, ExportResourceAssignment,
-    ExportUnit, ExportWbs, P6IdRegistry, ReservedP6Ids,
+    ExportActivityCodeAssignment, ExportActivityCodeType, ExportActivityCodeValue,
+    ExportAuthorizationContext, ExportBaselineActivity, ExportBaselineProject, ExportCalendar,
+    ExportCalendarException, ExportConstraintInfo, ExportCostAccount, ExportCurrency,
+    ExportDependency, ExportProject, ExportResource, ExportResourceAssignment, ExportUdfType,
+    ExportUdfValue, ExportUnit, ExportWbs, P6IdRegistry, ReservedP6Ids,
 };
 pub use export_fs::{write_export_artifact_atomic, ExportFileWriteError, WrittenExportArtifact};
 pub use export_profile::{
@@ -45,6 +48,13 @@ pub use export_profile::{
     PrimaveraExportMode, PrimaveraExportResult, PrimaveraExportValidationReport,
     PrimaveraExportVersion, PRIMAVERA_EXPORT_MANIFEST_SCHEMA_VERSION,
     PRIMAVERA_EXPORT_VALIDATION_SCHEMA_VERSION,
+};
+pub use p6_extensions::{
+    PrimaveraActivityCodeAssignment, PrimaveraActivityCodeScope, PrimaveraActivityCodeType,
+    PrimaveraActivityCodeValue, PrimaveraBaselineActivitySnapshot, PrimaveraBaselineSummary,
+    PrimaveraUdfDataType, PrimaveraUdfDefinition, PrimaveraUdfTargetTable, PrimaveraUdfValue,
+    EXT_ACTIVITY_CODES, EXT_ACTIVITY_CODE_TYPES, EXT_ACTIVITY_CODE_VALUES, EXT_BASELINE,
+    EXT_P6_ACCT_ID, EXT_UDFS, EXT_UDF_DEFINITIONS, PRIMAVERA_EXT_KEY,
 };
 pub use pmxml_export::{
     export_schedule_model_to_pmxml, PmxmlExportError, PmxmlExportOptions, PmxmlSchemaSource,

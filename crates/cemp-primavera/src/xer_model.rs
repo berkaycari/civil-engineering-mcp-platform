@@ -214,6 +214,9 @@ pub struct XerDocument {
     pub source_sha256: String,
     pub byte_len: usize,
     pub detected_encoding: DetectedEncoding,
+    /// Non-fatal heuristic encoding or ambiguity warnings generated while decoding XER bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encoding_warnings: Vec<String>,
     pub header: XerHeader,
     /// Tables indexed deterministically by table name (including unknown/custom tables).
     pub tables: BTreeMap<String, XerTable>,

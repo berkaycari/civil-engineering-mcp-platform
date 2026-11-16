@@ -321,3 +321,86 @@ fn security_bounds_enforce_limits_without_panicking() {
         })
     ));
 }
+
+#[test]
+fn encoding_windows1254_turkish_and_heuristic_fallback_with_warnings() {
+    // Windows-1254 bytes: Ş (0xDE), ğ (0xF0), İ (0xDD), ı (0xFD), ş (0xFE), Ğ (0xD0), Ç (0xC7), ü (0xFC)
+    let mut cp1254_bytes =
+        b"ERMHDR\t25.12\t2026-06-01\tP6\tuser\tDB\tTRY\n%T\tPROJECT\n%F\tproj_id\tproj_short_name\tproj_name\n%R\t1\t"
+            .to_vec();
+    cp1254_bytes.extend_from_slice(&[0xDE, b'A', b'N', b'T', 0xDD, b'Y', b'E']); // ŞANTİYE
+    cp1254_bytes.push(b'\t');
+    cp1254_bytes.extend_from_slice(&[
+        0xD0, 0xFC, b'n', b'e', 0xFE, b'l', b'i', b' ', 0xC7, b'a', 0xF0, b'r', 0xFD,
+    ]); // Güneşli Çağrı -> Ğüneşli Çağrı
+    cp1254_bytes.extend_from_slice(b"\n%E\n");
+
+    // 1. Default Auto remains strict and rejects non-UTF-8 bytes.
+    assert!(matches!(
+        parse_xer_bytes(&cp1254_bytes, &strict_opts()),
+        Err(XerParseError::Encoding(
+            XerEncodingError::InvalidOrAmbiguousUtf8 { .. }
+        ))
+    ));
+
+    // 2. Explicit Windows1254 decodes Turkish characters cleanly with zero heuristic warnings.
+    let cp1254_opts = XerReadOptions {
+        encoding: XerEncoding::Windows1254,
+        ..Default::default()
+    };
+    let doc_exp =
+        parse_xer_bytes(&cp1254_bytes, &cp1254_opts).expect("explicit Windows1254 parses cleanly");
+    assert_eq!(
+        doc_exp.detected_encoding,
+        DetectedEncoding::Windows1254Explicit
+    );
+    assert!(doc_exp.encoding_warnings.is_empty());
+    let proj_row = &doc_exp.table("PROJECT").unwrap().rows[0];
+    assert_eq!(proj_row.get("proj_short_name"), Some("ŞANTİYE"));
+    assert_eq!(proj_row.get("proj_name"), Some("Ğüneşli Çağrı"));
+
+    // 3. CP1254 rejects CP1252-only 0x8E (Ž) and 0x9E (ž).
+    let mut bad_cp1254 = b"ERMHDR\t25.12\n%T\tPROJECT\n%F\tproj_id\n%R\t".to_vec();
+    bad_cp1254.push(0x8E);
+    bad_cp1254.extend_from_slice(b"\n%E\n");
+    assert!(matches!(
+        parse_xer_bytes(&bad_cp1254, &cp1254_opts),
+        Err(XerParseError::Encoding(
+            XerEncodingError::InvalidWindows1254Byte { byte: 0x8E, .. }
+        ))
+    ));
+
+    // 4. Heuristic AutoWithLegacyFallback decodes Turkish CP1254 and records explicit warning + audit issue.
+    let heur_opts = XerReadOptions {
+        encoding: XerEncoding::AutoWithLegacyFallback,
+        ..Default::default()
+    };
+    let doc_heur = parse_xer_bytes(&cp1254_bytes, &heur_opts).expect("heuristic fallback succeeds");
+    assert_eq!(
+        doc_heur.detected_encoding,
+        DetectedEncoding::Windows1254Heuristic
+    );
+    assert!(!doc_heur.encoding_warnings.is_empty());
+    assert!(doc_heur
+        .parse_diagnostics
+        .iter()
+        .any(|d| d.code == "XER_HEURISTIC_ENCODING_FALLBACK"));
+
+    // 5. Shared-subset ambiguous bytes (ç/ü/ö) emit ambiguity warning in heuristic mode, UTF-8 unaffected.
+    let mut shared_legacy = b"ERMHDR\t25.12\n%T\tPROJECT\n%F\tproj_id\tproj_name\n%R\t1\t".to_vec();
+    shared_legacy.extend_from_slice(&[0xC7, 0xFC, b'z']); // Çüz (identical in CP1252 and CP1254)
+    shared_legacy.extend_from_slice(b"\n%E\n");
+    let doc_amb = parse_xer_bytes(&shared_legacy, &heur_opts).expect("shared heuristic parses");
+    assert_eq!(
+        doc_amb.detected_encoding,
+        DetectedEncoding::Windows1252Heuristic
+    );
+    assert!(doc_amb.encoding_warnings[0].contains("Windows-1252 and Windows-1254"));
+
+    // 6. Existing UTF-8 behavior preserved under AutoWithLegacyFallback (no warnings emitted).
+    let utf8_turkish =
+        "ERMHDR\t25.12\n%T\tPROJECT\n%F\tproj_id\tproj_name\n%R\t1\tŞantiye İnşaat\n%E\n";
+    let doc_utf8 = parse_xer_bytes(utf8_turkish.as_bytes(), &heur_opts).unwrap();
+    assert_eq!(doc_utf8.detected_encoding, DetectedEncoding::Utf8WithoutBom);
+    assert!(doc_utf8.encoding_warnings.is_empty());
+}

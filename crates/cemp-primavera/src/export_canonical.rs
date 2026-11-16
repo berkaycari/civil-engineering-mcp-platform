@@ -7,14 +7,21 @@ use crate::export_profile::{
     PrimaveraExportCapabilities, PrimaveraExportDiagnostic, PrimaveraExportEntityCounts,
     PrimaveraExportFormat, PrimaveraExportMode,
 };
+use crate::p6_extensions::{
+    read_p6_extension_field, PrimaveraActivityCodeAssignment, PrimaveraActivityCodeType,
+    PrimaveraActivityCodeValue, PrimaveraBaselineSummary, PrimaveraUdfDataType,
+    PrimaveraUdfDefinition, PrimaveraUdfTargetTable, PrimaveraUdfValue, EXT_ACTIVITY_CODES,
+    EXT_ACTIVITY_CODE_TYPES, EXT_ACTIVITY_CODE_VALUES, EXT_BASELINE, EXT_P6_ACCT_ID, EXT_UDFS,
+    EXT_UDF_DEFINITIONS, PRIMAVERA_EXT_KEY,
+};
 use cemp_schedule::{
     check_schedule_export_eligibility, Activity, ActivityStatus, ActivityType, Calendar,
-    CalendarExceptionKind, CalendarId, CalendarType, ConstraintScope, ConstraintType, CostAmount,
-    Dependency, ExactDecimal, ExportEligibilityReport, ExportEligibilityStatus, ExtractionBatch,
-    ExtractionLimits, HumanReviewRecord, LagCalendarBasis, PercentCompleteType, RelationshipType,
-    Resource, ResourceAssignment, ResourceType, ResourceUnit, ScheduleConstraint, ScheduleDateTime,
-    ScheduleDuration, ScheduleModel, SignedDuration, TimeZoneId, WbsElement, Weekday,
-    WorkingInterval,
+    CalendarExceptionKind, CalendarId, CalendarType, ConstraintScope, ConstraintType, CostAccount,
+    CostAccountId, CostAmount, Dependency, ExactDecimal, ExportEligibilityReport,
+    ExportEligibilityStatus, ExtensionMap, ExtractionBatch, ExtractionLimits, HumanReviewRecord,
+    LagCalendarBasis, PercentCompleteType, RelationshipType, Resource, ResourceAssignment,
+    ResourceType, ResourceUnit, ScheduleConstraint, ScheduleDateTime, ScheduleDuration,
+    ScheduleModel, SignedDuration, TimeZoneId, WbsElement, Weekday, WorkingInterval,
 };
 use chrono::{Datelike, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -65,8 +72,8 @@ impl P6IdRegistry {
             next_cursor.insert(tbl.clone(), max_val.saturating_add(1).max(1));
         }
         for tbl in [
-            "PROJECT", "PROJWBS", "CALENDAR", "TASK", "TASKPRED", "RSRC", "RSRCRATE", "TASKRSRC",
-            "CURRTYPE", "UMEASURE",
+            "PROJECT", "PROJWBS", "CALENDAR", "ACCOUNT", "ACTVTYPE", "ACTVCODE", "UDFTYPE", "TASK",
+            "TASKPRED", "RSRC", "RSRCRATE", "TASKRSRC", "CURRTYPE", "UMEASURE",
         ] {
             used.entry(tbl.to_string()).or_default();
             next_cursor.entry(tbl.to_string()).or_insert(1);
@@ -188,12 +195,19 @@ pub struct CanonicalExportPackage {
     pub currencies: Vec<ExportCurrency>,
     pub units: Vec<ExportUnit>,
     pub calendars: Vec<ExportCalendar>,
+    pub cost_accounts: Vec<ExportCostAccount>,
     pub project: ExportProject,
     pub wbs: Vec<ExportWbs>,
     pub activities: Vec<ExportActivity>,
     pub dependencies: Vec<ExportDependency>,
     pub resources: Vec<ExportResource>,
     pub resource_assignments: Vec<ExportResourceAssignment>,
+    pub activity_code_types: Vec<ExportActivityCodeType>,
+    pub activity_code_values: Vec<ExportActivityCodeValue>,
+    pub activity_code_assignments: Vec<ExportActivityCodeAssignment>,
+    pub udf_types: Vec<ExportUdfType>,
+    pub udf_values: Vec<ExportUdfValue>,
+    pub baseline: Option<ExportBaselineProject>,
     pub id_manifest: ExportIdMappingManifest,
     pub entity_counts: PrimaveraExportEntityCounts,
     pub diagnostics: Vec<PrimaveraExportDiagnostic>,
@@ -217,6 +231,102 @@ pub struct ExportUnit {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExportCostAccount {
+    pub cemp_id: String,
+    pub p6_acct_id: u64,
+    pub parent_p6_acct_id: Option<u64>,
+    pub account_code: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub seq_num: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportActivityCodeType {
+    pub cemp_id: String,
+    pub p6_actv_code_type_id: u64,
+    pub p6_proj_id: Option<u64>,
+    pub name: String,
+    pub xer_scope: &'static str,
+    pub pmxml_scope: &'static str,
+    pub short_len: u32,
+    pub seq_num: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportActivityCodeValue {
+    pub cemp_id: String,
+    pub p6_actv_code_id: u64,
+    pub p6_actv_code_type_id: u64,
+    pub parent_p6_actv_code_id: Option<u64>,
+    pub short_name: String,
+    pub name: String,
+    pub seq_num: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportActivityCodeAssignment {
+    pub p6_task_id: u64,
+    pub p6_actv_code_type_id: u64,
+    pub p6_actv_code_id: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportUdfType {
+    pub cemp_id: String,
+    pub p6_udf_type_id: u64,
+    pub target_table: PrimaveraUdfTargetTable,
+    pub xer_table_name: &'static str,
+    pub pmxml_subject_area: &'static str,
+    pub name: String,
+    pub label: String,
+    pub data_type: PrimaveraUdfDataType,
+    pub xer_logical_data_type: &'static str,
+    pub pmxml_data_type: &'static str,
+    pub super_flag: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportUdfValue {
+    pub p6_udf_type_id: u64,
+    pub target_table: PrimaveraUdfTargetTable,
+    pub xer_table_name: &'static str,
+    pub fk_p6_id: u64,
+    pub p6_proj_id: u64,
+    pub data_type: PrimaveraUdfDataType,
+    pub text_value: Option<String>,
+    pub number_value: Option<ExactDecimal>,
+    pub date_value: Option<String>,
+    pub code_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportBaselineActivity {
+    pub p6_task_id: u64,
+    pub activity_code: String,
+    pub name: String,
+    pub planned_start: Option<String>,
+    pub planned_finish: Option<String>,
+    pub planned_duration_hours: Option<ExactDecimal>,
+    pub actual_start: Option<String>,
+    pub actual_finish: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportBaselineProject {
+    pub baseline_id: String,
+    pub p6_proj_id: u64,
+    pub short_name: String,
+    pub name: String,
+    pub baseline_type: Option<String>,
+    pub is_embedded_in_source: bool,
+    pub data_date: Option<String>,
+    pub planned_start: Option<String>,
+    pub planned_finish: Option<String>,
+    pub activities: Vec<ExportBaselineActivity>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExportProject {
     pub cemp_id: String,
     pub p6_proj_id: u64,
@@ -228,6 +338,7 @@ pub struct ExportProject {
     pub default_p6_clndr_id: Option<u64>,
     pub base_currency_id: u64,
     pub base_currency_code: String,
+    pub sum_base_p6_proj_id: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +384,7 @@ pub struct ExportActivity {
     pub p6_task_id: u64,
     pub p6_wbs_id: Option<u64>,
     pub p6_clndr_id: Option<u64>,
+    pub p6_acct_id: Option<u64>,
     pub activity_code: String,
     pub name: String,
     pub p6_task_type: &'static str,
@@ -323,6 +435,7 @@ pub struct ExportResourceAssignment {
     pub p6_task_id: u64,
     pub p6_rsrc_id: u64,
     pub p6_curr_id: u64,
+    pub p6_acct_id: Option<u64>,
     pub planned_qty: Option<ExactDecimal>,
     pub actual_qty: Option<ExactDecimal>,
     pub remaining_qty: Option<ExactDecimal>,
@@ -376,35 +489,6 @@ pub fn build_canonical_export_package(
     });
 
     let eligibility = evaluate_authorization(model, auth, &source_model_sha256, &mut diagnostics);
-
-    // Note unsupported CEMP domain artifacts explicitly so nothing disappears silently.
-    if !model.cost_accounts.is_empty() {
-        diagnostics.push(PrimaveraExportDiagnostic {
-            severity: ExportDiagnosticSeverity::Error,
-            code: "EXPORT_UNSUPPORTED_COST_ACCOUNTS".to_string(),
-            entity_kind: Some("CostAccount".to_string()),
-            entity_id: None,
-            field: Some("cost_accounts".to_string()),
-            message: format!(
-                "{} canonical CostAccount record(s) cannot be serialized with M7.6 exporter profile.",
-                model.cost_accounts.len()
-            ),
-            remediation: Some(
-                "Avoid strict export or implement ACCOUNT hierarchy table support."
-                    .to_string(),
-            ),
-        });
-        feature_notes.push(FeatureLossRecord {
-            entity_kind: "CostAccount".to_string(),
-            entity_id: None,
-            field: "cost_accounts".to_string(),
-            equivalence: ComparisonEquivalence::UnsupportedDroppedOrBlocked,
-            detail: format!(
-                "{} cost accounts unmapped in exporter",
-                model.cost_accounts.len()
-            ),
-        });
-    }
 
     if !model.exchange_rates.is_empty() {
         diagnostics.push(PrimaveraExportDiagnostic {
@@ -587,7 +671,7 @@ pub fn build_canonical_export_package(
         }
     };
 
-    let project = ExportProject {
+    let mut project = ExportProject {
         cemp_id: model.project.project_id.as_str().to_string(),
         p6_proj_id,
         short_name: model.project.project_code.clone(),
@@ -616,7 +700,16 @@ pub fn build_canonical_export_package(
         default_p6_clndr_id,
         base_currency_id,
         base_currency_code: base_curr_code.clone(),
+        sum_base_p6_proj_id: None,
     };
+
+    // Cost Accounts (topologically ordered parents before children).
+    let (export_cost_accounts, cost_account_p6_ids) = build_export_cost_accounts(
+        model,
+        &mut registry,
+        preserve_existing_p6_ids,
+        &mut diagnostics,
+    );
 
     // Project-level constraints are not natively supported on XER/PMXML Project rows without losing semantics.
     for c in model
@@ -826,6 +919,13 @@ pub fn build_canonical_export_package(
             .as_ref()
             .and_then(|cid| calendar_p6_ids.get(cid).copied())
             .or(default_p6_clndr_id);
+        let p6_acct_id = resolve_cost_account_p6_id(
+            act.cost_account_id.as_ref(),
+            "Activity",
+            act.activity_id.as_str(),
+            &cost_account_p6_ids,
+            &mut diagnostics,
+        );
 
         if p6_clndr_id.is_none() && mode == PrimaveraExportMode::Strict {
             diagnostics.push(PrimaveraExportDiagnostic {
@@ -860,6 +960,7 @@ pub fn build_canonical_export_package(
             p6_task_id,
             p6_wbs_id,
             p6_clndr_id,
+            p6_acct_id,
             activity_code: act.activity_code.clone(),
             name: act.name.clone(),
             p6_task_type: match act.activity_type {
@@ -1128,6 +1229,7 @@ pub fn build_canonical_export_package(
     let mut sorted_asns: Vec<&ResourceAssignment> = model.resource_assignments.iter().collect();
     sorted_asns.sort_by(|a, b| a.resource_assignment_id.cmp(&b.resource_assignment_id));
 
+    let mut assignment_p6_ids = BTreeMap::new();
     let mut export_asns: Vec<ExportResourceAssignment> = Vec::with_capacity(sorted_asns.len());
     for asn in sorted_asns {
         let orig = asn
@@ -1144,6 +1246,7 @@ pub fn build_canonical_export_package(
             preserve_existing_p6_ids,
             &mut diagnostics,
         );
+        assignment_p6_ids.insert(asn.resource_assignment_id.clone(), trid);
         let p6_task_id = activity_p6_ids.get(&asn.activity_id).copied().unwrap_or(0);
         let p6_rsrc_id = resource_p6_ids.get(&asn.resource_id).copied().unwrap_or(0);
 
@@ -1158,6 +1261,13 @@ pub fn build_canonical_export_package(
             .get(&asn_curr)
             .map(|c| c.p6_curr_id)
             .unwrap_or(base_currency_id);
+        let p6_acct_id = resolve_cost_account_p6_id(
+            asn.cost_account_id.as_ref(),
+            "ResourceAssignment",
+            asn.resource_assignment_id.as_str(),
+            &cost_account_p6_ids,
+            &mut diagnostics,
+        );
 
         export_asns.push(ExportResourceAssignment {
             cemp_id: asn.resource_assignment_id.as_str().to_string(),
@@ -1165,6 +1275,7 @@ pub fn build_canonical_export_package(
             p6_task_id,
             p6_rsrc_id,
             p6_curr_id,
+            p6_acct_id,
             planned_qty: asn.planned_quantity,
             actual_qty: asn.actual_quantity,
             remaining_qty: asn.remaining_quantity,
@@ -1174,11 +1285,48 @@ pub fn build_canonical_export_package(
         });
     }
 
+    let (activity_code_types, activity_code_values, activity_code_assignments) =
+        build_export_activity_codes(
+            model,
+            p6_proj_id,
+            &activity_p6_ids,
+            &mut registry,
+            preserve_existing_p6_ids,
+            &mut diagnostics,
+        );
+
+    let (udf_types, udf_values) = build_export_udfs(
+        model,
+        p6_proj_id,
+        &wbs_p6_ids,
+        &activity_p6_ids,
+        &resource_p6_ids,
+        &assignment_p6_ids,
+        &mut registry,
+        preserve_existing_p6_ids,
+        &mut diagnostics,
+    );
+
+    let baseline = build_export_baseline(
+        model,
+        p6_proj_id,
+        &mut registry,
+        preserve_existing_p6_ids,
+        &mut diagnostics,
+        &mut feature_notes,
+    );
+    if let Some(ref base) = baseline {
+        if !base.activities.is_empty() {
+            project.sum_base_p6_proj_id = Some(base.p6_proj_id);
+        }
+    }
+
     let mut currencies: Vec<ExportCurrency> = currency_map.into_values().collect();
     currencies.sort_by_key(|c| c.p6_curr_id);
     let mut units: Vec<ExportUnit> = unit_map.into_values().collect();
     units.sort_by_key(|u| u.p6_unit_id);
 
+    let baseline_activity_count = baseline.as_ref().map_or(0, |b| b.activities.len());
     let entity_counts = PrimaveraExportEntityCounts {
         project_count: 1,
         wbs_count: export_wbs.len(),
@@ -1195,6 +1343,13 @@ pub fn build_canonical_export_package(
         resource_count: export_resources.len(),
         resource_assignment_count: export_asns.len(),
         currency_count: currencies.len(),
+        cost_account_count: export_cost_accounts.len(),
+        activity_code_type_count: activity_code_types.len(),
+        activity_code_value_count: activity_code_values.len(),
+        activity_code_assignment_count: activity_code_assignments.len(),
+        udf_type_count: udf_types.len(),
+        udf_value_count: udf_values.len(),
+        baseline_activity_count,
     };
 
     let source_document_hashes: BTreeMap<String, String> = auth
@@ -1233,12 +1388,19 @@ pub fn build_canonical_export_package(
         currencies,
         units,
         calendars: export_calendars,
+        cost_accounts: export_cost_accounts,
         project,
         wbs: export_wbs,
         activities: export_activities,
         dependencies: export_dependencies,
         resources: export_resources,
         resource_assignments: export_asns,
+        activity_code_types,
+        activity_code_values,
+        activity_code_assignments,
+        udf_types,
+        udf_values,
+        baseline,
         id_manifest: registry.into_manifest(),
         entity_counts,
         diagnostics,
@@ -1738,4 +1900,655 @@ fn default_currency_symbol(code: &str) -> &'static str {
         "GBP" => "GBP",
         _ => "$",
     }
+}
+
+fn sort_items_topological<'a, T, K, FId, FParent>(
+    mut sorted_input: Vec<&'a T>,
+    id_fn: FId,
+    parent_fn: FParent,
+) -> Vec<&'a T>
+where
+    K: Ord + Clone,
+    FId: Fn(&'a T) -> K,
+    FParent: Fn(&'a T) -> Option<K>,
+{
+    let by_id: BTreeMap<K, &'a T> = sorted_input.iter().map(|it| (id_fn(it), *it)).collect();
+    let mut children: BTreeMap<K, Vec<&'a T>> = BTreeMap::new();
+    let mut roots: VecDeque<&'a T> = VecDeque::new();
+
+    for &node in &sorted_input {
+        match parent_fn(node) {
+            Some(pid) if by_id.contains_key(&pid) => {
+                children.entry(pid).or_default().push(node);
+            }
+            _ => roots.push_back(node),
+        }
+    }
+
+    let mut result = Vec::with_capacity(sorted_input.len());
+    let mut visited = BTreeSet::new();
+    while let Some(node) = roots.pop_front() {
+        let key = id_fn(node);
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        result.push(node);
+        if let Some(kids) = children.get(&key) {
+            for &kid in kids {
+                if !visited.contains(&id_fn(kid)) {
+                    roots.push_back(kid);
+                }
+            }
+        }
+    }
+    for node in sorted_input.drain(..) {
+        if visited.insert(id_fn(node)) {
+            result.push(node);
+        }
+    }
+    result
+}
+
+fn resolve_cost_account_p6_id(
+    ca_opt: Option<&CostAccountId>,
+    entity_kind: &str,
+    entity_id: &str,
+    cost_account_p6_ids: &BTreeMap<CostAccountId, u64>,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+) -> Option<u64> {
+    let cid = ca_opt?;
+    match cost_account_p6_ids.get(cid).copied() {
+        Some(id) => Some(id),
+        None => {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Blocking,
+                code: "EXPORT_MISSING_COST_ACCOUNT_REF".to_string(),
+                entity_kind: Some(entity_kind.to_string()),
+                entity_id: Some(entity_id.to_string()),
+                field: Some("cost_account_id".to_string()),
+                message: format!(
+                    "{entity_kind} '{entity_id}' references unknown cost_account_id '{cid}'."
+                ),
+                remediation: None,
+            });
+            None
+        }
+    }
+}
+
+fn build_export_cost_accounts(
+    model: &ScheduleModel,
+    registry: &mut P6IdRegistry,
+    preserve_existing_p6_ids: bool,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+) -> (Vec<ExportCostAccount>, BTreeMap<CostAccountId, u64>) {
+    let mut sorted_input: Vec<&CostAccount> = model.cost_accounts.iter().collect();
+    sorted_input.sort_by(|a, b| {
+        (&a.account_code, &a.cost_account_id).cmp(&(&b.account_code, &b.cost_account_id))
+    });
+    let ordered = sort_items_topological(
+        sorted_input,
+        |c| c.cost_account_id.clone(),
+        |c| c.parent_cost_account_id.clone(),
+    );
+
+    let mut id_map = BTreeMap::new();
+    for ca in &ordered {
+        let orig = ca
+            .adapter_extensions
+            .get(PRIMAVERA_EXT_KEY)
+            .and_then(|m| m.get(EXT_P6_ACCT_ID))
+            .and_then(|v| v.as_str());
+        let aid = registry.assign_or_preserve(
+            "ACCOUNT",
+            "CostAccount",
+            ca.cost_account_id.as_str(),
+            orig,
+            Some("P6-ACCT-"),
+            preserve_existing_p6_ids,
+            diagnostics,
+        );
+        id_map.insert(ca.cost_account_id.clone(), aid);
+    }
+
+    let exports = ordered
+        .iter()
+        .enumerate()
+        .map(|(idx, ca)| {
+            let seq_num = ca
+                .adapter_extensions
+                .get(PRIMAVERA_EXT_KEY)
+                .and_then(|m| m.get("acct_seq_num"))
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or((idx + 1) as u32 * 10);
+            ExportCostAccount {
+                cemp_id: ca.cost_account_id.as_str().to_string(),
+                p6_acct_id: id_map[&ca.cost_account_id],
+                parent_p6_acct_id: ca
+                    .parent_cost_account_id
+                    .as_ref()
+                    .and_then(|pid| id_map.get(pid).copied()),
+                account_code: ca.account_code.clone(),
+                name: ca.name.clone(),
+                description: ca.description.clone(),
+                seq_num,
+            }
+        })
+        .collect();
+
+    (exports, id_map)
+}
+
+fn read_ext_or_diagnose<T: for<'de> serde::Deserialize<'de>>(
+    exts: &ExtensionMap,
+    subkey: &str,
+    entity_kind: &str,
+    entity_id: &str,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+) -> Option<T> {
+    match read_p6_extension_field::<T>(exts, subkey) {
+        Ok(val) => val,
+        Err(msg) => {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Blocking,
+                code: "EXPORT_INVALID_PRIMAVERA_EXTENSION".to_string(),
+                entity_kind: Some(entity_kind.to_string()),
+                entity_id: Some(entity_id.to_string()),
+                field: Some(subkey.to_string()),
+                message: msg,
+                remediation: Some(
+                    "Provide schema-valid typed Primavera extension metadata under adapter_extensions['primavera_p6'].".to_string(),
+                ),
+            });
+            None
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn build_export_activity_codes(
+    model: &ScheduleModel,
+    p6_proj_id: u64,
+    activity_p6_ids: &BTreeMap<cemp_schedule::ActivityId, u64>,
+    registry: &mut P6IdRegistry,
+    preserve_existing_p6_ids: bool,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+) -> (
+    Vec<ExportActivityCodeType>,
+    Vec<ExportActivityCodeValue>,
+    Vec<ExportActivityCodeAssignment>,
+) {
+    let mut raw_types: Vec<PrimaveraActivityCodeType> = read_ext_or_diagnose(
+        &model.adapter_extensions,
+        EXT_ACTIVITY_CODE_TYPES,
+        "ScheduleModel",
+        model.project.project_id.as_str(),
+        diagnostics,
+    )
+    .unwrap_or_default();
+    raw_types.sort_by(|a, b| (a.seq_num, &a.code_type_id).cmp(&(b.seq_num, &b.code_type_id)));
+
+    let mut type_p6_ids: BTreeMap<String, u64> = BTreeMap::new();
+    let mut export_types: Vec<ExportActivityCodeType> = Vec::with_capacity(raw_types.len());
+    for ct in &raw_types {
+        if type_p6_ids.contains_key(&ct.code_type_id) {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Error,
+                code: "EXPORT_DUPLICATE_ACTIVITY_CODE_TYPE".to_string(),
+                entity_kind: Some("ActivityCodeType".to_string()),
+                entity_id: Some(ct.code_type_id.clone()),
+                field: Some("code_type_id".to_string()),
+                message: format!("Duplicate ActivityCodeType '{}'.", ct.code_type_id),
+                remediation: None,
+            });
+            continue;
+        }
+        let pid = registry.assign_or_preserve(
+            "ACTVTYPE",
+            "ActivityCodeType",
+            &ct.code_type_id,
+            ct.p6_actv_code_type_id.as_deref(),
+            Some("P6-ACTVT-"),
+            preserve_existing_p6_ids,
+            diagnostics,
+        );
+        type_p6_ids.insert(ct.code_type_id.clone(), pid);
+        export_types.push(ExportActivityCodeType {
+            cemp_id: ct.code_type_id.clone(),
+            p6_actv_code_type_id: pid,
+            p6_proj_id: matches!(
+                ct.scope,
+                crate::p6_extensions::PrimaveraActivityCodeScope::Project
+            )
+            .then_some(p6_proj_id),
+            name: ct.name.clone(),
+            xer_scope: ct.scope.to_p6_xer(),
+            pmxml_scope: ct.scope.to_pmxml_scope(),
+            short_len: ct.short_len.max(1),
+            seq_num: ct.seq_num,
+        });
+    }
+
+    let mut raw_values: Vec<PrimaveraActivityCodeValue> = read_ext_or_diagnose(
+        &model.adapter_extensions,
+        EXT_ACTIVITY_CODE_VALUES,
+        "ScheduleModel",
+        model.project.project_id.as_str(),
+        diagnostics,
+    )
+    .unwrap_or_default();
+    raw_values.sort_by(|a, b| (a.seq_num, &a.code_value_id).cmp(&(b.seq_num, &b.code_value_id)));
+    let ordered_values = sort_items_topological(
+        raw_values.iter().collect(),
+        |v| v.code_value_id.clone(),
+        |v| v.parent_code_value_id.clone(),
+    );
+
+    let mut value_p6_ids: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut export_values: Vec<ExportActivityCodeValue> = Vec::with_capacity(ordered_values.len());
+    for cv in &ordered_values {
+        if value_p6_ids.contains_key(&cv.code_value_id) {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Error,
+                code: "EXPORT_DUPLICATE_ACTIVITY_CODE_VALUE".to_string(),
+                entity_kind: Some("ActivityCodeValue".to_string()),
+                entity_id: Some(cv.code_value_id.clone()),
+                field: Some("code_value_id".to_string()),
+                message: format!("Duplicate ActivityCodeValue '{}'.", cv.code_value_id),
+                remediation: None,
+            });
+            continue;
+        }
+        let Some(&type_p6_id) = type_p6_ids.get(&cv.code_type_id) else {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Error,
+                code: "EXPORT_DANGLING_ACTIVITY_CODE_TYPE".to_string(),
+                entity_kind: Some("ActivityCodeValue".to_string()),
+                entity_id: Some(cv.code_value_id.clone()),
+                field: Some("code_type_id".to_string()),
+                message: format!(
+                    "ActivityCodeValue '{}' references unknown code_type_id '{}'.",
+                    cv.code_value_id, cv.code_type_id
+                ),
+                remediation: None,
+            });
+            continue;
+        };
+        let pid = registry.assign_or_preserve(
+            "ACTVCODE",
+            "ActivityCodeValue",
+            &cv.code_value_id,
+            cv.p6_actv_code_id.as_deref(),
+            Some("P6-ACTVC-"),
+            preserve_existing_p6_ids,
+            diagnostics,
+        );
+        value_p6_ids.insert(cv.code_value_id.clone(), (pid, type_p6_id));
+        export_values.push(ExportActivityCodeValue {
+            cemp_id: cv.code_value_id.clone(),
+            p6_actv_code_id: pid,
+            p6_actv_code_type_id: type_p6_id,
+            parent_p6_actv_code_id: cv
+                .parent_code_value_id
+                .as_ref()
+                .and_then(|p| value_p6_ids.get(p).map(|(id, _)| *id)),
+            short_name: cv.short_name.clone(),
+            name: cv.name.clone(),
+            seq_num: cv.seq_num,
+        });
+    }
+
+    let mut export_assignments = Vec::new();
+    let mut sorted_acts: Vec<&Activity> = model.activities.iter().collect();
+    sorted_acts.sort_by(|a, b| a.activity_id.cmp(&b.activity_id));
+    for act in sorted_acts {
+        let Some(&p6_task_id) = activity_p6_ids.get(&act.activity_id) else {
+            continue;
+        };
+        let mut items: Vec<PrimaveraActivityCodeAssignment> = read_ext_or_diagnose(
+            &act.adapter_extensions,
+            EXT_ACTIVITY_CODES,
+            "Activity",
+            act.activity_id.as_str(),
+            diagnostics,
+        )
+        .unwrap_or_default();
+        items.sort_by(|a, b| {
+            (&a.code_type_id, &a.code_value_id).cmp(&(&b.code_type_id, &b.code_value_id))
+        });
+        for item in items {
+            let Some(&p6_actv_code_type_id) = type_p6_ids.get(&item.code_type_id) else {
+                diagnostics.push(PrimaveraExportDiagnostic {
+                    severity: ExportDiagnosticSeverity::Error,
+                    code: "EXPORT_DANGLING_ACTIVITY_CODE_REF".to_string(),
+                    entity_kind: Some("Activity".to_string()),
+                    entity_id: Some(act.activity_id.as_str().to_string()),
+                    field: Some(EXT_ACTIVITY_CODES.to_string()),
+                    message: format!(
+                        "Activity '{}' references unknown ActivityCodeType '{}'.",
+                        act.activity_code, item.code_type_id
+                    ),
+                    remediation: None,
+                });
+                continue;
+            };
+            let Some(&(p6_actv_code_id, val_type_id)) = value_p6_ids.get(&item.code_value_id)
+            else {
+                diagnostics.push(PrimaveraExportDiagnostic {
+                    severity: ExportDiagnosticSeverity::Error,
+                    code: "EXPORT_DANGLING_ACTIVITY_CODE_REF".to_string(),
+                    entity_kind: Some("Activity".to_string()),
+                    entity_id: Some(act.activity_id.as_str().to_string()),
+                    field: Some(EXT_ACTIVITY_CODES.to_string()),
+                    message: format!(
+                        "Activity '{}' references unknown ActivityCodeValue '{}'.",
+                        act.activity_code, item.code_value_id
+                    ),
+                    remediation: None,
+                });
+                continue;
+            };
+            if val_type_id != p6_actv_code_type_id {
+                diagnostics.push(PrimaveraExportDiagnostic {
+                    severity: ExportDiagnosticSeverity::Error,
+                    code: "EXPORT_ACTIVITY_CODE_TYPE_MISMATCH".to_string(),
+                    entity_kind: Some("Activity".to_string()),
+                    entity_id: Some(act.activity_id.as_str().to_string()),
+                    field: Some(EXT_ACTIVITY_CODES.to_string()),
+                    message: format!(
+                        "Activity '{}' ActivityCodeValue '{}' does not belong to ActivityCodeType '{}'.",
+                        act.activity_code, item.code_value_id, item.code_type_id
+                    ),
+                    remediation: None,
+                });
+                continue;
+            }
+            export_assignments.push(ExportActivityCodeAssignment {
+                p6_task_id,
+                p6_actv_code_type_id,
+                p6_actv_code_id,
+            });
+        }
+    }
+
+    (export_types, export_values, export_assignments)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_entity_udfs(
+    exts: &ExtensionMap,
+    expected_table: PrimaveraUdfTargetTable,
+    entity_kind: &str,
+    entity_id: &str,
+    fk_p6_id: u64,
+    p6_proj_id: u64,
+    udf_defs: &BTreeMap<String, (u64, PrimaveraUdfTargetTable, PrimaveraUdfDataType)>,
+    out_values: &mut Vec<ExportUdfValue>,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    let mut vals: Vec<PrimaveraUdfValue> =
+        read_ext_or_diagnose(exts, EXT_UDFS, entity_kind, entity_id, diagnostics)
+            .unwrap_or_default();
+    vals.sort_by(|a, b| a.udf_type_id.cmp(&b.udf_type_id));
+    for v in vals {
+        let Some(&(p6_udf_type_id, def_table, data_type)) = udf_defs.get(&v.udf_type_id) else {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Error,
+                code: "EXPORT_DANGLING_UDF_REF".to_string(),
+                entity_kind: Some(entity_kind.to_string()),
+                entity_id: Some(entity_id.to_string()),
+                field: Some(EXT_UDFS.to_string()),
+                message: format!(
+                    "{entity_kind} '{entity_id}' references unknown UDF type '{}'.",
+                    v.udf_type_id
+                ),
+                remediation: None,
+            });
+            continue;
+        };
+        if def_table != expected_table {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Error,
+                code: "EXPORT_UDF_TABLE_MISMATCH".to_string(),
+                entity_kind: Some(entity_kind.to_string()),
+                entity_id: Some(entity_id.to_string()),
+                field: Some(EXT_UDFS.to_string()),
+                message: format!(
+                    "{entity_kind} '{entity_id}' uses UDF '{}' defined for {:?}, expected {:?}.",
+                    v.udf_type_id, def_table, expected_table
+                ),
+                remediation: None,
+            });
+            continue;
+        }
+        out_values.push(ExportUdfValue {
+            p6_udf_type_id,
+            target_table: expected_table,
+            xer_table_name: expected_table.to_p6_xer(),
+            fk_p6_id,
+            p6_proj_id,
+            data_type,
+            text_value: v.text_value,
+            number_value: v.number_value,
+            date_value: v.date_value,
+            code_id: v.code_id,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_export_udfs(
+    model: &ScheduleModel,
+    p6_proj_id: u64,
+    wbs_p6_ids: &BTreeMap<cemp_schedule::WbsId, u64>,
+    activity_p6_ids: &BTreeMap<cemp_schedule::ActivityId, u64>,
+    resource_p6_ids: &BTreeMap<cemp_schedule::ResourceId, u64>,
+    assignment_p6_ids: &BTreeMap<cemp_schedule::ResourceAssignmentId, u64>,
+    registry: &mut P6IdRegistry,
+    preserve_existing_p6_ids: bool,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+) -> (Vec<ExportUdfType>, Vec<ExportUdfValue>) {
+    let mut raw_defs: Vec<PrimaveraUdfDefinition> = read_ext_or_diagnose(
+        &model.adapter_extensions,
+        EXT_UDF_DEFINITIONS,
+        "ScheduleModel",
+        model.project.project_id.as_str(),
+        diagnostics,
+    )
+    .unwrap_or_default();
+    raw_defs.sort_by(|a, b| (&a.table, &a.udf_type_id).cmp(&(&b.table, &b.udf_type_id)));
+
+    let mut def_map: BTreeMap<String, (u64, PrimaveraUdfTargetTable, PrimaveraUdfDataType)> =
+        BTreeMap::new();
+    let mut export_defs: Vec<ExportUdfType> = Vec::with_capacity(raw_defs.len());
+    for def in raw_defs {
+        if def_map.contains_key(&def.udf_type_id) {
+            diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Error,
+                code: "EXPORT_DUPLICATE_UDF_TYPE".to_string(),
+                entity_kind: Some("UdfType".to_string()),
+                entity_id: Some(def.udf_type_id.clone()),
+                field: Some("udf_type_id".to_string()),
+                message: format!("Duplicate UDF definition '{}'.", def.udf_type_id),
+                remediation: None,
+            });
+            continue;
+        }
+        let pid = registry.assign_or_preserve(
+            "UDFTYPE",
+            "UdfType",
+            &def.udf_type_id,
+            def.p6_udf_type_id.as_deref(),
+            Some("P6-UDF-"),
+            preserve_existing_p6_ids,
+            diagnostics,
+        );
+        def_map.insert(def.udf_type_id.clone(), (pid, def.table, def.data_type));
+        export_defs.push(ExportUdfType {
+            cemp_id: def.udf_type_id,
+            p6_udf_type_id: pid,
+            target_table: def.table,
+            xer_table_name: def.table.to_p6_xer(),
+            pmxml_subject_area: def.table.to_pmxml_subject_area(),
+            name: def.name,
+            label: def.label,
+            data_type: def.data_type,
+            xer_logical_data_type: def.data_type.to_p6_xer(),
+            pmxml_data_type: def.data_type.to_pmxml_type(),
+            super_flag: def.super_flag,
+        });
+    }
+
+    let mut values = Vec::new();
+    collect_entity_udfs(
+        &model.project.adapter_extensions,
+        PrimaveraUdfTargetTable::Project,
+        "Project",
+        model.project.project_id.as_str(),
+        p6_proj_id,
+        p6_proj_id,
+        &def_map,
+        &mut values,
+        diagnostics,
+    );
+    for w in &model.wbs {
+        if let Some(&wid) = wbs_p6_ids.get(&w.wbs_id) {
+            collect_entity_udfs(
+                &w.adapter_extensions,
+                PrimaveraUdfTargetTable::ProjWbs,
+                "WbsElement",
+                w.wbs_id.as_str(),
+                wid,
+                p6_proj_id,
+                &def_map,
+                &mut values,
+                diagnostics,
+            );
+        }
+    }
+    for act in &model.activities {
+        if let Some(&tid) = activity_p6_ids.get(&act.activity_id) {
+            collect_entity_udfs(
+                &act.adapter_extensions,
+                PrimaveraUdfTargetTable::Task,
+                "Activity",
+                act.activity_id.as_str(),
+                tid,
+                p6_proj_id,
+                &def_map,
+                &mut values,
+                diagnostics,
+            );
+        }
+    }
+    for r in &model.resources {
+        if let Some(&rid) = resource_p6_ids.get(&r.resource_id) {
+            collect_entity_udfs(
+                &r.adapter_extensions,
+                PrimaveraUdfTargetTable::Rsrc,
+                "Resource",
+                r.resource_id.as_str(),
+                rid,
+                p6_proj_id,
+                &def_map,
+                &mut values,
+                diagnostics,
+            );
+        }
+    }
+    for asn in &model.resource_assignments {
+        if let Some(&trid) = assignment_p6_ids.get(&asn.resource_assignment_id) {
+            collect_entity_udfs(
+                &asn.adapter_extensions,
+                PrimaveraUdfTargetTable::TaskRsrc,
+                "ResourceAssignment",
+                asn.resource_assignment_id.as_str(),
+                trid,
+                p6_proj_id,
+                &def_map,
+                &mut values,
+                diagnostics,
+            );
+        }
+    }
+    values.sort_by_key(|a| (a.p6_udf_type_id, a.fk_p6_id));
+    (export_defs, values)
+}
+
+fn build_export_baseline(
+    model: &ScheduleModel,
+    _primary_p6_proj_id: u64,
+    registry: &mut P6IdRegistry,
+    preserve_existing_p6_ids: bool,
+    diagnostics: &mut Vec<PrimaveraExportDiagnostic>,
+    feature_notes: &mut Vec<FeatureLossRecord>,
+) -> Option<ExportBaselineProject> {
+    let mut base: PrimaveraBaselineSummary = read_ext_or_diagnose(
+        &model.adapter_extensions,
+        EXT_BASELINE,
+        "ScheduleModel",
+        model.project.project_id.as_str(),
+        diagnostics,
+    )?;
+
+    let p6_proj_id = registry.assign_or_preserve(
+        "PROJECT",
+        "BaselineProject",
+        &base.baseline_id,
+        base.p6_baseline_proj_id.as_deref(),
+        Some("P6-BLPROJ-"),
+        preserve_existing_p6_ids,
+        diagnostics,
+    );
+
+    base.activities
+        .sort_by(|a, b| (&a.activity_code, &a.p6_task_id).cmp(&(&b.activity_code, &b.p6_task_id)));
+    let mut activities = Vec::with_capacity(base.activities.len());
+    for (idx, item) in base.activities.iter().enumerate() {
+        let key = format!("{}:{}", base.baseline_id, item.activity_code);
+        let p6_task_id = registry.assign_or_preserve(
+            "TASK",
+            "BaselineActivity",
+            &key,
+            item.p6_task_id.as_deref(),
+            Some("P6-BLTASK-"),
+            preserve_existing_p6_ids,
+            diagnostics,
+        );
+        let _ = idx;
+        activities.push(ExportBaselineActivity {
+            p6_task_id,
+            activity_code: item.activity_code.clone(),
+            name: item.name.clone(),
+            planned_start: item.planned_start.clone(),
+            planned_finish: item.planned_finish.clone(),
+            planned_duration_hours: item.planned_duration_hours,
+            actual_start: item.actual_start.clone(),
+            actual_finish: item.actual_finish.clone(),
+        });
+    }
+
+    if activities.is_empty() {
+        feature_notes.push(FeatureLossRecord {
+            entity_kind: "Baseline".to_string(),
+            entity_id: Some(base.baseline_id.clone()),
+            field: "baseline_activities".to_string(),
+            equivalence: ComparisonEquivalence::NormalizedRepresentation,
+            detail: "Baseline summary has zero embedded task snapshots (reference-only metadata); no linked baseline TASK rows emitted.".to_string(),
+        });
+    }
+
+    Some(ExportBaselineProject {
+        baseline_id: base.baseline_id,
+        p6_proj_id,
+        short_name: base.short_name,
+        name: base.name,
+        baseline_type: base.baseline_type,
+        is_embedded_in_source: base.is_embedded_in_source,
+        data_date: base.data_date,
+        planned_start: base.planned_start,
+        planned_finish: base.planned_finish,
+        activities,
+    })
 }

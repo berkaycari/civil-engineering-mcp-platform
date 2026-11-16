@@ -10,7 +10,7 @@
 //! - Duplicate tables, duplicate columns, unknown record tags, and field-count
 //!   mismatches are handled explicitly according to [`XerParseMode`].
 
-use crate::encoding::{compute_xer_bytes_sha256, decode_xer_bytes, XerEncodingError};
+use crate::encoding::{compute_xer_bytes_sha256, decode_xer_bytes_with_warnings, XerEncodingError};
 use crate::xer_model::{
     XerAuditCategory, XerAuditIssue, XerAuditSeverity, XerDocument, XerHeader, XerParseMode,
     XerReadOptions, XerRow, XerTable, XER_DOCUMENT_SCHEMA_VERSION,
@@ -87,7 +87,8 @@ pub fn parse_xer_bytes(
     options: &XerReadOptions,
 ) -> Result<XerDocument, XerParseError> {
     let source_sha256 = compute_xer_bytes_sha256(bytes);
-    let (decoded, detected_encoding) = decode_xer_bytes(bytes, options.encoding, &options.limits)?;
+    let (decoded, detected_encoding, encoding_warnings) =
+        decode_xer_bytes_with_warnings(bytes, options.encoding, &options.limits)?;
 
     if decoded.len() > options.limits.max_parsed_bytes {
         return Err(XerParseError::ParsedSizeLimitExceeded {
@@ -102,7 +103,24 @@ pub fn parse_xer_bytes(
     let mut table_order: Vec<String> = Vec::new();
     let mut total_rows: usize = 0;
     let mut end_marker_line: Option<usize> = None;
-    let mut diagnostics: Vec<XerAuditIssue> = Vec::new();
+    let mut diagnostics: Vec<XerAuditIssue> = encoding_warnings
+        .iter()
+        .map(|msg| XerAuditIssue {
+            severity: XerAuditSeverity::Warning,
+            category: XerAuditCategory::Encoding,
+            code: "XER_HEURISTIC_ENCODING_FALLBACK".to_string(),
+            table: None,
+            row_index: None,
+            source_line: None,
+            field: None,
+            entity_id: None,
+            message: msg.clone(),
+            remediation: Some(
+                "Specify an explicit XerEncoding (for example 'windows1254' for Turkish P6 exports or 'windows1252') to avoid heuristic ambiguity."
+                    .to_string(),
+            ),
+        })
+        .collect();
 
     for (idx, raw_line_with_cr) in decoded.split('\n').enumerate() {
         let line_no = idx + 1;
@@ -421,6 +439,7 @@ pub fn parse_xer_bytes(
         source_sha256,
         byte_len: bytes.len(),
         detected_encoding,
+        encoding_warnings,
         header,
         tables,
         table_order,

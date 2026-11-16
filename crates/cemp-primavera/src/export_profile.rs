@@ -239,16 +239,24 @@ impl PrimaveraExportCapabilities {
                 supported_features: vec![
                     "PROJECT_SINGLE_EXPORT".to_string(),
                     "PROJWBS_HIERARCHY".to_string(),
+                    "COST_ACCOUNT_HIERARCHY_ACCOUNT".to_string(),
                     "TASK_CORE_AND_CONSTRAINTS".to_string(),
                     "CALENDAR_SEXP_WEEK_AND_EXCEPTIONS".to_string(),
                     "RSRC_RSRCRATE_AND_TASKRSRC".to_string(),
                     "CURRTYPE_AND_UMEASURE".to_string(),
+                    "ACTIVITY_CODES_ACTVTYPE_ACTVCODE_TASKACTV".to_string(),
+                    "USER_DEFINED_FIELDS_UDFTYPE_UDFVALUE".to_string(),
+                    "BASELINE_LINKED_PROJECT_AND_SNAPSHOT".to_string(),
                 ],
                 supported_dependency_types: common_deps,
                 supported_resource_and_cost_fields: vec![
+                    "ACCOUNT.acct_short_name".to_string(),
+                    "ACCOUNT.parent_acct_id".to_string(),
                     "RSRC.rsrc_short_name".to_string(),
                     "RSRC.rsrc_type".to_string(),
                     "RSRCRATE.cost_per_qty".to_string(),
+                    "TASK.acct_id".to_string(),
+                    "TASKRSRC.acct_id".to_string(),
                     "TASKRSRC.target_qty".to_string(),
                     "TASKRSRC.act_reg_qty".to_string(),
                     "TASKRSRC.remain_qty".to_string(),
@@ -259,8 +267,8 @@ impl PrimaveraExportCapabilities {
                 unsupported_features: vec![
                     "PER_LINK_LAG_CALENDAR_24H_OR_EXPLICIT".to_string(),
                     "STANDALONE_ACTIVITY_DIRECT_CONTROL_COST_WITHOUT_TASKRSRC".to_string(),
-                    "COST_ACCOUNT_HIERARCHY_EXPORT".to_string(),
-                    "BASELINES_AND_SCENARIOS".to_string(),
+                    "BASELINE_FULL_EARNED_VALUE_PERIOD_SPREADS_AND_MULTI_SCENARIO_DIFFS"
+                        .to_string(),
                     "FX_CONVERSION_HISTORY".to_string(),
                     "MULTI_CONSTRAINT_CUSTOM_CALENDAR_EXCEPTIONS_RECURRING".to_string(),
                 ],
@@ -281,16 +289,24 @@ impl PrimaveraExportCapabilities {
                     "APIBusinessObjects_ROOT".to_string(),
                     "CURRENCY_AND_PROJECT".to_string(),
                     "WBS_HIERARCHY".to_string(),
+                    "COST_ACCOUNT_HIERARCHY".to_string(),
                     "ACTIVITY_AND_PRIMARY_SECONDARY_CONSTRAINTS".to_string(),
                     "CALENDAR_STANDARD_WEEK_AND_EXCEPTIONS".to_string(),
                     "RESOURCE_AND_RESOURCE_ASSIGNMENT".to_string(),
                     "RELATIONSHIP_LAG_AND_DATES".to_string(),
+                    "ACTIVITY_CODE_TYPES_CODES_AND_ASSIGNMENTS".to_string(),
+                    "UDF_TYPES_AND_ENTITY_VALUES".to_string(),
+                    "BASELINE_PROJECT_AND_ACTIVITY_SNAPSHOTS".to_string(),
                 ],
                 supported_dependency_types: common_deps,
                 supported_resource_and_cost_fields: vec![
+                    "CostAccount.Id".to_string(),
+                    "CostAccount.ParentObjectId".to_string(),
+                    "Activity.CostAccountObjectId".to_string(),
                     "Resource.Id".to_string(),
                     "Resource.Type".to_string(),
                     "Resource.PricePerUnit".to_string(),
+                    "ResourceAssignment.CostAccountObjectId".to_string(),
                     "ResourceAssignment.PlannedUnits".to_string(),
                     "ResourceAssignment.ActualUnits".to_string(),
                     "ResourceAssignment.RemainingUnits".to_string(),
@@ -302,8 +318,8 @@ impl PrimaveraExportCapabilities {
                     "PER_LINK_LAG_CALENDAR_24H_OR_EXPLICIT".to_string(),
                     "STANDALONE_ACTIVITY_DIRECT_CONTROL_COST_WITHOUT_RESOURCE_ASSIGNMENT"
                         .to_string(),
-                    "COST_ACCOUNT_HIERARCHY_EXPORT".to_string(),
-                    "BASELINES_AND_SCENARIOS".to_string(),
+                    "BASELINE_FULL_EARNED_VALUE_PERIOD_SPREADS_AND_MULTI_SCENARIO_DIFFS"
+                        .to_string(),
                     "AUTHORITATIVE_ORACLE_XSD_NOT_BUNDLED".to_string(),
                 ],
                 checksum_policy_note: "Native P6 PMXML checksum/signature behavior is marked NotGeneratedUnverified without an authoritative P6 fixture."
@@ -445,6 +461,20 @@ pub struct PrimaveraExportEntityCounts {
     pub resource_count: usize,
     pub resource_assignment_count: usize,
     pub currency_count: usize,
+    #[serde(default)]
+    pub cost_account_count: usize,
+    #[serde(default)]
+    pub activity_code_type_count: usize,
+    #[serde(default)]
+    pub activity_code_value_count: usize,
+    #[serde(default)]
+    pub activity_code_assignment_count: usize,
+    #[serde(default)]
+    pub udf_type_count: usize,
+    #[serde(default)]
+    pub udf_value_count: usize,
+    #[serde(default)]
+    pub baseline_activity_count: usize,
 }
 
 /// Post-serialization structural & round-trip validation report.
