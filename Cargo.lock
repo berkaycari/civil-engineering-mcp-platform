@@ -144,10 +144,14 @@ name = "cemp-dxf"
 version = "0.1.0"
 dependencies = [
  "cemp-geometry",
+ "cemp-project",
  "cemp-units",
  "dxf",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
  "uuid",
 ]

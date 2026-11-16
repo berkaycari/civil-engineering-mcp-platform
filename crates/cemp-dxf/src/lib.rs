@@ -16,13 +16,31 @@
 //! LINE, CIRCLE, ARC, LWPOLYLINE, and planar legacy 2D POLYLINE. Unsupported
 //! entities remain explicit strict errors or permissive warnings.
 
+pub mod cad_model;
 pub mod error;
+pub mod query;
+pub mod raw_scan;
 pub mod reader;
 pub mod units;
 pub mod workflow;
 pub mod writer;
 
+pub use cad_model::{
+    convert_dxf_entity, convert_raw_hatch, expand_block_hierarchy_checked,
+    extract_block_definitions, extract_layer_records, resolve_drawing_units,
+    strip_mtext_formatting, DxfAttributeDefinitionInfo, DxfAttributeInfo, DxfBlockDefinition,
+    DxfCadEntity, DxfCadEntityKind, DxfDimensionSubtype, DxfLayerRecord, DxfVertex2D, DxfVertex3D,
+};
 pub use error::{DxfError, UnsupportedEntityWarning};
+pub use query::{
+    inspect_dxf_blocks_and_text, load_dxf_document, query_dxf_entities, DxfBboxQuery,
+    DxfBlocksAndTextReport, DxfBlocksAndTextRequest, DxfPropertyFilter, DxfQueryRequest,
+    DxfQueryResponse, DEFAULT_DXF_QUERY_LIMIT, MAX_DXF_QUERY_LIMIT,
+};
+pub use raw_scan::{
+    compute_bytes_sha256, scan_raw_dxf_bytes, DxfRawCodePair, RawDxfScan, RawHatchEntity,
+    RawLayerMeta, RawPreservedEntity,
+};
 pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;
 pub use workflow::{

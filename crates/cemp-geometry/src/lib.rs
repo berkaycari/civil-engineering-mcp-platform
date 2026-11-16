@@ -21,6 +21,7 @@ pub mod line;
 pub mod measurement;
 pub mod point;
 pub mod polyline;
+pub mod spatial3d;
 pub mod tolerance;
 pub mod validation;
 pub mod vector;
@@ -38,6 +39,7 @@ pub use line::LineSegment2;
 pub use measurement::{area, closed_polyline_area, closed_polyline_area_with_tolerance, length};
 pub use point::Point2;
 pub use polyline::{DirectedArc2, Polyline2, PolylineSegment2, PolylineVertex2};
+pub use spatial3d::{BoundingBox3, Point3, Vector3};
 pub use tolerance::{normalize_angle, GeometricTolerance};
 pub use validation::{
     detect_gaps, validate_model, DiagnosticSeverity, ValidationDiagnostic, ValidationReport,

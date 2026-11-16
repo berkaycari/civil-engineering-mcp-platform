@@ -40,6 +40,18 @@ pub enum DxfError {
 
     #[error("DXF export readback verification failed: {0}")]
     ExportVerificationFailed(String),
+
+    #[error("Stale drawing state or revision mismatch: expected fingerprint '{expected}', actual '{actual}'")]
+    StaleDrawingRevision { expected: String, actual: String },
+
+    #[error("Cyclic block reference detected: {cycle_path:?}")]
+    CyclicBlockReference { cycle_path: Vec<String> },
+
+    #[error("Invalid DXF query parameter: {0}")]
+    InvalidQuery(String),
+
+    #[error("DXF mutation validation or authorization failed: {0}")]
+    MutationError(String),
 }
 
 impl From<dxf::DxfError> for DxfError {

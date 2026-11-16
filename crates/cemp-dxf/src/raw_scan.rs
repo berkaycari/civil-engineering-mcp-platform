@@ -1,0 +1,569 @@
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::io::BufRead;
+
+/// Single DXF group code + raw string value pair preserved for lossless entity round-trip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfRawCodePair {
+    pub code: i32,
+    pub value: String,
+}
+
+/// Raw DXF layer table flags missing from `dxf` 0.6.2's `tables::Layer` struct.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawLayerMeta {
+    pub flags: i32,
+    pub is_frozen: bool,
+    pub is_locked: bool,
+    pub color_raw: Option<i16>,
+    pub is_on: bool,
+    pub linetype: Option<String>,
+}
+
+/// Parsed raw `HATCH` entity extracted from ASCII DXF code pairs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawHatchEntity {
+    pub handle: Option<String>,
+    pub layer: String,
+    pub color_index: Option<i16>,
+    pub pattern_name: String,
+    pub solid_fill: bool,
+    pub associative: bool,
+    pub hatch_style: i32,
+    pub angle_deg: f64,
+    pub scale_or_spacing: f64,
+    pub elevation_raw: f64,
+    pub normal: [f64; 3],
+    pub boundary_loop_count: usize,
+    pub seed_point_count: usize,
+    /// Raw coordinate bounds in DXF drawing units (before unit scaling).
+    pub raw_bounds: Option<([f64; 3], [f64; 3])>,
+    pub in_block_name: Option<String>,
+    pub raw_pairs: Vec<DxfRawCodePair>,
+}
+
+/// Lossless raw record for any entity inside `ENTITIES` that is unsupported by `dxf` 0.6.2
+/// or preserved outside `cemp-dxf`'s structured mutation builders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawPreservedEntity {
+    pub entity_type: String,
+    pub handle: Option<String>,
+    pub layer: String,
+    pub raw_pairs: Vec<DxfRawCodePair>,
+}
+
+/// Result of a single-pass raw ASCII DXF scan.
+#[derive(Debug, Clone, Default)]
+pub struct RawDxfScan {
+    pub is_ascii: bool,
+    pub layer_flags: BTreeMap<String, RawLayerMeta>,
+    pub model_hatches: Vec<RawHatchEntity>,
+    pub block_hatches: BTreeMap<String, Vec<RawHatchEntity>>,
+    pub model_unsupported: Vec<RawPreservedEntity>,
+}
+
+pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+fn dxf_062_recognized_entity_types() -> HashSet<&'static str> {
+    [
+        "3DFACE",
+        "3DSOLID",
+        "ACAD_PROXY_ENTITY",
+        "ARC",
+        "ARCALIGNEDTEXT",
+        "ATTDEF",
+        "ATTRIB",
+        "BODY",
+        "CIRCLE",
+        "DIMENSION",
+        "ELLIPSE",
+        "HELIX",
+        "INSERT",
+        "LEADER",
+        "LIGHT",
+        "LINE",
+        "LWPOLYLINE",
+        "MLINE",
+        "MTEXT",
+        "OLEFRAME",
+        "OLE2FRAME",
+        "POINT",
+        "POLYLINE",
+        "RAY",
+        "REGION",
+        "RTEXT",
+        "SECTION",
+        "SEQEND",
+        "SHAPE",
+        "SOLID",
+        "SPLINE",
+        "TEXT",
+        "TOLERANCE",
+        "TRACE",
+        "DGNUNDERLAY",
+        "DWFUNDERLAY",
+        "PDFUNDERLAY",
+        "VERTEX",
+        "WIPEOUT",
+        "XLINE",
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Entity types that `dxf` 0.6.2 reads into `dxf::Drawing` as stubs or unsupported wrappers,
+/// or skips completely, whose raw DXF code pairs should be preserved losslessly on re-save.
+fn is_handled_structured_dxf_type(entity_type: &str) -> bool {
+    matches!(
+        entity_type.to_ascii_uppercase().as_str(),
+        "LINE"
+            | "CIRCLE"
+            | "ARC"
+            | "LWPOLYLINE"
+            | "POLYLINE"
+            | "VERTEX"
+            | "SEQEND"
+            | "TEXT"
+            | "MTEXT"
+            | "INSERT"
+            | "ATTRIB"
+            | "ATTDEF"
+            | "DIMENSION"
+            | "SPLINE"
+            | "ELLIPSE"
+            | "3DFACE"
+            | "POINT"
+    )
+}
+
+pub fn scan_raw_dxf_bytes(bytes: &[u8]) -> RawDxfScan {
+    if bytes.starts_with(b"AutoCAD Binary DXF") {
+        return RawDxfScan::default();
+    }
+
+    let mut scan = RawDxfScan {
+        is_ascii: true,
+        ..Default::default()
+    };
+
+    let recognized = dxf_062_recognized_entity_types();
+    let mut cursor = std::io::Cursor::new(bytes);
+    let mut code_line = String::new();
+    let mut val_line = String::new();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        None,
+        Tables,
+        Blocks,
+        Entities,
+        Other,
+    }
+
+    let mut section = Section::None;
+    let mut in_layer_table = false;
+    let mut current_layer: Option<(String, RawLayerMeta)> = None;
+    let mut current_block_name: Option<String> = None;
+    let mut current_entity_type: Option<String> = None;
+    let mut current_entity_pairs: Vec<DxfRawCodePair> = Vec::new();
+    let mut expecting_section_name = false;
+    let mut expecting_table_name = false;
+
+    let flush_layer = |current: &mut Option<(String, RawLayerMeta)>,
+                       map: &mut BTreeMap<String, RawLayerMeta>| {
+        if let Some((name, meta)) = current.take() {
+            if !name.is_empty() {
+                map.insert(name, meta);
+            }
+        }
+    };
+
+    let flush_entity = |section: Section,
+                        block_name: &Option<String>,
+                        etype: &mut Option<String>,
+                        pairs: &mut Vec<DxfRawCodePair>,
+                        scan: &mut RawDxfScan,
+                        recognized: &HashSet<&'static str>| {
+        let Some(entity_type) = etype.take() else {
+            pairs.clear();
+            return;
+        };
+        let taken_pairs = std::mem::take(pairs);
+        let upper = entity_type.to_ascii_uppercase();
+
+        if upper == "HATCH" {
+            let hatch = parse_raw_hatch(taken_pairs, block_name.clone());
+            if section == Section::Blocks {
+                if let Some(bname) = block_name {
+                    scan.block_hatches
+                        .entry(bname.clone())
+                        .or_default()
+                        .push(hatch);
+                }
+            } else if section == Section::Entities {
+                scan.model_hatches.push(hatch);
+            }
+            return;
+        }
+
+        if section == Section::Entities
+            && (!recognized.contains(upper.as_str()) || !is_handled_structured_dxf_type(&upper))
+        {
+            // Keep lossless raw entity pairs for entities skipped by `dxf` 0.6.2 (e.g. MULTILEADER,
+            // custom AEC entities) and unsupported structured DXF types.
+            if !recognized.contains(upper.as_str()) {
+                let mut handle = None;
+                let mut layer = "0".to_string();
+                for p in &taken_pairs {
+                    match p.code {
+                        5 if !p.value.is_empty() => handle = Some(p.value.to_ascii_uppercase()),
+                        8 if !p.value.is_empty() => layer = p.value.clone(),
+                        _ => {}
+                    }
+                }
+                scan.model_unsupported.push(RawPreservedEntity {
+                    entity_type: upper,
+                    handle,
+                    layer,
+                    raw_pairs: taken_pairs,
+                });
+            }
+        }
+    };
+
+    loop {
+        code_line.clear();
+        let n1 = match cursor.read_line(&mut code_line) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n1 == 0 {
+            break;
+        }
+        val_line.clear();
+        let n2 = match cursor.read_line(&mut val_line) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n2 == 0 {
+            break;
+        }
+
+        let Ok(code) = code_line.trim().parse::<i32>() else {
+            continue;
+        };
+        let val = val_line.trim_end_matches(['\r', '\n']).to_string();
+
+        if code == 0 {
+            flush_entity(
+                section,
+                &current_block_name,
+                &mut current_entity_type,
+                &mut current_entity_pairs,
+                &mut scan,
+                &recognized,
+            );
+            flush_layer(&mut current_layer, &mut scan.layer_flags);
+            expecting_section_name = false;
+            expecting_table_name = false;
+
+            let upper_val = val.trim().to_ascii_uppercase();
+            if upper_val == "SECTION" {
+                expecting_section_name = true;
+                continue;
+            }
+            if upper_val == "ENDSEC" {
+                section = Section::None;
+                in_layer_table = false;
+                current_block_name = None;
+                continue;
+            }
+            if upper_val == "EOF" {
+                break;
+            }
+
+            match section {
+                Section::Tables => {
+                    if upper_val == "TABLE" {
+                        in_layer_table = false;
+                        expecting_table_name = true;
+                    } else if upper_val == "ENDTAB" {
+                        in_layer_table = false;
+                    } else if in_layer_table && upper_val == "LAYER" {
+                        current_layer = Some((
+                            String::new(),
+                            RawLayerMeta {
+                                is_on: true,
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                Section::Blocks => {
+                    if upper_val == "BLOCK" {
+                        current_block_name = Some(String::new());
+                    } else if upper_val == "ENDBLK" {
+                        current_block_name = None;
+                    } else {
+                        current_entity_type = Some(upper_val);
+                    }
+                }
+                Section::Entities => {
+                    current_entity_type = Some(upper_val);
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if expecting_section_name && code == 2 {
+            expecting_section_name = false;
+            section = match val.trim().to_ascii_uppercase().as_str() {
+                "TABLES" => Section::Tables,
+                "BLOCKS" => Section::Blocks,
+                "ENTITIES" => Section::Entities,
+                _ => Section::Other,
+            };
+            continue;
+        }
+
+        if expecting_table_name && code == 2 {
+            expecting_table_name = false;
+            in_layer_table = val.trim().eq_ignore_ascii_case("LAYER");
+            continue;
+        }
+
+        if let Some((ref mut layer_name, ref mut meta)) = current_layer {
+            match code {
+                2 => *layer_name = val.trim().to_string(),
+                70 => {
+                    if let Ok(flags) = val.trim().parse::<i32>() {
+                        meta.flags = flags;
+                        meta.is_frozen = (flags & 1) != 0;
+                        meta.is_locked = (flags & 4) != 0;
+                    }
+                }
+                62 => {
+                    if let Ok(c) = val.trim().parse::<i16>() {
+                        meta.color_raw = Some(c);
+                        meta.is_on = c >= 0;
+                    }
+                }
+                6 => meta.linetype = Some(val.trim().to_string()),
+                _ => {}
+            }
+            continue;
+        }
+
+        if section == Section::Blocks && current_entity_type.is_none() {
+            if let Some(ref mut bname) = current_block_name {
+                if bname.is_empty() && code == 2 {
+                    *bname = val.trim().to_string();
+                }
+            }
+            continue;
+        }
+
+        if current_entity_type.is_some() {
+            current_entity_pairs.push(DxfRawCodePair { code, value: val });
+        }
+    }
+
+    flush_entity(
+        section,
+        &current_block_name,
+        &mut current_entity_type,
+        &mut current_entity_pairs,
+        &mut scan,
+        &recognized,
+    );
+    flush_layer(&mut current_layer, &mut scan.layer_flags);
+
+    scan
+}
+
+fn parse_raw_hatch(pairs: Vec<DxfRawCodePair>, in_block_name: Option<String>) -> RawHatchEntity {
+    let mut handle = None;
+    let mut layer = "0".to_string();
+    let mut color_index = None;
+    let mut pattern_name = "SOLID".to_string();
+    let mut solid_fill = false;
+    let mut associative = false;
+    let mut hatch_style = 0;
+    let mut angle_deg = 0.0;
+    let mut scale_or_spacing = 1.0;
+    let mut elevation_raw = 0.0;
+    let mut normal = [0.0, 0.0, 1.0];
+    let mut boundary_loop_count = 0usize;
+    let mut seed_point_count = 0usize;
+
+    let mut cur_x: Option<f64> = None;
+    let mut cur_y: Option<f64> = None;
+    let mut min_pt = [f64::INFINITY; 3];
+    let mut max_pt = [f64::NEG_INFINITY; 3];
+    let mut any_pt = false;
+    let mut seen_base_elevation = false;
+
+    let record_xy = |x: f64,
+                     y: f64,
+                     z: f64,
+                     min_pt: &mut [f64; 3],
+                     max_pt: &mut [f64; 3],
+                     any_pt: &mut bool| {
+        if x.is_finite() && y.is_finite() && z.is_finite() {
+            *any_pt = true;
+            min_pt[0] = min_pt[0].min(x);
+            min_pt[1] = min_pt[1].min(y);
+            min_pt[2] = min_pt[2].min(z);
+            max_pt[0] = max_pt[0].max(x);
+            max_pt[1] = max_pt[1].max(y);
+            max_pt[2] = max_pt[2].max(z);
+        }
+    };
+
+    for p in &pairs {
+        let v = p.value.trim();
+        match p.code {
+            5 if !v.is_empty() => handle = Some(v.to_ascii_uppercase()),
+            8 if !v.is_empty() => layer = v.to_string(),
+            62 => {
+                if let Ok(c) = v.parse::<i16>() {
+                    if c != 256 {
+                        color_index = Some(c);
+                    }
+                }
+            }
+            2 => pattern_name = v.to_string(),
+            70 => {
+                if let Ok(flag) = v.parse::<i32>() {
+                    solid_fill = flag != 0;
+                }
+            }
+            71 => {
+                if let Ok(flag) = v.parse::<i32>() {
+                    associative = flag != 0;
+                }
+            }
+            75 => {
+                if let Ok(s) = v.parse::<i32>() {
+                    hatch_style = s;
+                }
+            }
+            52 => {
+                if let Ok(a) = v.parse::<f64>() {
+                    if a.is_finite() {
+                        angle_deg = a;
+                    }
+                }
+            }
+            41 => {
+                if let Ok(s) = v.parse::<f64>() {
+                    if s.is_finite() {
+                        scale_or_spacing = s;
+                    }
+                }
+            }
+            91 => {
+                if let Ok(n) = v.parse::<usize>() {
+                    boundary_loop_count = n;
+                }
+            }
+            98 => {
+                if let Ok(n) = v.parse::<usize>() {
+                    seed_point_count = n;
+                }
+            }
+            30 => {
+                if let Ok(z) = v.parse::<f64>() {
+                    if z.is_finite() && !seen_base_elevation {
+                        elevation_raw = z;
+                        seen_base_elevation = true;
+                    }
+                }
+            }
+            210 => {
+                if let Ok(nx) = v.parse::<f64>() {
+                    if nx.is_finite() {
+                        normal[0] = nx;
+                    }
+                }
+            }
+            220 => {
+                if let Ok(ny) = v.parse::<f64>() {
+                    if ny.is_finite() {
+                        normal[1] = ny;
+                    }
+                }
+            }
+            230 => {
+                if let Ok(nz) = v.parse::<f64>() {
+                    if nz.is_finite() {
+                        normal[2] = nz;
+                    }
+                }
+            }
+            10 => {
+                if let (Some(x), Some(y)) = (cur_x.take(), cur_y.take()) {
+                    record_xy(x, y, elevation_raw, &mut min_pt, &mut max_pt, &mut any_pt);
+                }
+                if let Ok(x) = v.parse::<f64>() {
+                    cur_x = Some(x);
+                }
+            }
+            20 => {
+                if let Ok(y) = v.parse::<f64>() {
+                    cur_y = Some(y);
+                    if let (Some(x), Some(y2)) = (cur_x.take(), cur_y.take()) {
+                        record_xy(x, y2, elevation_raw, &mut min_pt, &mut max_pt, &mut any_pt);
+                    }
+                }
+            }
+            11 => {
+                if let Ok(x) = v.parse::<f64>() {
+                    cur_x = Some(x);
+                }
+            }
+            21 => {
+                if let Ok(y) = v.parse::<f64>() {
+                    if let Some(x) = cur_x.take() {
+                        record_xy(x, y, elevation_raw, &mut min_pt, &mut max_pt, &mut any_pt);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let (Some(x), Some(y)) = (cur_x, cur_y) {
+        record_xy(x, y, elevation_raw, &mut min_pt, &mut max_pt, &mut any_pt);
+    }
+
+    let raw_bounds = if any_pt && min_pt.iter().all(|v| v.is_finite()) {
+        Some((min_pt, max_pt))
+    } else {
+        None
+    };
+
+    RawHatchEntity {
+        handle,
+        layer,
+        color_index,
+        pattern_name,
+        solid_fill,
+        associative,
+        hatch_style,
+        angle_deg,
+        scale_or_spacing,
+        elevation_raw,
+        normal,
+        boundary_loop_count,
+        seed_point_count,
+        raw_bounds,
+        in_block_name,
+        raw_pairs: pairs,
+    }
+}
