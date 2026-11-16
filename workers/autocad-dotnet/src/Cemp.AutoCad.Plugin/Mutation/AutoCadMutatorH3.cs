@@ -153,6 +153,7 @@ public static class AutoCadMutatorH3
         var allCreated = new List<string>();
         var allModified = new List<string>();
         var allErased = new List<string>();
+        int totalCheckedPostconditions = 0;
 
         using (DocumentLock docLock = targetDoc.LockDocument())
         {
@@ -166,7 +167,11 @@ public static class AutoCadMutatorH3
                 var cModified = new List<string>();
                 var cErased = new List<string>();
 
+                // Snapshot pre-mutation state in a separate read-only transaction before mutating
+                SnapshotPreChunkState(db, slice, out var preEntities, out var preLayers);
+
                 using Transaction tr = db.TransactionManager.StartTransaction();
+                bool committed = false;
                 try
                 {
                     if (request.FailOnChunkIndex == cIdx)
@@ -176,13 +181,66 @@ public static class AutoCadMutatorH3
 
                     ExecuteChunkOps(db, tr, slice, cCreated, cModified, cErased);
                     tr.Commit();
+                    committed = true;
 
-                    // Readback verification inside fresh read transaction
-                    VerifyHandlesReadback(db, cCreated, cErased);
+                    // Build independent expected postconditions from pre-state + validated ops
+                    var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                        preEntities, preLayers, slice, cCreated, cModified, cErased);
+
+                    if (!string.IsNullOrWhiteSpace(request.InjectReadbackMismatchTarget) && cIdx == 0)
+                    {
+                        manifest.ModifiedEntities[request.InjectReadbackMismatchTarget!] = new EntityPostconditionSnapshot
+                        {
+                            Handle = request.InjectReadbackMismatchTarget!,
+                            EntityType = "__INJECTED_MISMATCH__",
+                            Layer = "__INJECTED_LAYER__"
+                        };
+                    }
+
+                    // Independent readback in a brand-new read-only transaction
+                    PostconditionVerificationResult verification = VerifyChunkPostconditionsReadOnly(
+                        db, manifest, (int)db.Insunits);
 
                     allCreated.AddRange(cCreated);
                     allModified.AddRange(cModified);
                     allErased.AddRange(cErased);
+
+                    if (!verification.Verified)
+                    {
+                        bool anyPriorCommitted = chunkRecords.Any(r => r.Status == "committed");
+                        chunkRecords.Add(new AutoCadEditChunkRecordDto
+                        {
+                            ChunkIndex = cIdx,
+                            OpStart = start,
+                            OpEndExclusive = start + count,
+                            Status = "committed_unverified",
+                            CreatedHandles = cCreated,
+                            ModifiedHandles = cModified,
+                            ErasedHandles = cErased,
+                            Error = $"Readback mismatch ({verification.Mismatches.Count} mismatch(es))"
+                        });
+
+                        return new AutoCadEditApplyResponse
+                        {
+                            InstanceId = instanceId,
+                            DocumentId = docId,
+                            TransactionState = anyPriorCommitted ? "partial_chunk_failure" : "readback_mismatch",
+                            GloballyAtomic = totalChunks == 1,
+                            ReconciliationRequired = true,
+                            ReadbackVerified = false,
+                            ReadbackMismatches = verification.Mismatches,
+                            VerificationSummary = $"Committed chunk {cIdx} failed independent readback verification ({verification.Mismatches.Count} mismatch(es)).",
+                            ChunkCount = totalChunks,
+                            CreatedHandles = allCreated,
+                            ModifiedHandles = allModified,
+                            ErasedHandles = allErased,
+                            UpdatedDrawingStateDigest = PreviewTokenHelper.ComputeDrawingStateDigest(
+                                docId, AutoCadInspectorH3.ReadDbmod(true), editCounters.GetOrAdd(docId, 0L), (int)db.Insunits),
+                            Chunks = chunkRecords
+                        };
+                    }
+
+                    totalCheckedPostconditions += verification.CheckedPostconditions;
 
                     chunkRecords.Add(new AutoCadEditChunkRecordDto
                     {
@@ -197,25 +255,41 @@ public static class AutoCadMutatorH3
                 }
                 catch (Exception ex)
                 {
-                    tr.Abort();
+                    if (!committed)
+                    {
+                        tr.Abort();
+                    }
                     chunkRecords.Add(new AutoCadEditChunkRecordDto
                     {
                         ChunkIndex = cIdx,
                         OpStart = start,
                         OpEndExclusive = start + count,
-                        Status = "rolled_back",
+                        Status = committed ? "committed_unverified" : "rolled_back",
+                        CreatedHandles = committed ? cCreated : [],
+                        ModifiedHandles = committed ? cModified : [],
+                        ErasedHandles = committed ? cErased : [],
                         Error = ex.Message
                     });
 
-                    bool anyCommitted = chunkRecords.Any(r => r.Status == "committed");
+                    if (committed)
+                    {
+                        allCreated.AddRange(cCreated);
+                        allModified.AddRange(cModified);
+                        allErased.AddRange(cErased);
+                    }
+
+                    bool anyCommitted = chunkRecords.Any(r => r.Status is "committed" or "committed_unverified");
                     return new AutoCadEditApplyResponse
                     {
                         InstanceId = instanceId,
                         DocumentId = docId,
-                        TransactionState = anyCommitted ? "partial_chunk_failure" : "rolled_back",
+                        TransactionState = committed
+                            ? (chunkRecords.Any(r => r.Status == "committed") ? "partial_chunk_failure" : "readback_mismatch")
+                            : (anyCommitted ? "partial_chunk_failure" : "rolled_back"),
                         GloballyAtomic = totalChunks == 1,
                         ReconciliationRequired = anyCommitted,
                         ReadbackVerified = false,
+                        VerificationSummary = ex.Message,
                         ChunkCount = totalChunks,
                         CreatedHandles = allCreated,
                         ModifiedHandles = allModified,
@@ -238,7 +312,8 @@ public static class AutoCadMutatorH3
             TransactionState = "committed",
             GloballyAtomic = totalChunks == 1,
             ReconciliationRequired = false,
-            ReadbackVerified = true,
+            ReadbackVerified = totalCheckedPostconditions > 0,
+            VerificationSummary = $"Independently verified {totalCheckedPostconditions} postcondition(s) across {totalChunks} chunk(s).",
             ChunkCount = totalChunks,
             CreatedHandles = allCreated,
             ModifiedHandles = allModified,
@@ -605,23 +680,223 @@ public static class AutoCadMutatorH3
         }
     }
 
-    private static void VerifyHandlesReadback(Database db, List<string> created, List<string> erased)
+    private static void SnapshotPreChunkState(
+        Database db,
+        List<AutoCadEditOpDto> ops,
+        out Dictionary<string, EntityPostconditionSnapshot> entities,
+        out Dictionary<string, LayerPostconditionSnapshot> layers)
     {
+        entities = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
+        layers = new Dictionary<string, LayerPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
+
         using Transaction tr = db.TransactionManager.StartTransaction();
-        foreach (string c in created)
+        LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+        foreach (AutoCadEditOpDto op in ops)
         {
-            ResolveEntityId(db, c);
-        }
-        foreach (string e in erased)
-        {
-            if (long.TryParse(e, System.Globalization.NumberStyles.HexNumber, null, out long hv)
-                && db.TryGetObjectId(new Handle(hv), out ObjectId oid)
-                && !oid.IsNull && !oid.IsErased)
+            if (op.Handles is not null)
             {
-                throw new HostExecutionException("READBACK_VERIFICATION_FAILED", $"Erased entity '{e}' remained live.");
+                foreach (string h in op.Handles)
+                {
+                    if (!entities.ContainsKey(h))
+                    {
+                        ObjectId oid = ResolveEntityId(db, h);
+                        if (tr.GetObject(oid, OpenMode.ForRead) is Entity ent)
+                        {
+                            entities[h] = ReadEntitySnapshot(tr, ent);
+                        }
+                    }
+                }
+            }
+            if ((op.Op is "create_layer" or "set_layer_properties") && !string.IsNullOrWhiteSpace(op.Name) && lt.Has(op.Name!))
+            {
+                if (tr.GetObject(lt[op.Name!], OpenMode.ForRead) is LayerTableRecord ltr)
+                {
+                    layers[op.Name!] = ReadLayerSnapshot(tr, ltr);
+                }
             }
         }
         tr.Commit();
+    }
+
+    private static PostconditionVerificationResult VerifyChunkPostconditionsReadOnly(
+        Database db,
+        ExpectedPostconditionManifest manifest,
+        int insunitsCode)
+    {
+        using Transaction readTr = db.TransactionManager.StartTransaction();
+        var source = new AutoCadPluginReadbackSource(db, readTr);
+        var res = AutoCadPostconditionVerifier.Verify(manifest, source, insunitsCode);
+        readTr.Commit();
+        return res;
+    }
+
+    private sealed class AutoCadPluginReadbackSource(Database db, Transaction tr) : IAutoCadReadbackSource
+    {
+        private readonly LayerTable _lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+
+        public EntityPostconditionSnapshot? TryGetEntity(string handle)
+        {
+            if (!long.TryParse(handle, System.Globalization.NumberStyles.HexNumber, null, out long hv))
+                return null;
+            if (!db.TryGetObjectId(new Handle(hv), out ObjectId oid) || oid.IsNull || oid.IsErased)
+                return null;
+            if (tr.GetObject(oid, OpenMode.ForRead, false) is not Entity ent || ent.IsErased)
+                return null;
+            return ReadEntitySnapshot(tr, ent);
+        }
+
+        public LayerPostconditionSnapshot? TryGetLayer(string layerName)
+        {
+            if (!_lt.Has(layerName)) return null;
+            if (tr.GetObject(_lt[layerName], OpenMode.ForRead, false) is not LayerTableRecord ltr || ltr.IsErased)
+                return null;
+            return ReadLayerSnapshot(tr, ltr);
+        }
+
+        public bool IsEntityLive(string handle)
+        {
+            return long.TryParse(handle, System.Globalization.NumberStyles.HexNumber, null, out long hv)
+                && db.TryGetObjectId(new Handle(hv), out ObjectId oid)
+                && !oid.IsNull && !oid.IsErased;
+        }
+    }
+
+    private static LayerPostconditionSnapshot ReadLayerSnapshot(Transaction tr, LayerTableRecord ltr)
+    {
+        string linetypeName = "Continuous";
+        if (!ltr.LinetypeObjectId.IsNull && !ltr.LinetypeObjectId.IsErased)
+        {
+            if (tr.GetObject(ltr.LinetypeObjectId, OpenMode.ForRead) is LinetypeTableRecord ltRec)
+            {
+                linetypeName = ltRec.Name;
+            }
+        }
+        return new LayerPostconditionSnapshot
+        {
+            Name = ltr.Name,
+            ColorIndex = (short)ltr.Color.ColorIndex,
+            Linetype = linetypeName,
+            LineweightHundredthsMm = (int)ltr.LineWeight,
+            IsFrozen = ltr.IsFrozen,
+            IsLocked = ltr.IsLocked,
+            IsOff = ltr.IsOff,
+        };
+    }
+
+    private static string MapEntityTypeName(Entity ent) => ent switch
+    {
+        Line => "LINE",
+        Circle => "CIRCLE",
+        Arc => "ARC",
+        Polyline => "LWPOLYLINE",
+        Polyline3d => "3DPOLY",
+        BlockReference => "INSERT",
+        DBText => "TEXT",
+        MText => "MTEXT",
+        Dimension => "DIMENSION",
+        Hatch => "HATCH",
+        Spline => "SPLINE",
+        Ellipse => "ELLIPSE",
+        Face => "3DFACE",
+        DBPoint => "POINT",
+        _ => ent.GetType().Name.ToUpperInvariant()
+    };
+
+    private static EntityPostconditionSnapshot ReadEntitySnapshot(Transaction tr, Entity ent)
+    {
+        var snap = new EntityPostconditionSnapshot
+        {
+            Handle = ent.Handle.ToString(),
+            EntityType = MapEntityTypeName(ent),
+            Layer = ent.Layer,
+            ColorIndex = (short)ent.ColorIndex,
+            Linetype = ent.Linetype,
+            LineweightHundredthsMm = (int)ent.LineWeight,
+            Visible = ent.Visible,
+        };
+        try
+        {
+            Extents3d ext = ent.GeometricExtents;
+            snap.BboxMin = [ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z];
+            snap.BboxMax = [ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z];
+        }
+        catch { }
+
+        switch (ent)
+        {
+            case Line line:
+                snap.Start = [line.StartPoint.X, line.StartPoint.Y, line.StartPoint.Z];
+                snap.End = [line.EndPoint.X, line.EndPoint.Y, line.EndPoint.Z];
+                snap.Normal = [line.Normal.X, line.Normal.Y, line.Normal.Z];
+                break;
+            case Circle circle:
+                snap.Center = [circle.Center.X, circle.Center.Y, circle.Center.Z];
+                snap.Radius = circle.Radius;
+                snap.Normal = [circle.Normal.X, circle.Normal.Y, circle.Normal.Z];
+                break;
+            case Arc arc:
+                snap.Center = [arc.Center.X, arc.Center.Y, arc.Center.Z];
+                snap.Radius = arc.Radius;
+                snap.StartAngleRad = arc.StartAngle;
+                snap.EndAngleRad = arc.EndAngle;
+                snap.Normal = [arc.Normal.X, arc.Normal.Y, arc.Normal.Z];
+                break;
+            case Polyline pl:
+                snap.IsClosed = pl.Closed;
+                snap.Elevation = pl.Elevation;
+                snap.Normal = [pl.Normal.X, pl.Normal.Y, pl.Normal.Z];
+                snap.Vertices = [];
+                for (int i = 0; i < pl.NumberOfVertices; i++)
+                {
+                    Point2d p = pl.GetPoint2dAt(i);
+                    snap.Vertices.Add(new PolylineVertexSnapshot { X = p.X, Y = p.Y, Bulge = pl.GetBulgeAt(i) });
+                }
+                break;
+            case BlockReference bref:
+            {
+                string bname = bref.Name;
+                if (!bref.BlockTableRecord.IsNull && tr.GetObject(bref.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord btr)
+                {
+                    bname = btr.Name;
+                }
+                snap.BlockName = bname;
+                snap.InsertionPoint = [bref.Position.X, bref.Position.Y, bref.Position.Z];
+                snap.Scale = [bref.ScaleFactors.X, bref.ScaleFactors.Y, bref.ScaleFactors.Z];
+                snap.RotationDeg = bref.Rotation * (180.0 / Math.PI);
+                snap.Normal = [bref.Normal.X, bref.Normal.Y, bref.Normal.Z];
+                var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (ObjectId attId in bref.AttributeCollection)
+                {
+                    if (tr.GetObject(attId, OpenMode.ForRead) is AttributeReference ar)
+                    {
+                        attrs[ar.Tag] = ar.TextString;
+                    }
+                }
+                snap.Attributes = attrs;
+                break;
+            }
+            case DBText t:
+                snap.TextPosition = [t.Position.X, t.Position.Y, t.Position.Z];
+                snap.TextValue = t.TextString;
+                snap.TextHeight = t.Height;
+                snap.RotationDeg = t.Rotation * (180.0 / Math.PI);
+                snap.Normal = [t.Normal.X, t.Normal.Y, t.Normal.Z];
+                break;
+            case MText mt:
+                snap.TextPosition = [mt.Location.X, mt.Location.Y, mt.Location.Z];
+                snap.TextValue = mt.Contents;
+                snap.TextHeight = mt.TextHeight;
+                snap.RotationDeg = mt.Rotation * (180.0 / Math.PI);
+                snap.Normal = [mt.Normal.X, mt.Normal.Y, mt.Normal.Z];
+                break;
+            case RadialDimension:
+                snap.DimensionSubtype = "radial";
+                break;
+            case Dimension:
+                snap.DimensionSubtype = "linear_or_aligned";
+                break;
+        }
+        return snap;
     }
 #endif
 }

@@ -669,6 +669,26 @@ public sealed class AutoCadEditOpDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public short? ColorIndex { get; set; }
 
+    [JsonPropertyName("linetype")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Linetype { get; set; }
+
+    [JsonPropertyName("lineweight")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Lineweight { get; set; }
+
+    [JsonPropertyName("is_frozen")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsFrozen { get; set; }
+
+    [JsonPropertyName("is_locked")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsLocked { get; set; }
+
+    [JsonPropertyName("is_off")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsOff { get; set; }
+
     [JsonPropertyName("handles")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Handles { get; set; }
@@ -771,7 +791,7 @@ public sealed class AutoCadEditOpDto
 
     public static readonly HashSet<string> AllowedOps = new(StringComparer.Ordinal)
     {
-        "create_layer", "create_line", "create_circle", "create_arc", "create_lwpolyline",
+        "create_layer", "set_layer_properties", "create_line", "create_circle", "create_arc", "create_lwpolyline",
         "insert_block", "create_text", "create_mtext", "create_dimension",
         "move", "copy", "rotate", "scale", "mirror", "offset", "erase", "set_properties"
     };
@@ -957,6 +977,10 @@ public sealed class AutoCadEditApplyRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FailOnChunkIndex { get; set; }
 
+    [JsonPropertyName("inject_readback_mismatch_target")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InjectReadbackMismatchTarget { get; set; }
+
     [JsonPropertyName("operations")]
     public List<AutoCadEditOpDto> Operations { get; set; } = [];
 
@@ -1010,6 +1034,28 @@ public sealed class AutoCadEditChunkRecordDto
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ReadbackMismatchDto
+{
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = string.Empty;
+
+    [JsonPropertyName("target")]
+    public string Target { get; set; } = string.Empty;
+
+    [JsonPropertyName("field")]
+    public string Field { get; set; } = string.Empty;
+
+    [JsonPropertyName("expected")]
+    public string Expected { get; set; } = string.Empty;
+
+    [JsonPropertyName("actual")]
+    public string Actual { get; set; } = string.Empty;
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = string.Empty;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class AutoCadEditApplyResponse
 {
     [JsonPropertyName("instance_id")]
@@ -1029,6 +1075,14 @@ public sealed class AutoCadEditApplyResponse
 
     [JsonPropertyName("readback_verified")]
     public bool ReadbackVerified { get; set; }
+
+    [JsonPropertyName("readback_mismatches")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ReadbackMismatchDto>? ReadbackMismatches { get; set; }
+
+    [JsonPropertyName("verification_summary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VerificationSummary { get; set; }
 
     [JsonPropertyName("chunk_count")]
     public int ChunkCount { get; set; }

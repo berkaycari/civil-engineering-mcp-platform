@@ -1,0 +1,976 @@
+using System.Globalization;
+using Cemp.AutoCad.Contracts;
+
+namespace Cemp.AutoCad.Core.Mutation;
+
+public sealed class CadVerificationTolerance
+{
+    public double BaseLengthTol { get; }
+    public double RelativeTol { get; }
+    public double AngleRadTol { get; }
+    public double VectorTol { get; }
+
+    public CadVerificationTolerance(int insunitsCode)
+    {
+        // Meters (6), Kilometers (7), Feet (2), Yards (10): 1e-5; smaller units (mm=4, cm=5, in=1, unitless=0): 1e-3.
+        BaseLengthTol = insunitsCode is 2 or 6 or 7 or 10 or 14 ? 1e-5 : 1e-3;
+        RelativeTol = 1e-6;
+        AngleRadTol = 1e-6;
+        VectorTol = 1e-6;
+    }
+
+    public double EffectiveLengthTol(double expected) =>
+        Math.Max(BaseLengthTol, RelativeTol * Math.Abs(expected));
+
+    public bool LengthEquals(double expected, double actual) =>
+        double.IsFinite(actual) && Math.Abs(expected - actual) <= EffectiveLengthTol(expected);
+
+    public bool Point3Equals(double[]? expected, double[]? actual)
+    {
+        if (expected is null || actual is null || expected.Length < 2 || actual.Length < 2)
+        {
+            return false;
+        }
+        double ez = expected.Length > 2 ? expected[2] : 0.0;
+        double az = actual.Length > 2 ? actual[2] : 0.0;
+        return LengthEquals(expected[0], actual[0])
+            && LengthEquals(expected[1], actual[1])
+            && LengthEquals(ez, az);
+    }
+
+    public bool Vector3Equals(double[]? expected, double[]? actual)
+    {
+        if (expected is null || actual is null || expected.Length < 3 || actual.Length < 3)
+        {
+            return false;
+        }
+        return Math.Abs(expected[0] - actual[0]) <= VectorTol
+            && Math.Abs(expected[1] - actual[1]) <= VectorTol
+            && Math.Abs(expected[2] - actual[2]) <= VectorTol;
+    }
+
+    public bool AngleRadEquals(double expected, double actual)
+    {
+        if (!double.IsFinite(expected) || !double.IsFinite(actual))
+        {
+            return false;
+        }
+        double diff = (expected - actual) % (2.0 * Math.PI);
+        if (diff > Math.PI) diff -= 2.0 * Math.PI;
+        if (diff < -Math.PI) diff += 2.0 * Math.PI;
+        return Math.Abs(diff) <= AngleRadTol;
+    }
+
+    public bool AngleDegEquals(double expectedDeg, double actualDeg) =>
+        AngleRadEquals(expectedDeg * (Math.PI / 180.0), actualDeg * (Math.PI / 180.0));
+}
+
+public sealed class PolylineVertexSnapshot
+{
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double Bulge { get; set; }
+
+    public PolylineVertexSnapshot Clone() => new() { X = X, Y = Y, Bulge = Bulge };
+}
+
+public sealed class EntityPostconditionSnapshot
+{
+    public string Handle { get; set; } = string.Empty;
+    public string EntityType { get; set; } = string.Empty;
+    public string Layer { get; set; } = "0";
+    public short? ColorIndex { get; set; }
+    public string? Linetype { get; set; }
+    public int? LineweightHundredthsMm { get; set; }
+    public bool? Visible { get; set; }
+    public double[]? Normal { get; set; }
+
+    // Type-specific WCS / OCS geometry
+    public double[]? Start { get; set; }
+    public double[]? End { get; set; }
+    public double[]? Center { get; set; }
+    public double? Radius { get; set; }
+    public double? StartAngleRad { get; set; }
+    public double? EndAngleRad { get; set; }
+    public List<PolylineVertexSnapshot>? Vertices { get; set; }
+    public bool? IsClosed { get; set; }
+    public double? Elevation { get; set; }
+
+    // Block insert & attributes
+    public string? BlockName { get; set; }
+    public double[]? InsertionPoint { get; set; }
+    public double[]? Scale { get; set; }
+    public double? RotationDeg { get; set; }
+    public Dictionary<string, string>? Attributes { get; set; }
+
+    // Text / MText / Dimension
+    public double[]? TextPosition { get; set; }
+    public string? TextValue { get; set; }
+    public double? TextHeight { get; set; }
+    public string? DimensionSubtype { get; set; }
+    public List<double[]>? DefinitionPoints { get; set; }
+
+    // Generic fallback for remaining entity types (bounds check)
+    public double[]? BboxMin { get; set; }
+    public double[]? BboxMax { get; set; }
+
+    public EntityPostconditionSnapshot Clone()
+    {
+        return new EntityPostconditionSnapshot
+        {
+            Handle = Handle,
+            EntityType = EntityType,
+            Layer = Layer,
+            ColorIndex = ColorIndex,
+            Linetype = Linetype,
+            LineweightHundredthsMm = LineweightHundredthsMm,
+            Visible = Visible,
+            Normal = Normal?.ToArray(),
+            Start = Start?.ToArray(),
+            End = End?.ToArray(),
+            Center = Center?.ToArray(),
+            Radius = Radius,
+            StartAngleRad = StartAngleRad,
+            EndAngleRad = EndAngleRad,
+            Vertices = Vertices?.Select(v => v.Clone()).ToList(),
+            IsClosed = IsClosed,
+            Elevation = Elevation,
+            BlockName = BlockName,
+            InsertionPoint = InsertionPoint?.ToArray(),
+            Scale = Scale?.ToArray(),
+            RotationDeg = RotationDeg,
+            Attributes = Attributes is null ? null : new Dictionary<string, string>(Attributes, StringComparer.OrdinalIgnoreCase),
+            TextPosition = TextPosition?.ToArray(),
+            TextValue = TextValue,
+            TextHeight = TextHeight,
+            DimensionSubtype = DimensionSubtype,
+            DefinitionPoints = DefinitionPoints?.Select(p => p.ToArray()).ToList(),
+            BboxMin = BboxMin?.ToArray(),
+            BboxMax = BboxMax?.ToArray(),
+        };
+    }
+}
+
+public sealed class LayerPostconditionSnapshot
+{
+    public string Name { get; set; } = string.Empty;
+    public short ColorIndex { get; set; } = 7;
+    public string Linetype { get; set; } = "Continuous";
+    public int LineweightHundredthsMm { get; set; } = -3; // LineWeight.ByLineWeightDefault
+    public bool IsFrozen { get; set; }
+    public bool IsLocked { get; set; }
+    public bool IsOff { get; set; }
+
+    public LayerPostconditionSnapshot Clone() => new()
+    {
+        Name = Name,
+        ColorIndex = ColorIndex,
+        Linetype = Linetype,
+        LineweightHundredthsMm = LineweightHundredthsMm,
+        IsFrozen = IsFrozen,
+        IsLocked = IsLocked,
+        IsOff = IsOff,
+    };
+}
+
+public sealed class ExpectedPostconditionManifest
+{
+    public List<EntityPostconditionSnapshot> CreatedEntities { get; } = [];
+    public Dictionary<string, EntityPostconditionSnapshot> ModifiedEntities { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> ErasedHandles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LayerPostconditionSnapshot> ModifiedLayers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> MissingPostconditions { get; } = [];
+}
+
+public interface IAutoCadReadbackSource
+{
+    EntityPostconditionSnapshot? TryGetEntity(string handle);
+    LayerPostconditionSnapshot? TryGetLayer(string layerName);
+    bool IsEntityLive(string handle);
+}
+
+public sealed class PostconditionVerificationResult
+{
+    public bool Verified { get; init; }
+    public int CheckedPostconditions { get; init; }
+    public List<ReadbackMismatchDto> Mismatches { get; init; } = [];
+}
+
+public static class AutoCadPostconditionVerifier
+{
+    public static ExpectedPostconditionManifest BuildExpectedManifest(
+        IReadOnlyDictionary<string, EntityPostconditionSnapshot> preEntities,
+        IReadOnlyDictionary<string, LayerPostconditionSnapshot> preLayers,
+        IReadOnlyList<AutoCadEditOpDto> ops,
+        IReadOnlyList<string> createdHandles,
+        IReadOnlyList<string> modifiedHandles,
+        IReadOnlyList<string> erasedHandles)
+    {
+        var manifest = new ExpectedPostconditionManifest();
+        var workingEntities = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in preEntities)
+        {
+            workingEntities[kv.Key] = kv.Value.Clone();
+        }
+        var workingLayers = new Dictionary<string, LayerPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in preLayers)
+        {
+            workingLayers[kv.Key] = kv.Value.Clone();
+        }
+
+        int createIdx = 0;
+        foreach (var op in ops)
+        {
+            string opLayer = string.IsNullOrWhiteSpace(op.Layer) ? "0" : op.Layer!;
+            switch (op.Op)
+            {
+                case "create_layer":
+                case "set_layer_properties":
+                {
+                    string lname = op.Name ?? string.Empty;
+                    if (!workingLayers.TryGetValue(lname, out var layerSnap))
+                    {
+                        layerSnap = new LayerPostconditionSnapshot { Name = lname };
+                    }
+                    else
+                    {
+                        layerSnap = layerSnap.Clone();
+                    }
+                    if (op.ColorIndex.HasValue) layerSnap.ColorIndex = op.ColorIndex.Value;
+                    if (!string.IsNullOrWhiteSpace(op.Linetype)) layerSnap.Linetype = op.Linetype!;
+                    if (op.Lineweight.HasValue) layerSnap.LineweightHundredthsMm = op.Lineweight.Value;
+                    if (op.IsFrozen.HasValue) layerSnap.IsFrozen = op.IsFrozen.Value;
+                    if (op.IsLocked.HasValue) layerSnap.IsLocked = op.IsLocked.Value;
+                    if (op.IsOff.HasValue) layerSnap.IsOff = op.IsOff.Value;
+
+                    workingLayers[lname] = layerSnap;
+                    manifest.ModifiedLayers[lname] = layerSnap;
+                    break;
+                }
+                case "create_line":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_line", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "LINE",
+                        Layer = opLayer,
+                        ColorIndex = op.ColorIndex,
+                        Start = Pad3(op.Start),
+                        End = Pad3(op.End),
+                    });
+                    break;
+                }
+                case "create_circle":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_circle", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "CIRCLE",
+                        Layer = opLayer,
+                        ColorIndex = op.ColorIndex,
+                        Center = Pad3(op.Center),
+                        Radius = op.Radius,
+                        Normal = [0.0, 0.0, 1.0],
+                    });
+                    break;
+                }
+                case "create_arc":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_arc", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "ARC",
+                        Layer = opLayer,
+                        ColorIndex = op.ColorIndex,
+                        Center = Pad3(op.Center),
+                        Radius = op.Radius,
+                        StartAngleRad = op.StartAngleRad,
+                        EndAngleRad = op.EndAngleRad,
+                        Normal = [0.0, 0.0, 1.0],
+                    });
+                    break;
+                }
+                case "create_lwpolyline":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_lwpolyline", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "LWPOLYLINE",
+                        Layer = opLayer,
+                        ColorIndex = op.ColorIndex,
+                        IsClosed = op.IsClosed ?? false,
+                        Vertices = op.Vertices?.Select(v => new PolylineVertexSnapshot
+                        {
+                            X = v.X,
+                            Y = v.Y,
+                            Bulge = v.Bulge ?? 0.0
+                        }).ToList() ?? [],
+                    });
+                    break;
+                }
+                case "insert_block":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "insert_block", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "INSERT",
+                        Layer = opLayer,
+                        BlockName = op.BlockName,
+                        InsertionPoint = Pad3(op.InsertionPoint),
+                        RotationDeg = op.RotationDeg ?? 0.0,
+                        Scale = op.Scale is not null
+                            ? [op.Scale[0], op.Scale[1], op.Scale.Length > 2 ? op.Scale[2] : 1.0]
+                            : [1.0, 1.0, 1.0],
+                        Normal = [0.0, 0.0, 1.0],
+                        Attributes = op.Attributes is null
+                            ? null
+                            : new Dictionary<string, string>(op.Attributes, StringComparer.OrdinalIgnoreCase),
+                    });
+                    break;
+                }
+                case "create_text":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_text", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "TEXT",
+                        Layer = opLayer,
+                        TextPosition = Pad3(op.Center ?? op.Start ?? op.InsertionPoint),
+                        TextValue = op.TextValue ?? string.Empty,
+                        TextHeight = op.TextHeight ?? 2.5,
+                        RotationDeg = op.RotationDeg ?? 0.0,
+                    });
+                    break;
+                }
+                case "create_mtext":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_mtext", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "MTEXT",
+                        Layer = opLayer,
+                        TextPosition = Pad3(op.Center ?? op.Start ?? op.InsertionPoint),
+                        TextValue = op.TextValue ?? string.Empty,
+                        TextHeight = op.TextHeight ?? 2.5,
+                        RotationDeg = op.RotationDeg ?? 0.0,
+                    });
+                    break;
+                }
+                case "create_dimension":
+                {
+                    if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_dimension", out var h)) break;
+                    manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                    {
+                        Handle = h,
+                        EntityType = "DIMENSION",
+                        Layer = opLayer,
+                        DimensionSubtype = string.Equals(op.DimensionSubtype, "radial", StringComparison.OrdinalIgnoreCase)
+                            ? "radial"
+                            : "linear_or_aligned",
+                    });
+                    break;
+                }
+                case "move":
+                {
+                    double[] delta = Pad3(op.Delta);
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        var updated = ApplyMove(ent, delta);
+                        workingEntities[rawH] = updated;
+                        manifest.ModifiedEntities[rawH] = updated;
+                    }
+                    break;
+                }
+                case "copy":
+                {
+                    double[] delta = Pad3(op.Delta);
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!TryNextHandle(createdHandles, ref createIdx, manifest, $"copy({rawH})", out var h)) break;
+                        if (!workingEntities.TryGetValue(rawH, out var src))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        var cloned = ApplyMove(src, delta);
+                        cloned.Handle = h;
+                        if (!string.IsNullOrWhiteSpace(op.TargetLayer)) cloned.Layer = op.TargetLayer!;
+                        workingEntities[h] = cloned;
+                        manifest.CreatedEntities.Add(cloned);
+                    }
+                    break;
+                }
+                case "rotate":
+                {
+                    double[] bp = Pad3(op.BasePoint);
+                    double angleDeg = op.AngleDeg ?? 0.0;
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        var updated = ApplyRotate(ent, bp, angleDeg);
+                        workingEntities[rawH] = updated;
+                        manifest.ModifiedEntities[rawH] = updated;
+                    }
+                    break;
+                }
+                case "scale":
+                {
+                    double[] bp = Pad3(op.BasePoint);
+                    double factor = op.Factor ?? 1.0;
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        var updated = ApplyScale(ent, bp, factor);
+                        workingEntities[rawH] = updated;
+                        manifest.ModifiedEntities[rawH] = updated;
+                    }
+                    break;
+                }
+                case "mirror":
+                {
+                    double[] p1 = Pad3(op.AxisP1);
+                    double[] p2 = Pad3(op.AxisP2);
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!TryNextHandle(createdHandles, ref createIdx, manifest, $"mirror({rawH})", out var h)) break;
+                        if (!workingEntities.TryGetValue(rawH, out var src))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        var mirrored = ApplyMirror(src, p1, p2);
+                        mirrored.Handle = h;
+                        workingEntities[h] = mirrored;
+                        manifest.CreatedEntities.Add(mirrored);
+                        if (op.EraseSource == true)
+                        {
+                            manifest.ErasedHandles.Add(rawH);
+                        }
+                    }
+                    break;
+                }
+                case "offset":
+                {
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!TryNextHandle(createdHandles, ref createIdx, manifest, $"offset({rawH})", out var h)) break;
+                        if (!workingEntities.TryGetValue(rawH, out var src))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        manifest.CreatedEntities.Add(new EntityPostconditionSnapshot
+                        {
+                            Handle = h,
+                            EntityType = src.EntityType,
+                            Layer = src.Layer,
+                        });
+                    }
+                    break;
+                }
+                case "erase":
+                {
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        manifest.ErasedHandles.Add(rawH);
+                    }
+                    break;
+                }
+                case "set_properties":
+                {
+                    foreach (string rawH in op.Handles ?? [])
+                    {
+                        if (!workingEntities.TryGetValue(rawH, out var ent))
+                        {
+                            manifest.MissingPostconditions.Add(rawH);
+                            continue;
+                        }
+                        var updated = ent.Clone();
+                        if (!string.IsNullOrWhiteSpace(op.TargetLayer)) updated.Layer = op.TargetLayer!;
+                        if (op.ColorIndex.HasValue) updated.ColorIndex = op.ColorIndex.Value;
+                        if (!string.IsNullOrWhiteSpace(op.Linetype)) updated.Linetype = op.Linetype!;
+                        if (op.Lineweight.HasValue) updated.LineweightHundredthsMm = op.Lineweight.Value;
+                        if (op.IsOff.HasValue) updated.Visible = !op.IsOff.Value;
+                        workingEntities[rawH] = updated;
+                        manifest.ModifiedEntities[rawH] = updated;
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Ensure every handle reported by the executor has a postcondition entry.
+        foreach (string ch in createdHandles)
+        {
+            if (!manifest.CreatedEntities.Any(e => string.Equals(e.Handle, ch, StringComparison.OrdinalIgnoreCase)))
+            {
+                manifest.MissingPostconditions.Add(ch);
+            }
+        }
+        foreach (string mh in modifiedHandles)
+        {
+            if (mh.StartsWith("LAYER:", StringComparison.OrdinalIgnoreCase))
+            {
+                string lname = mh[6..];
+                if (!manifest.ModifiedLayers.ContainsKey(lname))
+                {
+                    manifest.MissingPostconditions.Add(mh);
+                }
+            }
+            else if (!manifest.ModifiedEntities.ContainsKey(mh))
+            {
+                manifest.MissingPostconditions.Add(mh);
+            }
+        }
+        foreach (string eh in erasedHandles)
+        {
+            manifest.ErasedHandles.Add(eh);
+        }
+
+        return manifest;
+    }
+
+    public static PostconditionVerificationResult Verify(
+        ExpectedPostconditionManifest manifest,
+        IAutoCadReadbackSource source,
+        int insunitsCode)
+    {
+        var tol = new CadVerificationTolerance(insunitsCode);
+        var mismatches = new List<ReadbackMismatchDto>();
+        int checkedCount = 0;
+
+        foreach (string missing in manifest.MissingPostconditions)
+        {
+            checkedCount++;
+            mismatches.Add(new ReadbackMismatchDto
+            {
+                Kind = "missing_postcondition",
+                Target = missing,
+                Field = "expected_postcondition",
+                Expected = "present",
+                Actual = "missing",
+                Message = $"Expected postcondition missing for target '{missing}'."
+            });
+        }
+
+        foreach (var exp in manifest.CreatedEntities)
+        {
+            checkedCount++;
+            var actual = source.TryGetEntity(exp.Handle);
+            if (actual is null)
+            {
+                mismatches.Add(new ReadbackMismatchDto
+                {
+                    Kind = "created_entity",
+                    Target = exp.Handle,
+                    Field = "existence",
+                    Expected = "live",
+                    Actual = "missing_or_erased",
+                    Message = $"Created entity '{exp.Handle}' does not exist after commit."
+                });
+                continue;
+            }
+            CompareEntity(exp.EntityType == "INSERT" ? "block_insert" : "created_entity", exp, actual, tol, mismatches);
+        }
+
+        foreach (var kv in manifest.ModifiedEntities)
+        {
+            checkedCount++;
+            var exp = kv.Value;
+            var actual = source.TryGetEntity(kv.Key);
+            if (actual is null)
+            {
+                mismatches.Add(new ReadbackMismatchDto
+                {
+                    Kind = "modified_entity",
+                    Target = kv.Key,
+                    Field = "existence",
+                    Expected = "live",
+                    Actual = "missing_or_erased",
+                    Message = $"Modified entity '{kv.Key}' is missing after commit."
+                });
+                continue;
+            }
+            CompareEntity("modified_entity", exp, actual, tol, mismatches);
+        }
+
+        foreach (string eh in manifest.ErasedHandles)
+        {
+            checkedCount++;
+            if (source.IsEntityLive(eh))
+            {
+                mismatches.Add(new ReadbackMismatchDto
+                {
+                    Kind = "erased_entity",
+                    Target = eh,
+                    Field = "existence",
+                    Expected = "erased",
+                    Actual = "live",
+                    Message = $"Erased entity '{eh}' remained live after commit."
+                });
+            }
+        }
+
+        foreach (var kv in manifest.ModifiedLayers)
+        {
+            checkedCount++;
+            var exp = kv.Value;
+            var actual = source.TryGetLayer(kv.Key);
+            if (actual is null)
+            {
+                mismatches.Add(new ReadbackMismatchDto
+                {
+                    Kind = "layer",
+                    Target = $"LAYER:{kv.Key}",
+                    Field = "existence",
+                    Expected = "present",
+                    Actual = "missing",
+                    Message = $"Layer '{kv.Key}' does not exist after commit."
+                });
+                continue;
+            }
+            CompareLayer(exp, actual, mismatches);
+        }
+
+        if (checkedCount == 0)
+        {
+            mismatches.Add(new ReadbackMismatchDto
+            {
+                Kind = "missing_postcondition",
+                Target = "batch",
+                Field = "postconditions",
+                Expected = ">= 1",
+                Actual = "0",
+                Message = "No mandatory postconditions were verified."
+            });
+        }
+
+        return new PostconditionVerificationResult
+        {
+            Verified = mismatches.Count == 0 && checkedCount > 0,
+            CheckedPostconditions = checkedCount,
+            Mismatches = mismatches,
+        };
+    }
+
+    private static bool TryNextHandle(
+        IReadOnlyList<string> handles,
+        ref int index,
+        ExpectedPostconditionManifest manifest,
+        string label,
+        out string handle)
+    {
+        if (index >= handles.Count)
+        {
+            manifest.MissingPostconditions.Add($"{label}#{index}");
+            handle = string.Empty;
+            return false;
+        }
+        handle = handles[index++];
+        return true;
+    }
+
+    private static void CompareLayer(
+        LayerPostconditionSnapshot exp,
+        LayerPostconditionSnapshot act,
+        List<ReadbackMismatchDto> mismatches)
+    {
+        string target = $"LAYER:{exp.Name}";
+        if (!string.Equals(exp.Name, act.Name, StringComparison.OrdinalIgnoreCase))
+            AddMismatch("layer", target, "name", exp.Name, act.Name, mismatches);
+        if (exp.ColorIndex != act.ColorIndex)
+            AddMismatch("layer", target, "color_index", exp.ColorIndex.ToString(CultureInfo.InvariantCulture), act.ColorIndex.ToString(CultureInfo.InvariantCulture), mismatches);
+        if (!string.Equals(exp.Linetype, act.Linetype, StringComparison.OrdinalIgnoreCase))
+            AddMismatch("layer", target, "linetype", exp.Linetype, act.Linetype, mismatches);
+        if (exp.LineweightHundredthsMm != act.LineweightHundredthsMm)
+            AddMismatch("layer", target, "lineweight", exp.LineweightHundredthsMm.ToString(CultureInfo.InvariantCulture), act.LineweightHundredthsMm.ToString(CultureInfo.InvariantCulture), mismatches);
+        if (exp.IsFrozen != act.IsFrozen)
+            AddMismatch("layer", target, "is_frozen", exp.IsFrozen.ToString(), act.IsFrozen.ToString(), mismatches);
+        if (exp.IsLocked != act.IsLocked)
+            AddMismatch("layer", target, "is_locked", exp.IsLocked.ToString(), act.IsLocked.ToString(), mismatches);
+        if (exp.IsOff != act.IsOff)
+            AddMismatch("layer", target, "is_off", exp.IsOff.ToString(), act.IsOff.ToString(), mismatches);
+    }
+
+    private static void CompareEntity(
+        string kind,
+        EntityPostconditionSnapshot exp,
+        EntityPostconditionSnapshot act,
+        CadVerificationTolerance tol,
+        List<ReadbackMismatchDto> mismatches)
+    {
+        if (!string.Equals(exp.EntityType, act.EntityType, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "entity_type", exp.EntityType, act.EntityType, mismatches);
+        if (!string.Equals(exp.Layer, act.Layer, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "layer", exp.Layer, act.Layer, mismatches);
+        if (exp.ColorIndex.HasValue && exp.ColorIndex != act.ColorIndex)
+            AddMismatch(kind, exp.Handle, "color_index", exp.ColorIndex.Value.ToString(CultureInfo.InvariantCulture), act.ColorIndex?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (!string.IsNullOrWhiteSpace(exp.Linetype) && !string.Equals(exp.Linetype, act.Linetype, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "linetype", exp.Linetype, act.Linetype ?? "null", mismatches);
+        if (exp.LineweightHundredthsMm.HasValue && exp.LineweightHundredthsMm != act.LineweightHundredthsMm)
+            AddMismatch(kind, exp.Handle, "lineweight", exp.LineweightHundredthsMm.Value.ToString(CultureInfo.InvariantCulture), act.LineweightHundredthsMm?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.Visible.HasValue && act.Visible.HasValue && exp.Visible != act.Visible)
+            AddMismatch(kind, exp.Handle, "visible", exp.Visible.Value.ToString(), act.Visible.Value.ToString(), mismatches);
+        if (exp.Normal is not null && act.Normal is not null && !tol.Vector3Equals(exp.Normal, act.Normal))
+            AddMismatch(kind, exp.Handle, "normal", FormatVec(exp.Normal), FormatVec(act.Normal), mismatches);
+
+        if (exp.Start is not null && !tol.Point3Equals(exp.Start, act.Start))
+            AddMismatch(kind, exp.Handle, "start", FormatVec(exp.Start), FormatVec(act.Start), mismatches);
+        if (exp.End is not null && !tol.Point3Equals(exp.End, act.End))
+            AddMismatch(kind, exp.Handle, "end", FormatVec(exp.End), FormatVec(act.End), mismatches);
+        if (exp.Center is not null && !tol.Point3Equals(exp.Center, act.Center))
+            AddMismatch(kind, exp.Handle, "center", FormatVec(exp.Center), FormatVec(act.Center), mismatches);
+        if (exp.Radius.HasValue && (!act.Radius.HasValue || !tol.LengthEquals(exp.Radius.Value, act.Radius.Value)))
+            AddMismatch(kind, exp.Handle, "radius", exp.Radius.Value.ToString("R", CultureInfo.InvariantCulture), act.Radius?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.StartAngleRad.HasValue && (!act.StartAngleRad.HasValue || !tol.AngleRadEquals(exp.StartAngleRad.Value, act.StartAngleRad.Value)))
+            AddMismatch(kind, exp.Handle, "start_angle_rad", exp.StartAngleRad.Value.ToString("R", CultureInfo.InvariantCulture), act.StartAngleRad?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.EndAngleRad.HasValue && (!act.EndAngleRad.HasValue || !tol.AngleRadEquals(exp.EndAngleRad.Value, act.EndAngleRad.Value)))
+            AddMismatch(kind, exp.Handle, "end_angle_rad", exp.EndAngleRad.Value.ToString("R", CultureInfo.InvariantCulture), act.EndAngleRad?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+
+        if (exp.Vertices is not null)
+        {
+            if (act.Vertices is null || exp.Vertices.Count != act.Vertices.Count)
+            {
+                AddMismatch(kind, exp.Handle, "vertices.count", exp.Vertices.Count.ToString(CultureInfo.InvariantCulture), act.Vertices?.Count.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+            }
+            else
+            {
+                for (int i = 0; i < exp.Vertices.Count; i++)
+                {
+                    var ev = exp.Vertices[i];
+                    var av = act.Vertices[i];
+                    if (!tol.LengthEquals(ev.X, av.X) || !tol.LengthEquals(ev.Y, av.Y) || Math.Abs(ev.Bulge - av.Bulge) > 1e-6)
+                    {
+                        AddMismatch(kind, exp.Handle, $"vertices[{i}]", $"({ev.X:R},{ev.Y:R},b={ev.Bulge:R})", $"({av.X:R},{av.Y:R},b={av.Bulge:R})", mismatches);
+                        break;
+                    }
+                }
+            }
+        }
+        if (exp.IsClosed.HasValue && act.IsClosed.HasValue && exp.IsClosed != act.IsClosed)
+            AddMismatch(kind, exp.Handle, "is_closed", exp.IsClosed.Value.ToString(), act.IsClosed.Value.ToString(), mismatches);
+
+        if (!string.IsNullOrWhiteSpace(exp.BlockName) && !string.Equals(exp.BlockName, act.BlockName, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "block_name", exp.BlockName, act.BlockName ?? "null", mismatches);
+        if (exp.InsertionPoint is not null && !tol.Point3Equals(exp.InsertionPoint, act.InsertionPoint))
+            AddMismatch(kind, exp.Handle, "insertion_point", FormatVec(exp.InsertionPoint), FormatVec(act.InsertionPoint), mismatches);
+        if (exp.Scale is not null && !tol.Point3Equals(exp.Scale, act.Scale))
+            AddMismatch(kind, exp.Handle, "scale", FormatVec(exp.Scale), FormatVec(act.Scale), mismatches);
+        if (exp.RotationDeg.HasValue && (!act.RotationDeg.HasValue || !tol.AngleDegEquals(exp.RotationDeg.Value, act.RotationDeg.Value)))
+            AddMismatch(kind, exp.Handle, "rotation_deg", exp.RotationDeg.Value.ToString("R", CultureInfo.InvariantCulture), act.RotationDeg?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.Attributes is { Count: > 0 })
+        {
+            foreach (var kv in exp.Attributes)
+            {
+                if (act.Attributes is null || !act.Attributes.TryGetValue(kv.Key, out string? actualVal) || !string.Equals(kv.Value, actualVal, StringComparison.Ordinal))
+                {
+                    AddMismatch("attribute", exp.Handle, $"attributes[{kv.Key}]", kv.Value, act.Attributes?.GetValueOrDefault(kv.Key) ?? "missing", mismatches);
+                }
+            }
+        }
+
+        if (exp.TextPosition is not null && !tol.Point3Equals(exp.TextPosition, act.TextPosition))
+            AddMismatch(kind, exp.Handle, "text_position", FormatVec(exp.TextPosition), FormatVec(act.TextPosition), mismatches);
+        if (exp.TextValue is not null && !string.Equals(exp.TextValue, act.TextValue, StringComparison.Ordinal))
+            AddMismatch(kind, exp.Handle, "text_value", exp.TextValue, act.TextValue ?? "null", mismatches);
+        if (exp.TextHeight.HasValue && (!act.TextHeight.HasValue || !tol.LengthEquals(exp.TextHeight.Value, act.TextHeight.Value)))
+            AddMismatch(kind, exp.Handle, "text_height", exp.TextHeight.Value.ToString("R", CultureInfo.InvariantCulture), act.TextHeight?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (!string.IsNullOrWhiteSpace(exp.DimensionSubtype) && !string.Equals(exp.DimensionSubtype, act.DimensionSubtype, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "dimension_subtype", exp.DimensionSubtype, act.DimensionSubtype ?? "null", mismatches);
+
+        // Generic bounds comparison if no explicit point geometry was modeled for that entity type
+        if (exp.Start is null && exp.Center is null && exp.InsertionPoint is null && exp.TextPosition is null && exp.Vertices is null
+            && exp.BboxMin is not null && exp.BboxMax is not null)
+        {
+            if (!tol.Point3Equals(exp.BboxMin, act.BboxMin))
+                AddMismatch(kind, exp.Handle, "bbox_min", FormatVec(exp.BboxMin), FormatVec(act.BboxMin), mismatches);
+            if (!tol.Point3Equals(exp.BboxMax, act.BboxMax))
+                AddMismatch(kind, exp.Handle, "bbox_max", FormatVec(exp.BboxMax), FormatVec(act.BboxMax), mismatches);
+        }
+    }
+
+    private static void AddMismatch(
+        string kind,
+        string target,
+        string field,
+        string expected,
+        string actual,
+        List<ReadbackMismatchDto> mismatches)
+    {
+        mismatches.Add(new ReadbackMismatchDto
+        {
+            Kind = kind,
+            Target = target,
+            Field = field,
+            Expected = expected,
+            Actual = actual,
+            Message = $"Postcondition mismatch on {target}.{field}: expected '{expected}', got '{actual}'."
+        });
+    }
+
+    private static string FormatVec(double[]? v) =>
+        v is null ? "null" : "[" + string.Join(", ", v.Select(x => x.ToString("R", CultureInfo.InvariantCulture))) + "]";
+
+    private static double[] Pad3(double[]? arr) =>
+        arr is null ? [0.0, 0.0, 0.0] : [arr[0], arr[1], arr.Length > 2 ? arr[2] : 0.0];
+
+    private static EntityPostconditionSnapshot ApplyMove(EntityPostconditionSnapshot src, double[] delta)
+    {
+        var dst = src.Clone();
+        dst.Start = Shift(dst.Start, delta);
+        dst.End = Shift(dst.End, delta);
+        dst.Center = Shift(dst.Center, delta);
+        dst.InsertionPoint = Shift(dst.InsertionPoint, delta);
+        dst.TextPosition = Shift(dst.TextPosition, delta);
+        dst.BboxMin = Shift(dst.BboxMin, delta);
+        dst.BboxMax = Shift(dst.BboxMax, delta);
+        if (dst.Vertices is not null)
+        {
+            foreach (var v in dst.Vertices)
+            {
+                v.X += delta[0];
+                v.Y += delta[1];
+            }
+        }
+        return dst;
+    }
+
+    private static EntityPostconditionSnapshot ApplyRotate(EntityPostconditionSnapshot src, double[] bp, double angleDeg)
+    {
+        var dst = src.Clone();
+        double rad = angleDeg * (Math.PI / 180.0);
+        dst.Start = Rot(dst.Start, bp, rad);
+        dst.End = Rot(dst.End, bp, rad);
+        dst.Center = Rot(dst.Center, bp, rad);
+        dst.InsertionPoint = Rot(dst.InsertionPoint, bp, rad);
+        dst.TextPosition = Rot(dst.TextPosition, bp, rad);
+        if (dst.RotationDeg.HasValue) dst.RotationDeg += angleDeg;
+        if (dst.StartAngleRad.HasValue) dst.StartAngleRad += rad;
+        if (dst.EndAngleRad.HasValue) dst.EndAngleRad += rad;
+        if (dst.Vertices is not null)
+        {
+            double c = Math.Cos(rad), s = Math.Sin(rad);
+            foreach (var v in dst.Vertices)
+            {
+                double dx = v.X - bp[0], dy = v.Y - bp[1];
+                v.X = bp[0] + dx * c - dy * s;
+                v.Y = bp[1] + dx * s + dy * c;
+            }
+        }
+        dst.BboxMin = null;
+        dst.BboxMax = null;
+        return dst;
+    }
+
+    private static EntityPostconditionSnapshot ApplyScale(EntityPostconditionSnapshot src, double[] bp, double factor)
+    {
+        var dst = src.Clone();
+        dst.Start = ScalePt(dst.Start, bp, factor);
+        dst.End = ScalePt(dst.End, bp, factor);
+        dst.Center = ScalePt(dst.Center, bp, factor);
+        dst.InsertionPoint = ScalePt(dst.InsertionPoint, bp, factor);
+        dst.TextPosition = ScalePt(dst.TextPosition, bp, factor);
+        if (dst.Radius.HasValue) dst.Radius *= factor;
+        if (dst.TextHeight.HasValue) dst.TextHeight *= factor;
+        if (dst.Scale is not null)
+        {
+            dst.Scale = [dst.Scale[0] * factor, dst.Scale[1] * factor, dst.Scale[2] * factor];
+        }
+        if (dst.Vertices is not null)
+        {
+            foreach (var v in dst.Vertices)
+            {
+                v.X = bp[0] + factor * (v.X - bp[0]);
+                v.Y = bp[1] + factor * (v.Y - bp[1]);
+            }
+        }
+        dst.BboxMin = null;
+        dst.BboxMax = null;
+        return dst;
+    }
+
+    private static EntityPostconditionSnapshot ApplyMirror(EntityPostconditionSnapshot src, double[] p1, double[] p2)
+    {
+        var dst = src.Clone();
+        double dx = p2[0] - p1[0], dy = p2[1] - p1[1];
+        double lenSq = dx * dx + dy * dy;
+        if (lenSq <= 1e-18) return dst;
+        double ux = dx / Math.Sqrt(lenSq), uy = dy / Math.Sqrt(lenSq);
+        dst.Start = MirrorPt(dst.Start, p1, ux, uy);
+        dst.End = MirrorPt(dst.End, p1, ux, uy);
+        dst.Center = MirrorPt(dst.Center, p1, ux, uy);
+        dst.InsertionPoint = MirrorPt(dst.InsertionPoint, p1, ux, uy);
+        dst.TextPosition = MirrorPt(dst.TextPosition, p1, ux, uy);
+        if (dst.StartAngleRad.HasValue && dst.EndAngleRad.HasValue)
+        {
+            double axisAngle = Math.Atan2(uy, ux);
+            double newStart = 2.0 * axisAngle - dst.EndAngleRad.Value;
+            double newEnd = 2.0 * axisAngle - dst.StartAngleRad.Value;
+            dst.StartAngleRad = newStart;
+            dst.EndAngleRad = newEnd;
+        }
+        if (dst.Vertices is not null)
+        {
+            foreach (var v in dst.Vertices)
+            {
+                double[]? mp = MirrorPt([v.X, v.Y, 0.0], p1, ux, uy);
+                if (mp is not null)
+                {
+                    v.X = mp[0];
+                    v.Y = mp[1];
+                }
+                v.Bulge = -v.Bulge;
+            }
+        }
+        dst.BboxMin = null;
+        dst.BboxMax = null;
+        return dst;
+    }
+
+    private static double[]? Shift(double[]? pt, double[] d) =>
+        pt is null ? null : [pt[0] + d[0], pt[1] + d[1], (pt.Length > 2 ? pt[2] : 0.0) + d[2]];
+
+    private static double[]? Rot(double[]? pt, double[] bp, double rad)
+    {
+        if (pt is null) return null;
+        double c = Math.Cos(rad), s = Math.Sin(rad);
+        double dx = pt[0] - bp[0], dy = pt[1] - bp[1];
+        return [bp[0] + dx * c - dy * s, bp[1] + dx * s + dy * c, pt.Length > 2 ? pt[2] : 0.0];
+    }
+
+    private static double[]? ScalePt(double[]? pt, double[] bp, double f)
+    {
+        if (pt is null) return null;
+        double z = pt.Length > 2 ? pt[2] : 0.0;
+        return [bp[0] + f * (pt[0] - bp[0]), bp[1] + f * (pt[1] - bp[1]), bp[2] + f * (z - bp[2])];
+    }
+
+    private static double[]? MirrorPt(double[]? pt, double[] p1, double ux, double uy)
+    {
+        if (pt is null) return null;
+        double vx = pt[0] - p1[0], vy = pt[1] - p1[1];
+        double dot = vx * ux + vy * uy;
+        double px = p1[0] + dot * ux, py = p1[1] + dot * uy;
+        return [2.0 * px - pt[0], 2.0 * py - pt[1], pt.Length > 2 ? pt[2] : 0.0];
+    }
+}

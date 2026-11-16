@@ -255,7 +255,8 @@ public static class Program
             ("PackageManifestAndChecksumIntegrity", TestPackageManifestAndChecksumIntegrityAsync),
             ("H3ContractsAndRichEntityRoundTrip", TestH3ContractsAndRichEntityRoundTripAsync),
             ("H3HashBoundTokenAndSingleUseReplayProtection", TestH3HashBoundTokenAndReplayProtectionAsync),
-            ("H3WorkerHostEndToEndEditLifecycleAndArtifactTransportV1", TestH3WorkerHostEditLifecycleAndArtifactTransportAsync)
+            ("H3WorkerHostEndToEndEditLifecycleAndArtifactTransportV1", TestH3WorkerHostEditLifecycleAndArtifactTransportAsync),
+            ("H3FixAPostconditionVerificationSuite", TestH3FixAPostconditionVerificationAsync)
         };
 
         int passed = 0;
@@ -2049,5 +2050,218 @@ public static class Program
             Environment.SetEnvironmentVariable(InstanceDiscovery.InstanceDirEnvVar, null);
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    private sealed class FakeReadbackSource : IAutoCadReadbackSource
+    {
+        public Dictionary<string, EntityPostconditionSnapshot> Entities { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, LayerPostconditionSnapshot> Layers { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> LiveHandles { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public EntityPostconditionSnapshot? TryGetEntity(string handle) =>
+            LiveHandles.Contains(handle) && Entities.TryGetValue(handle, out var e) ? e : null;
+
+        public LayerPostconditionSnapshot? TryGetLayer(string layerName) =>
+            Layers.TryGetValue(layerName, out var l) ? l : null;
+
+        public bool IsEntityLive(string handle) => LiveHandles.Contains(handle);
+    }
+
+    private static Task TestH3FixAPostconditionVerificationAsync()
+    {
+        // 1. Created entity exists but has incorrect geometry -> mismatch
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new() { Op = "create_line", Layer = "0", Start = [0, 0, 0], End = [10, 0, 0] }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["10A"], [], []);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("10A");
+            src.Entities["10A"] = new EntityPostconditionSnapshot
+            {
+                Handle = "10A",
+                EntityType = "LINE",
+                Layer = "0",
+                Start = [0, 0, 0],
+                End = [9.5, 0, 0] // wrong!
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 6);
+            Assert(!res.Verified && res.Mismatches.Any(m => m.Field == "end"), "Created entity wrong geometry must fail readback");
+        }
+
+        // 2-5. Move, Rotate, Scale postcondition comparison + wrong coord / wrong layer / wrong color detection
+        {
+            var preEnts = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["20A"] = new EntityPostconditionSnapshot
+                {
+                    Handle = "20A",
+                    EntityType = "LINE",
+                    Layer = "OLD_LAYER",
+                    ColorIndex = 7,
+                    Start = [1.0, 0.0, 0.0],
+                    End = [3.0, 0.0, 0.0]
+                }
+            };
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new() { Op = "move", Handles = ["20A"], Delta = [2.0, 1.0, 0.0] },
+                new() { Op = "rotate", Handles = ["20A"], BasePoint = [3.0, 1.0, 0.0], AngleDeg = 90.0 },
+                new() { Op = "scale", Handles = ["20A"], BasePoint = [3.0, 1.0, 0.0], Factor = 2.0 },
+                new() { Op = "set_properties", Handles = ["20A"], TargetLayer = "BEAMS", ColorIndex = 1 }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                preEnts, new Dictionary<string, LayerPostconditionSnapshot>(), ops, [], ["20A"], []);
+
+            // After move(2,1): (3,1)->(5,1); rotate 90deg around (3,1): (3,1)->(3,3); scale 2x around (3,1): (3,1)->(3,5)
+            var goodSrc = new FakeReadbackSource();
+            goodSrc.LiveHandles.Add("20A");
+            goodSrc.Entities["20A"] = new EntityPostconditionSnapshot
+            {
+                Handle = "20A",
+                EntityType = "LINE",
+                Layer = "BEAMS",
+                ColorIndex = 1,
+                Start = [3.0, 1.0, 0.0],
+                End = [3.0, 5.0, 0.0]
+            };
+            var okRes = AutoCadPostconditionVerifier.Verify(manifest, goodSrc, 6);
+            Assert(okRes.Verified, $"Move/Rotate/Scale/SetProperties postcondition failed: {string.Join("; ", okRes.Mismatches.Select(m => m.Message))}");
+
+            // Wrong coordinate
+            var badCoord = new FakeReadbackSource();
+            badCoord.LiveHandles.Add("20A");
+            badCoord.Entities["20A"] = goodSrc.Entities["20A"].Clone();
+            badCoord.Entities["20A"].End = [3.0, 5.05, 0.0];
+            Assert(!AutoCadPostconditionVerifier.Verify(manifest, badCoord, 6).Verified, "Modified wrong coordinate must fail");
+
+            // Wrong layer
+            var badLayer = new FakeReadbackSource();
+            badLayer.LiveHandles.Add("20A");
+            badLayer.Entities["20A"] = goodSrc.Entities["20A"].Clone();
+            badLayer.Entities["20A"].Layer = "WRONG";
+            Assert(!AutoCadPostconditionVerifier.Verify(manifest, badLayer, 6).Verified, "Modified wrong layer must fail");
+
+            // Wrong color
+            var badColor = new FakeReadbackSource();
+            badColor.LiveHandles.Add("20A");
+            badColor.Entities["20A"] = goodSrc.Entities["20A"].Clone();
+            badColor.Entities["20A"].ColorIndex = 5;
+            Assert(!AutoCadPostconditionVerifier.Verify(manifest, badColor, 6).Verified, "Modified wrong color must fail");
+        }
+
+        // 6. Block insertion transform & attributes
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new()
+                {
+                    Op = "insert_block",
+                    BlockName = "COL_SYM",
+                    Layer = "COLS",
+                    InsertionPoint = [100.0, 200.0, 0.0],
+                    RotationDeg = 45.0,
+                    Scale = [1.5, 1.5, 1.0],
+                    Attributes = new Dictionary<string, string> { ["MARK"] = "C1" }
+                }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, ["30A"], [], []);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("30A");
+            src.Entities["30A"] = new EntityPostconditionSnapshot
+            {
+                Handle = "30A",
+                EntityType = "INSERT",
+                Layer = "COLS",
+                BlockName = "COL_SYM",
+                InsertionPoint = [100.0, 200.0, 0.0],
+                RotationDeg = 45.0,
+                Scale = [1.5, 1.5, 1.0],
+                Attributes = new Dictionary<string, string> { ["MARK"] = "WRONG" }
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(!res.Verified && res.Mismatches.Any(m => m.Kind == "attribute"), "Block attribute mismatch must fail readback");
+        }
+
+        // 7. Erased entity remains unexpectedly live
+        {
+            var ops = new List<AutoCadEditOpDto> { new() { Op = "erase", Handles = ["40A"] } };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, [], [], ["40A"]);
+            var src = new FakeReadbackSource();
+            src.LiveHandles.Add("40A");
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(!res.Verified && res.Mismatches.Any(m => m.Kind == "erased_entity"), "Erased entity remaining live must fail readback");
+        }
+
+        // 8. Layer mutation mismatch
+        {
+            var ops = new List<AutoCadEditOpDto>
+            {
+                new() { Op = "create_layer", Name = "STEEL", ColorIndex = 2, IsFrozen = true, IsLocked = true, IsOff = true }
+            };
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                ops, [], ["LAYER:STEEL"], []);
+            var src = new FakeReadbackSource();
+            src.Layers["STEEL"] = new LayerPostconditionSnapshot
+            {
+                Name = "STEEL",
+                ColorIndex = 2,
+                IsFrozen = false, // mismatch!
+                IsLocked = true,
+                IsOff = true
+            };
+            var res = AutoCadPostconditionVerifier.Verify(manifest, src, 4);
+            Assert(!res.Verified && res.Mismatches.Any(m => m.Kind == "layer" && m.Field == "is_frozen"), "Layer flag mismatch must fail readback");
+        }
+
+        // 9-10. Committed-unverified / readback_mismatch DTO serialization (never falsely claims rolled_back)
+        {
+            var resp = new AutoCadEditApplyResponse
+            {
+                InstanceId = "acad-1",
+                DocumentId = "doc-1",
+                TransactionState = "readback_mismatch",
+                GloballyAtomic = true,
+                ReconciliationRequired = true,
+                ReadbackVerified = false,
+                ReadbackMismatches =
+                [
+                    new ReadbackMismatchDto { Kind = "modified_entity", Target = "20A", Field = "end", Expected = "[3,5,0]", Actual = "[3,4,0]", Message = "mismatch" }
+                ]
+            };
+            string json = JsonSerializer.Serialize(resp, JsonFraming.DefaultOptions);
+            Assert(json.Contains("\"transaction_state\":\"readback_mismatch\"") && json.Contains("\"reconciliation_required\":true"), "Readback mismatch response semantics must serialize cleanly");
+        }
+
+        // 11. Tolerance acceptance vs out-of-tolerance rejection
+        {
+            var tol = new CadVerificationTolerance(6); // Meters -> 1e-5
+            Assert(tol.LengthEquals(10.0, 10.0 + 5e-6), "Within scale-aware tolerance should pass");
+            Assert(!tol.LengthEquals(10.0, 10.0 + 5e-4), "Out-of-tolerance drift must fail");
+        }
+
+        // 12. ReadbackVerified cannot be true when any mandatory postcondition is missing
+        {
+            var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
+                new Dictionary<string, EntityPostconditionSnapshot>(),
+                new Dictionary<string, LayerPostconditionSnapshot>(),
+                [], ["UNTRACKED_HANDLE"], [], []);
+            var res = AutoCadPostconditionVerifier.Verify(manifest, new FakeReadbackSource(), 6);
+            Assert(!res.Verified && res.Mismatches.Any(m => m.Kind == "missing_postcondition"), "Missing postcondition must block ReadbackVerified");
+        }
+
+        return Task.CompletedTask;
     }
 }

@@ -176,6 +176,8 @@ pub struct AutocadEditApplyParams {
     pub approval_reference: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_on_chunk_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inject_readback_mismatch_target: Option<String>,
     pub operations: Vec<AutocadEditOpParams>,
 }
 
