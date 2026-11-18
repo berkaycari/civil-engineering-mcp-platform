@@ -120,7 +120,11 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_sap2000_model_inspect"));
     assert!(tool_names.contains(&"cemp_sap2000_analysis_preview"));
     assert!(tool_names.contains(&"cemp_sap2000_results_extract"));
-    assert_eq!(tools.len(), 54);
+    assert!(tool_names.contains(&"cemp_excel_inspect_formulas"));
+    assert!(tool_names.contains(&"cemp_excel_patch_preview"));
+    assert!(tool_names.contains(&"cemp_excel_patch_apply"));
+    assert!(tool_names.contains(&"cemp_excel_com_recalculate_export"));
+    assert_eq!(tools.len(), 58);
 
     // Call cemp_system_info over real stdio
     stdin

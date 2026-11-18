@@ -1045,12 +1045,24 @@ pub struct ExcelInspectParams {
     pub max_cells_per_sheet: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct ExcelReadTableParams {
     /// Workspace-relative XLSX path.
     pub input_file: String,
     /// Optional CEMP worksheet name; defaults to the only managed worksheet.
     pub worksheet: Option<String>,
+    /// Optional 0-based header row index for external/unmanaged worksheets without `__cemp_metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_row_index: Option<usize>,
+    /// Optional column header used as row identifier for external/unmanaged worksheets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_column: Option<String>,
+    /// Explicit unit overrides keyed by header name for external/unmanaged worksheets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_units: Option<std::collections::BTreeMap<String, String>>,
+    /// Allow mapping an external worksheet without `__cemp_metadata` (automatically enabled when header/id/unit options are set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_external: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -1251,6 +1263,43 @@ fn preview_token(
     )
 }
 
+pub(crate) fn register_excel_artifact_in_manifest(
+    workspace: &Path,
+    relative_file: &str,
+    artifact_type: cemp_project::manifest::ArtifactType,
+) -> Result<(bool, Vec<String>), String> {
+    let manifest_path = workspace.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Ok((false, Vec::new()));
+    }
+    let _lock = cemp_project::acquire_advisory_lock(
+        &workspace.join(".cemp").join("manifest.lock"),
+        std::time::Duration::from_secs(5),
+    )?;
+    let mut locked_manifest = ArtifactManifest::load_from_file(&manifest_path)
+        .map_err(|e| format!("could not reload manifest under lock: {e}"))?;
+    locked_manifest
+        .add_artifact_from_file(workspace, relative_file, artifact_type)
+        .map_err(|e| e.to_string())?;
+    let mut fs = StandardExcelFileSystem;
+    match write_manifest_atomically_with_filesystem(workspace, &locked_manifest, &mut fs) {
+        ManifestUpdateResult::Committed => Ok((true, Vec::new())),
+        ManifestUpdateResult::CommittedWithCleanupWarning { warning, .. } => {
+            Ok((true, vec![warning]))
+        }
+        ManifestUpdateResult::RolledBack { reason } => Err(format!(
+            "manifest registration failed (rolled back): {reason}"
+        )),
+        ManifestUpdateResult::RecoveryRequired {
+            reason,
+            backup_path,
+        } => Err(format!(
+            "manifest registration failed ({reason}); recovery artifact at '{}'",
+            backup_path.display()
+        )),
+    }
+}
+
 pub fn handle_excel_inspect(
     workspace: &Path,
     params: &ExcelInspectParams,
@@ -1277,6 +1326,11 @@ pub fn handle_excel_read_table(
     let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
         .map_err(|error| error.to_string())?;
     let report = inspect_workbook(&input).map_err(|error| error.to_string())?;
+    let use_external = params.allow_external.unwrap_or(false)
+        || params.header_row_index.is_some()
+        || params.id_column.is_some()
+        || params.column_units.is_some();
+
     let candidates = report.worksheets.iter().filter(|sheet| {
         sheet
             .cells
@@ -1289,6 +1343,15 @@ pub fn handle_excel_read_table(
             .iter()
             .find(|sheet| sheet.name == name)
             .ok_or_else(|| format!("worksheet '{name}' was not found"))?
+    } else if use_external {
+        if report.worksheets.len() == 1 {
+            &report.worksheets[0]
+        } else {
+            candidates
+                .clone()
+                .next()
+                .ok_or_else(|| "multiple worksheets found; specify worksheet".to_string())?
+        }
     } else {
         let mut candidates = candidates;
         let first = candidates
@@ -1299,7 +1362,18 @@ pub fn handle_excel_read_table(
         }
         first
     };
-    table_from_inspection(sheet).map_err(|error| error.to_string())
+    if use_external {
+        let ext_opts = cemp_excel::ExternalTableReadOptions {
+            header_row_index: params.header_row_index,
+            id_column: params.id_column.clone(),
+            column_units: params.column_units.clone().unwrap_or_default(),
+            ..cemp_excel::ExternalTableReadOptions::default()
+        };
+        cemp_excel::read_external_table_from_worksheet(sheet, &ext_opts)
+            .map_err(|error| error.to_string())
+    } else {
+        table_from_inspection(sheet).map_err(|error| error.to_string())
+    }
 }
 
 pub fn handle_excel_table_preview(
@@ -2802,6 +2876,7 @@ mod excel_tests {
             &ExcelReadTableParams {
                 input_file: "schedule.xlsx".into(),
                 worksheet: Some("Schedule".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2890,6 +2965,7 @@ mod excel_tests {
             &ExcelReadTableParams {
                 input_file: "structure.xlsx".into(),
                 worksheet: Some("Beams".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2900,6 +2976,7 @@ mod excel_tests {
             &ExcelReadTableParams {
                 input_file: "structure.xlsx".into(),
                 worksheet: Some("Columns".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3391,6 +3468,7 @@ mod excel_tests {
             &ExcelReadTableParams {
                 input_file: target_file.into(),
                 worksheet: Some("Schedule".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3476,6 +3554,7 @@ mod excel_tests {
             &ExcelReadTableParams {
                 input_file: target_file.into(),
                 worksheet: Some("Schedule".into()),
+                ..Default::default()
             },
         )
         .unwrap();

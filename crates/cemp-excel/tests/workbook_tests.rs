@@ -258,3 +258,110 @@ fn round_trips_lossless_i64_values() {
         .collect();
     assert_eq!(imported_values, values);
 }
+
+#[test]
+fn external_worksheet_without_cemp_metadata_maps_cleanly_with_units() {
+    use cemp_excel::{
+        read_external_table_from_worksheet, Cell, CellValue, ExternalTableReadOptions,
+        WorksheetInspection,
+    };
+    use cemp_units::EngineeringUnit;
+
+    let inspection = WorksheetInspection {
+        name: "Parcalar".into(),
+        row_count: 4,
+        column_count: 4,
+        cells: vec![
+            Cell {
+                row: 0,
+                column: 0,
+                value: CellValue::Text("DASK 2026 Schedule".into()),
+            },
+            Cell {
+                row: 1,
+                column: 0,
+                value: CellValue::Text("Part Code".into()),
+            },
+            Cell {
+                row: 1,
+                column: 1,
+                value: CellValue::Text("Length (mm)".into()),
+            },
+            Cell {
+                row: 1,
+                column: 2,
+                value: CellValue::Text("Mass".into()),
+            },
+            Cell {
+                row: 1,
+                column: 3,
+                value: CellValue::Text("Count".into()),
+            },
+            Cell {
+                row: 2,
+                column: 0,
+                value: CellValue::Text("B-01".into()),
+            },
+            Cell {
+                row: 2,
+                column: 1,
+                value: CellValue::Number(120.5),
+            },
+            Cell {
+                row: 2,
+                column: 2,
+                value: CellValue::Number(4.8),
+            },
+            Cell {
+                row: 2,
+                column: 3,
+                value: CellValue::Number(12.0),
+            },
+            Cell {
+                row: 3,
+                column: 0,
+                value: CellValue::Text("B-02".into()),
+            },
+            Cell {
+                row: 3,
+                column: 1,
+                value: CellValue::Number(80.0),
+            },
+            Cell {
+                row: 3,
+                column: 2,
+                value: CellValue::Number(3.2),
+            },
+            Cell {
+                row: 3,
+                column: 3,
+                value: CellValue::Number(8.0),
+            },
+        ],
+    };
+
+    let mut column_units = std::collections::BTreeMap::new();
+    column_units.insert("Mass".into(), "kg".into());
+    let opts = ExternalTableReadOptions {
+        header_row_index: Some(1),
+        id_column: Some("Part Code".into()),
+        column_units,
+        ..ExternalTableReadOptions::default()
+    };
+
+    let table = read_external_table_from_worksheet(&inspection, &opts).unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0].id, "B-01");
+    assert_eq!(
+        table.definition.columns[1].data_type,
+        TableDataType::Quantity(EngineeringUnit::parse("mm").unwrap())
+    );
+    assert_eq!(
+        table.definition.columns[2].data_type,
+        TableDataType::Quantity(EngineeringUnit::parse("kg").unwrap())
+    );
+    assert_eq!(
+        table.definition.columns[3].data_type,
+        TableDataType::Integer
+    );
+}

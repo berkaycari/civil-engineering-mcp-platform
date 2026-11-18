@@ -19,7 +19,10 @@ use thiserror::Error;
 pub mod preservation;
 pub mod takeoff;
 
-pub use preservation::{assess_workbook_preservation, WorkbookPreservationReport};
+pub use preservation::{
+    assess_workbook_preservation, assess_workbook_preservation_with_mode, PreservationMode,
+    WorkbookPackageInventory, WorkbookPreservationAssessment, WorkbookPreservationReport,
+};
 pub use takeoff::{
     compute_source_entity_id, extract_geometry_measurements,
     extract_geometry_measurements_with_policy, quantity_report_from_table, quantity_report_table,
@@ -330,6 +333,323 @@ fn cell_to_table_value(
             "cell type does not match declared {expected:?} column"
         ))),
     }
+}
+
+/// Options for mapping an unmanaged / external worksheet without `__cemp_metadata` into [`EngineeringTable`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalTableReadOptions {
+    /// Optional explicit table ID; defaults to a deterministic slug of the worksheet name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_id: Option<String>,
+    /// Optional 0-based header row index; if omitted, detects the first row with >= 1 text headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_row_index: Option<usize>,
+    /// Optional header name or column letter/slug used as row ID; otherwise generates `row-<1based>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_column: Option<String>,
+    /// Explicit unit overrides keyed by exact header name or slug (e.g. `"Length" -> "mm"`).
+    #[serde(default)]
+    pub column_units: BTreeMap<String, String>,
+    /// When true (default), extracts trailing unit suffixes such as `"Mass (g)"` or `"Width [mm]"`.
+    #[serde(default = "default_true_bool")]
+    pub infer_header_units: bool,
+}
+
+impl Default for ExternalTableReadOptions {
+    fn default() -> Self {
+        Self {
+            table_id: None,
+            header_row_index: None,
+            id_column: None,
+            column_units: BTreeMap::new(),
+            infer_header_units: true,
+        }
+    }
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+fn slugify_identifier(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_underscore = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !out.is_empty() && !prev_underscore {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn extract_bracketed_unit(header: &str) -> (String, Option<EngineeringUnit>) {
+    let trimmed = header.trim();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if trimmed.ends_with(close) {
+            if let Some(idx) = trimmed.rfind(open) {
+                let name = trimmed[..idx].trim();
+                let unit_str = trimmed[idx + 1..trimmed.len() - 1].trim();
+                if !name.is_empty() {
+                    if let Some(unit) = EngineeringUnit::parse(unit_str) {
+                        return (name.to_string(), Some(unit));
+                    }
+                }
+            }
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+/// Maps an external worksheet (with or without `__cemp_metadata`) into a typed [`EngineeringTable`].
+pub fn read_external_table_from_worksheet(
+    inspection: &WorksheetInspection,
+    options: &ExternalTableReadOptions,
+) -> Result<EngineeringTable, ExcelError> {
+    if table_from_inspection(inspection).is_ok() {
+        return table_from_inspection(inspection);
+    }
+    let width = inspection.column_count;
+    let height = inspection.row_count;
+    if width == 0 || height == 0 {
+        return Err(ExcelError::TableMapping("worksheet has no cells".into()));
+    }
+
+    let cell_at = |row: usize, column: usize| {
+        inspection
+            .cells
+            .iter()
+            .find(|cell| cell.row == row && cell.column == column)
+    };
+
+    let header_row = if let Some(explicit_row) = options.header_row_index {
+        if explicit_row >= height {
+            return Err(ExcelError::TableMapping(format!(
+                "header_row_index {explicit_row} is outside worksheet height {height}"
+            )));
+        }
+        explicit_row
+    } else {
+        (0..height)
+            .find(|&r| {
+                (0..width).any(|c| {
+                    matches!(
+                        cell_at(r, c).map(|cell| &cell.value),
+                        Some(CellValue::Text(s)) if !s.trim().is_empty()
+                    )
+                })
+            })
+            .ok_or_else(|| {
+                ExcelError::TableMapping("could not locate a non-empty text header row".into())
+            })?
+    };
+
+    let mut active_cols: Vec<(usize, String, Option<EngineeringUnit>)> = Vec::new();
+    for c in 0..width {
+        if let Some(cell) = cell_at(header_row, c) {
+            let raw_header = match &cell.value {
+                CellValue::Text(t) if !t.trim().is_empty() => t.trim().to_string(),
+                _ => continue,
+            };
+            let (clean_name, bracket_unit) = if options.infer_header_units {
+                extract_bracketed_unit(&raw_header)
+            } else {
+                (raw_header.clone(), None)
+            };
+            let explicit_unit = if let Some(u) = options
+                .column_units
+                .get(&raw_header)
+                .or_else(|| options.column_units.get(&clean_name))
+            {
+                Some(EngineeringUnit::parse(u).ok_or_else(|| {
+                    ExcelError::TableMapping(format!(
+                        "unsupported explicit engineering unit '{u}' for column '{raw_header}'"
+                    ))
+                })?)
+            } else {
+                bracket_unit
+            };
+            active_cols.push((c, clean_name, explicit_unit));
+        }
+    }
+
+    if active_cols.is_empty() {
+        return Err(ExcelError::TableMapping(
+            "selected header row contains no non-empty text column headers".into(),
+        ));
+    }
+
+    let id_col_index = options.id_column.as_ref().and_then(|target| {
+        active_cols
+            .iter()
+            .find(|(_, name, _)| {
+                name.eq_ignore_ascii_case(target)
+                    || slugify_identifier(name, "") == target.to_ascii_lowercase()
+            })
+            .map(|(idx, _, _)| *idx)
+    });
+    if options.id_column.is_some() && id_col_index.is_none() {
+        return Err(ExcelError::TableMapping(format!(
+            "specified id_column '{}' not found in header row",
+            options.id_column.as_deref().unwrap_or("")
+        )));
+    }
+
+    let mut used_col_ids = std::collections::BTreeSet::new();
+    let mut columns = Vec::with_capacity(active_cols.len());
+    for (col_idx, clean_name, unit_opt) in &active_cols {
+        let mut col_id = slugify_identifier(clean_name, &format!("col_{col_idx}"));
+        while !used_col_ids.insert(col_id.clone()) {
+            col_id = format!("{col_id}_{col_idx}");
+        }
+        let data_type = if let Some(unit) = unit_opt {
+            TableDataType::Quantity(*unit)
+        } else {
+            // Infer from non-empty cells below header row.
+            let mut saw_text = false;
+            let mut saw_bool = false;
+            let mut saw_num = false;
+            let mut all_integral = true;
+            for r in (header_row + 1)..height {
+                if let Some(cell) = cell_at(r, *col_idx) {
+                    match &cell.value {
+                        CellValue::Empty => {}
+                        CellValue::Text(_) => saw_text = true,
+                        CellValue::Boolean(_) => saw_bool = true,
+                        CellValue::Number(n) => {
+                            saw_num = true;
+                            if n.fract() != 0.0 {
+                                all_integral = false;
+                            }
+                        }
+                        CellValue::Error(_) => saw_text = true,
+                    }
+                }
+            }
+            if saw_text || (saw_bool && saw_num) {
+                TableDataType::Text
+            } else if saw_bool {
+                TableDataType::Boolean
+            } else if saw_num && all_integral {
+                TableDataType::Integer
+            } else if saw_num {
+                TableDataType::Number
+            } else {
+                TableDataType::Optional
+            }
+        };
+        columns.push(TableColumn {
+            id: col_id,
+            name: clean_name.clone(),
+            data_type,
+            required: false,
+        });
+    }
+
+    let table_id = options
+        .table_id
+        .clone()
+        .unwrap_or_else(|| slugify_identifier(&inspection.name, "external_table"));
+    let mut table = EngineeringTable::new(TableDefinition {
+        id: table_id,
+        name: inspection.name.clone(),
+        worksheet: inspection.name.clone(),
+        columns: columns.clone(),
+        provenance: None,
+    });
+
+    let mut seen_row_ids = std::collections::BTreeSet::new();
+    for r in (header_row + 1)..height {
+        let row_has_values = active_cols
+            .iter()
+            .any(|(c, _, _)| cell_at(r, *c).is_some_and(|cell| cell.value != CellValue::Empty));
+        if !row_has_values {
+            continue;
+        }
+        let mut row_id = if let Some(id_c) = id_col_index {
+            match cell_at(r, id_c).map(|c| &c.value) {
+                Some(CellValue::Text(s)) if !s.trim().is_empty() => s.trim().to_string(),
+                Some(CellValue::Number(n)) if n.is_finite() => {
+                    if n.fract() == 0.0 {
+                        format!("{}", *n as i64)
+                    } else {
+                        n.to_string()
+                    }
+                }
+                _ => format!("row-{}", r + 1),
+            }
+        } else {
+            format!("row-{}", r + 1)
+        };
+        if !seen_row_ids.insert(row_id.clone()) {
+            row_id = format!("{row_id}-r{}", r + 1);
+            seen_row_ids.insert(row_id.clone());
+        }
+
+        let mut cells = Vec::with_capacity(active_cols.len());
+        for (idx, (c, _, _)) in active_cols.iter().enumerate() {
+            let dt = columns[idx].data_type;
+            let raw = cell_at(r, *c)
+                .map(|cell| cell.value.clone())
+                .unwrap_or(CellValue::Empty);
+            let converted = match (raw, dt) {
+                (CellValue::Empty, _) => TableCellValue::Empty,
+                (CellValue::Text(s), TableDataType::Text) => TableCellValue::Text(s),
+                (CellValue::Number(n), TableDataType::Text) if n.is_finite() => {
+                    TableCellValue::Text(if n.fract() == 0.0 {
+                        format!("{}", n as i64)
+                    } else {
+                        n.to_string()
+                    })
+                }
+                (CellValue::Boolean(b), TableDataType::Text) => TableCellValue::Text(b.to_string()),
+                (CellValue::Error(e), TableDataType::Text) => TableCellValue::Text(e),
+                (CellValue::Boolean(b), TableDataType::Boolean) => TableCellValue::Boolean(b),
+                (CellValue::Number(n), TableDataType::Integer)
+                    if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_992.0 =>
+                {
+                    TableCellValue::Integer(n as i64)
+                }
+                (CellValue::Number(n), TableDataType::Number) if n.is_finite() => {
+                    TableCellValue::Number(n)
+                }
+                (CellValue::Number(n), TableDataType::Quantity(u)) if n.is_finite() => {
+                    TableCellValue::Quantity(
+                        QuantityValue::new(n, u)
+                            .map_err(|e| ExcelError::TableMapping(e.to_string()))?,
+                    )
+                }
+                (other, expected) => {
+                    return Err(ExcelError::TableMapping(format!(
+                        "row {} column '{}' value {:?} is incompatible with {:?}",
+                        r + 1,
+                        columns[idx].name,
+                        other,
+                        expected
+                    )));
+                }
+            };
+            cells.push(TableCell {
+                value: converted,
+                source: None,
+            });
+        }
+        table.add_row(TableRow { id: row_id, cells });
+    }
+
+    let diagnostics = table.validate();
+    if !diagnostics.is_empty() {
+        return Err(ExcelError::TableMapping(format_diagnostics(&diagnostics)));
+    }
+    Ok(table)
 }
 
 fn format_diagnostics(diagnostics: &[TableDiagnostic]) -> String {

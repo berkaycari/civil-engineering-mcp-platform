@@ -7,6 +7,14 @@ import sys
 from typing import Any, Callable, Dict, List, Tuple
 
 from . import __version__
+from .excel import (
+    OP_EXCEL_COM_RECALC_EXPORT,
+    OP_EXCEL_INSPECT_AND_PATCH,
+    com_recalculate_and_export,
+    inspect_and_patch_workbook,
+    probe_excel_backend,
+    probe_excel_com_backend,
+)
 from .parametric import MODEL_ID_RECTANGULAR_SECTION, evaluate_rectangular_section
 from .pdf_schedule import (
     OP_PDF_EXTRACT_SCHEDULE,
@@ -39,6 +47,8 @@ OperationHandler = Callable[
 def _handle_runtime_health(_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any], str]:
     probe = collect_probe_info()
     sci = probe_scientific_backend()
+    excel = probe_excel_backend()
+    excel_com = probe_excel_com_backend()
     result = {
         "healthy": True,
         "python_version": probe["version"],
@@ -48,6 +58,8 @@ def _handle_runtime_health(_payload: Dict[str, Any]) -> Tuple[Dict[str, Any], Li
         "is_venv": probe["is_venv"],
         "isolated_mode": probe["isolated_mode"],
         "scientific_backend": sci,
+        "excel_backend": excel,
+        "excel_com_backend": excel_com,
     }
     provenance = {
         "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
@@ -90,6 +102,19 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "install with: pip install -e \"workers/python-runtime[pdf]\""
         )
     )
+    excel = probe_excel_backend()
+    excel_available = bool(excel["openpyxl_available"])
+    excel_reason = (
+        None
+        if excel_available
+        else (
+            "Optional Excel package 'openpyxl' is missing; "
+            "install with: pip install -e \"workers/python-runtime[excel]\""
+        )
+    )
+    excel_com = probe_excel_com_backend()
+    excel_com_available = bool(excel_com["excel_com_available"])
+    excel_com_reason = None if excel_com_available else excel_com.get("reason")
 
     return {
         OP_RUNTIME_HEALTH: {
@@ -99,8 +124,9 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "input_schema_id": "cemp.runtime.health.in.v1",
             "output_schema_id": "cemp.runtime.health.out.v1",
             "required_dependencies": [],
-            "optional_dependencies": ["numpy", "scipy", "pypdf", "pdfplumber"],
+            "optional_dependencies": ["numpy", "scipy", "pypdf", "pdfplumber", "openpyxl"],
             "deterministic": True,
+            "permission_scope": "ReadOnly",
             "available": True,
             "unavailability_reason": None,
             "handler": _handle_runtime_health,
@@ -114,6 +140,7 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "required_dependencies": [],
             "optional_dependencies": [],
             "deterministic": True,
+            "permission_scope": "ReadOnly",
             "available": True,
             "unavailability_reason": None,
             "handler": _handle_runtime_capabilities,
@@ -127,6 +154,7 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "required_dependencies": [],
             "optional_dependencies": [],
             "deterministic": True,
+            "permission_scope": "ReadOnly",
             "available": True,
             "unavailability_reason": None,
             "handler": evaluate_rectangular_section,
@@ -140,9 +168,38 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "required_dependencies": ["pypdf", "pdfplumber"],
             "optional_dependencies": [],
             "deterministic": True,
+            "permission_scope": "ReadOnly",
             "available": pdf_available,
             "unavailability_reason": pdf_reason,
             "handler": extract_schedule_candidates,
+        },
+        OP_EXCEL_INSPECT_AND_PATCH: {
+            "operation_id": OP_EXCEL_INSPECT_AND_PATCH,
+            "worker_id": WORKER_ID_CORE,
+            "description": "Inspect formulas/cached values/OOXML parts and apply non-destructive cell/table patches to styled multi-sheet Excel workbooks via openpyxl.",
+            "input_schema_id": "cemp.excel.inspect_and_patch.in.v1",
+            "output_schema_id": "cemp.excel.inspect_and_patch.out.v1",
+            "required_dependencies": ["openpyxl"],
+            "optional_dependencies": [],
+            "deterministic": True,
+            "permission_scope": "MutationApply",
+            "available": excel_available,
+            "unavailability_reason": excel_reason,
+            "handler": inspect_and_patch_workbook,
+        },
+        OP_EXCEL_COM_RECALC_EXPORT: {
+            "operation_id": OP_EXCEL_COM_RECALC_EXPORT,
+            "worker_id": WORKER_ID_CORE,
+            "description": "Run isolated Windows Office Excel COM CalculateFullRebuild and optional PDF export with macros disabled.",
+            "input_schema_id": "cemp.excel.com_recalculate_export.in.v1",
+            "output_schema_id": "cemp.excel.com_recalculate_export.out.v1",
+            "required_dependencies": [],
+            "optional_dependencies": ["openpyxl"],
+            "deterministic": False,
+            "permission_scope": "MutationApply",
+            "available": excel_com_available,
+            "unavailability_reason": excel_com_reason,
+            "handler": com_recalculate_and_export,
         },
         OP_LINEAR_SYSTEM_SOLVE: {
             "operation_id": OP_LINEAR_SYSTEM_SOLVE,
@@ -153,6 +210,7 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "required_dependencies": ["numpy"],
             "optional_dependencies": ["scipy"],
             "deterministic": True,
+            "permission_scope": "ReadOnly",
             "available": sci_available,
             "unavailability_reason": sci_reason,
             "handler": solve_linear_system,
@@ -178,6 +236,7 @@ def list_operation_specs(worker_id: str) -> List[Dict[str, Any]]:
                 "required_dependencies": list(meta["required_dependencies"]),
                 "optional_dependencies": list(meta["optional_dependencies"]),
                 "deterministic": bool(meta["deterministic"]),
+                "permission_scope": meta.get("permission_scope", "ReadOnly"),
                 "available": bool(meta["available"]),
                 "unavailability_reason": meta["unavailability_reason"],
             }
@@ -202,17 +261,25 @@ def get_worker_capabilities(worker_id: str) -> List[Dict[str, Any]]:
     specs = list_operation_specs(worker_id)
     caps: List[Dict[str, Any]] = []
     for spec in specs:
+        perm = spec.get("permission_scope", "ReadOnly")
+        is_mut = perm != "ReadOnly"
         caps.append(
             {
                 "id": spec["operation_id"],
                 "description": spec["description"],
-                "required_permission": "ReadOnly",
-                "requires_approval": False,
+                "required_permission": perm,
+                "requires_approval": is_mut,
                 "supports_preview": False,
                 "input_schema_id": spec["input_schema_id"],
                 "output_schema_id": spec["output_schema_id"],
-                "idempotency": "idempotent_read_only",
-                "retry_policy": "safe_read_only_retry",
+                "idempotency": (
+                    "non_idempotent_mutation" if is_mut else "idempotent_read_only"
+                ),
+                "retry_policy": (
+                    "reconciliation_required_before_retry"
+                    if is_mut
+                    else "safe_read_only_retry"
+                ),
                 "platform_constraints": [],
             }
         )
@@ -268,7 +335,7 @@ def build_python_handshake_info(worker_id: str) -> Dict[str, Any]:
                 opt_deps.append(d)
 
     installed = dict(probe["packages"])
-    for blocked in ("numpy", "scipy", "pandas", "sympy", "pypdf", "pdfplumber"):
+    for blocked in ("numpy", "scipy", "pandas", "sympy", "pypdf", "pdfplumber", "openpyxl"):
         from .protocol import is_env_var_blocked_test_override
 
         if is_env_var_blocked_test_override(blocked):

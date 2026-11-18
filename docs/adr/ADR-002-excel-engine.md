@@ -25,9 +25,10 @@ conflicts with CEMP's cross-platform Rust-first boundary.
 
 ## Boundaries and limitations
 
-`cemp-excel` exposes typed values and worksheet coordinates rather than leaking
-third-party workbook types. M3.1 supports deterministic creation and inspection
-of basic cell values. Formula text is not evaluated: this slice does not promise
-formula preservation or recalculation, and cached values from an existing file
-must not be treated as newly calculated engineering results. Formatting,
-styles, charts, macros, named ranges, and workbook mutation are deferred.
+**M3.1** supports deterministic creation and inspection of basic canonical CEMP cell values (`StrictCanonical`).
+**H4 Amendment (2026-11-18):** To support real styled multi-sheet engineering workbooks (with custom `numFmt`, formulas, merged cells, charts, and embedded PNG drawings) without sacrificing M3 strictness:
+
+- `cemp-excel::preservation` adds `PreservationMode::NonDestructivePatch` (`assess_workbook_preservation_with_mode`) alongside `StrictCanonical`, allowing styled multi-sheet/formula/drawing workbooks to enter the sandboxed Python worker while still failing closed on corrupt OOXML, external network relationships, or VBA macro binaries (`vbaProject.bin`, `.xlsm`).
+- `cemp-excel::read_external_table_from_worksheet` adds `ExternalTableReadOptions` for mapping external worksheets without `__cemp_metadata`.
+- Sandboxed Python worker `cemp.excel.inspect_and_patch.v1` (`openpyxl`, registered under `MutationApply`) performs dual-pass formula/cached inspection (`data_only=False` + `data_only=True`) and atomic patched saves with readback and OOXML drawing/media/chart verification behind HMAC preview/approval gates (`cemp_excel_patch_preview` / `cemp_excel_patch_apply`).
+- Isolated Windows COM worker `cemp.excel.com_recalculate_export.v1` (`cemp_excel_com_recalculate_export`, explicit `approved=true`, `AutomationSecurity = 3` macros force-disabled) executes `CalculateFullRebuild()` and PDF export using host Office `EXCEL.EXE`, failing closed (`ERR_EXCEL_COM_UNAVAILABLE`) on non-Windows/uninstalled hosts rather than fabricating calculated values.

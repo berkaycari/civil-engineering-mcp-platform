@@ -208,23 +208,36 @@ pub async fn handle_python_worker_execute(
     manager: &PythonWorkerManager,
     params: &PythonWorkerExecuteParams,
 ) -> Result<CallToolResult, McpError> {
-    if let Some(expected_worker) = &params.worker_id {
-        match manager.registry().resolve_operation(&params.operation_id) {
-            Ok((spec, _)) if spec.worker_id != *expected_worker => {
+    match manager.registry().resolve_operation(&params.operation_id) {
+        Ok((spec, op_spec)) => {
+            if let Some(expected_worker) = &params.worker_id {
+                if spec.worker_id != *expected_worker {
+                    let err = PythonRuntimeError::new(
+                        codes::ERR_PYTHON_REQUEST_INVALID,
+                        format!(
+                            "Operation '{}' belongs to worker '{}', not requested worker '{}'",
+                            params.operation_id, spec.worker_id, expected_worker
+                        ),
+                        false,
+                        None,
+                    );
+                    return encode_python_error(&err);
+                }
+            }
+            if op_spec.permission_scope != cemp_adapter_api::PermissionScope::ReadOnly {
                 let err = PythonRuntimeError::new(
                     codes::ERR_PYTHON_REQUEST_INVALID,
                     format!(
-                        "Operation '{}' belongs to worker '{}', not requested worker '{}'",
-                        params.operation_id, spec.worker_id, expected_worker
+                        "Operation '{}' has permission scope '{:?}' and cannot bypass preview/approval via cemp_python_worker_execute.",
+                        params.operation_id, op_spec.permission_scope
                     ),
                     false,
-                    None,
+                    Some("Use the dedicated domain MCP workflow tool with explicit preview/approval."),
                 );
                 return encode_python_error(&err);
             }
-            Err(e) => return encode_python_error(&e),
-            Ok(_) => {}
         }
+        Err(e) => return encode_python_error(&e),
     }
 
     let payload = params.payload.clone().unwrap_or_else(|| json!({}));

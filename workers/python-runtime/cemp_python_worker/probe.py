@@ -20,6 +20,7 @@ TRACKED_PACKAGES: tuple[str, ...] = (
     "sympy",
     "pypdf",
     "pdfplumber",
+    "openpyxl",
     "dlubal.api",
     "shapely",
     "cemp-python-worker",

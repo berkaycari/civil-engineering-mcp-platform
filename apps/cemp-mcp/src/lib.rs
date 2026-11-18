@@ -275,6 +275,57 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_excel_inspect_formulas",
+        description = "Inspect an existing styled/multi-sheet XLSX workbook via Rust NonDestructivePatch + openpyxl: returns formulas, cached values, merged ranges, styles, and embedded drawing/media/chart inventory without modifying the file."
+    )]
+    pub async fn cemp_excel_inspect_formulas(
+        &self,
+        params: Parameters<workflows::ExcelInspectFormulasParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::handle_excel_inspect_formulas(&self.workspace, &self.python_runtime, &params.0)
+            .await
+    }
+
+    #[tool(
+        name = "cemp_excel_patch_preview",
+        description = "Validate non-destructive cell/table patches against a styled multi-sheet XLSX (preserving drawings, charts, styles, and formulas), enforce formula-overwrite guards, and issue an HMAC preview token."
+    )]
+    pub async fn cemp_excel_patch_preview(
+        &self,
+        params: Parameters<workflows::ExcelPatchPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::handle_excel_patch_preview(&self.workspace, &self.python_runtime, &params.0)
+            .await
+    }
+
+    #[tool(
+        name = "cemp_excel_patch_apply",
+        description = "Apply only a valid cemp_excel_patch_preview after explicit user approval (approved=true); uses sandboxed openpyxl worker with readback verification and manifest registration."
+    )]
+    pub async fn cemp_excel_patch_apply(
+        &self,
+        params: Parameters<workflows::ExcelPatchApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::handle_excel_patch_apply(&self.workspace, &self.python_runtime, &params.0).await
+    }
+
+    #[tool(
+        name = "cemp_excel_com_recalculate_export",
+        description = "Run headless Windows Office Excel COM CalculateFullRebuild and optional PDF export (macros force-disabled) after explicit approval (approved=true)."
+    )]
+    pub async fn cemp_excel_com_recalculate_export(
+        &self,
+        params: Parameters<workflows::ExcelComRecalculateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::handle_excel_com_recalculate_export(
+            &self.workspace,
+            &self.python_runtime,
+            &params.0,
+        )
+        .await
+    }
+
+    #[tool(
         name = "cemp_dxf_quantity_preview",
         description = "Read-only end-to-end DXF-to-quantity takeoff preview: ingests DXF geometry, filters selected layers, runs deterministic measurement and layer takeoff recipes, reconciles independent totals, previews XLSX update, and returns a bound SHA-256 preview token without modifying files."
     )]

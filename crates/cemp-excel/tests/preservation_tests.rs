@@ -731,3 +731,137 @@ fn preservation_fails_closed_on_malformed_xml_attributes() {
         .iter()
         .any(|i| i.contains("malformed XML attribute") || i.contains("XML syntax error")));
 }
+
+#[test]
+fn non_destructive_patch_mode_allows_styled_drawings_and_formulas_while_blocking_vba() {
+    use cemp_excel::{assess_workbook_preservation_with_mode, PreservationMode};
+
+    let dir = tempdir().unwrap();
+    let styled_path = dir.path().join("styled_complex.xlsx");
+    {
+        let file = File::create(&styled_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Default Extension="png" ContentType="image/png"/>
+                <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+                <Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
+            </Types>"#,
+        ).unwrap();
+
+        zip.start_file("_rels/.rels", options).unwrap();
+        zip.write_all(
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+            </Relationships>"#,
+        ).unwrap();
+
+        zip.start_file("xl/_rels/workbook.xml.rels", options)
+            .unwrap();
+        zip.write_all(
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+            </Relationships>"#,
+        ).unwrap();
+
+        zip.start_file("xl/workbook.xml", options).unwrap();
+        zip.write_all(
+            br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="Ozet" sheetId="1" r:id="rId1"/></sheets>
+            </workbook>"#,
+        ).unwrap();
+
+        zip.start_file("xl/styles.xml", options).unwrap();
+        zip.write_all(
+            br##"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <numFmts count="1"><numFmt numFmtId="200" formatCode="#,##0.00"/></numFmts>
+                <cellXfs count="2"><xf/><xf numFmtId="200"/></cellXfs>
+            </styleSheet>"##,
+        )
+        .unwrap();
+
+        zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+        zip.write_all(
+            br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr" s="1"><is><t>Part</t></is></c><c r="B1" t="inlineStr"><is><t>Total</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>W1</t></is></c><c r="B2" s="1"><f>10+20</f><v>30</v></c></row>
+                </sheetData>
+                <mergeCells count="1"><mergeCell ref="C1:D1"/></mergeCells>
+            </worksheet>"#,
+        ).unwrap();
+
+        zip.start_file("xl/drawings/drawing1.xml", options).unwrap();
+        zip.write_all(
+            br#"<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#,
+        ).unwrap();
+        zip.start_file("xl/media/image1.png", options).unwrap();
+        zip.write_all(b"PNGDATA").unwrap();
+        zip.finish().unwrap();
+    }
+
+    let strict =
+        assess_workbook_preservation_with_mode(&styled_path, PreservationMode::StrictCanonical)
+            .unwrap();
+    assert!(!strict.is_preservation_safe);
+    assert!(!strict.blocking_reasons.is_empty());
+
+    let patch =
+        assess_workbook_preservation_with_mode(&styled_path, PreservationMode::NonDestructivePatch)
+            .unwrap();
+    assert!(
+        patch.is_preservation_safe,
+        "expected patch mode safe, blocking={:?}",
+        patch.blocking_reasons
+    );
+    assert!(patch.requires_python_openpyxl_worker);
+    assert_eq!(patch.inventory.drawing_parts, 1);
+    assert_eq!(patch.inventory.media_parts, 1);
+    assert_eq!(patch.inventory.formula_cell_count, 1);
+    assert_eq!(patch.inventory.merged_range_count, 1);
+
+    // VBA macro workbooks must stay blocked even in NonDestructivePatch mode.
+    let vba_path = dir.path().join("macro.xlsm");
+    {
+        let file = File::create(&vba_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#,
+        )
+        .unwrap();
+        zip.start_file("_rels/.rels", options).unwrap();
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#).unwrap();
+        zip.start_file("xl/_rels/workbook.xml.rels", options)
+            .unwrap();
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#).unwrap();
+        zip.start_file("xl/workbook.xml", options).unwrap();
+        zip.write_all(
+            br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#,
+        )
+        .unwrap();
+        zip.start_file("xl/styles.xml", options).unwrap();
+        zip.write_all(
+            br#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#,
+        )
+        .unwrap();
+        zip.start_file("xl/vbaProject.bin", options).unwrap();
+        zip.write_all(b"VBA").unwrap();
+        zip.finish().unwrap();
+    }
+    let vba =
+        assess_workbook_preservation_with_mode(&vba_path, PreservationMode::NonDestructivePatch)
+            .unwrap();
+    assert!(!vba.is_preservation_safe);
+    assert!(vba.inventory.has_vba_macros);
+    assert!(vba.blocking_reasons.iter().any(|r| r.contains("VBA")));
+}

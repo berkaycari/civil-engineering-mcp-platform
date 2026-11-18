@@ -13,6 +13,51 @@ const MAX_TOTAL_DECOMPRESSED_BYTES: u64 = 100 * 1024 * 1024;
 /// Maximum number of files in ZIP package.
 const MAX_PACKAGE_ENTRIES: usize = 10_000;
 
+/// Preservation evaluation mode for existing Excel workbooks.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PreservationMode {
+    /// M3/M6.1 strict canonical mode: only untouched CEMP-managed sheets and default styles
+    /// pass without diagnostics (`cemp_excel_table_apply` with `rust_xlsxwriter`).
+    #[default]
+    StrictCanonical,
+    /// H4 non-destructive patch mode: allows styled multi-sheet workbooks, custom formats,
+    /// formulas, merged ranges, charts, and embedded drawings via the sandboxed `openpyxl` worker,
+    /// while still failing closed on corrupt OOXML, external network relationships, or VBA macros.
+    NonDestructivePatch,
+}
+
+/// Quantitative OOXML package and worksheet feature inventory for an `.xlsx` workbook.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkbookPackageInventory {
+    pub part_count: usize,
+    pub sheet_names: Vec<String>,
+    pub unmanaged_worksheets: Vec<String>,
+    pub drawing_parts: usize,
+    pub media_parts: usize,
+    pub chart_parts: usize,
+    pub external_link_parts: usize,
+    pub has_vba_macros: bool,
+    pub formula_cell_count: usize,
+    pub merged_range_count: usize,
+    pub styled_cell_count: usize,
+}
+
+/// Mode-aware preservation assessment used by M3 strict table apply and H4 patch workflows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkbookPreservationAssessment {
+    pub mode: PreservationMode,
+    pub is_preservation_safe: bool,
+    pub requires_python_openpyxl_worker: bool,
+    pub unmanaged_worksheets: Vec<String>,
+    pub issues: Vec<String>,
+    pub blocking_reasons: Vec<String>,
+    pub preservation_notes: Vec<String>,
+    pub inventory: WorkbookPackageInventory,
+}
+
 /// Detailed preservation report evaluating whether an existing Excel workbook
 /// can be safely updated by CEMP without losing workbook-level or sheet-level features.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,12 +479,20 @@ fn parse_styles_xml(xml: &str) -> Result<Vec<String>, String> {
     Ok(issues)
 }
 
-fn parse_worksheet_xml(xml: &str, sheet_name: &str) -> Result<Vec<String>, String> {
+#[derive(Debug, Default)]
+struct WorksheetXmlStats {
+    formula_cells: usize,
+    merged_ranges: usize,
+    styled_cells: usize,
+    issues: Vec<String>,
+}
+
+fn parse_worksheet_xml(xml: &str, sheet_name: &str) -> Result<WorksheetXmlStats, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     reader.config_mut().check_end_names = true;
     let mut buf = Vec::new();
-    let mut issues = Vec::new();
+    let mut stats = WorksheetXmlStats::default();
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -449,59 +502,70 @@ fn parse_worksheet_xml(xml: &str, sheet_name: &str) -> Result<Vec<String>, Strin
                     "c" => {
                         if let Some(s) = get_attr_value(&attrs, "s") {
                             if s != "0" {
-                                issues.push(format!(
+                                stats.styled_cells += 1;
+                                stats.issues.push(format!(
                                     "worksheet '{sheet_name}' contains custom cell style references"
                                 ));
                             }
                         }
                     }
                     "f" => {
-                        issues.push(format!("worksheet '{sheet_name}' contains formula cells"));
+                        stats.formula_cells += 1;
+                        stats
+                            .issues
+                            .push(format!("worksheet '{sheet_name}' contains formula cells"));
                     }
                     "mergeCells" => {
                         if let Some(count) = get_attr_value(&attrs, "count") {
                             if count != "0" {
-                                issues.push(format!(
+                                stats.issues.push(format!(
                                     "worksheet '{sheet_name}' contains merged cells"
                                 ));
                             }
                         } else {
-                            issues.push(format!("worksheet '{sheet_name}' contains merged cells"));
+                            stats
+                                .issues
+                                .push(format!("worksheet '{sheet_name}' contains merged cells"));
                         }
                     }
                     "mergeCell" => {
-                        issues.push(format!("worksheet '{sheet_name}' contains merged cells"));
+                        stats.merged_ranges += 1;
+                        stats
+                            .issues
+                            .push(format!("worksheet '{sheet_name}' contains merged cells"));
                     }
                     "conditionalFormatting" => {
-                        issues.push(format!(
+                        stats.issues.push(format!(
                             "worksheet '{sheet_name}' contains conditional formatting"
                         ));
                     }
                     "hyperlinks" | "hyperlink" => {
-                        issues.push(format!("worksheet '{sheet_name}' contains hyperlinks"));
+                        stats
+                            .issues
+                            .push(format!("worksheet '{sheet_name}' contains hyperlinks"));
                     }
                     "drawing" => {
-                        issues.push(format!(
+                        stats.issues.push(format!(
                             "worksheet '{sheet_name}' contains drawings or images"
                         ));
                     }
                     "dataValidations" | "dataValidation" => {
-                        issues.push(format!(
+                        stats.issues.push(format!(
                             "worksheet '{sheet_name}' contains data validations"
                         ));
                     }
                     "tableParts" | "tablePart" => {
-                        issues.push(format!(
+                        stats.issues.push(format!(
                             "worksheet '{sheet_name}' contains Excel table parts"
                         ));
                     }
                     "extLst" => {
-                        issues.push(format!(
+                        stats.issues.push(format!(
                             "worksheet '{sheet_name}' contains worksheet extensions"
                         ));
                     }
                     "customSheetViews" => {
-                        issues.push(format!(
+                        stats.issues.push(format!(
                             "worksheet '{sheet_name}' contains custom sheet views"
                         ));
                     }
@@ -514,7 +578,7 @@ fn parse_worksheet_xml(xml: &str, sheet_name: &str) -> Result<Vec<String>, Strin
         }
         buf.clear();
     }
-    Ok(issues)
+    Ok(stats)
 }
 
 fn normalize_package_path(path: &str) -> String {
@@ -536,10 +600,24 @@ fn normalize_workbook_rel_target(target: &str) -> String {
     normalize_package_path(&path)
 }
 
-/// Inspects an existing XLSX file for preservation safety under CEMP's fail-closed policy.
+/// Inspects an existing XLSX file for preservation safety under CEMP's strict canonical M3 policy.
 pub fn assess_workbook_preservation(
     path: impl AsRef<Path>,
 ) -> Result<WorkbookPreservationReport, ExcelError> {
+    let assessment =
+        assess_workbook_preservation_with_mode(path, PreservationMode::StrictCanonical)?;
+    Ok(WorkbookPreservationReport {
+        is_preservation_safe: assessment.is_preservation_safe,
+        unmanaged_worksheets: assessment.unmanaged_worksheets,
+        issues: assessment.issues,
+    })
+}
+
+/// Inspects an existing XLSX file under explicit [`PreservationMode`] (`StrictCanonical` vs `NonDestructivePatch`).
+pub fn assess_workbook_preservation_with_mode(
+    path: impl AsRef<Path>,
+    mode: PreservationMode,
+) -> Result<WorkbookPreservationAssessment, ExcelError> {
     let path = path.as_ref();
     let path_text = path.display().to_string();
 
@@ -554,18 +632,47 @@ pub fn assess_workbook_preservation(
     })?;
 
     if archive.len() > MAX_PACKAGE_ENTRIES {
-        return Ok(WorkbookPreservationReport {
+        let msg = format!(
+            "workbook package contains too many entries ({} > {})",
+            archive.len(),
+            MAX_PACKAGE_ENTRIES
+        );
+        return Ok(WorkbookPreservationAssessment {
+            mode,
             is_preservation_safe: false,
+            requires_python_openpyxl_worker: false,
             unmanaged_worksheets: Vec::new(),
-            issues: vec![format!(
-                "workbook package contains too many entries ({} > {})",
-                archive.len(),
-                MAX_PACKAGE_ENTRIES
-            )],
+            issues: vec![msg.clone()],
+            blocking_reasons: vec![msg],
+            preservation_notes: Vec::new(),
+            inventory: WorkbookPackageInventory {
+                part_count: archive.len(),
+                ..WorkbookPackageInventory::default()
+            },
         });
     }
 
     let mut issues = Vec::new();
+    let mut blocking_reasons = Vec::new();
+    let mut preservation_notes = Vec::new();
+    let mut inventory = WorkbookPackageInventory {
+        part_count: archive.len(),
+        ..WorkbookPackageInventory::default()
+    };
+
+    let push_issue = |msg: String,
+                      is_strict_only: bool,
+                      issues: &mut Vec<String>,
+                      blocking: &mut Vec<String>,
+                      notes: &mut Vec<String>| {
+        issues.push(msg.clone());
+        if !is_strict_only || mode == PreservationMode::StrictCanonical {
+            blocking.push(msg);
+        } else {
+            notes.push(msg);
+        }
+    };
+
     let mut sheet_entry_names: Vec<String> = Vec::new();
     let mut archive_part_names: BTreeSet<String> = BTreeSet::new();
     let mut content_types_xml_content = None;
@@ -584,60 +691,130 @@ pub fn assess_workbook_preservation(
         let name_cow = match entry.name() {
             Ok(cow) => cow,
             Err(source) => {
-                issues.push(format!("corrupt entry header in ZIP package: {source}"));
+                push_issue(
+                    format!("corrupt entry header in ZIP package: {source}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
                 continue;
             }
         };
         let name = name_cow.to_string();
+        let name_lower = name.to_ascii_lowercase();
         archive_part_names.insert(normalize_package_path(&name));
 
+        if name_lower.starts_with("xl/drawings/") {
+            inventory.drawing_parts += 1;
+        } else if name_lower.starts_with("xl/media/") {
+            inventory.media_parts += 1;
+        } else if name_lower.starts_with("xl/charts/") {
+            inventory.chart_parts += 1;
+        } else if name_lower.starts_with("xl/externallinks/") {
+            inventory.external_link_parts += 1;
+        }
+
+        if name_lower == "xl/vbaproject.bin"
+            || name_lower.ends_with("/vbaproject.bin")
+            || name_lower == "xl/vbadata.xml"
+        {
+            inventory.has_vba_macros = true;
+            push_issue(
+                format!("workbook contains unsupported VBA macro binary '{name}'"),
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            );
+        }
+
         if !is_canonical_cemp_part(&name) {
-            issues.push(format!(
-                "package contains unknown or unsupported part: '{name}'"
-            ));
+            push_issue(
+                format!("package contains unknown or unsupported part: '{name}'"),
+                true,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            );
         }
 
         total_decompressed_bytes += entry.size();
         if total_decompressed_bytes > MAX_TOTAL_DECOMPRESSED_BYTES {
-            issues.push(format!(
-                "package total uncompressed size exceeds limit of {MAX_TOTAL_DECOMPRESSED_BYTES} bytes"
-            ));
+            push_issue(
+                format!(
+                    "package total uncompressed size exceeds limit of {MAX_TOTAL_DECOMPRESSED_BYTES} bytes"
+                ),
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            );
             break;
         }
 
-        let name_lower = name.to_ascii_lowercase();
         if name_lower == "[content_types].xml" {
             let mut content = String::new();
             if let Err(e) = entry.read_to_string(&mut content) {
-                issues.push(format!("failed to read '[Content_Types].xml': {e}"));
+                push_issue(
+                    format!("failed to read '[Content_Types].xml': {e}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
             } else {
                 content_types_xml_content = Some(content);
             }
         } else if name_lower == "_rels/.rels" {
             let mut content = String::new();
             if let Err(e) = entry.read_to_string(&mut content) {
-                issues.push(format!("failed to read '_rels/.rels': {e}"));
+                push_issue(
+                    format!("failed to read '_rels/.rels': {e}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
             } else {
                 root_rels_xml_content = Some(content);
             }
         } else if name_lower == "xl/_rels/workbook.xml.rels" {
             let mut content = String::new();
             if let Err(e) = entry.read_to_string(&mut content) {
-                issues.push(format!("failed to read 'xl/_rels/workbook.xml.rels': {e}"));
+                push_issue(
+                    format!("failed to read 'xl/_rels/workbook.xml.rels': {e}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
             } else {
                 workbook_rels_content = Some(content);
             }
         } else if name_lower == "xl/workbook.xml" {
             let mut content = String::new();
             if let Err(e) = entry.read_to_string(&mut content) {
-                issues.push(format!("failed to read 'xl/workbook.xml': {e}"));
+                push_issue(
+                    format!("failed to read 'xl/workbook.xml': {e}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
             } else {
                 workbook_xml_content = Some(content);
             }
         } else if name_lower == "xl/styles.xml" {
             let mut content = String::new();
             if let Err(e) = entry.read_to_string(&mut content) {
-                issues.push(format!("failed to read 'xl/styles.xml': {e}"));
+                push_issue(
+                    format!("failed to read 'xl/styles.xml': {e}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
             } else {
                 styles_xml_content = Some(content);
             }
@@ -647,36 +824,80 @@ pub fn assess_workbook_preservation(
     }
 
     // Required parts check
-    if content_types_xml_content.is_none() {
-        issues.push("workbook package is missing critical part '[Content_Types].xml'".into());
-    }
-    if root_rels_xml_content.is_none() {
-        issues.push("workbook package is missing critical part '_rels/.rels'".into());
-    }
-    if workbook_rels_content.is_none() {
-        issues
-            .push("workbook package is missing critical part 'xl/_rels/workbook.xml.rels'".into());
-    }
-    if workbook_xml_content.is_none() {
-        issues.push("workbook package is missing critical part 'xl/workbook.xml'".into());
-    }
-    if styles_xml_content.is_none() {
-        issues.push("workbook package is missing critical part 'xl/styles.xml'".into());
+    for (missing_cond, msg) in [
+        (
+            content_types_xml_content.is_none(),
+            "workbook package is missing critical part '[Content_Types].xml'",
+        ),
+        (
+            root_rels_xml_content.is_none(),
+            "workbook package is missing critical part '_rels/.rels'",
+        ),
+        (
+            workbook_rels_content.is_none(),
+            "workbook package is missing critical part 'xl/_rels/workbook.xml.rels'",
+        ),
+        (
+            workbook_xml_content.is_none(),
+            "workbook package is missing critical part 'xl/workbook.xml'",
+        ),
+        (
+            styles_xml_content.is_none(),
+            "workbook package is missing critical part 'xl/styles.xml'",
+        ),
+    ] {
+        if missing_cond {
+            push_issue(
+                msg.to_string(),
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            );
+        }
     }
 
-    // Parse [Content_Types].xml
+    // Parse [Content_Types].xml (always enforce XML syntax; content-type whitelist only in StrictCanonical).
     if let Some(ct_xml) = content_types_xml_content {
         match parse_content_types(&ct_xml) {
-            Ok(mut ct_issues) => issues.append(&mut ct_issues),
-            Err(err) => issues.push(err),
+            Ok(ct_issues) => {
+                for msg in ct_issues {
+                    let is_macro_ct = msg.to_ascii_lowercase().contains("macroenabled");
+                    if is_macro_ct {
+                        inventory.has_vba_macros = true;
+                    }
+                    push_issue(
+                        msg,
+                        !is_macro_ct,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
+                }
+            }
+            Err(err) => push_issue(
+                err,
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            ),
         }
     }
 
     // Parse _rels/.rels
     if let Some(root_rels_xml) = root_rels_xml_content {
         match parse_relationships(&root_rels_xml, "_rels/.rels") {
-            Ok((rels, mut rel_issues)) => {
-                issues.append(&mut rel_issues);
+            Ok((rels, rel_issues)) => {
+                for msg in rel_issues {
+                    push_issue(
+                        msg,
+                        false,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
+                }
                 for rel in rels {
                     if rel
                         .target_mode
@@ -685,31 +906,55 @@ pub fn assess_workbook_preservation(
                         .eq_ignore_ascii_case("External")
                         || rel.target.contains("://")
                     {
-                        issues.push(format!(
-                            "package relationships contain external relationship target: '{}'",
-                            rel.target
-                        ));
+                        push_issue(
+                            format!(
+                                "package relationships contain external relationship target: '{}'",
+                                rel.target
+                            ),
+                            false,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
                     let rel_lower = rel.rel_type.to_ascii_lowercase();
                     let is_allowed = rel_lower.ends_with("/relationships/officedocument")
                         || rel_lower.ends_with("/relationships/metadata/core-properties")
                         || rel_lower.ends_with("/relationships/extended-properties");
                     if !is_allowed {
-                        issues.push(format!(
-                            "package relationships contain unsupported relationship type: '{}'",
-                            rel.rel_type
-                        ));
+                        push_issue(
+                            format!(
+                                "package relationships contain unsupported relationship type: '{}'",
+                                rel.rel_type
+                            ),
+                            true,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
                     let target_path = normalize_package_path(&rel.target);
                     if !archive_part_names.contains(&target_path) {
-                        issues.push(format!(
-                            "package relationship target '{}' does not resolve to an existing package part",
-                            rel.target
-                        ));
+                        push_issue(
+                            format!(
+                                "package relationship target '{}' does not resolve to an existing package part",
+                                rel.target
+                            ),
+                            false,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
                 }
             }
-            Err(err) => issues.push(err),
+            Err(err) => push_issue(
+                err,
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            ),
         }
     }
 
@@ -717,20 +962,34 @@ pub fn assess_workbook_preservation(
     let mut workbook_rel_map: BTreeMap<String, RelationshipEntry> = BTreeMap::new();
     if let Some(rels_xml) = workbook_rels_content {
         match parse_relationships(&rels_xml, "xl/_rels/workbook.xml.rels") {
-            Ok((rels, mut rel_issues)) => {
-                issues.append(&mut rel_issues);
+            Ok((rels, rel_issues)) => {
+                for msg in rel_issues {
+                    push_issue(
+                        msg,
+                        false,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
+                }
                 for rel in rels {
-                    if rel
+                    let is_external = rel
                         .target_mode
                         .as_deref()
                         .unwrap_or("")
                         .eq_ignore_ascii_case("External")
-                        || rel.target.contains("://")
-                    {
-                        issues.push(format!(
-                            "workbook relationships contain external relationship target: '{}'",
-                            rel.target
-                        ));
+                        || rel.target.contains("://");
+                    if is_external {
+                        push_issue(
+                            format!(
+                                "workbook relationships contain external relationship target: '{}'",
+                                rel.target
+                            ),
+                            false,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
                     let rel_lower = rel.rel_type.to_ascii_lowercase();
                     let is_worksheet = rel_lower.ends_with("/worksheet");
@@ -739,37 +998,66 @@ pub fn assess_workbook_preservation(
                         || rel_lower.ends_with("/sharedstrings")
                         || rel_lower.ends_with("/theme");
                     if !is_allowed {
-                        issues.push(format!(
-                            "workbook relationships contain unsupported relationship type: '{}'",
-                            rel.rel_type
-                        ));
+                        push_issue(
+                            format!(
+                                "workbook relationships contain unsupported relationship type: '{}'",
+                                rel.rel_type
+                            ),
+                            true,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
-                    let resolved_target = normalize_workbook_rel_target(&rel.target);
-                    if !archive_part_names.contains(&resolved_target) {
-                        if is_worksheet {
-                            issues.push(format!(
-                                "worksheet relationship target '{}' does not resolve to an existing worksheet part",
-                                rel.target
-                            ));
-                        } else {
-                            issues.push(format!(
-                                "workbook relationship target '{}' does not resolve to an existing package part",
-                                rel.target
-                            ));
+                    if !is_external {
+                        let resolved_target = normalize_workbook_rel_target(&rel.target);
+                        if !archive_part_names.contains(&resolved_target) {
+                            let msg = if is_worksheet {
+                                format!(
+                                    "worksheet relationship target '{}' does not resolve to an existing worksheet part",
+                                    rel.target
+                                )
+                            } else {
+                                format!(
+                                    "workbook relationship target '{}' does not resolve to an existing package part",
+                                    rel.target
+                                )
+                            };
+                            push_issue(
+                                msg,
+                                false,
+                                &mut issues,
+                                &mut blocking_reasons,
+                                &mut preservation_notes,
+                            );
                         }
                     }
                     workbook_rel_map.insert(rel.id.clone(), rel);
                 }
             }
-            Err(err) => issues.push(err),
+            Err(err) => push_issue(
+                err,
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            ),
         }
     }
 
     // Parse xl/workbook.xml and cross-reference with workbook relationships
     if let Some(workbook_xml) = workbook_xml_content {
         match parse_workbook_xml(&workbook_xml) {
-            Ok((sheets, mut wb_issues)) => {
-                issues.append(&mut wb_issues);
+            Ok((sheets, wb_issues)) => {
+                for msg in wb_issues {
+                    push_issue(
+                        msg,
+                        true,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
+                }
                 let mut referenced_sheet_targets: BTreeSet<String> = BTreeSet::new();
                 let mut referenced_rel_ids: BTreeSet<String> = BTreeSet::new();
 
@@ -779,20 +1067,32 @@ pub fn assess_workbook_preservation(
                         Some(rel) => {
                             let rel_lower = rel.rel_type.to_ascii_lowercase();
                             if !rel_lower.ends_with("/worksheet") {
-                                issues.push(format!(
-                                    "relationship '{}' referenced by worksheet '{}' is not a worksheet relationship",
-                                    sheet.rel_id, sheet.name
-                                ));
+                                push_issue(
+                                    format!(
+                                        "relationship '{}' referenced by worksheet '{}' is not a worksheet relationship",
+                                        sheet.rel_id, sheet.name
+                                    ),
+                                    false,
+                                    &mut issues,
+                                    &mut blocking_reasons,
+                                    &mut preservation_notes,
+                                );
                             } else {
                                 let resolved = normalize_workbook_rel_target(&rel.target);
                                 referenced_sheet_targets.insert(resolved);
                             }
                         }
                         None => {
-                            issues.push(format!(
-                                "worksheet '{}' references relationship '{}' which does not exist in workbook relationships",
-                                sheet.name, sheet.rel_id
-                            ));
+                            push_issue(
+                                format!(
+                                    "worksheet '{}' references relationship '{}' which does not exist in workbook relationships",
+                                    sheet.name, sheet.rel_id
+                                ),
+                                false,
+                                &mut issues,
+                                &mut blocking_reasons,
+                                &mut preservation_notes,
+                            );
                         }
                     }
                 }
@@ -802,9 +1102,15 @@ pub fn assess_workbook_preservation(
                     if rel.rel_type.to_ascii_lowercase().ends_with("/worksheet")
                         && !referenced_rel_ids.contains(id)
                     {
-                        issues.push(format!(
-                            "workbook relationships contain unreferenced worksheet relationship '{id}'"
-                        ));
+                        push_issue(
+                            format!(
+                                "workbook relationships contain unreferenced worksheet relationship '{id}'"
+                            ),
+                            false,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
                 }
 
@@ -812,21 +1118,47 @@ pub fn assess_workbook_preservation(
                 for sheet_part in &sheet_entry_names {
                     let normalized_sheet_part = normalize_package_path(sheet_part);
                     if !referenced_sheet_targets.contains(&normalized_sheet_part) {
-                        issues.push(format!(
-                            "package contains unreferenced worksheet part '{sheet_part}'"
-                        ));
+                        push_issue(
+                            format!("package contains unreferenced worksheet part '{sheet_part}'"),
+                            false,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        );
                     }
                 }
             }
-            Err(err) => issues.push(err),
+            Err(err) => push_issue(
+                err,
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            ),
         }
     }
 
-    // Parse xl/styles.xml
+    // Parse xl/styles.xml (strictly enforce XML well-formedness; custom styles allowed in NonDestructivePatch).
     if let Some(styles_xml) = styles_xml_content {
         match parse_styles_xml(&styles_xml) {
-            Ok(mut st_issues) => issues.append(&mut st_issues),
-            Err(err) => issues.push(err),
+            Ok(st_issues) => {
+                for msg in st_issues {
+                    push_issue(
+                        msg,
+                        true,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
+                }
+            }
+            Err(err) => push_issue(
+                err,
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            ),
         }
     }
 
@@ -836,18 +1168,47 @@ pub fn assess_workbook_preservation(
             Ok(mut entry) => {
                 let mut content = String::new();
                 if let Err(e) = entry.read_to_string(&mut content) {
-                    issues.push(format!("failed to read worksheet XML '{sheet_name}': {e}"));
+                    push_issue(
+                        format!("failed to read worksheet XML '{sheet_name}': {e}"),
+                        false,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
                 } else {
                     match parse_worksheet_xml(&content, &sheet_name) {
-                        Ok(mut ws_issues) => issues.append(&mut ws_issues),
-                        Err(err) => issues.push(err),
+                        Ok(ws_stats) => {
+                            inventory.formula_cell_count += ws_stats.formula_cells;
+                            inventory.merged_range_count += ws_stats.merged_ranges;
+                            inventory.styled_cell_count += ws_stats.styled_cells;
+                            for msg in ws_stats.issues {
+                                push_issue(
+                                    msg,
+                                    true,
+                                    &mut issues,
+                                    &mut blocking_reasons,
+                                    &mut preservation_notes,
+                                );
+                            }
+                        }
+                        Err(err) => push_issue(
+                            err,
+                            false,
+                            &mut issues,
+                            &mut blocking_reasons,
+                            &mut preservation_notes,
+                        ),
                     }
                 }
             }
             Err(e) => {
-                issues.push(format!(
-                    "failed to decompress worksheet '{sheet_name}': {e}"
-                ));
+                push_issue(
+                    format!("failed to decompress worksheet '{sheet_name}': {e}"),
+                    false,
+                    &mut issues,
+                    &mut blocking_reasons,
+                    &mut preservation_notes,
+                );
             }
         }
     }
@@ -855,30 +1216,67 @@ pub fn assess_workbook_preservation(
     let mut unmanaged_worksheets = Vec::new();
     match inspect_workbook(path) {
         Ok(inspection) => {
+            inventory.sheet_names = inspection
+                .worksheets
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
             for sheet in &inspection.worksheets {
                 if let Err(error) = table_from_inspection(sheet) {
                     unmanaged_worksheets.push(sheet.name.clone());
-                    issues.push(format!(
-                        "worksheet '{}' is not a CEMP-managed engineering table: {error}",
-                        sheet.name
-                    ));
+                    push_issue(
+                        format!(
+                            "worksheet '{}' is not a CEMP-managed engineering table: {error}",
+                            sheet.name
+                        ),
+                        true,
+                        &mut issues,
+                        &mut blocking_reasons,
+                        &mut preservation_notes,
+                    );
                 }
             }
         }
         Err(e) => {
-            issues.push(format!("failed to inspect workbook structure: {e}"));
+            push_issue(
+                format!("failed to inspect workbook structure: {e}"),
+                false,
+                &mut issues,
+                &mut blocking_reasons,
+                &mut preservation_notes,
+            );
         }
     }
 
     issues.sort();
     issues.dedup();
+    blocking_reasons.sort();
+    blocking_reasons.dedup();
+    preservation_notes.sort();
+    preservation_notes.dedup();
     unmanaged_worksheets.sort();
     unmanaged_worksheets.dedup();
+    inventory.unmanaged_worksheets = unmanaged_worksheets.clone();
 
-    let is_preservation_safe = issues.is_empty() && unmanaged_worksheets.is_empty();
-    Ok(WorkbookPreservationReport {
+    let is_preservation_safe = match mode {
+        PreservationMode::StrictCanonical => issues.is_empty() && unmanaged_worksheets.is_empty(),
+        PreservationMode::NonDestructivePatch => blocking_reasons.is_empty(),
+    };
+    let requires_python_openpyxl_worker = !preservation_notes.is_empty()
+        || !unmanaged_worksheets.is_empty()
+        || inventory.drawing_parts > 0
+        || inventory.chart_parts > 0
+        || inventory.formula_cell_count > 0
+        || inventory.styled_cell_count > 0;
+
+    Ok(WorkbookPreservationAssessment {
+        mode,
         is_preservation_safe,
+        requires_python_openpyxl_worker,
         unmanaged_worksheets,
         issues,
+        blocking_reasons,
+        preservation_notes,
+        inventory,
     })
 }

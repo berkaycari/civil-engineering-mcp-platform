@@ -961,5 +961,266 @@ class TestPythonWorkerRuntime(unittest.TestCase):
                 self.assertEqual(err_dep["code"], "ERR_DEPENDENCY_MISSING")
 
 
+class TestExcelInspectPatchAndCom(unittest.TestCase):
+    def _build_complex_27_sheet_workbook(self, path: Path) -> None:
+        import io
+
+        import openpyxl
+        from openpyxl.chart import BarChart, Reference
+        from openpyxl.drawing.image import Image
+        from openpyxl.styles import Font
+        from PIL import Image as PILImage
+
+        wb = openpyxl.Workbook()
+        ws_ozet = wb.active
+        ws_ozet.title = "Ozet"
+        ws_ozet["A1"] = "Eleman"
+        ws_ozet["B1"] = "Agirlik"
+        ws_ozet["A2"] = "Panel-1"
+        ws_ozet["B2"] = 120.5
+        ws_ozet["B2"].number_format = '#,##0.00" g"'
+        ws_ozet["B2"].font = Font(name="Calibri", size=11, bold=True)
+        ws_ozet["B3"] = "=SUM(B2:B2)"
+        ws_ozet["B3"].number_format = '#,##0.00" g"'
+        ws_ozet.merge_cells("C1:D1")
+        ws_ozet["C1"] = "DASK 2026 Ozet"
+
+        chart = BarChart()
+        chart.add_data(
+            Reference(ws_ozet, min_col=2, min_row=1, max_row=2), titles_from_data=True
+        )
+        ws_ozet.add_chart(chart, "E2")
+
+        ws_parts = wb.create_sheet("Parcalar")
+        ws_parts["A1"] = "Code"
+        ws_parts["B1"] = "Mass"
+        ws_parts["A2"] = "R-01"
+        ws_parts["B2"] = 5.4
+
+        buf = io.BytesIO()
+        PILImage.new("RGB", (32, 32), "blue").save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        for i in range(1, 22):
+            ws = wb.create_sheet(f"Kat_{i:02d}")
+            ws["A1"] = f"Kat {i:02d}"
+            ws["B1"] = i * 10
+            ws.add_image(Image(io.BytesIO(png_bytes)), "C2")
+
+        for extra in ("Cati", "Temel", "Kesit", "Kalan_Stok"):
+            ws_extra = wb.create_sheet(extra)
+            ws_extra["A1"] = extra
+
+        self.assertEqual(len(wb.sheetnames), 27)
+        wb.save(path)
+
+    def test_inspect_patch_preserves_27_sheets_21_drawings_charts_styles_and_formulas(self) -> None:
+        from cemp_python_worker.excel import OP_EXCEL_INSPECT_AND_PATCH, probe_excel_backend
+
+        if not probe_excel_backend()["openpyxl_available"]:
+            self.skipTest("openpyxl not installed")
+
+        import openpyxl
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            src = ws / "Orgu_Avlu_Complex.xlsx"
+            out = ws / "Orgu_Avlu_Complex_Patched.xlsx"
+            self._build_complex_27_sheet_workbook(src)
+
+            # 1. Inspect formulas, cached-missing status, and OOXML media/drawing/chart inventory
+            state, resp, err, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_INSPECT_AND_PATCH,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-xls-insp",
+                    "operation_id": OP_EXCEL_INSPECT_AND_PATCH,
+                    "payload": {
+                        "action": "inspect",
+                        "workspace_root": str(ws),
+                        "input_file": "Orgu_Avlu_Complex.xlsx",
+                        "include_cells": True,
+                    },
+                },
+            )
+            self.assertEqual(state, "succeeded", f"inspect failed: {err}")
+            res = resp["result"]
+            self.assertEqual(res["sheet_count"], 27)
+            self.assertEqual(res["package_inventory"]["media_parts"], 21)
+            self.assertGreaterEqual(res["package_inventory"]["drawing_parts"], 21)
+            self.assertEqual(res["package_inventory"]["chart_parts"], 1)
+            self.assertEqual(res["total_formula_cells"], 1)
+            self.assertFalse(res["formula_recalculation_performed"])
+            ozet_info = res["sheets"][0]
+            self.assertEqual(ozet_info["formulas"][0]["cell"], "B3")
+            self.assertEqual(ozet_info["formulas"][0]["formula"], "=SUM(B2:B2)")
+            self.assertIn("C1:D1", ozet_info["merged_ranges"])
+
+            # 2. Patch cell + table cleanly, verify styles/drawings/charts/27 sheets intact
+            state_p, resp_p, err_p, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_INSPECT_AND_PATCH,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-xls-patch",
+                    "operation_id": OP_EXCEL_INSPECT_AND_PATCH,
+                    "payload": {
+                        "action": "patch",
+                        "workspace_root": str(ws),
+                        "input_file": "Orgu_Avlu_Complex.xlsx",
+                        "output_file": "Orgu_Avlu_Complex_Patched.xlsx",
+                        "cell_patches": [
+                            {"sheet": "Ozet", "cell": "B2", "value": 245.75},
+                        ],
+                        "table_patches": [
+                            {
+                                "sheet": "Parcalar",
+                                "start_cell": "A2",
+                                "rows": [["R-01", 6.1], ["R-02", 4.9]],
+                            }
+                        ],
+                    },
+                },
+            )
+            self.assertEqual(state_p, "succeeded", f"patch failed: {err_p}")
+            pres = resp_p["result"]
+            self.assertTrue(pres["readback_verified"])
+            self.assertEqual(pres["sheet_count_preserved"], 27)
+            self.assertEqual(pres["untouched_sheets_verified"], 25)
+            self.assertEqual(pres["package_inventory_after"]["media_parts"], 21)
+            self.assertEqual(pres["package_inventory_after"]["chart_parts"], 1)
+
+            wb_out = openpyxl.load_workbook(out, data_only=False)
+            try:
+                self.assertEqual(len(wb_out.sheetnames), 27)
+                self.assertEqual(wb_out["Ozet"]["B2"].value, 245.75)
+                self.assertEqual(wb_out["Ozet"]["B2"].number_format, '#,##0.00" g"')
+                self.assertTrue(wb_out["Ozet"]["B2"].font.bold)
+                self.assertEqual(wb_out["Ozet"]["B3"].value, "=SUM(B2:B2)")
+                self.assertEqual(wb_out["Parcalar"]["B3"].value, 4.9)
+            finally:
+                wb_out.close()
+
+            # 3. Formula overwrite forbidden by default
+            state_f, _, err_f, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_INSPECT_AND_PATCH,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-xls-fguard",
+                    "operation_id": OP_EXCEL_INSPECT_AND_PATCH,
+                    "payload": {
+                        "action": "patch",
+                        "workspace_root": str(ws),
+                        "input_file": "Orgu_Avlu_Complex.xlsx",
+                        "output_file": "blocked.xlsx",
+                        "cell_patches": [{"sheet": "Ozet", "cell": "B3", "value": 999}],
+                    },
+                },
+            )
+            self.assertEqual(state_f, "failed")
+            self.assertIn("ERR_EXCEL_FORMULA_OVERWRITE_FORBIDDEN", err_f["message"])
+
+            # 4. Path traversal rejected
+            state_esc, _, err_esc, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_INSPECT_AND_PATCH,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-xls-esc",
+                    "operation_id": OP_EXCEL_INSPECT_AND_PATCH,
+                    "payload": {
+                        "action": "inspect",
+                        "workspace_root": str(ws),
+                        "input_file": "../escape.xlsx",
+                    },
+                },
+            )
+            self.assertEqual(state_esc, "failed")
+            self.assertEqual(err_esc["code"], "ERR_NUMERICAL_INPUT_INVALID")
+            self.assertIn("..", err_esc["message"])
+
+    def test_excel_com_recalculate_fails_cleanly_when_unavailable_and_handles_mock(self) -> None:
+        from cemp_python_worker.excel import OP_EXCEL_COM_RECALC_EXPORT
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            src = ws / "calc.xlsx"
+            import openpyxl
+
+            wb = openpyxl.Workbook()
+            wb.active["A1"] = 10
+            wb.active["A2"] = "=A1*2"
+            wb.save(src)
+            wb.close()
+
+            with mock.patch.dict(os.environ, {"CEMP_PYTHON_DISABLED_PACKAGES": "excel_com"}):
+                state_u, _, err_u, _ = execute_python_operation(
+                    WORKER_ID_CORE,
+                    OP_EXCEL_COM_RECALC_EXPORT,
+                    {
+                        "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                        "request_id": "req-com-unavail",
+                        "operation_id": OP_EXCEL_COM_RECALC_EXPORT,
+                        "payload": {
+                            "workspace_root": str(ws),
+                            "input_file": "calc.xlsx",
+                            "output_xlsx_file": "recalc.xlsx",
+                        },
+                    },
+                )
+                self.assertEqual(state_u, "failed")
+                self.assertEqual(err_u["code"], "ERR_DEPENDENCY_MISSING")
+
+            # Simulated COM subprocess execution verifying atomic temp placement + readback
+            def fake_run(cmd, env=None, **kwargs):
+                out_tmp = Path(env["CEMP_COM_OUT_XLSX"])
+                wb_sim = openpyxl.Workbook()
+                wb_sim.active["A1"] = 10
+                wb_sim.active["A2"] = "=A1*2"
+                wb_sim.save(out_tmp)
+                wb_sim.close()
+
+                pdf_tmp = Path(env["CEMP_COM_OUT_PDF"])
+                pdf_tmp.write_bytes(b"%PDF-1.4\n%%EOF\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="OK:1\n", stderr="")
+
+            with (
+                mock.patch(
+                    "cemp_python_worker.excel.probe_excel_com_backend",
+                    return_value={
+                        "excel_com_available": True,
+                        "excel_executable": "C:\\Mock\\EXCEL.EXE",
+                        "powershell_available": True,
+                        "reason": None,
+                    },
+                ),
+                mock.patch("cemp_python_worker.excel.shutil.which", return_value="powershell.exe"),
+                mock.patch("cemp_python_worker.excel.subprocess.run", side_effect=fake_run),
+            ):
+                state_m, resp_m, err_m, _ = execute_python_operation(
+                    WORKER_ID_CORE,
+                    OP_EXCEL_COM_RECALC_EXPORT,
+                    {
+                        "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                        "request_id": "req-com-mock",
+                        "operation_id": OP_EXCEL_COM_RECALC_EXPORT,
+                        "payload": {
+                            "workspace_root": str(ws),
+                            "input_file": "calc.xlsx",
+                            "output_xlsx_file": "recalc.xlsx",
+                            "output_pdf_file": "calc.pdf",
+                        },
+                    },
+                )
+                self.assertEqual(state_m, "succeeded", f"mock COM failed: {err_m}")
+                mres = resp_m["result"]
+                self.assertTrue(mres["macros_disabled"])
+                self.assertEqual(mres["recalculated_formula_count"], 1)
+                self.assertTrue((ws / "recalc.xlsx").is_file())
+                self.assertTrue((ws / "calc.pdf").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
