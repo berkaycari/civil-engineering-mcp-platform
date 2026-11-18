@@ -462,24 +462,34 @@ fn parse_exceptions(
     exceptions: &mut Vec<CalendarException>,
     diagnostics: &mut Vec<XerAuditIssue>,
 ) {
-    let mut items: Vec<&SexpNode> = Vec::new();
+    // Flatten empty container nodes `()` around exception entries (same as parse_days_of_week).
+    let mut candidate_nodes: Vec<&SexpNode> = Vec::new();
     for child in &exc_root.children {
-        if extract_exception_date(&child.label).is_some() {
-            items.push(child);
+        if child.label.trim().is_empty() && !child.children.is_empty() {
+            candidate_nodes.extend(child.children.iter());
         } else {
-            for grand in &child.children {
-                if extract_exception_date(&grand.label).is_some() {
-                    items.push(grand);
+            candidate_nodes.push(child);
+        }
+    }
+
+    let mut items: Vec<(cemp_schedule::CalendarDate, &SexpNode)> = Vec::new();
+    for node in candidate_nodes {
+        if let Some(date) = extract_exception_date(&node.label) {
+            items.push((date, node));
+        } else {
+            for sub in &node.children {
+                if let Some(date) = extract_exception_date(&sub.label) {
+                    // In native P6 `(0||0(d|46324)((0||0(s|08:00|f|12:00)())))`,
+                    // working intervals are siblings of `(d|...)` under `node`.
+                    items.push((date, node));
+                    break;
                 }
             }
         }
     }
 
-    for item in items {
-        let Some(date) = extract_exception_date(&item.label) else {
-            continue;
-        };
-        let intervals = collect_intervals_recursive(item, p6_clndr_id, row, diagnostics);
+    for (date, scope_node) in items {
+        let intervals = collect_intervals_recursive(scope_node, p6_clndr_id, row, diagnostics);
         let kind = if intervals.is_empty() {
             CalendarExceptionKind::NonWorking
         } else {

@@ -426,14 +426,16 @@ fn serialize_canonical_package_to_xer(
 
     let mut out = String::with_capacity(4096 + pkg.activities.len() * 192);
 
-    // ERMHDR record (7 standard tab-delimited columns expected by M7.5 parser).
+    // ERMHDR record (9 standard tab-delimited columns expected by P6 Professional & M7.5 parser).
     let header_cols = [
         "ERMHDR",
         ver_header,
         &options.export_date_label,
-        &options.application_label,
+        "Project",
+        &options.user_name,
         &options.user_name,
         &options.database_name,
+        &options.application_label,
         &pkg.project.base_currency_code,
     ];
     let escaped_hdr: Vec<String> = header_cols
@@ -446,6 +448,10 @@ fn serialize_canonical_package_to_xer(
     // 1. CURRTYPE (preserve template global currencies + append project-specific currencies).
     write_currtype_table(&mut out, pkg, template, options, diagnostics_buffer);
 
+    // 1b. FINTMPL & OBS (required by P6 Professional Import Project Options wizard).
+    write_fintmpl_table(&mut out, template, options, diagnostics_buffer);
+    write_obs_table(&mut out, template, options, diagnostics_buffer);
+
     // 2. UMEASURE (preserve template global units + append project-specific units).
     write_umeasure_table(&mut out, pkg, template, options, diagnostics_buffer);
 
@@ -455,8 +461,9 @@ fn serialize_canonical_package_to_xer(
     // 3b. ACCOUNT (hierarchical project Cost Accounts).
     write_account_table(&mut out, pkg, options, diagnostics_buffer);
 
-    // 4. PROJECT (primary project + optional linked baseline project).
+    // 4. PROJECT (primary project + optional linked baseline project) + SCHEDOPTIONS.
     write_project_table(&mut out, pkg, options, diagnostics_buffer);
+    write_schedoptions_table(&mut out, pkg, options, diagnostics_buffer);
 
     // 5. PROJWBS (topologically ordered root -> children).
     if !pkg.wbs.is_empty() {
@@ -466,12 +473,14 @@ fn serialize_canonical_package_to_xer(
             &[
                 "wbs_id",
                 "proj_id",
+                "obs_id",
                 "parent_wbs_id",
                 "wbs_short_name",
                 "wbs_name",
                 "seq_num",
                 "proj_node_flag",
                 "status_code",
+                "guid",
             ],
         );
         for w in &pkg.wbs {
@@ -484,6 +493,7 @@ fn serialize_canonical_package_to_xer(
                 &[
                     w.p6_wbs_id.to_string(),
                     pkg.project.p6_proj_id.to_string(),
+                    "540".to_string(),
                     w.parent_p6_wbs_id
                         .map(|v| v.to_string())
                         .unwrap_or_default(),
@@ -492,6 +502,7 @@ fn serialize_canonical_package_to_xer(
                     w.seq_num.to_string(),
                     if w.is_project_root_node { "Y" } else { "N" }.to_string(),
                     "WS_Open".to_string(),
+                    format!("CEMPWBS{:015}", w.p6_wbs_id),
                 ],
             );
         }
@@ -751,9 +762,16 @@ fn write_currtype_table(
             "CURRTYPE",
             &[
                 "curr_id",
-                "curr_short_name",
-                "curr_symbol",
                 "decimal_digit_cnt",
+                "curr_symbol",
+                "decimal_symbol",
+                "digit_group_symbol",
+                "pos_curr_fmt_type",
+                "neg_curr_fmt_type",
+                "curr_type",
+                "curr_short_name",
+                "group_digit_cnt",
+                "base_exch_rate",
             ],
         );
         for c in &pkg.currencies {
@@ -765,13 +783,107 @@ fn write_currtype_table(
                 diags,
                 &[
                     c.p6_curr_id.to_string(),
-                    c.code.clone(),
-                    c.symbol.clone(),
                     "2".to_string(),
+                    c.symbol.clone(),
+                    ".".to_string(),
+                    ",".to_string(),
+                    "#1.1".to_string(),
+                    "(#1.1)".to_string(),
+                    c.code.clone(),
+                    c.code.clone(),
+                    "3".to_string(),
+                    "1".to_string(),
                 ],
             );
         }
     }
+}
+
+fn write_fintmpl_table(
+    out: &mut String,
+    template: Option<&ParsedXerTemplate>,
+    options: &XerExportOptions,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    let tpl_tbl: Option<&XerTable> = template.and_then(|t| {
+        t.preserved_global_tables
+            .iter()
+            .find(|tb| tb.name == "FINTMPL")
+    });
+    if let Some(tbl) = tpl_tbl {
+        let cols: Vec<&str> = tbl.columns.iter().map(String::as_str).collect();
+        write_table_header(out, "FINTMPL", &cols);
+        for row in &tbl.rows {
+            let values: Vec<String> = cols
+                .iter()
+                .map(|c| row.get(c).unwrap_or("").to_string())
+                .collect();
+            write_row(out, options.mode, "FINTMPL", "template", diags, &values);
+        }
+        return;
+    }
+    write_table_header(
+        out,
+        "FINTMPL",
+        &["fintmpl_id", "fintmpl_name", "default_flag"],
+    );
+    write_row(
+        out,
+        options.mode,
+        "FINTMPL",
+        "1",
+        diags,
+        &["1".to_string(), "Calendar".to_string(), "Y".to_string()],
+    );
+}
+
+fn write_obs_table(
+    out: &mut String,
+    template: Option<&ParsedXerTemplate>,
+    options: &XerExportOptions,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    let tpl_tbl: Option<&XerTable> =
+        template.and_then(|t| t.preserved_global_tables.iter().find(|tb| tb.name == "OBS"));
+    if let Some(tbl) = tpl_tbl {
+        let cols: Vec<&str> = tbl.columns.iter().map(String::as_str).collect();
+        write_table_header(out, "OBS", &cols);
+        for row in &tbl.rows {
+            let values: Vec<String> = cols
+                .iter()
+                .map(|c| row.get(c).unwrap_or("").to_string())
+                .collect();
+            write_row(out, options.mode, "OBS", "template", diags, &values);
+        }
+        return;
+    }
+    write_table_header(
+        out,
+        "OBS",
+        &[
+            "obs_id",
+            "parent_obs_id",
+            "guid",
+            "seq_num",
+            "obs_name",
+            "obs_descr",
+        ],
+    );
+    write_row(
+        out,
+        options.mode,
+        "OBS",
+        "540",
+        diags,
+        &[
+            "540".to_string(),
+            String::new(),
+            String::new(),
+            "0".to_string(),
+            "Enterprise".to_string(),
+            String::new(),
+        ],
+    );
 }
 
 fn write_umeasure_table(
@@ -927,6 +1039,15 @@ fn write_project_table(
         "PROJECT",
         &[
             "proj_id",
+            "fy_start_month_num",
+            "rsrc_self_add_flag",
+            "allow_complete_flag",
+            "rsrc_multi_assign_flag",
+            "checkout_flag",
+            "project_flag",
+            "batch_sum_flag",
+            "name_sep_char",
+            "def_complete_pct_type",
             "proj_short_name",
             "proj_name",
             "plan_start_date",
@@ -936,6 +1057,15 @@ fn write_project_table(
             "curr_id",
             "sum_base_proj_id",
             "orig_proj_id",
+            "def_duration_type",
+            "task_code_prefix",
+            "guid",
+            "def_qty_type",
+            "def_task_type",
+            "critical_path_type",
+            "fintmpl_id",
+            "loaded_scope_level",
+            "export_flag",
         ],
     );
     write_row(
@@ -946,6 +1076,15 @@ fn write_project_table(
         diags,
         &[
             pkg.project.p6_proj_id.to_string(),
+            "1".to_string(),
+            "Y".to_string(),
+            "Y".to_string(),
+            "Y".to_string(),
+            "N".to_string(),
+            "Y".to_string(),
+            "Y".to_string(),
+            ".".to_string(),
+            "CP_Drtn".to_string(),
             pkg.project.short_name.clone(),
             pkg.project.name.clone(),
             pkg.project.planned_start.clone().unwrap_or_default(),
@@ -961,6 +1100,15 @@ fn write_project_table(
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
             String::new(),
+            "DT_FixedDUR2".to_string(),
+            "A".to_string(),
+            format!("CEMPPROJ{:014}", pkg.project.p6_proj_id),
+            "QT_Hour".to_string(),
+            "TT_Task".to_string(),
+            "CT_TotFloat".to_string(),
+            "1".to_string(),
+            "7".to_string(),
+            "Y".to_string(),
         ],
     );
     if let Some(base) = &pkg.baseline {
@@ -973,6 +1121,15 @@ fn write_project_table(
                 diags,
                 &[
                     base.p6_proj_id.to_string(),
+                    "1".to_string(),
+                    "Y".to_string(),
+                    "Y".to_string(),
+                    "Y".to_string(),
+                    "N".to_string(),
+                    "Y".to_string(),
+                    "Y".to_string(),
+                    ".".to_string(),
+                    "CP_Drtn".to_string(),
                     base.short_name.clone(),
                     base.name.clone(),
                     base.planned_start.clone().unwrap_or_default(),
@@ -985,10 +1142,66 @@ fn write_project_table(
                     pkg.project.base_currency_id.to_string(),
                     String::new(),
                     pkg.project.p6_proj_id.to_string(),
+                    "DT_FixedDUR2".to_string(),
+                    "A".to_string(),
+                    format!("CEMPPROJ{:014}", base.p6_proj_id),
+                    "QT_Hour".to_string(),
+                    "TT_Task".to_string(),
+                    "CT_TotFloat".to_string(),
+                    "1".to_string(),
+                    "7".to_string(),
+                    "Y".to_string(),
                 ],
             );
         }
     }
+}
+
+fn write_schedoptions_table(
+    out: &mut String,
+    pkg: &CanonicalExportPackage,
+    options: &XerExportOptions,
+    diags: &mut Vec<PrimaveraExportDiagnostic>,
+) {
+    write_table_header(
+        out,
+        "SCHEDOPTIONS",
+        &[
+            "schedoptions_id",
+            "proj_id",
+            "sched_outer_depend_type",
+            "sched_open_critical_flag",
+            "sched_lag_early_start_flag",
+            "sched_retained_logic",
+            "sched_setplantoforecast",
+            "sched_float_type",
+            "sched_calendar_on_relationship_lag",
+            "sched_use_expect_end_flag",
+            "sched_progress_override",
+            "sched_use_project_end_date_for_float",
+        ],
+    );
+    write_row(
+        out,
+        options.mode,
+        "SCHEDOPTIONS",
+        &pkg.project.cemp_id,
+        diags,
+        &[
+            "1".to_string(),
+            pkg.project.p6_proj_id.to_string(),
+            "SD_Both".to_string(),
+            "N".to_string(),
+            "Y".to_string(),
+            "Y".to_string(),
+            "N".to_string(),
+            "FT_FF".to_string(),
+            "rcal_Predecessor".to_string(),
+            "Y".to_string(),
+            "N".to_string(),
+            "Y".to_string(),
+        ],
+    );
 }
 
 fn write_baseline_task_row(
@@ -1422,9 +1635,9 @@ fn encode_p6_calendar_sexp(cal: &ExportCalendar) -> String {
             format!("d|{}", ex.iso_date)
         };
         if !ex.is_working || ex.intervals.is_empty() {
-            let _ = write!(exc_buf, "(0||{idx}|{date_token}())");
+            let _ = write!(exc_buf, "(0||{idx}({date_token})())");
         } else {
-            let _ = write!(exc_buf, "(0||{idx}|{date_token}()(");
+            let _ = write!(exc_buf, "(0||{idx}({date_token})(");
             for (iidx, iv) in ex.intervals.iter().enumerate() {
                 let s = format!("{:02}:{:02}", iv.start.hour, iv.start.minute);
                 let f = format!("{:02}:{:02}", iv.end.hour, iv.end.minute);

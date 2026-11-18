@@ -1213,3 +1213,55 @@ fn xer_and_pmxml_round_trip_cost_accounts_activity_codes_udfs_and_baselines() {
         .text_utf8
         .contains("<CurrentBaselineProjectObjectId>"));
 }
+
+#[test]
+fn xer_emits_p6_importable_ermhdr_project_obs_fintmpl_schedoptions_and_calendar_exceptions() {
+    let model = build_rich_canonical_model();
+    let opts = XerExportOptions {
+        target_version: PrimaveraExportVersion::P6R25_12,
+        mode: PrimaveraExportMode::Preview,
+        compatibility_policy: CompatibilityGatePolicy::AllowSyntheticProfileOnly,
+        ..Default::default()
+    };
+    let res = export_schedule_model_to_xer(&model, &opts, None, None)
+        .expect("P6R25_12 XER export succeeds");
+
+    let first_line = res.text_utf8.lines().next().expect("ERMHDR line");
+    let ermhdr_cols: Vec<&str> = first_line.split('\t').collect();
+    assert_eq!(ermhdr_cols.len(), 9, "P6 requires 9-column ERMHDR");
+    assert_eq!(ermhdr_cols[0], "ERMHDR");
+    assert_eq!(ermhdr_cols[1], "25.12");
+    assert_eq!(ermhdr_cols[3], "Project");
+
+    assert!(res.text_utf8.contains("%T\tFINTMPL\n"));
+    assert!(res.text_utf8.contains("%T\tOBS\n"));
+    assert!(res.text_utf8.contains("%T\tSCHEDOPTIONS\n"));
+
+    let doc = parse_xer_bytes(&res.bytes, &XerReadOptions::default()).expect("parse exported XER");
+    let proj_row = &doc.table("PROJECT").expect("PROJECT table").rows[0];
+    assert_eq!(proj_row.get("export_flag"), Some("Y"));
+    assert_eq!(proj_row.get("project_flag"), Some("Y"));
+    assert_eq!(proj_row.get("fy_start_month_num"), Some("1"));
+    assert_eq!(proj_row.get("loaded_scope_level"), Some("7"));
+    assert_eq!(proj_row.get("fintmpl_id"), Some("1"));
+    assert!(proj_row.get("guid").is_some_and(|g| !g.is_empty()));
+
+    let wbs_row = &doc.table("PROJWBS").expect("PROJWBS table").rows[0];
+    assert_eq!(wbs_row.get("obs_id"), Some("540"));
+    assert!(wbs_row.get("guid").is_some_and(|g| !g.is_empty()));
+
+    let curr_tbl = doc.table("CURRTYPE").expect("CURRTYPE table");
+    assert!(curr_tbl.columns.contains(&"base_exch_rate".to_string()));
+    assert!(curr_tbl.columns.contains(&"decimal_symbol".to_string()));
+
+    let cal_row = &doc.table("CALENDAR").expect("CALENDAR table").rows[0];
+    let clndr_data = cal_row.get("clndr_data").expect("clndr_data");
+    assert!(
+        clndr_data.contains("(0||0(d|"),
+        "expected native P6 exception syntax (0||0(d|<serial>)()), got: {clndr_data}"
+    );
+    assert!(
+        !clndr_data.contains("(0||0|d|"),
+        "must not emit broken (0||0|d|...) syntax: {clndr_data}"
+    );
+}
