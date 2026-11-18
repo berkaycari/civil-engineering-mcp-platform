@@ -838,6 +838,7 @@ The active flagship model in `C:\Users\Berkay\Desktop\dask yarışma` is **11 Ö
 - **Files / Components Expected to Change:** `crates/cemp-primavera/`, `crates/cemp-schedule/`, `crates/cemp-structural/`, `crates/cemp-python-runtime/`, `workers/python-runtime/`, `workers/sap2000-dotnet/` *(new)*, `apps/cemp-mcp/`
 - **Verification Gates:** Rust 5 gates + golden PDF extraction regression fixtures + Turkish P6 `.xer` regression tests + `.NET` SAP2000 mock IPC suite + documented operator Primavera P6 25.12 GUI import verification protocol.
 - **Acceptance Criteria:** PDF schedule parses deterministically to `ExtractionBatch` forcing M7.4 human review before P6 export; `cemp_schedule_*` tools register artifacts in manifest; SAP2000 offline contract passes 3-OS CI cleanly while live execution truthfully states `BLOCKED`.
+- **Status:** **IMPLEMENTED & VERIFIED OFFLINE** (`H6.1` `4ec2ba5`, `H6.2` `7a3825e`, `H6.3` `6a9ea78`, `H6.4` `ba8d1b2`; acceptance record: `docs/milestones/H6-primavera-pdf-sap2000-acceptance.md`). Executed before H4/H5 per owner authorization. Live SAP2000 remains `BLOCKED (SAP2000 not installed)` and live P6 25.12 GUI import remains `UNVERIFIED`.
 - **Explicit Out-of-Scope Items:** Running live SAP2000 (`BLOCKED` — not installed) or live unattended P6 database injection (`UNVERIFIED` GUI boundary).
 - **External Dependencies / Blockers:** Live SAP2000 tests **BLOCKED** until CSI SAP2000 installed; live P6 25.12 round-trip requires interactive operator GUI check; official Oracle `p6apibo.xsd` omitted unless licensed separately.
 
