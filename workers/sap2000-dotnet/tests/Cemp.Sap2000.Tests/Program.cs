@@ -1,0 +1,135 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Cemp.Sap2000.Contracts;
+using Cemp.Sap2000.Core;
+
+namespace Cemp.Sap2000.Tests;
+
+public static class Program
+{
+    public static int Main()
+    {
+        TestLiveComProbeReportsBlockedWhenSap2000NotInstalled();
+        TestMockHostIpcHandshakeHealthInspectAnalysisAndResults();
+        TestStrictJsonRejectsUnknownFields();
+        TestArtifactTransportRoundtripAndTamperRejection();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 4 tests passed.");
+        return 0;
+    }
+
+    private static void TestLiveComProbeReportsBlockedWhenSap2000NotInstalled()
+    {
+        var session = new StaComSap2000Session();
+        var health = session.ProbeHealth(new Sap2000HealthRequest());
+        Assert(!health.IsMockData, "Live probe must never claim mock data.");
+        if (!health.Sap2000Installed)
+        {
+            Assert(health.Status == "BLOCKED", $"Expected BLOCKED, got {health.Status}");
+            Assert(health.Detail.Contains("SAP2000 not installed", StringComparison.Ordinal), "Detail must state SAP2000 not installed.");
+            var threw = false;
+            try
+            {
+                session.InspectModel(new Sap2000ModelInspectRequest { ModelFile = "model.sdb" });
+            }
+            catch (Sap2000BlockedException ex)
+            {
+                threw = ex.ErrorCode == "SAP2000_NOT_INSTALLED";
+            }
+            Assert(threw, "Live InspectModel must fail closed with SAP2000_NOT_INSTALLED.");
+        }
+    }
+
+    private static void TestMockHostIpcHandshakeHealthInspectAnalysisAndResults()
+    {
+        var engine = new Sap2000WorkerEngine(new MockSap2000Session());
+        var frames = new[]
+        {
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-1","message":{"kind":"host_handshake","body":{"expected_worker_id":"cemp-sap2000-worker","host_protocol_range":{"protocol_id":"cemp.worker.ipc","major":1,"min_minor":0,"max_minor":1},"supported_features":["cemp.artifact_transport.v1"],"max_frame_bytes":1048576}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-1","message":{"kind":"host_handshake_response","body":{"worker_id":"cemp-sap2000-worker","negotiated_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"effective_capabilities":["cemp.sap2000.health.v1"],"max_frame_bytes":1048576}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-2","operation_id":"op-1","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.health.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{}}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-3","operation_id":"op-2","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.model.inspect.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","unit_preset":"kn_meter_c"}}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-4","operation_id":"op-3","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.analysis.run.v1","operation_context":{},"permission_context":{"granted_scope":"MutationPreview","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","dry_run":true}}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-5","operation_id":"op-4","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.results.extract.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","unit_preset":"kn_meter_c"}}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-6","message":{"kind":"shutdown_request","body":{"reason":"test","grace_period_ms":500}}}""",
+        };
+
+        using var reader = new StringReader(string.Join('\n', frames) + "\n");
+        using var writer = new StringWriter();
+        var exitCode = engine.RunLoop(reader, writer);
+        Assert(exitCode == 0, $"Expected exitCode 0, got {exitCode}");
+
+        var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert(lines.Length == 6, $"Expected 6 response frames, got {lines.Length}");
+
+        for (var i = 1; i <= 4; i++)
+        {
+            var obj = JsonNode.Parse(lines[i])!.AsObject();
+            var body = obj["message"]!["body"]!.AsObject();
+            Assert(body["state"]!.GetValue<string>() == "succeeded", $"Frame {i} failed: {lines[i]}");
+            Assert(body["verification_level"]!.GetValue<string>() == "ContractVerified", "Must report ContractVerified.");
+            Assert(body["data"]!["is_mock_data"]!.GetValue<bool>(), "Mock mode must set is_mock_data=true.");
+        }
+    }
+
+    private static void TestStrictJsonRejectsUnknownFields()
+    {
+        var threw = false;
+        try
+        {
+            JsonSerializer.Deserialize<Sap2000ModelInspectRequest>(
+                """{"model_file":"a.sdb","unexpected_field":123}""",
+                Sap2000ProtocolConstants.StrictJsonOptions);
+        }
+        catch (JsonException)
+        {
+            threw = true;
+        }
+        Assert(threw, "StrictJsonOptions must reject unmapped fields.");
+    }
+
+    private static void TestArtifactTransportRoundtripAndTamperRejection()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"cemp_sap2000_art_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(tempRoot, "in"));
+            var payload = Encoding.UTF8.GetBytes("""{"model_file":"large.sdb","unit_preset":"kn_meter_c"}""");
+            File.WriteAllBytes(Path.Combine(tempRoot, "in", "req.json"), payload);
+            var sha = Convert.ToHexStringLower(SHA256.HashData(payload));
+
+            var validRef = new ArtifactRefDto("req_1", "application/json", "in/req.json", payload.LongLength, sha, "host_input_to_worker", "op-art-1");
+            using var doc = ArtifactTransport.LoadInputJson(tempRoot, validRef, "op-art-1");
+            Assert(doc.RootElement.GetProperty("model_file").GetString() == "large.sdb", "Artifact roundtrip mismatch.");
+
+            var badHashRef = validRef with { Sha256 = new string('0', 64) };
+            var rejected = false;
+            try
+            {
+                ArtifactTransport.LoadInputJson(tempRoot, badHashRef, "op-art-1");
+            }
+            catch (InvalidOperationException)
+            {
+                rejected = true;
+            }
+            Assert(rejected, "Tampered SHA-256 must be rejected.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static void Assert(bool cond, string message)
+    {
+        if (!cond)
+        {
+            throw new InvalidOperationException($"Test assertion failed: {message}");
+        }
+    }
+}

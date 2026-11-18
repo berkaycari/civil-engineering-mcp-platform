@@ -11,6 +11,7 @@ pub mod process;
 pub mod registry;
 pub mod rfem;
 pub mod runtime;
+pub mod sap2000;
 
 pub use audit::*;
 pub use autocad::*;
@@ -18,3 +19,4 @@ pub use process::*;
 pub use registry::*;
 pub use rfem::*;
 pub use runtime::*;
+pub use sap2000::*;

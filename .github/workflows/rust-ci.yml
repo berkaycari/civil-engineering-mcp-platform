@@ -51,6 +51,11 @@ jobs:
         run: |
           dotnet build workers/autocad-dotnet/Cemp.AutoCad.sln -c Release -m:1 --disable-build-servers
           ./workers/autocad-dotnet/tests/Cemp.AutoCad.Tests/bin/Release/net10.0/Cemp.AutoCad.Tests.exe
+      - name: Build and test C# SAP2000 offline contract worker (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          dotnet build workers/sap2000-dotnet/Cemp.Sap2000.sln -c Release -m:1 --disable-build-servers
+          ./workers/sap2000-dotnet/tests/Cemp.Sap2000.Tests/bin/Release/net10.0/Cemp.Sap2000.Tests.exe
       - name: Package AutoCAD integration bundle (Windows)
         if: runner.os == 'Windows'
         run: |

@@ -116,7 +116,11 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_autocad_edit_apply"));
     assert!(tool_names.contains(&"cemp_autocad_document_preview"));
     assert!(tool_names.contains(&"cemp_autocad_document_apply"));
-    assert_eq!(tools.len(), 50);
+    assert!(tool_names.contains(&"cemp_sap2000_health"));
+    assert!(tool_names.contains(&"cemp_sap2000_model_inspect"));
+    assert!(tool_names.contains(&"cemp_sap2000_analysis_preview"));
+    assert!(tool_names.contains(&"cemp_sap2000_results_extract"));
+    assert_eq!(tools.len(), 54);
 
     // Call cemp_system_info over real stdio
     stdin

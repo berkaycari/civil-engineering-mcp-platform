@@ -23,6 +23,7 @@ pub struct CempServer {
     pub python_runtime: Arc<cemp_python_runtime::PythonWorkerManager>,
     pub autocad_runtime: crate::workers::runtime::PersistentWorkerSlot,
     pub rfem_runtime: crate::workers::runtime::PersistentWorkerSlot,
+    pub sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -53,6 +54,7 @@ impl CempServer {
             python_runtime,
             autocad_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
             rfem_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
+            sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
         }
     }
 
@@ -66,6 +68,7 @@ impl CempServer {
             python_runtime,
             autocad_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
             rfem_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
+            sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
         }
     }
 
@@ -73,6 +76,7 @@ impl CempServer {
     pub async fn shutdown_workers(&self, reason: &str) {
         self.autocad_runtime.shutdown(reason).await;
         self.rfem_runtime.shutdown(reason).await;
+        self.sap2000_runtime.shutdown(reason).await;
     }
 
     #[tool(
@@ -1270,6 +1274,94 @@ impl CempServer {
     ) -> Result<CallToolResult, McpError> {
         workflows::python_runtime::handle_python_worker_execute(&self.python_runtime, &params.0)
             .await
+    }
+
+    #[tool(
+        name = "cemp_sap2000_health",
+        description = "Probe local CSI SAP2000 Windows STA COM registration and .NET worker health (reports BLOCKED when SAP2000 is not installed; supports explicit allow_mock_host offline contract mode)."
+    )]
+    pub async fn cemp_sap2000_health(
+        &self,
+        params: Parameters<workflows::Sap2000HealthParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_health_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_model_inspect",
+        description = "Inspect CSI SAP2000 model metadata, explicit unit presets, and load patterns/cases/combos via the isolated .NET 10 worker."
+    )]
+    pub async fn cemp_sap2000_model_inspect(
+        &self,
+        params: Parameters<workflows::Sap2000ModelInspectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_model_inspect_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_analysis_preview",
+        description = "Preview or validate CSI SAP2000 analysis case execution through the isolated .NET 10 worker contract."
+    )]
+    pub async fn cemp_sap2000_analysis_preview(
+        &self,
+        params: Parameters<workflows::Sap2000AnalysisPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_analysis_preview_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_results_extract",
+        description = "Extract typed CSI SAP2000 joint displacements and frame internal forces in explicit SI units through the isolated .NET 10 worker contract."
+    )]
+    pub async fn cemp_sap2000_results_extract(
+        &self,
+        params: Parameters<workflows::Sap2000ResultsExtractParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_results_extract_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
     }
 }
 

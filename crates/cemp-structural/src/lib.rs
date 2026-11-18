@@ -20,6 +20,7 @@ use thiserror::Error;
 pub mod dynamic;
 pub mod dynamic_results;
 pub mod results;
+pub mod sap2000_extensions;
 pub mod solver;
 pub mod surfaces_and_connections;
 pub mod typed_serde;
@@ -44,6 +45,10 @@ pub use results::{
     StructuralResultSet, StructuralResultSource, StructuralResultSummary,
     StructuralResultValidationError, StructuralSupportReaction, STRUCTURAL_RESULTS_SCHEMA_VERSION,
     STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION,
+};
+pub use sap2000_extensions::{
+    Sap2000ExtensionError, Sap2000LoadComboRef, Sap2000LoadPatternRef, Sap2000ModelMetadata,
+    Sap2000UnitPreset, SAP2000_EXTENSIONS_SCHEMA_VERSION,
 };
 pub use solver::{
     DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,
