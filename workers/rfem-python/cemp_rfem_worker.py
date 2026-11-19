@@ -272,6 +272,7 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
         expected_model_id = payload.get("expected_model_id")
         loading_filter = payload.get("loading_filter")
         include_dynamic = bool(payload.get("include_dynamic", False))
+        include_surface_results = bool(payload.get("include_surface_results", False))
         is_mock_mode = os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1"
         execution_mode = "mock" if is_mock_mode else "live"
         client = RfemClient(host=host, port=port)
@@ -281,6 +282,7 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
                 expected_model_id=expected_model_id,
                 loading_filter=loading_filter,
                 include_dynamic=include_dynamic,
+                include_surface_results=include_surface_results,
             )
             return "succeeded", report, None, "ContractVerified"
         except RfemClientError as exc:
@@ -348,6 +350,44 @@ def handle_operation(capability_id: str, payload: dict) -> tuple:
                     "execution_mode": execution_mode,
                     "is_fake_solver": is_mock_mode,
                 },
+            }
+            return "failed", None, err, "Called"
+
+    if capability_id == "rfem.model.export":
+        host = payload.get("host") or "127.0.0.1"
+        port = int(payload.get("port") or 9000)
+        target_model_name = payload.get("target_model_name")
+        expected_model_id = payload.get("expected_model_id")
+        export_format = payload.get("export_format") or ""
+        output_path = payload.get("output_path") or payload.get("output_file") or ""
+        printout_report_no = int(payload.get("printout_report_no") or 1)
+        table_type = payload.get("table_type")
+        client = RfemClient(host=host, port=port)
+        try:
+            report = client.export_model(
+                output_path=output_path,
+                export_format=export_format,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                printout_report_no=printout_report_no,
+                table_type=table_type,
+            )
+            return "succeeded", report, None, "ContractVerified"
+        except RfemClientError as exc:
+            err = {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "details": exc.details,
+            }
+            return "failed", None, err, "Called"
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            err = {
+                "code": "ERR_UNHANDLED_EXCEPTION",
+                "message": f"Unexpected error during model export: {err_msg}",
+                "retryable": False,
+                "details": {"exception_type": type(exc).__name__},
             }
             return "failed", None, err, "Called"
 

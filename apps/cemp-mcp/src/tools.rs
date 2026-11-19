@@ -2416,28 +2416,32 @@ pub async fn handle_autocad_drawing_export_dxf_copy_with_slot(
 
 pub use crate::tools_cad_h3::*;
 pub use crate::workflows::rfem::{
-    apply_rfem_model_workflow, apply_rfem_model_workflow_with_slot,
-    build_analysis_confirmation_phrase, build_confirmation_phrase,
-    build_harness_analysis_preview_details, build_harness_preview_details,
-    build_harness_results_preview_details, build_results_confirmation_phrase,
-    classify_analysis_outcome, classify_apply_outcome, extract_rfem_results_workflow,
-    extract_rfem_results_workflow_with_slot, get_rfem_application_info_workflow,
-    get_rfem_application_info_workflow_with_slot, get_rfem_health_workflow,
-    get_rfem_health_workflow_with_slot, inspect_rfem_model_workflow,
+    apply_rfem_export_workflow, apply_rfem_export_workflow_with_slot, apply_rfem_model_workflow,
+    apply_rfem_model_workflow_with_slot, build_analysis_confirmation_phrase,
+    build_confirmation_phrase, build_harness_analysis_preview_details,
+    build_harness_preview_details, build_harness_results_preview_details,
+    build_results_confirmation_phrase, classify_analysis_outcome, classify_apply_outcome,
+    extract_rfem_dynamic_results_workflow, extract_rfem_dynamic_results_workflow_with_slot,
+    extract_rfem_results_workflow, extract_rfem_results_workflow_with_slot,
+    get_rfem_application_info_workflow, get_rfem_application_info_workflow_with_slot,
+    get_rfem_health_workflow, get_rfem_health_workflow_with_slot, inspect_rfem_model_workflow,
     inspect_rfem_model_workflow_with_slot, observe_rfem_results_preview_workflow,
     observe_rfem_results_preview_workflow_with_slot, preview_rfem_analysis_workflow,
-    preview_rfem_model_workflow, preview_rfem_results_workflow, reconcile_rfem_analysis_workflow,
-    reconcile_rfem_analysis_workflow_with_slot, run_rfem_analysis_workflow,
-    run_rfem_analysis_workflow_with_slot, validate_harness_plan_hash,
+    preview_rfem_export_workflow, preview_rfem_model_workflow, preview_rfem_results_workflow,
+    reconcile_rfem_analysis_workflow, reconcile_rfem_analysis_workflow_with_slot,
+    run_rfem_analysis_workflow, run_rfem_analysis_workflow_with_slot, validate_harness_plan_hash,
     verify_analysis_confirmation_phrase, verify_confirmation_phrase,
     verify_persisted_result_bundle_on_disk, verify_results_confirmation_phrase,
     PersistedResultBundleVerification, RfemAnalysisPreviewParams, RfemAnalysisPreviewReport,
     RfemAnalysisReconcileParams, RfemAnalysisReconciliationReport, RfemAnalysisRunParams,
-    RfemAnalysisRunReport, RfemApplicationInfoParams, RfemApplicationInfoReport, RfemHealthParams,
-    RfemHealthReport, RfemInspectModelParams, RfemInspectModelReport, RfemModelApplyParams,
-    RfemModelApplyReport, RfemModelApprovalToken, RfemModelPreviewParams, RfemModelPreviewReport,
-    RfemResultsApprovalToken, RfemResultsExtractParams, RfemResultsExtractReport,
-    RfemResultsPreviewParams, RfemResultsPreviewReport, RfemVerificationReport,
+    RfemAnalysisRunReport, RfemApplicationInfoParams, RfemApplicationInfoReport,
+    RfemDynamicResultsExtractParams, RfemDynamicResultsExtractReport, RfemExportApplyParams,
+    RfemExportApplyReport, RfemExportApprovalToken, RfemExportPreviewParams,
+    RfemExportPreviewReport, RfemHealthParams, RfemHealthReport, RfemInspectModelParams,
+    RfemInspectModelReport, RfemModelApplyParams, RfemModelApplyReport, RfemModelApprovalToken,
+    RfemModelPreviewParams, RfemModelPreviewReport, RfemResultsApprovalToken,
+    RfemResultsExtractParams, RfemResultsExtractReport, RfemResultsPreviewParams,
+    RfemResultsPreviewReport, RfemVerificationReport,
 };
 pub use crate::workflows::verification::{
     run_rfem_analysis_provenance_workflow, run_structural_verification_workflow,
@@ -2596,6 +2600,51 @@ pub async fn handle_rfem_results_extract_with_slot(
     params: &RfemResultsExtractParams,
 ) -> Result<RfemResultsExtractReport, String> {
     extract_rfem_results_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_dynamic_results_extract(
+    workspace: &Path,
+    params: &RfemDynamicResultsExtractParams,
+) -> Result<RfemDynamicResultsExtractReport, String> {
+    extract_rfem_dynamic_results_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_dynamic_results_extract_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemDynamicResultsExtractParams,
+) -> Result<RfemDynamicResultsExtractReport, String> {
+    extract_rfem_dynamic_results_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_export_preview(
+    workspace: &Path,
+    params: &RfemExportPreviewParams,
+) -> Result<RfemExportPreviewReport, String> {
+    preview_rfem_export_workflow(workspace, params).map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_export_apply(
+    workspace: &Path,
+    params: &RfemExportApplyParams,
+) -> Result<RfemExportApplyReport, String> {
+    apply_rfem_export_workflow(workspace, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_rfem_export_apply_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &RfemExportApplyParams,
+) -> Result<RfemExportApplyReport, String> {
+    apply_rfem_export_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }

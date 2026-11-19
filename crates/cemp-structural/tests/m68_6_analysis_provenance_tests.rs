@@ -289,6 +289,7 @@ fn cantilever_bundle() -> StructuralResultBundle {
             },
         ],
         member_internal_forces: Vec::new(),
+        surface_internal_forces: Vec::new(),
         warnings: Vec::new(),
     };
     StructuralResultBundle::build_si(set, Some("proj-m686".to_string()), Some(1))

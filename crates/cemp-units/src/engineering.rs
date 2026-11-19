@@ -26,6 +26,8 @@ pub enum EngineeringUnit {
     StiffnessKNPerM,
     Nm,
     KNm,
+    NmPerM,
+    KNmPerM,
     Pa,
     KPa,
     MPa,
@@ -45,6 +47,8 @@ pub enum EngineeringUnit {
     KNmPerRad,
     K,
     DegC,
+    DeltaK,
+    DeltaDegC,
     PerK,
     PerDegC,
     PerS,
@@ -83,6 +87,8 @@ impl EngineeringUnit {
             Self::StiffnessKNPerM => "kN/m (stiffness)",
             Self::Nm => "N·m",
             Self::KNm => "kN·m",
+            Self::NmPerM => "N·m/m",
+            Self::KNmPerM => "kN·m/m",
             Self::Pa => "Pa",
             Self::KPa => "kPa",
             Self::MPa => "MPa",
@@ -102,6 +108,8 @@ impl EngineeringUnit {
             Self::KNmPerRad => "kN·m/rad",
             Self::K => "K",
             Self::DegC => "°C",
+            Self::DeltaK => "ΔK",
+            Self::DeltaDegC => "Δ°C",
             Self::PerK => "1/K",
             Self::PerDegC => "1/°C",
             Self::PerS => "1/s",
@@ -134,6 +142,8 @@ impl EngineeringUnit {
             "kN.m" | "kN*m" => return Some(Self::KNm),
             "N.m/rad" | "N*m/rad" => return Some(Self::NmPerRad),
             "kN.m/rad" | "kN*m/rad" => return Some(Self::KNmPerRad),
+            "N.m/m" | "N*m/m" => return Some(Self::NmPerM),
+            "kN.m/m" | "kN*m/m" => return Some(Self::KNmPerM),
             "kg.m2" | "kg*m^2" | "kg·m^2" => return Some(Self::KgM2),
             "1/degC" => return Some(Self::PerDegC),
             "1" | "ratio" | "unitless" => return Some(Self::Dimensionless),
@@ -161,6 +171,8 @@ impl EngineeringUnit {
             Self::StiffnessKNPerM,
             Self::Nm,
             Self::KNm,
+            Self::NmPerM,
+            Self::KNmPerM,
             Self::Pa,
             Self::KPa,
             Self::MPa,
@@ -180,6 +192,8 @@ impl EngineeringUnit {
             Self::KNmPerRad,
             Self::K,
             Self::DegC,
+            Self::DeltaK,
+            Self::DeltaDegC,
             Self::PerK,
             Self::PerDegC,
             Self::PerS,
@@ -222,6 +236,10 @@ impl EngineeringUnit {
             (Dimension::Velocity, "mm/s" | "mmps") => Some(Self::Mmps),
             (Dimension::Temperature, "C" | "degC" | "°C") => Some(Self::DegC),
             (Dimension::Temperature, "K") => Some(Self::K),
+            (Dimension::TemperatureDelta, "C" | "degC" | "°C" | "Δ°C" | "delta_C") => {
+                Some(Self::DeltaDegC)
+            }
+            (Dimension::TemperatureDelta, "K" | "ΔK" | "delta_K") => Some(Self::DeltaK),
             (Dimension::ThermalExpansion, "1/C" | "1/degC" | "1/°C") => Some(Self::PerDegC),
             _ => Self::parse(normalized),
         };
@@ -249,6 +267,7 @@ impl EngineeringUnit {
             Self::NPerM | Self::KNPerM => Dimension::ForcePerLength,
             Self::StiffnessNPerM | Self::StiffnessKNPerM => Dimension::TranslationalStiffness,
             Self::Nm | Self::KNm => Dimension::Moment,
+            Self::NmPerM | Self::KNmPerM => Dimension::MomentPerLength,
             Self::Pa | Self::KPa | Self::MPa => Dimension::Stress,
             Self::NPerM2 | Self::KNPerM2 => Dimension::Pressure,
             Self::NM3 | Self::KNM3 => Dimension::SpecificWeight,
@@ -258,6 +277,7 @@ impl EngineeringUnit {
             Self::Mps2 | Self::StandardGravityG | Self::Gal => Dimension::Acceleration,
             Self::NmPerRad | Self::KNmPerRad => Dimension::RotationalStiffness,
             Self::K | Self::DegC => Dimension::Temperature,
+            Self::DeltaK | Self::DeltaDegC => Dimension::TemperatureDelta,
             Self::PerK | Self::PerDegC => Dimension::ThermalExpansion,
             Self::PerS => Dimension::RayleighMassCoeff,
             Self::RayleighS => Dimension::RayleighStiffnessCoeff,
@@ -279,6 +299,7 @@ impl EngineeringUnit {
             | Self::NPerM
             | Self::StiffnessNPerM
             | Self::Nm
+            | Self::NmPerM
             | Self::Pa
             | Self::NPerM2
             | Self::NM3
@@ -289,6 +310,8 @@ impl EngineeringUnit {
             | Self::NmPerRad
             | Self::K
             | Self::DegC
+            | Self::DeltaK
+            | Self::DeltaDegC
             | Self::PerK
             | Self::PerDegC
             | Self::PerS
@@ -309,6 +332,7 @@ impl EngineeringUnit {
             | Self::KNPerM
             | Self::StiffnessKNPerM
             | Self::KNm
+            | Self::KNmPerM
             | Self::KPa
             | Self::KNPerM2
             | Self::KNM3
@@ -386,6 +410,7 @@ impl EngineeringUnit {
                 [0, 1, -2, 0, 0]
             }
             Self::Nm | Self::KNm => [2, 1, -2, 0, 0],
+            Self::NmPerM | Self::KNmPerM => [1, 1, -2, 0, 0],
             Self::Pa | Self::KPa | Self::MPa | Self::NPerM2 | Self::KNPerM2 => [-1, 1, -2, 0, 0],
             Self::NM3 | Self::KNM3 => [-2, 1, -2, 0, 0],
             Self::KgM3 => [-3, 1, 0, 0, 0],
@@ -393,7 +418,7 @@ impl EngineeringUnit {
             Self::Rad | Self::Mrad | Self::Deg => [0, 0, 0, 0, 1],
             Self::Mps2 | Self::StandardGravityG | Self::Gal => [1, 0, -2, 0, 0],
             Self::NmPerRad | Self::KNmPerRad => [2, 1, -2, 0, -1],
-            Self::K | Self::DegC => [0, 0, 0, 1, 0],
+            Self::K | Self::DegC | Self::DeltaK | Self::DeltaDegC => [0, 0, 0, 1, 0],
             Self::PerK | Self::PerDegC => [0, 0, 0, -1, 0],
             Self::PerS | Self::Hz => [0, 0, -1, 0, 0],
             Self::RadPerS => [0, 0, -1, 0, 1],

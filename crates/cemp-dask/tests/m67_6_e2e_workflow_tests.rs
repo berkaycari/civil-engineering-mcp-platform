@@ -549,6 +549,7 @@ fn synthetic_matching_static_results(
             make_reaction("CO2"),
         ],
         member_internal_forces: vec![make_force("LC1"), make_force("CO1"), make_force("CO2")],
+        surface_internal_forces: Vec::new(),
         warnings: vec![],
     };
     StructuralResultBundle::build_si(set, Some(project.id.clone()), Some(project.revision))
@@ -639,6 +640,7 @@ fn synthetic_matching_dynamic_results(
                     }
                 })
                 .collect(),
+            mode_shapes: Vec::new(),
         }],
         time_history_results: th_results,
         warnings: vec![],

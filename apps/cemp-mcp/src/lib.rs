@@ -886,10 +886,10 @@ impl CempServer {
     }
 
     #[tool(
-        name = "cemp_model_preview",
-        description = "Generate a deterministic structural model creation and mutation plan, validate referential integrity, calculate estimated API quota, and issue an approval token."
+        name = "cemp_rfem_model_preview",
+        description = "Generate a deterministic RFEM 6 structural model (1D/2D/dynamic) creation plan, validate referential integrity and SI units, estimate API quota, and issue a plan-bound approval token."
     )]
-    pub async fn cemp_model_preview(
+    pub async fn cemp_rfem_model_preview(
         &self,
         params: Parameters<tools::RfemModelPreviewParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -910,10 +910,10 @@ impl CempServer {
     }
 
     #[tool(
-        name = "cemp_model_apply",
-        description = "Apply an approved structural model creation plan to RFEM 6 (requires explicit approved=true and valid approval token), with strict API request batching and closed-loop readback verification."
+        name = "cemp_rfem_model_apply",
+        description = "Apply an approved RFEM 6 structural model (1D/2D/dynamic) creation plan (requires explicit approved=true and valid approval token), with strict batching, H2 file-ref offload for multi-MB models, and closed-loop readback verification."
     )]
-    pub async fn cemp_model_apply(
+    pub async fn cemp_rfem_model_apply(
         &self,
         params: Parameters<tools::RfemModelApplyParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -937,28 +937,6 @@ impl CempServer {
                 "Model apply failed: {error}"
             ))])),
         }
-    }
-
-    #[tool(
-        name = "cemp_rfem_model_preview",
-        description = "Alias for cemp_model_preview for RFEM 6 finite-element models."
-    )]
-    pub async fn cemp_rfem_model_preview(
-        &self,
-        params: Parameters<tools::RfemModelPreviewParams>,
-    ) -> Result<CallToolResult, McpError> {
-        self.cemp_model_preview(params).await
-    }
-
-    #[tool(
-        name = "cemp_rfem_model_apply",
-        description = "Alias for cemp_model_apply for RFEM 6 finite-element models."
-    )]
-    pub async fn cemp_rfem_model_apply(
-        &self,
-        params: Parameters<tools::RfemModelApplyParams>,
-    ) -> Result<CallToolResult, McpError> {
-        self.cemp_model_apply(params).await
     }
 
     #[tool(
@@ -1095,6 +1073,90 @@ impl CempServer {
             }
             Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                 "RFEM results extraction failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_dynamic_results_extract",
+        description = "Extract normalized RFEM 6 Modal (frequencies, mode shapes, effective modal masses) and Time-History dynamic results into a verified SI StructuralDynamicResultBundle artifact (requires explicit approval token from cemp_rfem_results_preview)."
+    )]
+    pub async fn cemp_rfem_dynamic_results_extract(
+        &self,
+        params: Parameters<tools::RfemDynamicResultsExtractParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_dynamic_results_extract_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Dynamic results extraction serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM dynamic results extraction failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_export_preview",
+        description = "Preview and authorize a native RFEM 6 model/report export (ifc, gltf, glb, csv, xlsx, printout_pdf/html/rtf; fails closed on unsupported dxf) with HMAC approval token."
+    )]
+    pub async fn cemp_rfem_export_preview(
+        &self,
+        params: Parameters<tools::RfemExportPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_export_preview(&self.workspace, &params.0).await {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Export preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM export preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_rfem_export_apply",
+        description = "Execute an approved RFEM 6 native export (ifc, gltf, glb, csv, xlsx, printout_pdf/html/rtf), verify written bytes SHA-256 on disk, and register in manifest.json."
+    )]
+    pub async fn cemp_rfem_export_apply(
+        &self,
+        params: Parameters<tools::RfemExportApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_rfem_export_apply_with_slot(
+            &self.workspace,
+            &self.rfem_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(report) => {
+                let text = serde_json::to_string_pretty(&report).map_err(|error| {
+                    McpError::internal_error(
+                        format!("Export apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "RFEM export apply failed: {error}"
             ))])),
         }
     }

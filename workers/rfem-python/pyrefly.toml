@@ -1,0 +1,7 @@
+# Pyrefly configuration for the isolated RFEM 6 Python worker.
+# Preserves the minimal `basic` preset while resolving local `scripts/`
+# helpers and ignoring vendor-only `dlubal.*` packages (installed only inside
+# the host RFEM 6 runtime rather than system/CI Python environments).
+preset = "basic"
+search-path = [".", "scripts"]
+ignore-missing-imports = ["dlubal.*", "google.*", "pandas"]

@@ -496,6 +496,7 @@ fn static_results_for_frame() -> StructuralResultBundle {
                 m_z: Moment::newton_meters(0.0),
             },
         ],
+        surface_internal_forces: Vec::new(),
         warnings: vec![],
     };
     StructuralResultBundle::build_si(set, Some("proj-m673".to_string()), Some(1)).unwrap()
@@ -549,6 +550,7 @@ fn valid_dynamic_bundle(model: &ExtendedStructuralModel) -> StructuralDynamicRes
                     cumulative_mass_factor_z: 0.01,
                 },
             ],
+            mode_shapes: Vec::new(),
         }],
         time_history_results: vec![StructuralTimeHistoryResultSet {
             time_history_case_id: 1,

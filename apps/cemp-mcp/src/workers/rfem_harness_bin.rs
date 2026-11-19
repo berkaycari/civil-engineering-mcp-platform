@@ -412,7 +412,8 @@ async fn main() {
 
         let model = create_benchmark_portal_frame();
         let preview_params = RfemModelPreviewParams {
-            model,
+            model: Some(model.into()),
+            model_file: None,
             target_model_name: target_name.clone(),
             project_id: Some("CEMP-M6-3-2".to_string()),
             revision: Some("1".to_string()),
@@ -472,7 +473,8 @@ async fn main() {
 
         let model = create_benchmark_portal_frame();
         let preview_params = RfemModelPreviewParams {
-            model: model.clone(),
+            model: Some(model.clone().into()),
+            model_file: None,
             target_model_name: target_name.clone(),
             project_id: Some("CEMP-M6-3-2".to_string()),
             revision: Some("1".to_string()),
@@ -543,7 +545,8 @@ async fn main() {
         // 4. Execute Apply Workflow
         eprintln!("[harness] Confirmation verified. Applying model mutation...");
         let apply_params = RfemModelApplyParams {
-            model,
+            model: Some(model.into()),
+            model_file: None,
             target_model_name: target_name.clone(),
             approved: true,
             approval_token: preview_report.approval_token,
@@ -1017,6 +1020,8 @@ async fn main() {
                 target_model_name: target_name.clone(),
                 expected_model_id: resolved_guid,
                 loading_filter: loading_filter_vec,
+                include_surface_results: false,
+                include_dynamic: false,
                 output_path: results_output,
                 display_length_unit: None,
                 display_angle_unit: None,
@@ -1154,6 +1159,8 @@ async fn main() {
                 target_model_name: target_name.clone(),
                 expected_model_id: Some(expected_guid.clone()),
                 loading_filter: loading_filter_vec.clone(),
+                include_surface_results: false,
+                include_dynamic: false,
                 output_path: results_output.clone(),
                 display_length_unit: None,
                 display_angle_unit: None,
@@ -1237,6 +1244,7 @@ async fn main() {
             target_model_name: target_name,
             expected_model_id: Some(expected_guid),
             loading_filter: loading_filter_vec,
+            include_surface_results: false,
             output_path: Some(preview.output_path),
             display_length_unit: None,
             display_angle_unit: None,

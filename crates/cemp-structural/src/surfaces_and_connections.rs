@@ -700,6 +700,18 @@ pub struct ExtendedStructuralModelSummary {
     pub accelerogram_count: usize,
     pub time_history_setting_count: usize,
     pub time_history_case_count: usize,
+    #[serde(default)]
+    pub surface_load_count: usize,
+    #[serde(default)]
+    pub line_load_count: usize,
+    #[serde(default)]
+    pub temperature_load_count: usize,
+    #[serde(default)]
+    pub stability_analysis_setting_count: usize,
+    #[serde(default)]
+    pub response_spectrum_count: usize,
+    #[serde(default)]
+    pub spectral_analysis_setting_count: usize,
 }
 
 /// Backward-compatible extended structural model schema supporting 1D members,
@@ -737,6 +749,19 @@ pub struct ExtendedStructuralModel {
     pub time_history_analysis_settings: Vec<StructuralTimeHistoryAnalysisSettings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub time_history_cases: Vec<StructuralTimeHistoryCase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surface_loads: Vec<crate::extended_loads::StructuralSurfaceLoad>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_loads: Vec<crate::extended_loads::StructuralLineLoad>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temperature_loads: Vec<crate::extended_loads::StructuralTemperatureLoad>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stability_analysis_settings:
+        Vec<crate::extended_loads::StructuralStabilityAnalysisSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_spectra: Vec<crate::extended_loads::StructuralResponseSpectrum>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectral_analysis_settings: Vec<crate::extended_loads::StructuralSpectralAnalysisSettings>,
 }
 
 impl From<StructuralModel> for ExtendedStructuralModel {
@@ -762,6 +787,12 @@ impl ExtendedStructuralModel {
             accelerograms: Vec::new(),
             time_history_analysis_settings: Vec::new(),
             time_history_cases: Vec::new(),
+            surface_loads: Vec::new(),
+            line_loads: Vec::new(),
+            temperature_loads: Vec::new(),
+            stability_analysis_settings: Vec::new(),
+            response_spectra: Vec::new(),
+            spectral_analysis_settings: Vec::new(),
         }
     }
 
@@ -783,6 +814,12 @@ impl ExtendedStructuralModel {
             accelerogram_count: self.accelerograms.len(),
             time_history_setting_count: self.time_history_analysis_settings.len(),
             time_history_case_count: self.time_history_cases.len(),
+            surface_load_count: self.surface_loads.len(),
+            line_load_count: self.line_loads.len(),
+            temperature_load_count: self.temperature_loads.len(),
+            stability_analysis_setting_count: self.stability_analysis_settings.len(),
+            response_spectrum_count: self.response_spectra.len(),
+            spectral_analysis_setting_count: self.spectral_analysis_settings.len(),
         }
     }
 
@@ -800,6 +837,12 @@ impl ExtendedStructuralModel {
             && self.accelerograms.is_empty()
             && self.time_history_analysis_settings.is_empty()
             && self.time_history_cases.is_empty()
+            && self.surface_loads.is_empty()
+            && self.line_loads.is_empty()
+            && self.temperature_loads.is_empty()
+            && self.stability_analysis_settings.is_empty()
+            && self.response_spectra.is_empty()
+            && self.spectral_analysis_settings.is_empty()
     }
 
     /// Deterministic canonical SHA-256 digest of the complete extended model.
@@ -1213,6 +1256,21 @@ impl ExtendedStructuralModel {
             &self.accelerograms,
             &self.time_history_analysis_settings,
             &self.time_history_cases,
+        )?;
+
+        let modal_set: BTreeSet<u32> = self.modal_analysis_settings.iter().map(|m| m.id).collect();
+        crate::extended_loads::validate_extended_loads_and_analyses(
+            &self.base.load_cases,
+            &line_set,
+            &self.base.members,
+            &surface_set,
+            &modal_set,
+            &self.surface_loads,
+            &self.line_loads,
+            &self.temperature_loads,
+            &self.stability_analysis_settings,
+            &self.response_spectra,
+            &self.spectral_analysis_settings,
         )?;
 
         Ok(())

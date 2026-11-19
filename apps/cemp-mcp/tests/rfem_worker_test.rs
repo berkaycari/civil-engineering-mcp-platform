@@ -5,25 +5,28 @@ use cemp_mcp::workers::rfem::{
     compute_canonical_results_plan_hash, hmac_sha256, locate_rfem_python_exe,
     locate_rfem_worker_script, rfem_capabilities, set_test_approval_signing_key,
     validate_rfem_endpoint, ApprovalLedger, RfemAnalysisPreviewParams, RfemAnalysisReconcileParams,
-    RfemAnalysisRunParams, RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams,
+    RfemAnalysisRunParams, RfemDynamicResultsExtractParams, RfemExportApplyParams,
+    RfemExportPreviewParams, RfemModelApplyParams, RfemModelApprovalToken, RfemModelPreviewParams,
     RfemResultsExtractParams, RfemResultsPreviewParams, CAP_RFEM_ANALYSIS_RECONCILE,
-    CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_HEALTH, CAP_RFEM_MODEL_INSPECT,
-    CAP_RFEM_MODEL_MUTATE, CAP_RFEM_RESULTS_EXTRACT, CAP_RFEM_RESULTS_PREVIEW,
-    DEFAULT_RFEM_6_16_PYTHON_EXE, RFEM_WORKER_ID,
+    CAP_RFEM_ANALYSIS_RUN, CAP_RFEM_APPLICATION_INFO, CAP_RFEM_DYNAMIC_RESULTS_EXTRACT,
+    CAP_RFEM_HEALTH, CAP_RFEM_MODEL_EXPORT, CAP_RFEM_MODEL_INSPECT, CAP_RFEM_MODEL_MUTATE,
+    CAP_RFEM_RESULTS_EXTRACT, CAP_RFEM_RESULTS_PREVIEW, DEFAULT_RFEM_6_16_PYTHON_EXE,
+    RFEM_WORKER_ID,
 };
 use cemp_mcp::workflows::rfem::{
-    apply_rfem_model_workflow, build_analysis_confirmation_phrase, build_confirmation_phrase,
-    build_harness_analysis_preview_details, build_harness_preview_details,
-    build_harness_results_preview_details, build_results_confirmation_phrase,
-    classify_analysis_outcome, classify_apply_outcome, create_benchmark_portal_frame,
+    apply_rfem_export_workflow, apply_rfem_model_workflow, build_analysis_confirmation_phrase,
+    build_confirmation_phrase, build_harness_analysis_preview_details,
+    build_harness_preview_details, build_harness_results_preview_details,
+    build_results_confirmation_phrase, classify_analysis_outcome, classify_apply_outcome,
+    create_benchmark_portal_frame, extract_rfem_dynamic_results_workflow,
     extract_rfem_results_workflow, get_rfem_application_info_workflow, get_rfem_health_workflow,
     inspect_rfem_model_workflow, observe_rfem_results_preview_workflow,
-    persist_and_verify_result_bundle, preview_rfem_analysis_workflow, preview_rfem_model_workflow,
-    preview_rfem_results_workflow, reconcile_rfem_analysis_workflow, run_rfem_analysis_workflow,
-    validate_harness_plan_hash, verify_analysis_confirmation_phrase, verify_confirmation_phrase,
-    verify_persisted_result_bundle_on_disk, verify_results_confirmation_phrase,
-    RfemApplicationInfoParams, RfemHealthParams, RfemInspectModelParams, RfemModelApplyReport,
-    RfemVerificationReport, RfemWorkflowError,
+    persist_and_verify_result_bundle, preview_rfem_analysis_workflow, preview_rfem_export_workflow,
+    preview_rfem_model_workflow, preview_rfem_results_workflow, reconcile_rfem_analysis_workflow,
+    run_rfem_analysis_workflow, validate_harness_plan_hash, verify_analysis_confirmation_phrase,
+    verify_confirmation_phrase, verify_persisted_result_bundle_on_disk,
+    verify_results_confirmation_phrase, RfemApplicationInfoParams, RfemHealthParams,
+    RfemInspectModelParams, RfemModelApplyReport, RfemVerificationReport, RfemWorkflowError,
 };
 use cemp_structural::*;
 use cemp_units::{
@@ -164,7 +167,7 @@ fn test_rfem_worker_spec_validation() {
 
     let spec = build_rfem_worker_spec(&python_exe, &worker_script, td.path());
     assert_eq!(spec.worker_id, RFEM_WORKER_ID);
-    assert_eq!(spec.allowed_capabilities.len(), 8);
+    assert_eq!(spec.allowed_capabilities.len(), 10);
 
     let cap_ids: Vec<&str> = spec
         .allowed_capabilities
@@ -179,6 +182,8 @@ fn test_rfem_worker_spec_validation() {
     assert!(cap_ids.contains(&CAP_RFEM_ANALYSIS_RECONCILE));
     assert!(cap_ids.contains(&CAP_RFEM_RESULTS_PREVIEW));
     assert!(cap_ids.contains(&CAP_RFEM_RESULTS_EXTRACT));
+    assert!(cap_ids.contains(&CAP_RFEM_DYNAMIC_RESULTS_EXTRACT));
+    assert!(cap_ids.contains(&CAP_RFEM_MODEL_EXPORT));
 
     assert!(
         spec.validate().is_ok(),
@@ -325,7 +330,7 @@ async fn test_rfem_inspect_model_mock_workflow() {
         "Model inspect mock workflow should succeed: {result:?}"
     );
     let report = result.unwrap();
-    assert_eq!(report.model.metadata.model_name, "RFEM Test Frame");
+    assert_eq!(report.model.base.metadata.model_name, "RFEM Test Frame");
     assert_eq!(report.summary.node_count, 4);
     assert_eq!(report.summary.line_count, 3);
     assert_eq!(report.summary.member_count, 3);
@@ -356,7 +361,7 @@ async fn test_rfem_inspect_model_unreachable_when_not_running() {
     match result {
         Ok(report) => {
             // If RFEM is live with an open model
-            assert!(!report.model.metadata.model_name.is_empty());
+            assert!(!report.model.base.metadata.model_name.is_empty());
         }
         Err(RfemWorkflowError::OperationFailed { code, message }) => {
             assert!(
@@ -442,8 +447,8 @@ async fn test_independent_rfem_model_property_verification() {
     let report = result.unwrap();
 
     // 1. Independent Material Property Verification
-    assert_eq!(report.model.materials.len(), 1);
-    let mat = &report.model.materials[0];
+    assert_eq!(report.model.base.materials.len(), 1);
+    let mat = &report.model.base.materials[0];
     assert_eq!(mat.name, "S235");
     assert_eq!(mat.category, cemp_structural::MaterialCategory::Steel);
     assert!((mat.elastic_modulus.value() - 2.1e11).abs() < 1e-3);
@@ -454,8 +459,8 @@ async fn test_independent_rfem_model_property_verification() {
     }
 
     // 2. Independent Section Property Verification
-    assert_eq!(report.model.cross_sections.len(), 1);
-    let sec = &report.model.cross_sections[0];
+    assert_eq!(report.model.base.cross_sections.len(), 1);
+    let sec = &report.model.base.cross_sections[0];
     assert_eq!(sec.name, "HEB 200");
     assert!((sec.area.value() - 0.00781).abs() < 1e-6);
     assert!((sec.moment_of_inertia_y.value() - 5.696e-5).abs() < 1e-8);
@@ -463,8 +468,8 @@ async fn test_independent_rfem_model_property_verification() {
     assert!((sec.torsion_constant.value() - 5.928e-7).abs() < 1e-10);
 
     // 3. Independent Support Verification (Fixed vs Pinned)
-    assert_eq!(report.model.nodal_supports.len(), 2);
-    let sup1 = &report.model.nodal_supports[0]; // Fully fixed
+    assert_eq!(report.model.base.nodal_supports.len(), 2);
+    let sup1 = &report.model.base.nodal_supports[0]; // Fully fixed
     assert_eq!(sup1.translation_x, TranslationalDofBehavior::Fixed);
     assert_eq!(sup1.translation_y, TranslationalDofBehavior::Fixed);
     assert_eq!(sup1.translation_z, TranslationalDofBehavior::Fixed);
@@ -472,7 +477,7 @@ async fn test_independent_rfem_model_property_verification() {
     assert_eq!(sup1.rotation_y, RotationalDofBehavior::Fixed);
     assert_eq!(sup1.rotation_z, RotationalDofBehavior::Fixed);
 
-    let sup2 = &report.model.nodal_supports[1]; // Pinned (translation fixed, rotation free)
+    let sup2 = &report.model.base.nodal_supports[1]; // Pinned (translation fixed, rotation free)
     assert_eq!(sup2.translation_x, TranslationalDofBehavior::Fixed);
     assert_eq!(sup2.translation_y, TranslationalDofBehavior::Fixed);
     assert_eq!(sup2.translation_z, TranslationalDofBehavior::Fixed);
@@ -733,7 +738,8 @@ async fn test_rfem_model_preview_workflow_generates_token() {
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
     let params = RfemModelPreviewParams {
-        model,
+        model: Some(model.into()),
+        model_file: None,
         target_model_name: "CEMP_M6_3_Preview_Frame".to_string(),
         project_id: Some("PRJ-M63".to_string()),
         revision: Some("REV-1".to_string()),
@@ -786,7 +792,8 @@ fn test_rfem_model_preview_workflow_rejects_empty_target_or_invalid_model() {
 
     // 1. Rejects empty target name
     let empty_target_params = RfemModelPreviewParams {
-        model: valid_model.clone(),
+        model: Some(valid_model.clone().into()),
+        model_file: None,
         target_model_name: "   ".to_string(),
         project_id: None,
         revision: None,
@@ -800,7 +807,8 @@ fn test_rfem_model_preview_workflow_rejects_empty_target_or_invalid_model() {
     let mut invalid_model = valid_model;
     invalid_model.members[0].line_id = 999; // Non-existent line ID
     let invalid_model_params = RfemModelPreviewParams {
-        model: invalid_model,
+        model: Some(invalid_model.into()),
+        model_file: None,
         target_model_name: "ValidName".to_string(),
         project_id: None,
         revision: None,
@@ -824,7 +832,8 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
     let preview_params = RfemModelPreviewParams {
-        model: model.clone(),
+        model: Some(model.clone().into()),
+        model_file: None,
         target_model_name: "CEMP_Token_Test".to_string(),
         project_id: None,
         revision: None,
@@ -835,7 +844,8 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
 
     // 1. Rejects if approved is false
     let unapproved_params = RfemModelApplyParams {
-        model: model.clone(),
+        model: Some(model.clone().into()),
+        model_file: None,
         target_model_name: "CEMP_Token_Test".to_string(),
         approved: false,
         approval_token: preview.approval_token.clone(),
@@ -855,7 +865,8 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
     let mut tampered_model = model.clone();
     tampered_model.nodes[0].z = Length::meters(99.0);
     let tampered_model_params = RfemModelApplyParams {
-        model: tampered_model,
+        model: Some(tampered_model.into()),
+        model_file: None,
         target_model_name: "CEMP_Token_Test".to_string(),
         approved: true,
         approval_token: preview.approval_token.clone(),
@@ -875,7 +886,8 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
     let mut tampered_token = preview.approval_token.clone();
     tampered_token.token_signature = "tampered_signature_0000000000000000".to_string();
     let tampered_sig_params = RfemModelApplyParams {
-        model: model.clone(),
+        model: Some(model.clone().into()),
+        model_file: None,
         target_model_name: "CEMP_Token_Test".to_string(),
         approved: true,
         approval_token: tampered_token,
@@ -895,7 +907,8 @@ async fn test_rfem_model_apply_enforces_approval_and_token_integrity() {
     let mut expired_token = preview.approval_token.clone();
     expired_token.expires_at_epoch_s = 1000; // expired in 1970
     let expired_params = RfemModelApplyParams {
-        model,
+        model: Some(model.into()),
+        model_file: None,
         target_model_name: "CEMP_Token_Test".to_string(),
         approved: true,
         approval_token: expired_token,
@@ -924,7 +937,8 @@ async fn test_rfem_model_apply_mock_workflow_execution() {
 
     let model = create_valid_test_portal_frame();
     let preview_params = RfemModelPreviewParams {
-        model: model.clone(),
+        model: Some(model.clone().into()),
+        model_file: None,
         target_model_name: "CEMP_M6_3_Mock_Portal".to_string(),
         project_id: Some("PRJ-M63".to_string()),
         revision: Some("REV-1".to_string()),
@@ -934,7 +948,8 @@ async fn test_rfem_model_apply_mock_workflow_execution() {
     let preview = preview_rfem_model_workflow(td.path(), &preview_params).expect("preview");
 
     let apply_params = RfemModelApplyParams {
-        model,
+        model: Some(model.into()),
+        model_file: None,
         target_model_name: "CEMP_M6_3_Mock_Portal".to_string(),
         approved: true,
         approval_token: preview.approval_token,
@@ -1004,7 +1019,8 @@ async fn test_approval_token_replay_attack_prevention() {
     let td = tempdir().expect("tempdir");
     let model = create_valid_test_portal_frame();
     let preview_params = RfemModelPreviewParams {
-        model: model.clone(),
+        model: Some(model.clone().into()),
+        model_file: None,
         target_model_name: "CEMP_Replay_Test".to_string(),
         project_id: Some("PRJ-SEC".to_string()),
         revision: Some("REV-A".to_string()),
@@ -1305,7 +1321,8 @@ async fn test_untrusted_approved_boolean_alone_cannot_authorize_mutation() {
     };
 
     let params = RfemModelApplyParams {
-        model,
+        model: Some(model.into()),
+        model_file: None,
         target_model_name: "Tampered".to_string(),
         approved: true, // Untrusted client flag!
         approval_token: fake_token,
@@ -1355,7 +1372,8 @@ async fn test_harness_preview_details_structure_and_no_secrets() {
 
     let model = create_benchmark_portal_frame();
     let preview_params = RfemModelPreviewParams {
-        model,
+        model: Some(model.into()),
+        model_file: None,
         target_model_name: "CEMP_SCRATCH_PORTAL".to_string(),
         project_id: Some("PRJ-1".to_string()),
         revision: Some("1".to_string()),
@@ -1398,7 +1416,8 @@ async fn test_harness_plan_hash_deterministic_across_previews() {
     let p1 = preview_rfem_model_workflow(
         td.path(),
         &RfemModelPreviewParams {
-            model: model1,
+            model: Some(model1.into()),
+            model_file: None,
             target_model_name: "CEMP_PORTAL".to_string(),
             project_id: Some("PRJ".to_string()),
             revision: Some("1".to_string()),
@@ -1411,7 +1430,8 @@ async fn test_harness_plan_hash_deterministic_across_previews() {
     let p2 = preview_rfem_model_workflow(
         td.path(),
         &RfemModelPreviewParams {
-            model: model2,
+            model: Some(model2.into()),
+            model_file: None,
             target_model_name: "CEMP_PORTAL".to_string(),
             project_id: Some("PRJ".to_string()),
             revision: Some("1".to_string()),
@@ -1488,7 +1508,8 @@ async fn test_preview_only_never_consumes_approval_nonce() {
     let preview = preview_rfem_model_workflow(
         td.path(),
         &RfemModelPreviewParams {
-            model,
+            model: Some(model.into()),
+            model_file: None,
             target_model_name: "CEMP_PREVIEW_TEST".to_string(),
             project_id: Some("PRJ-PREVIEW".to_string()),
             revision: Some("1".to_string()),
@@ -1538,6 +1559,7 @@ fn test_harness_classify_apply_outcome() {
             tolerance_used: 1e-4,
         },
         summary: summary.clone(),
+        extended_summary: None,
     };
     assert_eq!(
         classify_apply_outcome(&Ok(match_report)),
@@ -2296,6 +2318,8 @@ async fn test_m65_results_preview_and_approval_token_contracts() {
             "CO1".to_string(),
         ]),
         output_path: Some("results/m65_test_bundle.json".to_string()),
+        include_surface_results: false,
+        include_dynamic: false,
         display_length_unit: Some(EngineeringUnit::Mm),
         display_angle_unit: Some(EngineeringUnit::Mrad),
         display_force_unit: Some(EngineeringUnit::KN),
@@ -2399,6 +2423,7 @@ async fn test_m65_results_preview_and_approval_token_contracts() {
         target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
         expected_model_id: preview.expected_model_id.clone(),
         loading_filter: Some(vec!["CO1".to_string(), "LC1".to_string()]),
+        include_surface_results: false,
         output_path: Some(preview.output_path.clone()),
         display_length_unit: Some(EngineeringUnit::Mm),
         display_angle_unit: Some(EngineeringUnit::Mrad),
@@ -2503,6 +2528,7 @@ fn test_m65_persist_and_verify_result_bundle_disk_readback() {
                 tag: None,
             },
         ],
+        surface_internal_forces: Vec::new(),
         loading_catalog: Vec::new(),
         unit_metadata: Default::default(),
         warnings: Vec::new(),
@@ -2624,6 +2650,8 @@ async fn test_m65_mock_results_extract_workflow_end_to_end() {
             expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
             loading_filter: None,
             output_path: Some("artifacts/m65_mock_results.json".to_string()),
+            include_surface_results: false,
+            include_dynamic: false,
             display_length_unit: Some(EngineeringUnit::Mm),
             display_angle_unit: Some(EngineeringUnit::Mrad),
             display_force_unit: Some(EngineeringUnit::KN),
@@ -2643,6 +2671,7 @@ async fn test_m65_mock_results_extract_workflow_end_to_end() {
                     target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
                     expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
                     loading_filter: None,
+                    include_surface_results: false,
                     output_path: Some(preview.output_path.clone()),
                     display_length_unit: Some(EngineeringUnit::Mm),
                     display_angle_unit: Some(EngineeringUnit::Mrad),
@@ -2670,6 +2699,7 @@ async fn test_m65_mock_results_extract_workflow_end_to_end() {
                     target_model_name: "CEMP_SCRATCH_M63_20261112".to_string(),
                     expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
                     loading_filter: None,
+                    include_surface_results: false,
                     output_path: Some(preview.output_path.clone()),
                     display_length_unit: Some(EngineeringUnit::Mm),
                     display_angle_unit: Some(EngineeringUnit::Mrad),
@@ -3008,4 +3038,331 @@ async fn test_rfem003_worker_spec_enforces_isolated_mode_flag_and_rejects_symlin
         let _env = ScopedEnvVar::set("CEMP_RFEM_WORKER_SCRIPT", link_path.as_os_str());
         assert_eq!(locate_rfem_worker_script(), None);
     }
+}
+
+#[tokio::test]
+async fn test_h5_extended_model_preview_apply_and_model_file_ipc_offload() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
+    let _mock = ScopedEnvVar::set("CEMP_TEST_MOCK_MODEL_CREATE", std::ffi::OsStr::new("1"));
+    let td = tempdir().expect("tempdir");
+
+    let mut base = create_valid_test_portal_frame();
+    // Add an accelerogram with enough samples (~15k) so the JSON exceeds 1 MiB and triggers H2 file-ref offload
+    let samples: Vec<cemp_structural::AccelerationSample> = (0..15_000)
+        .map(|i| cemp_structural::AccelerationSample {
+            time: cemp_units::Time::seconds(i as f64 * 0.005),
+            acceleration: cemp_units::Acceleration::meters_per_second_squared(
+                (i as f64 * 0.05).sin() * 2.5,
+            ),
+        })
+        .collect();
+    let ext = ExtendedStructuralModel {
+        base: {
+            base.nodes.push(StructuralNode {
+                id: 5,
+                x: Length::meters(0.0),
+                y: Length::meters(4.0),
+                z: Length::meters(3.5),
+                support_id: None,
+                comment: None,
+            });
+            base.nodes.push(StructuralNode {
+                id: 6,
+                x: Length::meters(5.0),
+                y: Length::meters(4.0),
+                z: Length::meters(3.5),
+                support_id: None,
+                comment: None,
+            });
+            base
+        },
+        orthotropic_materials: vec![],
+        surface_thicknesses: vec![StructuralSurfaceThickness {
+            id: 1,
+            name: "Slab 200mm".to_string(),
+            material: MaterialReference::Isotropic(1),
+            thickness: Length::meters(0.20),
+            orthotropic_rotation_rad: Angle::radians(0.0),
+            provenance: None,
+            comment: None,
+        }],
+        surfaces: vec![StructuralSurface {
+            id: 1,
+            name: "Slab 1".to_string(),
+            surface_type: SurfaceStiffnessType::Standard,
+            classification: StructuralSurfaceClassification::RoofSlab,
+            thickness_id: 1,
+            boundary_node_ids: vec![2, 3, 6, 5],
+            boundary_line_ids: vec![],
+            openings: vec![],
+            local_axes: StructuralSurfaceLocalAxes::default(),
+            diaphragm_rigid_in_plane: false,
+            planarity_tolerance_m: Length::millimeters(1.0).to(),
+            comment: None,
+        }],
+        line_supports: vec![],
+        semi_rigid_joints: vec![],
+        nodal_masses: vec![],
+        load_to_mass_conversions: vec![],
+        damping_definitions: vec![],
+        modal_analysis_settings: vec![],
+        accelerograms: vec![cemp_structural::AccelerationTimeHistory {
+            id: 1,
+            name: "H5_Large_Measured_Record".to_string(),
+            source_unit: cemp_structural::AccelerationUnitTag::MetersPerSecondSquared,
+            samples,
+            source_reference: Some("Station A".to_string()),
+            source_kind: cemp_structural::AccelerogramSourceKind::Measured,
+            provenance: cemp_structural::InputProvenanceStatus::Measured,
+            comment: None,
+        }],
+        time_history_analysis_settings: vec![],
+        time_history_cases: vec![],
+        surface_loads: vec![cemp_structural::StructuralSurfaceLoad {
+            id: 1,
+            load_case_id: 1,
+            surface_ids: vec![1],
+            direction: LoadDirection::GlobalZ,
+            magnitude: cemp_units::Pressure::newtons_per_square_meter(-4500.0),
+            comment: None,
+        }],
+        line_loads: vec![cemp_structural::StructuralLineLoad {
+            id: 1,
+            load_case_id: 1,
+            line_ids: vec![2],
+            direction: LoadDirection::GlobalX,
+            magnitude: ForcePerLength::newtons_per_meter(1200.0),
+            comment: None,
+        }],
+        temperature_loads: vec![cemp_structural::StructuralTemperatureLoad {
+            id: 1,
+            load_case_id: 1,
+            target: cemp_structural::TemperatureLoadTarget::Members {
+                member_ids: vec![1],
+            },
+            uniform_temperature_change: cemp_units::TemperatureDelta::kelvin(18.0),
+            temperature_gradient: Some(cemp_units::TemperatureDelta::kelvin(4.0)),
+            comment: None,
+        }],
+        stability_analysis_settings: vec![cemp_structural::StructuralStabilityAnalysisSettings {
+            id: 1,
+            name: "Buckling 4".to_string(),
+            analysis_type: cemp_structural::StabilityAnalysisType::EigenvalueMethod,
+            number_of_lowest_eigenvalues: 4,
+            critical_load_factor_limit: None,
+            comment: None,
+        }],
+        response_spectra: vec![cemp_structural::StructuralResponseSpectrum {
+            id: 1,
+            name: "Design Spectrum".to_string(),
+            damping_ratio: cemp_units::DampingRatio::try_new(0.05).unwrap(),
+            points: vec![
+                cemp_structural::ResponseSpectrumPoint {
+                    period: cemp_units::Time::seconds(0.0),
+                    acceleration: cemp_units::Acceleration::meters_per_second_squared(3.92),
+                },
+                cemp_structural::ResponseSpectrumPoint {
+                    period: cemp_units::Time::seconds(0.5),
+                    acceleration: cemp_units::Acceleration::meters_per_second_squared(9.81),
+                },
+            ],
+            comment: None,
+        }],
+        spectral_analysis_settings: vec![],
+    };
+
+    let rel_model_path = "models/h5_large_extended.json";
+    let model_abs = td.path().join(rel_model_path);
+    std::fs::create_dir_all(model_abs.parent().unwrap()).unwrap();
+    let bytes = serde_json::to_vec(&ext).unwrap();
+    assert!(
+        bytes.len() > 1024 * 1024,
+        "test fixture must exceed 1 MiB to exercise H2 file-ref offload ({} bytes)",
+        bytes.len()
+    );
+    std::fs::write(&model_abs, &bytes).unwrap();
+
+    // Preview using workspace `model_file`
+    let preview = preview_rfem_model_workflow(
+        td.path(),
+        &RfemModelPreviewParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_LARGE_MODEL".to_string(),
+            model: None,
+            model_file: Some(rel_model_path.to_string()),
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+        },
+    )
+    .expect("preview via model_file must succeed");
+    assert!(preview.extended_summary.is_some());
+    assert_eq!(preview.extended_summary.as_ref().unwrap().surface_count, 1);
+
+    // Apply via `model_file` (>1 MiB payload crosses stdio IPC via H2 file-ref offload)
+    let apply_report = apply_rfem_model_workflow(
+        td.path(),
+        &RfemModelApplyParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_LARGE_MODEL".to_string(),
+            model: None,
+            model_file: Some(rel_model_path.to_string()),
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+            approval_token: preview.approval_token,
+            approved: true,
+            client_authorization_reference: Some("h5-file-ref-test".to_string()),
+        },
+    )
+    .await
+    .expect("apply via model_file + H2 file-ref IPC offload must succeed");
+
+    assert_eq!(apply_report.status, "MOCK_VERIFIED");
+    assert_eq!(apply_report.created_counts.get("surface_loads"), Some(&1));
+    assert_eq!(apply_report.created_counts.get("line_loads"), Some(&1));
+    assert_eq!(
+        apply_report.created_counts.get("temperature_loads"),
+        Some(&1)
+    );
+    assert_eq!(
+        apply_report
+            .created_counts
+            .get("stability_analysis_settings"),
+        Some(&1)
+    );
+}
+
+#[tokio::test]
+async fn test_h5_dynamic_results_extract_and_model_export_workflows() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().await;
+    let _key = TestKeyGuard::new();
+    let _mock_solver = ScopedEnvVar::set("CEMP_TEST_MOCK_SOLVER", std::ffi::OsStr::new("1"));
+    let _mock_export = ScopedEnvVar::set("CEMP_TEST_MOCK_MODEL_EXPORT", std::ffi::OsStr::new("1"));
+    let td = tempdir().expect("tempdir");
+
+    std::fs::write(
+        td.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&cemp_project::ArtifactManifest::new("PRJ-H5", 1)).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Dynamic Results Extract Workflow (with preview approval token + manifest registration)
+    let dyn_preview = preview_rfem_results_workflow(
+        td.path(),
+        &RfemResultsPreviewParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_DYN_MODEL".to_string(),
+            expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+            loading_filter: None,
+            output_path: Some("results/h5_dynamic_bundle.json".to_string()),
+            include_surface_results: true,
+            include_dynamic: true,
+            display_length_unit: None,
+            display_angle_unit: None,
+            display_force_unit: None,
+            display_moment_unit: None,
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+        },
+    )
+    .expect("results preview");
+    assert!(dyn_preview
+        .planned_result_types
+        .contains(&"MODAL_ANALYSIS_NODES_MODE_SHAPE".to_string()));
+    assert!(dyn_preview
+        .planned_result_types
+        .contains(&"STATIC_ANALYSIS_SURFACES_BASIC_INTERNAL_FORCES_GRID_POINTS".to_string()));
+
+    let dyn_report = extract_rfem_dynamic_results_workflow(
+        td.path(),
+        &RfemDynamicResultsExtractParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_DYN_MODEL".to_string(),
+            expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+            modal_setting_id: Some(1),
+            time_history_case_ids: Some(vec![1]),
+            output_path: Some("results/h5_dynamic_bundle.json".to_string()),
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+            approved: true,
+            approval_token: dyn_preview.approval_token.clone(),
+        },
+    )
+    .await
+    .expect("dynamic results extract workflow");
+    assert_eq!(dyn_report.status, "DYNAMIC_RESULTS_EXTRACTED_VERIFIED");
+    assert!(dyn_report.readback_verified);
+    assert!(dyn_report.manifest_registered);
+    assert!(!dyn_report.bundle.result_set.modal_results[0]
+        .mode_shapes
+        .is_empty());
+
+    // 2. Fail-closed DXF export preview
+    let dxf_err = preview_rfem_export_workflow(
+        td.path(),
+        &RfemExportPreviewParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_DYN_MODEL".to_string(),
+            expected_model_id: None,
+            export_format: "dxf".to_string(),
+            output_path: "exports/model.dxf".to_string(),
+            printout_report_no: None,
+            table_type: None,
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+        },
+    );
+    assert!(dxf_err.is_err(), "DXF export must fail closed");
+
+    // 3. IFC Export Preview + Apply
+    let exp_preview = preview_rfem_export_workflow(
+        td.path(),
+        &RfemExportPreviewParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_DYN_MODEL".to_string(),
+            expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+            export_format: "ifc".to_string(),
+            output_path: "exports/h5_model.ifc".to_string(),
+            printout_report_no: None,
+            table_type: None,
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+        },
+    )
+    .expect("export preview");
+
+    let exp_report = apply_rfem_export_workflow(
+        td.path(),
+        &RfemExportApplyParams {
+            host: None,
+            port: None,
+            target_model_name: "CEMP_H5_DYN_MODEL".to_string(),
+            expected_model_id: Some("4f97ca73-98b6-409e-a469-ae86570b3868".to_string()),
+            export_format: "ifc".to_string(),
+            output_path: "exports/h5_model.ifc".to_string(),
+            printout_report_no: None,
+            table_type: None,
+            project_id: Some("PRJ-H5".to_string()),
+            revision: Some("1".to_string()),
+            approved: true,
+            approval_token: exp_preview.approval_token,
+        },
+    )
+    .await
+    .expect("export apply");
+    assert_eq!(exp_report.status, "EXPORT_COMPLETED");
+    assert!(exp_report.manifest_registered);
+    assert!(exp_report.persisted_bytes > 0);
 }

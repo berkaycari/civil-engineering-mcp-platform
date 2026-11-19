@@ -647,3 +647,34 @@ fn test_h2_stiffness_inertia_rayleigh_and_validated_ratios() {
         Err(UnitError::NonFiniteValue(_))
     ));
 }
+
+#[test]
+fn test_h5_temperature_delta_and_moment_per_length_units() {
+    use cemp_units::{
+        MomentPerLength, MomentPerLengthKNmM, MomentPerLengthNmM, TemperatureDelta,
+        TemperatureDeltaC, TemperatureDeltaK,
+    };
+
+    let dt_c: TemperatureDeltaC = TemperatureDelta::celsius(25.0);
+    let dt_k: TemperatureDeltaK = dt_c.to();
+    assert!((dt_k.value() - 25.0).abs() < 1e-12);
+    assert_eq!(dt_k.dimension(), Dimension::TemperatureDelta);
+    assert!(TemperatureDelta::try_celsius(f64::NAN).is_err());
+
+    let eu_dk = EngineeringUnit::parse("ΔK").unwrap();
+    let eu_dc = EngineeringUnit::parse("Δ°C").unwrap();
+    assert_eq!(eu_dk.dimension(), Dimension::TemperatureDelta);
+    assert_eq!(eu_dc.dimension(), Dimension::TemperatureDelta);
+    assert!((eu_dk.convert(15.0, eu_dc).unwrap() - 15.0).abs() < 1e-12);
+
+    let mpl_knm: MomentPerLengthKNmM = MomentPerLength::kilonewton_meters_per_meter(12.5);
+    let mpl_nm: MomentPerLengthNmM = mpl_knm.to();
+    assert!((mpl_nm.value() - 12_500.0).abs() < 1e-9);
+    assert_eq!(mpl_nm.dimension(), Dimension::MomentPerLength);
+
+    let eu_nmm = EngineeringUnit::parse("N·m/m").unwrap();
+    let eu_knmm = EngineeringUnit::parse("kN·m/m").unwrap();
+    assert_eq!(eu_nmm.dimension(), Dimension::MomentPerLength);
+    assert!((eu_nmm.convert(12_500.0, eu_knmm).unwrap() - 12.5).abs() < 1e-12);
+    assert!(eu_nmm.convert(1.0, EngineeringUnit::KN).is_err());
+}

@@ -436,6 +436,7 @@ fn portal_results_for_1d_model() -> StructuralResultBundle {
                 m_z: Moment::newton_meters(0.0),
             },
         ],
+        surface_internal_forces: Vec::new(),
         warnings: vec![],
     };
     StructuralResultBundle::build_si(set, Some("proj-m672".to_string()), Some(1))
@@ -797,4 +798,158 @@ fn test_extended_verification_promotes_valid_hybrid_model_and_enforces_review_an
         .checks
         .iter()
         .any(|c| c.check_id == "CHK-13-SURFACES-AND-ORTHOTROPY" && c.status == CheckStatus::Fail));
+}
+
+#[test]
+fn test_h5_extended_loads_stability_spectra_and_result_models() {
+    use cemp_structural::{
+        DirectionalCombinationRule, ExcitationAxis, ResponseSpectrumPoint, SpectralCombinationRule,
+        StabilityAnalysisType, StructuralLineLoad, StructuralModalModeShapeNode,
+        StructuralModalResultSet, StructuralResponseSpectrum, StructuralSpectralAnalysisSettings,
+        StructuralStabilityAnalysisSettings, StructuralSurfaceInternalForce, StructuralSurfaceLoad,
+        StructuralTemperatureLoad, TemperatureLoadTarget,
+    };
+    use cemp_units::{
+        Acceleration, DampingRatio, ForcePerLength, Mass, MomentPerLength, NonNegativeFactor,
+        Pressure, TemperatureDelta, Time,
+    };
+
+    let mut ext = ExtendedStructuralModel::from_base(base_portal_frame_1d());
+    attach_valid_wall_panel_and_opening(&mut ext);
+    ext.modal_analysis_settings
+        .push(StructuralModalAnalysisSettings {
+            id: 1,
+            name: "Modal 4".to_string(),
+            mode_count: 4,
+            mass_matrix_type: MassMatrixType::DiagonalLumped,
+            eigen_solver: ModalEigenSolverMethod::Lanczos,
+            neglect_masses_in_z: false,
+            target_cumulative_mass_ratio: Some(NonNegativeFactor::try_new(0.90).unwrap()),
+            comment: None,
+        });
+    ext.nodal_masses.push(StructuralNodalMass {
+        id: 1,
+        name: "M1".to_string(),
+        node_id: 2,
+        mass_x: Mass::kilograms(1000.0),
+        mass_y: Mass::kilograms(1000.0),
+        mass_z: Mass::kilograms(1000.0),
+        inertia_xx_kg_m2: None,
+        inertia_yy_kg_m2: None,
+        inertia_zz_kg_m2: None,
+        provenance: InputProvenanceStatus::Measured,
+        comment: None,
+    });
+    ext.surface_loads.push(StructuralSurfaceLoad {
+        id: 1,
+        load_case_id: 1,
+        surface_ids: vec![1],
+        direction: LoadDirection::GlobalY,
+        magnitude: Pressure::newtons_per_square_meter(1200.0),
+        comment: None,
+    });
+    ext.line_loads.push(StructuralLineLoad {
+        id: 1,
+        load_case_id: 1,
+        line_ids: vec![1],
+        direction: LoadDirection::GlobalZ,
+        magnitude: ForcePerLength::newtons_per_meter(-3500.0),
+        comment: None,
+    });
+    ext.temperature_loads.push(StructuralTemperatureLoad {
+        id: 1,
+        load_case_id: 1,
+        target: TemperatureLoadTarget::Members {
+            member_ids: vec![1],
+        },
+        uniform_temperature_change: TemperatureDelta::kelvin(20.0),
+        temperature_gradient: Some(TemperatureDelta::kelvin(5.0)),
+        comment: None,
+    });
+    ext.stability_analysis_settings
+        .push(StructuralStabilityAnalysisSettings {
+            id: 1,
+            name: "Buckling 4".to_string(),
+            analysis_type: StabilityAnalysisType::EigenvalueMethod,
+            number_of_lowest_eigenvalues: 4,
+            critical_load_factor_limit: Some(FiniteFactor::try_new(10.0).unwrap()),
+            comment: None,
+        });
+    ext.response_spectra.push(StructuralResponseSpectrum {
+        id: 1,
+        name: "Eurocode Spec".to_string(),
+        damping_ratio: DampingRatio::try_new(0.05).unwrap(),
+        points: vec![
+            ResponseSpectrumPoint {
+                period: Time::seconds(0.0),
+                acceleration: Acceleration::meters_per_second_squared(2.5),
+            },
+            ResponseSpectrumPoint {
+                period: Time::seconds(0.5),
+                acceleration: Acceleration::meters_per_second_squared(6.25),
+            },
+        ],
+        comment: None,
+    });
+    ext.spectral_analysis_settings
+        .push(StructuralSpectralAnalysisSettings {
+            id: 1,
+            name: "CQC X".to_string(),
+            modal_analysis_setting_id: 1,
+            response_spectrum_id: 1,
+            combination_rule: SpectralCombinationRule::Cqc,
+            directional_combination: DirectionalCombinationRule::Srss,
+            excitation_direction: ExcitationAxis::GlobalX,
+            scale_factor: FiniteFactor::try_new(1.0).unwrap(),
+            comment: None,
+        });
+
+    assert!(ext.validate().is_ok());
+    let summary = ext.summary();
+    assert_eq!(summary.surface_load_count, 1);
+    assert_eq!(summary.line_load_count, 1);
+    assert_eq!(summary.temperature_load_count, 1);
+    assert_eq!(summary.stability_analysis_setting_count, 1);
+    assert_eq!(summary.response_spectrum_count, 1);
+    assert_eq!(summary.spectral_analysis_setting_count, 1);
+
+    let sf = StructuralSurfaceInternalForce {
+        loading: "CO1".to_string(),
+        surface_id: 1,
+        point_id: 1,
+        x: Some(Length::meters(2.0)),
+        y: Some(Length::meters(0.0)),
+        z: Some(Length::meters(1.5)),
+        m_x: MomentPerLength::newton_meters_per_meter(12_000.0),
+        m_y: MomentPerLength::newton_meters_per_meter(8_500.0),
+        m_xy: MomentPerLength::newton_meters_per_meter(-900.0),
+        n_x: ForcePerLength::newtons_per_meter(-4_000.0),
+        n_y: ForcePerLength::newtons_per_meter(-2_000.0),
+        n_xy: ForcePerLength::newtons_per_meter(250.0),
+        v_x: Some(ForcePerLength::newtons_per_meter(5_100.0)),
+        v_y: Some(ForcePerLength::newtons_per_meter(3_200.0)),
+        axes_system: "surface_local_xyz".to_string(),
+        tag: None,
+    };
+    assert!((sf.m_x.value() - 12_000.0).abs() < 1e-9);
+
+    let ms = StructuralModalModeShapeNode {
+        mode_number: 1,
+        node_id: 2,
+        u_x: Length::meters(1.0),
+        u_y: Length::meters(0.02),
+        u_z: Length::meters(0.0),
+        phi_x: None,
+        phi_y: Some(Angle::radians(0.1)),
+        phi_z: None,
+    };
+    let modal_set = StructuralModalResultSet {
+        modal_setting_id: 1,
+        total_participating_mass_x: None,
+        total_participating_mass_y: None,
+        total_participating_mass_z: None,
+        modes: vec![],
+        mode_shapes: vec![ms],
+    };
+    assert_eq!(modal_set.mode_shapes.len(), 1);
 }

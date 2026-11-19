@@ -128,7 +128,7 @@ def get_worker_capabilities() -> List[Dict[str, Any]]:
         },
         {
             "id": "rfem.results.extract",
-            "description": "Extract and normalize RFEM 6 static analysis results (nodal displacements/rotations, global support reactions, member-local internal forces) into SI CEMP DTOs.",
+            "description": "Extract and normalize RFEM 6 static analysis results (nodal displacements/rotations, global support reactions, member-local internal forces, surface internal forces) into SI CEMP DTOs.",
             "required_permission": "DeliverableExport",
             "requires_approval": True,
             "supports_preview": False,
@@ -136,6 +136,34 @@ def get_worker_capabilities() -> List[Dict[str, Any]]:
             "output_schema_id": "cemp.rfem.results.extract.out.v1",
             "idempotency": "non_idempotent_analysis",
             "retry_policy": "reconciliation_required_before_retry",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
+        {
+            "id": "rfem.dynamic_results.extract",
+            "description": "Extract and normalize RFEM 6 dynamic analysis results (modal frequencies/mass ratios/mode shapes and time-history peak nodal displacements/accelerations) into SI CEMP DTOs.",
+            "required_permission": "DeliverableExport",
+            "requires_approval": True,
+            "supports_preview": False,
+            "input_schema_id": "cemp.rfem.dynamic_results.extract.in.v1",
+            "output_schema_id": "cemp.rfem.dynamic_results.extract.out.v1",
+            "idempotency": "non_idempotent_analysis",
+            "retry_policy": "reconciliation_required_before_retry",
+            "platform_constraints": [
+                {"os": "windows", "arch": "x86_64"}
+            ],
+        },
+        {
+            "id": "rfem.model.export",
+            "description": "Export RFEM 6 model or printout report natively via export_to / export_printout_report_to / Excel table exporter behind preview and approval gates.",
+            "required_permission": "DeliverableExport",
+            "requires_approval": True,
+            "supports_preview": True,
+            "input_schema_id": "cemp.rfem.model.export.in.v1",
+            "output_schema_id": "cemp.rfem.model.export.out.v1",
+            "idempotency": "non_idempotent_mutation",
+            "retry_policy": "never_retry_automatically",
             "platform_constraints": [
                 {"os": "windows", "arch": "x86_64"}
             ],

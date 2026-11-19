@@ -443,6 +443,7 @@ fn portal_result_bundle(sign_multiplier: f64) -> StructuralResultBundle {
                 m_z: Moment::newton_meters(0.0),
             },
         ],
+        surface_internal_forces: Vec::new(),
         warnings: vec![],
     };
     StructuralResultBundle::build_si(set, Some("proj-m66-test".to_string()), Some(1))

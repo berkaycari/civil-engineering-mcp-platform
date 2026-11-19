@@ -43,8 +43,17 @@ pub const CAP_RFEM_RESULTS_PREVIEW: &str = "rfem.results.preview";
 /// M6.5 capability: extract and normalize solved RFEM 6 static analysis results into CEMP SI DTOs and EngineeringTables.
 pub const CAP_RFEM_RESULTS_EXTRACT: &str = "rfem.results.extract";
 
+/// H5 capability: extract and normalize RFEM 6 dynamic modal + time-history results (`cemp.structural.dynamic_results.v1`).
+pub const CAP_RFEM_DYNAMIC_RESULTS_EXTRACT: &str = "rfem.dynamic_results.extract";
+
+/// H5 capability: export RFEM 6 model or printout report (`ifc`, `gltf`, `glb`, `csv`, `xlsx`, `printout_pdf/html/rtf`).
+pub const CAP_RFEM_MODEL_EXPORT: &str = "rfem.model.export";
+
 /// Token format identifier for M6.5 results extraction approval tokens.
 pub const RESULTS_APPROVAL_TOKEN_VERSION: &str = "v1_results_hmac_sha256";
+
+/// Token format identifier for H5 model/report export approval tokens.
+pub const EXPORT_APPROVAL_TOKEN_VERSION: &str = "v1_export_hmac_sha256";
 
 /// Standard installation paths for RFEM 6 on Windows.
 pub const DEFAULT_RFEM_6_16_PYTHON_EXE: &str = r"D:\Dlubal\RFEM 6.16\bin\python.exe";
@@ -145,10 +154,13 @@ pub struct RfemInspectModelParams {
 /// Report returned by `cemp_rfem_inspect_model`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemInspectModelReport {
-    /// Complete structural model normalized to CEMP domain representation.
-    pub model: cemp_structural::StructuralModel,
-    /// High-level entity counts and bounding box summary.
+    /// Complete structural model normalized to CEMP domain representation (1D + 2D + dynamic).
+    pub model: cemp_structural::ExtendedStructuralModel,
+    /// High-level 1D entity counts and bounding box summary.
     pub summary: cemp_structural::StructuralModelSummary,
+    /// Full extended/dynamic entity counts summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_summary: Option<cemp_structural::ExtendedStructuralModelSummary>,
     /// Whether internal reference and geometric consistency checks passed.
     pub validation_passed: bool,
     /// Diagnostics if validation failed or produced warnings.
@@ -417,7 +429,7 @@ impl RfemModelApprovalToken {
     }
 }
 
-/// Parameters for `cemp_model_preview` and `cemp_rfem_model_preview`.
+/// Parameters for `cemp_rfem_model_preview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemModelPreviewParams {
     /// Target gRPC host (default: "127.0.0.1").
@@ -426,21 +438,27 @@ pub struct RfemModelPreviewParams {
     pub port: Option<u16>,
     /// Target model name to be created in RFEM.
     pub target_model_name: String,
-    /// Complete structural model definition to be created and verified.
-    pub model: cemp_structural::StructuralModel,
+    /// Complete structural model definition (`ExtendedStructuralModel` or 1D `StructuralModel`) to be created and verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<cemp_structural::ExtendedStructuralModel>,
+    /// Optional workspace-contained JSON file path for multi-MB structural models (mutually exclusive with inline `model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_file: Option<String>,
     /// CEMP project identity (default: "DEFAULT").
     pub project_id: Option<String>,
     /// CEMP revision (default: "1").
     pub revision: Option<String>,
 }
 
-/// Preview report returned by `cemp_model_preview`.
+/// Preview report returned by `cemp_rfem_model_preview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemModelPreviewReport {
     pub target_model_name: String,
     pub project_id: String,
     pub revision: String,
     pub summary: cemp_structural::StructuralModelSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_summary: Option<cemp_structural::ExtendedStructuralModelSummary>,
     pub validation_passed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
@@ -449,7 +467,7 @@ pub struct RfemModelPreviewReport {
     pub approval_token: RfemModelApprovalToken,
 }
 
-/// Parameters for `cemp_model_apply` and `cemp_rfem_model_apply`.
+/// Parameters for `cemp_rfem_model_apply`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemModelApplyParams {
     /// Target gRPC host (default: "127.0.0.1").
@@ -458,8 +476,12 @@ pub struct RfemModelApplyParams {
     pub port: Option<u16>,
     /// Target model name to be created in RFEM.
     pub target_model_name: String,
-    /// Complete structural model definition to apply (must match preview).
-    pub model: cemp_structural::StructuralModel,
+    /// Complete structural model definition (`ExtendedStructuralModel` or 1D `StructuralModel`) to apply (must match preview).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<cemp_structural::ExtendedStructuralModel>,
+    /// Optional workspace-contained JSON file path for multi-MB structural models (mutually exclusive with inline `model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_file: Option<String>,
     /// CEMP project identity (default: "DEFAULT").
     pub project_id: Option<String>,
     /// CEMP revision (default: "1").
@@ -473,12 +495,6 @@ pub struct RfemModelApplyParams {
     /// and the token nonce has not been previously consumed in the ApprovalLedger.
     pub approved: bool,
     /// Optional client-side authorization reference or audit identifier from the trusted host.
-    ///
-    /// Note: This is an audit metadata field recording the provenance or reference of authorization
-    /// (e.g., ticket ID, interactive CLI session, or MCP client session); it does not independently
-    /// authenticate the human operator. The authorization boundary relies on local interactive
-    /// verification (in CLI harness mode) or client-host approval + cryptographic HMAC token +
-    /// persistent single-use nonce ledger (in server mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_authorization_reference: Option<String>,
 }
@@ -494,7 +510,7 @@ pub struct RfemVerificationReport {
     pub tolerance_used: f64,
 }
 
-/// Report returned by `cemp_model_apply`.
+/// Report returned by `cemp_rfem_model_apply`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RfemModelApplyReport {
     pub status: String,
@@ -525,6 +541,8 @@ pub struct RfemModelApplyReport {
     pub dlubal_subscription_counter_delta: Option<i64>,
     pub verification: RfemVerificationReport,
     pub summary: cemp_structural::StructuralModelSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_summary: Option<cemp_structural::ExtendedStructuralModelSummary>,
 }
 
 // -----------------------------------------------------------------------------
@@ -1708,6 +1726,12 @@ pub struct RfemResultsPreviewParams {
     /// Relative workspace path for persisted result bundle JSON artifact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_path: Option<String>,
+    /// Also preview/plan extraction of 2D surface plate internal forces (`m_x`, `m_y`, `n_x`).
+    #[serde(default)]
+    pub include_surface_results: bool,
+    /// Also preview/plan dynamic modal + time-history extraction (`cemp_rfem_dynamic_results_extract`).
+    #[serde(default)]
+    pub include_dynamic: bool,
     /// Display unit for displacement/station columns in generated EngineeringTables (default: m).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_length_unit: Option<cemp_units::EngineeringUnit>,
@@ -1768,6 +1792,9 @@ pub struct RfemResultsExtractParams {
     /// Optional loading name filter(s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loading_filter: Option<Vec<String>>,
+    /// Also extract 2D surface internal forces (`m_x`, `m_y`, `n_x`) into the result bundle.
+    #[serde(default)]
+    pub include_surface_results: bool,
     /// Relative workspace path where validated StructuralResultBundle JSON will be persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_path: Option<String>,
@@ -1830,6 +1857,354 @@ pub struct RfemResultsExtractReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dlubal_subscription_counter_delta: Option<i64>,
     pub elapsed_ms: u64,
+    pub is_fake_solver: bool,
+}
+
+// -----------------------------------------------------------------------------
+// Typed DTOs for H5 Operations (Dynamic Results Extraction & Model/Report Export)
+// -----------------------------------------------------------------------------
+
+/// Parameters for `cemp_rfem_dynamic_results_extract`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemDynamicResultsExtractParams {
+    /// Target gRPC host (default: "127.0.0.1").
+    pub host: Option<String>,
+    /// Target gRPC port (default: 9000).
+    pub port: Option<u16>,
+    /// Exact RFEM model name containing solved dynamic results.
+    pub target_model_name: String,
+    /// Optional RFEM ModelId GUID pinning the exact target model instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    /// Modal analysis setting ID to extract (default: 1).
+    #[serde(default)]
+    pub modal_setting_id: Option<u32>,
+    /// Time-history analysis case IDs to extract (default: `[1]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_history_case_ids: Option<Vec<u32>>,
+    /// Relative workspace path where validated StructuralDynamicResultBundle JSON will be persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    /// Project identifier for provenance.
+    pub project_id: Option<String>,
+    /// Project revision string for provenance.
+    pub revision: Option<String>,
+    /// Explicit approval flag (MUST be true).
+    pub approved: bool,
+    /// Cryptographic HMAC-SHA256 approval token returned by `cemp_rfem_results_preview`.
+    pub approval_token: RfemResultsApprovalToken,
+}
+
+/// Complete audit report returned by `cemp_rfem_dynamic_results_extract`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemDynamicResultsExtractReport {
+    pub status: String,
+    pub verification_level: String,
+    pub execution_mode: String,
+    pub operation_id: String,
+    pub correlation_id: String,
+    pub results_plan_hash: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfem_model_id: Option<String>,
+    pub has_results: bool,
+    pub output_path: String,
+    pub persisted_bytes: u64,
+    pub file_sha256: String,
+    pub readback_sha256: String,
+    pub readback_verified: bool,
+    pub manifest_registered: bool,
+    pub bundle: cemp_structural::StructuralDynamicResultBundle,
+    pub core_requests_consumed: u32,
+    pub service_requests_consumed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_requests_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlubal_subscription_counter_delta: Option<i64>,
+    pub elapsed_ms: u64,
+    pub is_fake_solver: bool,
+}
+
+/// Computes canonical SHA-256 plan hash for an RFEM export operation.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_canonical_export_plan_hash(
+    target_model_name: &str,
+    expected_model_id: Option<&str>,
+    export_format: &str,
+    output_path: &str,
+    printout_report_no: u32,
+    table_type: Option<&str>,
+    project_id: &str,
+    revision: &str,
+    endpoint: &str,
+) -> Result<String, String> {
+    let canonical = serde_json::json!({
+        "schema": "cemp.rfem.export.plan.v1",
+        "target_model_name": target_model_name.trim(),
+        "expected_model_id": expected_model_id.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()),
+        "export_format": export_format.trim().to_ascii_lowercase(),
+        "output_path": output_path.trim(),
+        "printout_report_no": printout_report_no,
+        "table_type": table_type.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        "project_id": project_id.trim(),
+        "revision": revision.trim(),
+        "endpoint": endpoint.trim(),
+    });
+    let bytes = serde_json::to_vec(&canonical).map_err(|e| e.to_string())?;
+    Ok(hex::encode(sha2::Sha256::digest(&bytes)))
+}
+
+/// Cryptographically bound approval token for RFEM native model/report exports (`export-` nonce domain).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemExportApprovalToken {
+    pub token_version: String,
+    pub export_plan_hash: String,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    pub export_format: String,
+    pub output_path: String,
+    pub project_id: String,
+    pub revision: String,
+    pub endpoint: String,
+    pub nonce: String,
+    pub issued_at_epoch_s: u64,
+    pub expires_at_epoch_s: u64,
+    pub token_signature: String,
+}
+
+impl RfemExportApprovalToken {
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate(
+        export_plan_hash: &str,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        export_format: &str,
+        output_path: &str,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        let key = get_approval_signing_key()?;
+        Self::generate_with_key(
+            &key,
+            export_plan_hash,
+            target_model_name,
+            expected_model_id,
+            export_format,
+            output_path,
+            project_id,
+            revision,
+            endpoint,
+            ttl_seconds,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_with_key(
+        key: &[u8],
+        export_plan_hash: &str,
+        target_model_name: &str,
+        expected_model_id: Option<&str>,
+        export_format: &str,
+        output_path: &str,
+        project_id: &str,
+        revision: &str,
+        endpoint: &str,
+        ttl_seconds: u64,
+    ) -> Result<Self, String> {
+        if key.len() < 32 {
+            return Err("Signing key must be at least 32 bytes.".into());
+        }
+        if ttl_seconds == 0 || ttl_seconds > MAX_TOKEN_TTL_SECONDS {
+            return Err(format!(
+                "TTL must be between 1 and {MAX_TOKEN_TTL_SECONDS} seconds."
+            ));
+        }
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+        let nonce = format!("export-{}", uuid::Uuid::new_v4());
+        let mut token = Self {
+            token_version: EXPORT_APPROVAL_TOKEN_VERSION.to_string(),
+            export_plan_hash: export_plan_hash.to_string(),
+            target_model_name: target_model_name.trim().to_string(),
+            expected_model_id: expected_model_id
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+            export_format: export_format.trim().to_ascii_lowercase(),
+            output_path: output_path.trim().to_string(),
+            project_id: project_id.trim().to_string(),
+            revision: revision.trim().to_string(),
+            endpoint: endpoint.trim().to_string(),
+            nonce,
+            issued_at_epoch_s: now,
+            expires_at_epoch_s: now + ttl_seconds,
+            token_signature: String::new(),
+        };
+        let sig = hmac_sha256(key, token.canonical_payload_to_sign().as_bytes());
+        token.token_signature = hex::encode(sig);
+        Ok(token)
+    }
+
+    pub fn canonical_payload_to_sign(&self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.token_version,
+            self.export_plan_hash,
+            self.target_model_name,
+            self.expected_model_id.as_deref().unwrap_or(""),
+            self.export_format,
+            self.output_path,
+            self.project_id,
+            self.revision,
+            self.endpoint,
+            self.issued_at_epoch_s,
+            self.expires_at_epoch_s,
+            self.nonce,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        expected_plan_hash: &str,
+        expected_target_model_name: &str,
+        expected_model_id: Option<&str>,
+        expected_export_format: &str,
+        expected_output_path: &str,
+        expected_project_id: &str,
+        expected_revision: &str,
+        expected_endpoint: &str,
+    ) -> Result<(), String> {
+        let key = get_approval_signing_key()?;
+        if self.token_version != EXPORT_APPROVAL_TOKEN_VERSION {
+            return Err("Unsupported export approval token version.".into());
+        }
+        if !self.nonce.starts_with("export-") {
+            return Err("Export approval token nonce must belong to 'export-' domain.".into());
+        }
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("System time error: {e}"))?
+            .as_secs();
+        if self.issued_at_epoch_s > now + 5
+            || self.expires_at_epoch_s <= self.issued_at_epoch_s
+            || self.expires_at_epoch_s - self.issued_at_epoch_s > MAX_TOKEN_TTL_SECONDS
+            || now > self.expires_at_epoch_s
+        {
+            return Err("Export approval token timestamp/TTL is invalid or expired.".into());
+        }
+        let norm_exp_id = expected_model_id
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        if self.export_plan_hash != expected_plan_hash
+            || self.target_model_name != expected_target_model_name.trim()
+            || self.expected_model_id != norm_exp_id
+            || self.export_format != expected_export_format.trim().to_ascii_lowercase()
+            || self.output_path != expected_output_path.trim()
+            || self.project_id != expected_project_id.trim()
+            || self.revision != expected_revision.trim()
+            || self.endpoint != expected_endpoint.trim()
+        {
+            return Err("Export approval token binding mismatch.".into());
+        }
+        let expected_sig = hex::encode(hmac_sha256(
+            &key,
+            self.canonical_payload_to_sign().as_bytes(),
+        ));
+        if !constant_time_eq(self.token_signature.as_bytes(), expected_sig.as_bytes()) {
+            return Err("Export approval token cryptographic signature invalid.".into());
+        }
+        validate_nonce_format(&self.nonce)?;
+        Ok(())
+    }
+}
+
+/// Parameters for `cemp_rfem_export_preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemExportPreviewParams {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    /// Export format: `ifc`, `gltf`, `glb`, `csv`, `xlsx`, `printout_pdf`, `printout_html`, `printout_rtf` (fail-closed on `dxf`).
+    pub export_format: String,
+    /// Relative workspace path for the exported deliverable file.
+    pub output_path: String,
+    #[serde(default)]
+    pub printout_report_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_type: Option<String>,
+    pub project_id: Option<String>,
+    pub revision: Option<String>,
+}
+
+/// Preview report and approval token returned by `cemp_rfem_export_preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemExportPreviewReport {
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    pub export_format: String,
+    pub output_path: String,
+    pub printout_report_no: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_type: Option<String>,
+    pub project_id: String,
+    pub revision: String,
+    pub validation_passed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
+    pub export_plan_hash: String,
+    pub approval_token: RfemExportApprovalToken,
+}
+
+/// Parameters for `cemp_rfem_export_apply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RfemExportApplyParams {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub target_model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model_id: Option<String>,
+    pub export_format: String,
+    pub output_path: String,
+    #[serde(default)]
+    pub printout_report_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_type: Option<String>,
+    pub project_id: Option<String>,
+    pub revision: Option<String>,
+    pub approved: bool,
+    pub approval_token: RfemExportApprovalToken,
+}
+
+/// Audit report returned by `cemp_rfem_export_apply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfemExportApplyReport {
+    pub status: String,
+    pub execution_mode: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfem_model_id: Option<String>,
+    pub export_format: String,
+    pub output_path: String,
+    pub persisted_bytes: u64,
+    pub file_sha256: String,
+    pub manifest_registered: bool,
+    pub core_requests_consumed: u32,
+    pub service_requests_consumed: u32,
     pub is_fake_solver: bool,
 }
 
@@ -1932,7 +2307,9 @@ pub fn default_rfem_environment_policy() -> EnvironmentPolicy {
             "CEMP_RFEM_DIR".to_string(),
             "CEMP_TEST_MOCK_APPLICATION_INFO".to_string(),
             "CEMP_TEST_MOCK_MODEL_INSPECT".to_string(),
+            "CEMP_TEST_MOCK_MODEL_INSPECT_EXTENDED".to_string(),
             "CEMP_TEST_MOCK_MODEL_CREATE".to_string(),
+            "CEMP_TEST_MOCK_MODEL_EXPORT".to_string(),
             "CEMP_TEST_MOCK_SOLVER".to_string(),
             "CEMP_TEST_MOCK_SOLVER_SINGULARITY".to_string(),
             "CEMP_TEST_MOCK_SOLVER_TIMEOUT".to_string(),
@@ -2067,6 +2444,36 @@ pub fn rfem_capabilities() -> Vec<CapabilityContract> {
             output_schema_id: "cemp.rfem.results.extract.out.v1".into(),
             idempotency: IdempotencyClassification::NonIdempotentAnalysis,
             retry_policy: RetryClassification::ReconciliationRequiredBeforeRetry,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_DYNAMIC_RESULTS_EXTRACT.to_string(),
+            description: "Extract and normalize RFEM 6 Modal (frequencies, mode shapes, effective mass ratios) and Time-History dynamic results into SI CEMP DTOs.".into(),
+            required_permission: PermissionScope::DeliverableExport,
+            requires_approval: true,
+            supports_preview: false,
+            input_schema_id: "cemp.rfem.dynamic_results.extract.in.v1".into(),
+            output_schema_id: "cemp.rfem.dynamic_results.extract.out.v1".into(),
+            idempotency: IdempotencyClassification::NonIdempotentAnalysis,
+            retry_policy: RetryClassification::ReconciliationRequiredBeforeRetry,
+            platform_constraints: vec![PlatformConstraint::new(
+                SupportedOs::Windows,
+                SupportedArch::X86_64,
+            )],
+        },
+        CapabilityContract {
+            id: CAP_RFEM_MODEL_EXPORT.to_string(),
+            description: "Export RFEM 6 structural model, result tables, or printout report (ifc, gltf, glb, csv, xlsx, printout_pdf/html/rtf) with SHA-256 manifest verification.".into(),
+            required_permission: PermissionScope::DeliverableExport,
+            requires_approval: true,
+            supports_preview: true,
+            input_schema_id: "cemp.rfem.model.export.in.v1".into(),
+            output_schema_id: "cemp.rfem.model.export.out.v1".into(),
+            idempotency: IdempotencyClassification::NonIdempotentMutation,
+            retry_policy: RetryClassification::NeverRetryAutomatically,
             platform_constraints: vec![PlatformConstraint::new(
                 SupportedOs::Windows,
                 SupportedArch::X86_64,

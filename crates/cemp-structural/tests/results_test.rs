@@ -84,6 +84,7 @@ fn sample_result_set() -> StructuralResultSet {
                 tag: None,
             },
         ],
+        surface_internal_forces: Vec::new(),
         loading_catalog: Vec::new(),
         unit_metadata: Default::default(),
         warnings: Vec::new(),

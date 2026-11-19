@@ -17,6 +17,10 @@ from diagnostics import (
     redact_secrets,
     validate_endpoint,
 )
+try:
+    from protocol import IMPLEMENTATION_VERSION
+except ImportError:
+    IMPLEMENTATION_VERSION = "0.1.0"
 
 
 class RfemClientError(Exception):
@@ -363,7 +367,9 @@ def _retry_idempotent_read(
             delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0.0
             if delay > 0:
                 time.sleep(delay)
-    raise last_exc  # pragma: no cover
+    if last_exc is not None:
+        raise last_exc  # pragma: no cover
+    raise RuntimeError("Idempotent read retry exhausted without capturing exception")  # pragma: no cover
 
 
 _LANGUAGE_CODE_NAMES: Dict[str, str] = {
@@ -845,6 +851,11 @@ def _extract_material_properties(m: Any) -> Dict[str, Any]:
             if tree is not None:
                 _walk_tree(getattr(tree, "rows", []))
 
+    # Inspect standard_parameters table if present (populated by create_and_populate_model)
+    std_params = getattr(m, "standard_parameters", None)
+    if std_params is not None:
+        _walk_tree(getattr(std_params, "rows", []))
+
     # Inspect direct attributes fallback (e.g. from mock models or wrappers)
     if "E" not in found_values:
         for attr in ("elastic_modulus", "elasticity_modulus", "E"):
@@ -973,6 +984,117 @@ def _extract_material_properties(m: Any) -> Dict[str, Any]:
     }
 
 
+def _is_orthotropic_material(m: Any) -> bool:
+    mat_model = getattr(m, "material_model", None)
+    if mat_model is not None and "ORTHOTROPIC" in str(mat_model).upper():
+        return True
+    std_params = getattr(m, "standard_parameters", None)
+    if std_params is not None:
+        for r in getattr(std_params, "rows", []):
+            key = (getattr(r, "key", "") or "").strip().lower()
+            if key in ("e_x", "e1", "e_y", "e2"):
+                return True
+    return False
+
+
+def _extract_orthotropic_material_properties(m: Any) -> Dict[str, Any]:
+    """Extracts orthotropic material parameters from an RFEM Material entity."""
+    m_no = int(getattr(m, "no", 1))
+    name = str(getattr(m, "name", f"Orthotropic Material {m_no}") or f"Orthotropic Material {m_no}")
+    cat = "timber" if "TIMBER" in str(getattr(m, "material_type", "")).upper() else "other"
+    vals: Dict[str, float] = {}
+
+    def _read_rows(rows: Any) -> None:
+        for r in rows:
+            key = (getattr(r, "key", "") or "").strip().lower()
+            sym = (getattr(r, "symbol", "") or "").strip().lower()
+            val_obj = getattr(r, "value", None)
+            num_val = None
+            if val_obj is not None:
+                if hasattr(val_obj, "WhichOneof"):
+                    kind = val_obj.WhichOneof("kind")
+                    if kind == "double_value":
+                        num_val = float(val_obj.double_value)
+                    elif kind == "int_value":
+                        num_val = float(val_obj.int_value)
+                elif hasattr(val_obj, "double_value"):
+                    num_val = float(val_obj.double_value)
+                elif isinstance(val_obj, (int, float)):
+                    num_val = float(val_obj)
+            if num_val is not None:
+                for aliases, target_key in (
+                    (("e_x", "e1", "e_1"), "e1"),
+                    (("e_y", "e2", "e_2"), "e2"),
+                    (("e_z", "e3", "e_3"), "e3"),
+                    (("g_xy", "g12", "g_12"), "g12"),
+                    (("g_xz", "g13", "g_13"), "g13"),
+                    (("g_yz", "g23", "g_23"), "g23"),
+                    (("nu_xy", "nu12", "ν_xy"), "nu12"),
+                    (("nu_xz", "nu13", "ν_xz"), "nu13"),
+                    (("nu_yz", "nu23", "ν_yz"), "nu23"),
+                    (("gamma", "specific_weight", "γ"), "unit_weight"),
+                    (("rho", "density", "ρ"), "density"),
+                ):
+                    if key in aliases or sym in aliases:
+                        vals[target_key] = num_val
+                        break
+            if getattr(r, "rows", None):
+                _read_rows(r.rows)
+
+    std_params = getattr(m, "standard_parameters", None)
+    if std_params is not None:
+        _read_rows(getattr(std_params, "rows", []))
+    mat_values = getattr(m, "material_values", None)
+    if mat_values is not None:
+        for row in getattr(mat_values, "rows", []):
+            tree = getattr(row, "material_values_tree", None)
+            if tree is not None:
+                _read_rows(getattr(tree, "rows", []))
+
+    e1 = vals.get("e1")
+    e2 = vals.get("e2")
+    g12 = vals.get("g12")
+    uw = vals.get("unit_weight")
+    if uw is None and "density" in vals:
+        uw = vals["density"] * 9.80665
+    if any(v is None or not math.isfinite(v) or v <= 0.0 for v in (e1, e2, g12, uw)):
+        raise RfemClientError(
+            "ERR_INVALID_MODEL_DATA",
+            f"OrthotropicMaterial {m_no} ('{name}') missing positive moduli/unit_weight.",
+            retryable=False,
+        )
+    assert e1 is not None and e2 is not None and g12 is not None and uw is not None
+    rho = vals.get("density")
+    if rho is None:
+        rho = float(uw) / 9.80665
+
+    out: Dict[str, Any] = {
+        "id": m_no,
+        "name": name,
+        "category": cat,
+        "axis_convention": "local_1_longitudinal_2_transverse_3_radial",
+        "e1": {"value": float(e1), "unit": "Pa"},
+        "e2": {"value": float(e2), "unit": "Pa"},
+        "g12": {"value": float(g12), "unit": "Pa"},
+        "nu12": float(vals.get("nu12", 0.0)),
+        "unit_weight": {"value": float(uw), "unit": "N/m³"},
+        "density": {"value": float(rho), "unit": "kg/m³"},
+        "provenance": "assumed",
+        "comment": getattr(m, "comment", None) or None,
+    }
+    if "e3" in vals:
+        out["e3"] = {"value": float(vals["e3"]), "unit": "Pa"}
+    if "g13" in vals:
+        out["g13"] = {"value": float(vals["g13"]), "unit": "Pa"}
+    if "g23" in vals:
+        out["g23"] = {"value": float(vals["g23"]), "unit": "Pa"}
+    if "nu13" in vals:
+        out["nu13"] = float(vals["nu13"])
+    if "nu23" in vals:
+        out["nu23"] = float(vals["nu23"])
+    return out
+
+
 def _map_support_spring(val: Any, nonlinearity: Any, dof_name: str, sup_no: Any) -> Dict[str, Any]:
     """Maps a translational or rotational support degree of freedom to CEMP SupportSpring."""
     if nonlinearity is not None and int(nonlinearity) != 0:
@@ -1081,6 +1203,67 @@ def _map_combination_type(ds_type: Optional[str], name: Optional[str]) -> str:
     ):
         return "uls"
     return "other"
+
+
+def _map_load_direction_str(raw_dir: Any, default: str = "global_z") -> str:
+    if raw_dir is None:
+        return default
+    d_upper = str(raw_dir).upper()
+    if "GLOBAL_X" in d_upper:
+        return "global_x"
+    if "GLOBAL_Y" in d_upper:
+        return "global_y"
+    if "GLOBAL_Z" in d_upper:
+        return "global_z"
+    if "LOCAL_X" in d_upper:
+        return "local_x"
+    if "LOCAL_Y" in d_upper:
+        return "local_y"
+    if "LOCAL_Z" in d_upper:
+        return "local_z"
+    return default
+
+
+def _resolve_polygon_nodes_from_lines(line_ids: List[int], lines_by_id: Dict[int, List[int]]) -> List[int]:
+    """Reconstructs ordered polygon boundary node IDs from an ordered or connected loop of boundary lines."""
+    if not line_ids:
+        return []
+    ordered_nodes: List[int] = []
+    remaining = [list(lines_by_id.get(int(lid), [])) for lid in line_ids if int(lid) in lines_by_id]
+    remaining = [seg for seg in remaining if len(seg) >= 2]
+    if not remaining:
+        return []
+    first = remaining.pop(0)
+    ordered_nodes.extend(first[:-1])
+    cur = first[-1]
+    while remaining:
+        matched_idx = None
+        for idx, seg in enumerate(remaining):
+            if seg[0] == cur:
+                ordered_nodes.extend(seg[:-1])
+                cur = seg[-1]
+                matched_idx = idx
+                break
+            if seg[-1] == cur:
+                rev = list(reversed(seg))
+                ordered_nodes.extend(rev[:-1])
+                cur = rev[-1]
+                matched_idx = idx
+                break
+        if matched_idx is None:
+            for seg in remaining:
+                for nid in seg:
+                    if nid not in ordered_nodes:
+                        ordered_nodes.append(nid)
+            break
+        remaining.pop(matched_idx)
+    if cur not in ordered_nodes:
+        ordered_nodes.append(cur)
+    deduped: List[int] = []
+    for nid in ordered_nodes:
+        if nid not in deduped:
+            deduped.append(nid)
+    return deduped
 
 
 def _map_analysis_type(val: Any) -> str:
@@ -1581,6 +1764,7 @@ def _validate_structural_plan(plan: Dict[str, Any]) -> None:
                 first_t = t_val
             last_t = t_val
             prev_t = t_val
+        assert first_t is not None and last_t is not None
         accel_durations[int(aid)] = float(last_t - first_t)
 
     th_settings_durations: Dict[int, float] = {}
@@ -1631,6 +1815,104 @@ def _validate_structural_plan(plan: Dict[str, Any]) -> None:
                     f"{ctx} duration ({sim_dur} s) exceeds available accelerogram {aid} window ({accel_durations[aid] - arrival} s).",
                     retryable=False,
                 )
+
+    # 5. Validate H5 extended loads, stability settings, and response spectra
+    allowed_dirs = ("global_x", "global_y", "global_z", "local_x", "local_y", "local_z")
+    sl_ids = set()
+    for sl in plan.get("surface_loads", []):
+        slid = sl.get("id")
+        ctx = f"SurfaceLoad {slid}"
+        if slid is None or int(slid) <= 0 or int(slid) in sl_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
+        sl_ids.add(int(slid))
+        if int(sl.get("load_case_id", -1)) not in load_case_ids_set:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing load_case_id {sl.get('load_case_id')}.", retryable=False)
+        sids = sl.get("surface_ids") or []
+        if not sids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} must specify at least one surface_id.", retryable=False)
+        for sid in sids:
+            if int(sid) not in surface_ids:
+                raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing surface {sid}.", retryable=False)
+        if str(sl.get("direction", "")).lower() not in allowed_dirs:
+            raise RfemClientError("ERR_UNSUPPORTED_LOAD_DIRECTION", f"{ctx} has unsupported load direction '{sl.get('direction')}'.", retryable=False)
+        _extract_quantity_float(sl.get("magnitude"), "magnitude", ctx)
+
+    ll_ids = set()
+    for ll in plan.get("line_loads", []):
+        llid = ll.get("id")
+        ctx = f"LineLoad {llid}"
+        if llid is None or int(llid) <= 0 or int(llid) in ll_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
+        ll_ids.add(int(llid))
+        if int(ll.get("load_case_id", -1)) not in load_case_ids_set:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing load_case_id {ll.get('load_case_id')}.", retryable=False)
+        lids = ll.get("line_ids") or []
+        if not lids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} must specify at least one line_id.", retryable=False)
+        for lid in lids:
+            if int(lid) not in line_ids_set:
+                raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing line {lid}.", retryable=False)
+        if str(ll.get("direction", "")).lower() not in allowed_dirs:
+            raise RfemClientError("ERR_UNSUPPORTED_LOAD_DIRECTION", f"{ctx} has unsupported load direction '{ll.get('direction')}'.", retryable=False)
+        _extract_quantity_float(ll.get("magnitude"), "magnitude", ctx)
+
+    tl_ids = set()
+    for tl in plan.get("temperature_loads", []):
+        tlid = tl.get("id")
+        ctx = f"TemperatureLoad {tlid}"
+        if tlid is None or int(tlid) <= 0 or int(tlid) in tl_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
+        tl_ids.add(int(tlid))
+        if int(tl.get("load_case_id", -1)) not in load_case_ids_set:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing load_case_id {tl.get('load_case_id')}.", retryable=False)
+        _extract_quantity_float(tl.get("uniform_temperature_change"), "uniform_temperature_change", ctx)
+        if tl.get("temperature_gradient") is not None:
+            _extract_quantity_float(tl.get("temperature_gradient"), "temperature_gradient", ctx)
+        tgt = tl.get("target") or {}
+        tkind = str(tgt.get("target_kind", "")).lower()
+        if tkind == "members":
+            mids = tgt.get("member_ids") or []
+            if not mids or any(int(m) not in member_ids_set for m in mids):
+                raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} targets missing or empty member_ids.", retryable=False)
+        elif tkind == "surfaces":
+            sids = tgt.get("surface_ids") or []
+            if not sids or any(int(s) not in surface_ids for s in sids):
+                raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} targets missing or empty surface_ids.", retryable=False)
+        else:
+            raise RfemClientError("ERR_UNSUPPORTED_DATA", f"{ctx} has unsupported target_kind '{tkind}'.", retryable=False)
+
+    stab_ids = set()
+    for st in plan.get("stability_analysis_settings", []):
+        stid = st.get("id")
+        ctx = f"StabilityAnalysisSettings {stid}"
+        if stid is None or int(stid) <= 0 or int(stid) in stab_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
+        stab_ids.add(int(stid))
+        if int(st.get("number_of_lowest_eigenvalues", 0)) < 1:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} number_of_lowest_eigenvalues must be >= 1.", retryable=False)
+
+    spec_ids = set()
+    for sp in plan.get("response_spectra", []):
+        spid = sp.get("id")
+        ctx = f"ResponseSpectrum {spid}"
+        if spid is None or int(spid) <= 0 or int(spid) in spec_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
+        spec_ids.add(int(spid))
+        pts = sp.get("points") or []
+        if len(pts) < 2:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} requires >= 2 points.", retryable=False)
+
+    ss_ids = set()
+    for ss in plan.get("spectral_analysis_settings", []):
+        ssid = ss.get("id")
+        ctx = f"SpectralAnalysisSettings {ssid}"
+        if ssid is None or int(ssid) <= 0 or int(ssid) in ss_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} id must be unique and positive.", retryable=False)
+        ss_ids.add(int(ssid))
+        if int(ss.get("modal_analysis_setting_id", -1)) not in modal_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing modal_analysis_setting_id.", retryable=False)
+        if int(ss.get("response_spectrum_id", -1)) not in spec_ids:
+            raise RfemClientError("ERR_INVALID_PLAN", f"{ctx} references missing response_spectrum_id.", retryable=False)
 
 
 def _check_dynamic_addons_available(app: Any, plan: Dict[str, Any]) -> None:
@@ -1992,7 +2274,7 @@ class RfemClient:
         """
         # Testing mock mode
         if os.environ.get("CEMP_TEST_MOCK_MODEL_INSPECT") == "1":
-            return {
+            mock_model: Dict[str, Any] = {
                 "metadata": {
                     "model_name": "RFEM Test Frame",
                     "model_id": str(model_id) if model_id else "MOCK-001",
@@ -2119,6 +2401,111 @@ class RfemClient:
                 "nodal_moments": [],
                 "member_loads": [],
             }
+            if os.environ.get("CEMP_TEST_MOCK_MODEL_INSPECT_EXTENDED") == "1":
+                mock_model["lines"].append({"id": 4, "line_type": "line", "node_ids": [4, 1]})
+                mock_model["orthotropic_materials"] = [
+                    {
+                        "id": 2,
+                        "name": "Balsa Sheet 2mm",
+                        "category": "timber",
+                        "axis_convention": "local_1_longitudinal_2_transverse_3_radial",
+                        "e1": {"value": 3.2e9, "unit": "Pa"},
+                        "e2": {"value": 2.4e8, "unit": "Pa"},
+                        "g12": {"value": 1.6e8, "unit": "Pa"},
+                        "nu12": 0.25,
+                        "unit_weight": {"value": 1570.0, "unit": "N/m³"},
+                        "density": {"value": 160.0, "unit": "kg/m³"},
+                        "provenance": "assumed",
+                    }
+                ]
+                mock_model["surface_thicknesses"] = [
+                    {
+                        "id": 1,
+                        "name": "Wall 2mm",
+                        "thickness": {"value": 0.002, "unit": "m"},
+                        "material": {"kind": "orthotropic", "id": 2},
+                        "stiffness_type": "standard",
+                    }
+                ]
+                mock_model["surfaces"] = [
+                    {
+                        "id": 1,
+                        "name": "Wall Panel 1",
+                        "surface_type": "standard",
+                        "classification": "wall_panel",
+                        "thickness_id": 1,
+                        "boundary_node_ids": [1, 2, 3, 4],
+                        "boundary_line_ids": [1, 2, 3, 4],
+                    }
+                ]
+                mock_model["surface_loads"] = [
+                    {
+                        "id": 1,
+                        "load_case_id": 1,
+                        "surface_ids": [1],
+                        "direction": "global_y",
+                        "magnitude": {"value": 500.0, "unit": "N/m²"},
+                    }
+                ]
+                mock_model["modal_analysis_settings"] = [
+                    {
+                        "id": 1,
+                        "name": "Modal 1",
+                        "mode_count": 3,
+                        "mass_matrix_type": "diagonal_lumped",
+                        "eigen_solver": "lanczos",
+                    }
+                ]
+                mock_model["line_loads"] = [
+                    {
+                        "id": 1,
+                        "load_case_id": 1,
+                        "line_ids": [1],
+                        "direction": "global_x",
+                        "magnitude": {"value": 1500.0, "unit": "N/m"},
+                    }
+                ]
+                mock_model["temperature_loads"] = [
+                    {
+                        "id": 1,
+                        "load_case_id": 1,
+                        "target": {"target_kind": "members", "member_ids": [1]},
+                        "uniform_temperature_change": {"value": 20.0, "unit": "ΔK"},
+                        "temperature_gradient": {"value": 5.0, "unit": "ΔK"},
+                    }
+                ]
+                mock_model["stability_analysis_settings"] = [
+                    {
+                        "id": 1,
+                        "name": "Buckling 4",
+                        "analysis_type": "eigenvalue_method",
+                        "number_of_lowest_eigenvalues": 4,
+                    }
+                ]
+                mock_model["response_spectra"] = [
+                    {
+                        "id": 1,
+                        "name": "TBEC Spectrum",
+                        "damping_ratio": 0.05,
+                        "points": [
+                            {"period": {"value": 0.0, "unit": "s"}, "acceleration": {"value": 3.92, "unit": "m/s²"}},
+                            {"period": {"value": 0.5, "unit": "s"}, "acceleration": {"value": 9.81, "unit": "m/s²"}},
+                        ],
+                    }
+                ]
+                mock_model["spectral_analysis_settings"] = [
+                    {
+                        "id": 1,
+                        "name": "CQC SRSS",
+                        "modal_analysis_setting_id": 1,
+                        "response_spectrum_id": 1,
+                        "combination_rule": "cqc",
+                        "directional_combination": "srss",
+                        "excitation_direction": {"axis": "x"},
+                        "scale_factor": 1.0,
+                    }
+                ]
+            return mock_model
 
         diag = diagnose_health(self.host, self.port)
         if diag["status"] == "NOT_INSTALLED":
@@ -2202,20 +2589,32 @@ class RfemClient:
                 raise
             all_ids = getattr(id_list, "object_id", [])
 
-            # Categorize IDs by ObjectType
+            # Categorize IDs by ObjectType across all 25+ structural & dynamic categories
             node_nos = []
             line_nos = []
             member_nos = []
             material_nos = []
             section_nos = []
             support_nos = []
+            line_support_nos = []
             hinge_nos = []
+            thickness_nos = []
+            surface_nos = []
+            opening_nos = []
             load_case_nos = []
             load_combo_nos = []
             static_setting_nos = []
+            stability_setting_nos = []
+            modal_setting_nos = []
+            th_setting_nos = []
+            spectral_setting_nos = []
+            accelerogram_nos = []
+            response_spectrum_nos = []
             design_sit_nos = []
             nodal_load_keys = []
             member_load_keys = []
+            line_load_keys = []
+            surface_load_keys = []
 
             for obj_id in all_ids:
                 ot = obj_id.object_type
@@ -2233,20 +2632,44 @@ class RfemClient:
                     section_nos.append(no)
                 elif ot == rfem.OBJECT_TYPE_NODAL_SUPPORT:
                     support_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_LINE_SUPPORT") and ot == rfem.OBJECT_TYPE_LINE_SUPPORT:
+                    line_support_nos.append(no)
                 elif ot == rfem.OBJECT_TYPE_MEMBER_HINGE:
                     hinge_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_THICKNESS") and ot == rfem.OBJECT_TYPE_THICKNESS:
+                    thickness_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_SURFACE") and ot == rfem.OBJECT_TYPE_SURFACE:
+                    surface_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_OPENING") and ot == rfem.OBJECT_TYPE_OPENING:
+                    opening_nos.append(no)
                 elif ot == rfem.OBJECT_TYPE_LOAD_CASE:
                     load_case_nos.append(no)
                 elif ot == rfem.OBJECT_TYPE_LOAD_COMBINATION:
                     load_combo_nos.append(no)
                 elif ot == rfem.OBJECT_TYPE_STATIC_ANALYSIS_SETTINGS:
                     static_setting_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_STABILITY_ANALYSIS_SETTINGS") and ot == rfem.OBJECT_TYPE_STABILITY_ANALYSIS_SETTINGS:
+                    stability_setting_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_MODAL_ANALYSIS_SETTINGS") and ot == rfem.OBJECT_TYPE_MODAL_ANALYSIS_SETTINGS:
+                    modal_setting_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_TIME_HISTORY_ANALYSIS_SETTINGS") and ot == rfem.OBJECT_TYPE_TIME_HISTORY_ANALYSIS_SETTINGS:
+                    th_setting_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_SPECTRAL_ANALYSIS_SETTINGS") and ot == rfem.OBJECT_TYPE_SPECTRAL_ANALYSIS_SETTINGS:
+                    spectral_setting_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_ACCELEROGRAM") and ot == rfem.OBJECT_TYPE_ACCELEROGRAM:
+                    accelerogram_nos.append(no)
+                elif hasattr(rfem, "OBJECT_TYPE_RESPONSE_SPECTRUM") and ot == rfem.OBJECT_TYPE_RESPONSE_SPECTRUM:
+                    response_spectrum_nos.append(no)
                 elif hasattr(rfem, "OBJECT_TYPE_DESIGN_SITUATION") and ot == rfem.OBJECT_TYPE_DESIGN_SITUATION:
                     design_sit_nos.append(no)
                 elif hasattr(rfem, "OBJECT_TYPE_NODAL_LOAD") and ot == rfem.OBJECT_TYPE_NODAL_LOAD:
                     nodal_load_keys.append((no, parent_no))
                 elif hasattr(rfem, "OBJECT_TYPE_MEMBER_LOAD") and ot == rfem.OBJECT_TYPE_MEMBER_LOAD:
                     member_load_keys.append((no, parent_no))
+                elif hasattr(rfem, "OBJECT_TYPE_LINE_LOAD") and ot == rfem.OBJECT_TYPE_LINE_LOAD:
+                    line_load_keys.append((no, parent_no))
+                elif hasattr(rfem, "OBJECT_TYPE_SURFACE_LOAD") and ot == rfem.OBJECT_TYPE_SURFACE_LOAD:
+                    surface_load_keys.append((no, parent_no))
 
             def _fetch_object_list(objs):
                 if not objs:
@@ -2262,19 +2685,81 @@ class RfemClient:
                     raise
 
             # Batched entity fetch using get_object_list (Core API calls)
+            types_for_lines = getattr(rfem, "types_for_lines", None)
+            dynamic_loads_mod = getattr(rfem, "dynamic_loads", None)
             raw_nodes = _fetch_object_list([structure_core.Node(no=n) for n in node_nos])
             raw_lines = _fetch_object_list([structure_core.Line(no=n) for n in line_nos])
             raw_members = _fetch_object_list([structure_core.Member(no=n) for n in member_nos])
             raw_materials = _fetch_object_list([structure_core.Material(no=n) for n in material_nos])
             raw_sections = _fetch_object_list([structure_core.CrossSection(no=n) for n in section_nos])
             raw_supports = _fetch_object_list([types_for_nodes.NodalSupport(no=n) for n in support_nos])
+            raw_line_supports = (
+                _fetch_object_list([types_for_lines.LineSupport(no=n) for n in line_support_nos])
+                if (types_for_lines is not None and hasattr(types_for_lines, "LineSupport"))
+                else []
+            )
             raw_hinges = _fetch_object_list([types_for_members.MemberHinge(no=n) for n in hinge_nos])
+            raw_thicknesses = (
+                _fetch_object_list([structure_core.Thickness(no=n) for n in thickness_nos])
+                if hasattr(structure_core, "Thickness")
+                else []
+            )
+            raw_surfaces = (
+                _fetch_object_list([structure_core.Surface(no=n) for n in surface_nos])
+                if hasattr(structure_core, "Surface")
+                else []
+            )
+            raw_openings = (
+                _fetch_object_list([structure_core.Opening(no=n) for n in opening_nos])
+                if hasattr(structure_core, "Opening")
+                else []
+            )
             raw_load_cases = _fetch_object_list([loading.LoadCase(no=n) for n in load_case_nos])
             raw_load_combos = _fetch_object_list([loading.LoadCombination(no=n) for n in load_combo_nos])
             raw_static_settings = _fetch_object_list([loading.StaticAnalysisSettings(no=n) for n in static_setting_nos])
+            raw_stability_settings = (
+                _fetch_object_list([loading.StabilityAnalysisSettings(no=n) for n in stability_setting_nos])
+                if hasattr(loading, "StabilityAnalysisSettings")
+                else []
+            )
+            raw_modal_settings = (
+                _fetch_object_list([loading.ModalAnalysisSettings(no=n) for n in modal_setting_nos])
+                if hasattr(loading, "ModalAnalysisSettings")
+                else []
+            )
+            raw_th_settings = (
+                _fetch_object_list([loading.TimeHistoryAnalysisSettings(no=n) for n in th_setting_nos])
+                if hasattr(loading, "TimeHistoryAnalysisSettings")
+                else []
+            )
+            raw_spectral_settings = (
+                _fetch_object_list([loading.SpectralAnalysisSettings(no=n) for n in spectral_setting_nos])
+                if hasattr(loading, "SpectralAnalysisSettings")
+                else []
+            )
+            raw_accelerograms = (
+                _fetch_object_list([dynamic_loads_mod.Accelerogram(no=n) for n in accelerogram_nos])
+                if (dynamic_loads_mod is not None and hasattr(dynamic_loads_mod, "Accelerogram"))
+                else []
+            )
+            raw_response_spectra = (
+                _fetch_object_list([dynamic_loads_mod.ResponseSpectrum(no=n) for n in response_spectrum_nos])
+                if (dynamic_loads_mod is not None and hasattr(dynamic_loads_mod, "ResponseSpectrum"))
+                else []
+            )
             raw_design_sits = _fetch_object_list([loading.DesignSituation(no=n) for n in design_sit_nos])
             raw_nodal_loads = _fetch_object_list([loads.NodalLoad(no=n, load_case=lc) for n, lc in nodal_load_keys])
             raw_member_loads = _fetch_object_list([loads.MemberLoad(no=n, load_case=lc) for n, lc in member_load_keys])
+            raw_line_loads = (
+                _fetch_object_list([loads.LineLoad(no=n, load_case=lc) for n, lc in line_load_keys])
+                if hasattr(loads, "LineLoad")
+                else []
+            )
+            raw_surface_loads = (
+                _fetch_object_list([loads.SurfaceLoad(no=n, load_case=lc) for n, lc in surface_load_keys])
+                if hasattr(loads, "SurfaceLoad")
+                else []
+            )
 
             # Build design situation lookup
             design_sit_map: Dict[int, str] = {}
@@ -2349,8 +2834,14 @@ class RfemClient:
                     }
                 )
 
-            # Map Materials with strict validation
-            materials = [_extract_material_properties(m) for m in raw_materials]
+            # Map Materials with strict validation (separating isotropic vs orthotropic)
+            materials = []
+            orthotropic_materials = []
+            for m in raw_materials:
+                if _is_orthotropic_material(m):
+                    orthotropic_materials.append(_extract_orthotropic_material_properties(m))
+                else:
+                    materials.append(_extract_material_properties(m))
 
             # Map Cross-Sections with strict validation (no fabricated constants)
             cross_sections = []
@@ -2481,8 +2972,9 @@ class RfemClient:
                     }
                 )
 
-            # Map Nodal Supports (with independent DOF mapping and non-linearity checking)
+            # Map Nodal Supports and CEMP SemiRigidJoint markers (no >= 100000)
             nodal_supports = []
+            semi_rigid_joints = []
             for sup in raw_supports:
                 sup_nodes = [int(nid) for nid in getattr(sup, "nodes", [])]
                 if not sup_nodes:
@@ -2525,6 +3017,33 @@ class RfemClient:
                     "rotation_z",
                     sup.no,
                 )
+                sup_comment = getattr(sup, "comment", None) or None
+                if int(sup.no) >= 100000 or (isinstance(sup_comment, str) and sup_comment.startswith("[CEMP_JOINT:")):
+                    joint_meta = {}
+                    if isinstance(sup_comment, str) and sup_comment.startswith("[CEMP_JOINT:"):
+                        try:
+                            end_idx = sup_comment.index("]")
+                            joint_meta = json.loads(sup_comment[len("[CEMP_JOINT:"):end_idx])
+                        except Exception:
+                            joint_meta = {}
+                    jid = int(joint_meta.get("id", int(sup.no) - 100000 if int(sup.no) >= 100000 else sup.no))
+                    semi_rigid_joints.append({
+                        "id": jid,
+                        "name": str(joint_meta.get("name") or getattr(sup, "name", "") or f"Joint {jid}"),
+                        "node_id": sup_nodes[0],
+                        "connected_member_ids": [int(x) for x in joint_meta.get("connected_member_ids", [])],
+                        "connected_surface_ids": [int(x) for x in joint_meta.get("connected_surface_ids", [])],
+                        "connection_kind": str(joint_meta.get("connection_kind", "semi_rigid")),
+                        "translation_x": tx,
+                        "translation_y": ty,
+                        "translation_z": tz,
+                        "rotation_x": rx,
+                        "rotation_y": ry,
+                        "rotation_z": rz,
+                        "provenance": str(joint_meta.get("provenance", "assumed")),
+                        "comment": sup_comment,
+                    })
+                    continue
 
                 nodal_supports.append(
                     {
@@ -2536,7 +3055,7 @@ class RfemClient:
                         "rotation_x": rx,
                         "rotation_y": ry,
                         "rotation_z": rz,
-                        "comment": getattr(sup, "comment", None) or None,
+                        "comment": sup_comment,
                     }
                 )
 
@@ -2607,9 +3126,40 @@ class RfemClient:
                     }
                 )
 
-            # Map Load Cases
+            # Map Load Cases & TimeHistoryCases
             load_cases = []
+            time_history_cases = []
             for lc in raw_load_cases:
+                lc_atype_str = str(getattr(lc, "analysis_type", "")).upper()
+                if "TIME_HISTORY" in lc_atype_str or lc_atype_str == "8":
+                    th_as_id = int(getattr(lc, "time_history_analysis_settings", 0) or 1)
+                    acc_id = int(getattr(lc, "time_history_accelerogram", 0) or 1)
+                    excitations = []
+                    for axis_name, attr in (("x", "time_history_factor_x"), ("y", "time_history_factor_y"), ("z", "time_history_factor_z")):
+                        fval = float(getattr(lc, attr, 0.0) or 0.0)
+                        if fval > 0.0:
+                            excitations.append({
+                                "axis": axis_name,
+                                "accelerogram_id": acc_id,
+                                "scale_factor": fval,
+                                "arrival_time_offset": {"value": 0.0, "unit": "s"},
+                            })
+                    if not excitations:
+                        excitations.append({
+                            "axis": "x",
+                            "accelerogram_id": acc_id,
+                            "scale_factor": 1.0,
+                            "arrival_time_offset": {"value": 0.0, "unit": "s"},
+                        })
+                    time_history_cases.append({
+                        "id": lc.no,
+                        "name": str(getattr(lc, "name", f"TH Case {lc.no}")),
+                        "analysis_setting_id": th_as_id,
+                        "excitations": excitations,
+                        "comment": getattr(lc, "comment", None) or None,
+                    })
+                    continue
+
                 sw_active = bool(getattr(lc, "self_weight_active", False))
                 sw_factor = [0.0, 0.0, -1.0] if sw_active else [0.0, 0.0, 0.0]
                 setting_id = getattr(lc, "static_analysis_settings", None)
@@ -2680,11 +3230,30 @@ class RfemClient:
 
             nodal_forces = []
             nodal_moments = []
+            nodal_masses = []
             for nl in raw_nodal_loads:
                 nl_no = getattr(nl, "no", 1)
                 nl_nodes = getattr(nl, "nodes", [])
                 nl_node_id = int(nl_nodes[0]) if nl_nodes else None
                 nl_lc = int(getattr(nl, "load_case", 1))
+                nl_ltype = str(getattr(nl, "load_type", "")).upper()
+                if "MASS" in nl_ltype or getattr(nl, "load_type", None) == getattr(loads.NodalLoad, "LOAD_TYPE_MASS", -1):
+                    mx_m = float(getattr(nl, "mass_x", 0.0) or getattr(nl, "mass_global", 0.0) or 0.0)
+                    my_m = float(getattr(nl, "mass_y", 0.0) or getattr(nl, "mass_global", 0.0) or 0.0)
+                    mz_m = float(getattr(nl, "mass_z", 0.0) or getattr(nl, "mass_global", 0.0) or 0.0)
+                    if nl_node_id is not None and (mx_m > 0.0 or my_m > 0.0 or mz_m > 0.0):
+                        nodal_masses.append({
+                            "id": int(nl_no),
+                            "name": f"Mass {nl_no}",
+                            "node_id": nl_node_id,
+                            "mass_x": {"value": mx_m, "unit": "kg"},
+                            "mass_y": {"value": my_m, "unit": "kg"},
+                            "mass_z": {"value": mz_m, "unit": "kg"},
+                            "provenance": "assumed",
+                            "comment": getattr(nl, "comment", None) or None,
+                        })
+                    continue
+
                 fx = getattr(nl, "components_force_x", 0.0) or 0.0
                 fy = getattr(nl, "components_force_y", 0.0) or 0.0
                 fz = getattr(nl, "components_force_z", 0.0) or 0.0
@@ -2714,26 +3283,33 @@ class RfemClient:
                     })
 
             member_loads = []
+            temperature_loads = []
             for ml in raw_member_loads:
                 ml_no = getattr(ml, "no", 1)
-                ml_members = getattr(ml, "members", [])
-                ml_member_id = int(ml_members[0]) if ml_members else None
+                ml_members = [int(m) for m in getattr(ml, "members", [])]
+                ml_member_id = ml_members[0] if ml_members else None
                 ml_lc = int(getattr(ml, "load_case", 1))
+                ml_ltype = str(getattr(ml, "load_type", "")).upper()
+                if "TEMPERATURE" in ml_ltype or getattr(ml, "load_type", None) in (
+                    getattr(loads.MemberLoad, "LOAD_TYPE_TEMPERATURE", -1),
+                    getattr(loads.MemberLoad, "LOAD_TYPE_TEMPERATURE_CHANGE", -1),
+                ):
+                    tc = float(getattr(ml, "magnitude_t_c", 0.0) or 0.0)
+                    dt = getattr(ml, "magnitude_delta_t", None)
+                    t_entry: Dict[str, Any] = {
+                        "id": int(ml_no),
+                        "load_case_id": ml_lc,
+                        "target": {"target_kind": "members", "member_ids": ml_members},
+                        "uniform_temperature_change": {"value": tc, "unit": "K"},
+                        "comment": getattr(ml, "comment", None) or None,
+                    }
+                    if dt is not None and float(dt) != 0.0:
+                        t_entry["temperature_gradient"] = {"value": float(dt), "unit": "K"}
+                    temperature_loads.append(t_entry)
+                    continue
+
                 ml_mag = getattr(ml, "magnitude", 0.0) or getattr(ml, "magnitude_1", 0.0) or 0.0
-                ml_dir_raw = getattr(ml, "load_direction", None)
-                d_str = "global_z"
-                if ml_dir_raw is not None:
-                    d_upper = str(ml_dir_raw).upper()
-                    if "GLOBAL_X" in d_upper:
-                        d_str = "global_x"
-                    elif "GLOBAL_Y" in d_upper:
-                        d_str = "global_y"
-                    elif "LOCAL_X" in d_upper:
-                        d_str = "local_x"
-                    elif "LOCAL_Y" in d_upper:
-                        d_str = "local_y"
-                    elif "LOCAL_Z" in d_upper:
-                        d_str = "local_z"
+                d_str = _map_load_direction_str(getattr(ml, "load_direction", None), "global_z")
 
                 member_loads.append({
                     "id": ml_no,
@@ -2744,7 +3320,279 @@ class RfemClient:
                     "comment": getattr(ml, "comment", None) or None,
                 })
 
-            return {
+            # Map LineLoads
+            line_loads = []
+            for ll in raw_line_loads:
+                ll_no = int(getattr(ll, "no", 1))
+                ll_lines = [int(lid) for lid in getattr(ll, "lines", [])]
+                ll_lc = int(getattr(ll, "load_case", 1))
+                ll_mag = getattr(ll, "magnitude", 0.0) or getattr(ll, "magnitude_1", 0.0) or 0.0
+                line_loads.append({
+                    "id": ll_no,
+                    "load_case_id": ll_lc,
+                    "line_ids": ll_lines,
+                    "direction": _map_load_direction_str(getattr(ll, "load_direction", None), "global_z"),
+                    "magnitude": {"value": float(ll_mag), "unit": "N/m"},
+                    "comment": getattr(ll, "comment", None) or None,
+                })
+
+            # Map SurfaceThicknesses, Surfaces & Openings
+            ortho_ids_set = {int(om["id"]) for om in orthotropic_materials}
+            surface_thicknesses = []
+            for th in raw_thicknesses:
+                mat_id = int(getattr(th, "material", 0) or 1)
+                mat_kind = "orthotropic" if mat_id in ortho_ids_set else "isotropic"
+                t_val = float(getattr(th, "uniform_thickness", 0.0) or getattr(th, "uniform_or_fictitious_thickness", 0.0) or 0.01)
+                surface_thicknesses.append({
+                    "id": int(th.no),
+                    "name": str(getattr(th, "name", f"Thickness {th.no}") or f"Thickness {th.no}"),
+                    "thickness": {"value": t_val, "unit": "m"},
+                    "material": {"kind": mat_kind, "id": mat_id},
+                    "stiffness_type": "standard",
+                    "comment": getattr(th, "comment", None) or None,
+                })
+
+            lines_by_id = {int(l["id"]): list(l["node_ids"]) for l in lines}
+            openings_by_surface: Dict[int, List[Dict[str, Any]]] = {}
+            for op in raw_openings:
+                op_blines = [int(lid) for lid in getattr(op, "boundary_lines", [])]
+                op_bnodes = _resolve_polygon_nodes_from_lines(op_blines, lines_by_id)
+                op_dict = {
+                    "id": int(op.no),
+                    "boundary_node_ids": op_bnodes,
+                    "comment": getattr(op, "comment", None) or None,
+                }
+                parent_surfs = [int(sid) for sid in getattr(op, "surfaces", [])]
+                for psid in parent_surfs:
+                    openings_by_surface.setdefault(psid, []).append(op_dict)
+
+            surfaces = []
+            for surf in raw_surfaces:
+                s_blines = [int(lid) for lid in getattr(surf, "boundary_lines", [])]
+                s_bnodes = _resolve_polygon_nodes_from_lines(s_blines, lines_by_id)
+                stype_raw = str(getattr(surf, "type", "")).upper()
+                if "MEMBRANE" in stype_raw:
+                    stype = "membrane"
+                elif "LOAD_TRANSFER" in stype_raw:
+                    stype = "load_transfer"
+                elif "RIGID" in stype_raw or "DIAPHRAGM" in stype_raw:
+                    stype = "rigid_diaphragm"
+                else:
+                    stype = "standard"
+                s_comment = getattr(surf, "comment", None) or None
+                s_name = str(getattr(surf, "name", "") or "").strip() or (s_comment or f"Surface {surf.no}")
+                surfaces.append({
+                    "id": int(surf.no),
+                    "name": s_name,
+                    "surface_type": stype,
+                    "classification": "wall_panel",
+                    "thickness_id": int(getattr(surf, "thickness", 1) or 1),
+                    "boundary_node_ids": s_bnodes,
+                    "boundary_line_ids": s_blines,
+                    "openings": openings_by_surface.get(int(surf.no), []),
+                    "comment": s_comment,
+                })
+
+            # Map SurfaceLoads & Surface TemperatureLoads
+            surface_loads = []
+            for sl in raw_surface_loads:
+                sl_no = int(getattr(sl, "no", 1))
+                sl_surfs = [int(s) for s in getattr(sl, "surfaces", [])]
+                sl_lc = int(getattr(sl, "load_case", 1))
+                sl_ltype = str(getattr(sl, "load_type", "")).upper()
+                if "TEMPERATURE" in sl_ltype or getattr(sl, "load_type", None) == getattr(loads.SurfaceLoad, "LOAD_TYPE_TEMPERATURE", -1):
+                    tc = float(getattr(sl, "uniform_magnitude_t_c", 0.0) or 0.0)
+                    dt = getattr(sl, "uniform_magnitude_delta_t", None)
+                    t_entry = {
+                        "id": 10000 + sl_no,
+                        "load_case_id": sl_lc,
+                        "target": {"target_kind": "surfaces", "surface_ids": sl_surfs},
+                        "uniform_temperature_change": {"value": tc, "unit": "K"},
+                        "comment": getattr(sl, "comment", None) or None,
+                    }
+                    if dt is not None and float(dt) != 0.0:
+                        t_entry["temperature_gradient"] = {"value": float(dt), "unit": "K"}
+                    temperature_loads.append(t_entry)
+                    continue
+
+                sl_mag = getattr(sl, "uniform_magnitude", 0.0) or getattr(sl, "magnitude_1", 0.0) or 0.0
+                surface_loads.append({
+                    "id": sl_no,
+                    "load_case_id": sl_lc,
+                    "surface_ids": sl_surfs,
+                    "direction": _map_load_direction_str(getattr(sl, "load_direction", None), "global_z"),
+                    "magnitude": {"value": float(sl_mag), "unit": "N/m²"},
+                    "comment": getattr(sl, "comment", None) or None,
+                })
+
+            # Map LineSupports
+            line_supports = []
+            for ls in raw_line_supports:
+                ls_lines = [int(lid) for lid in getattr(ls, "lines", [])]
+                if not ls_lines:
+                    continue
+                line_supports.append({
+                    "id": int(ls.no),
+                    "name": str(getattr(ls, "name", f"LineSupport {ls.no}") or f"LineSupport {ls.no}"),
+                    "line_ids": ls_lines,
+                    "coordinate_system": "global",
+                    "translation_x": _map_support_spring(getattr(ls, "spring_x", None), None, "translation_x", ls.no),
+                    "translation_y": _map_support_spring(getattr(ls, "spring_y", None), None, "translation_y", ls.no),
+                    "translation_z": _map_support_spring(getattr(ls, "spring_z", None), None, "translation_z", ls.no),
+                    "rotation_x": _map_support_spring(getattr(ls, "rotational_restraint_x", None), None, "rotation_x", ls.no),
+                    "rotation_y": _map_support_spring(getattr(ls, "rotational_restraint_y", None), None, "rotation_y", ls.no),
+                    "rotation_z": _map_support_spring(getattr(ls, "rotational_restraint_z", None), None, "rotation_z", ls.no),
+                    "comment": getattr(ls, "comment", None) or None,
+                })
+
+            # Map StabilityAnalysisSettings
+            stability_analysis_settings = []
+            for st in raw_stability_settings:
+                st_raw = str(getattr(st, "analysis_type", "")).upper()
+                if "WITHOUT_EIGENVALUE" in st_raw:
+                    st_kind = "incremental_without_eigenvalue"
+                elif "WITH_EIGENVALUE" in st_raw:
+                    st_kind = "incremental_with_eigenvalue"
+                else:
+                    st_kind = "eigenvalue_method"
+                stability_analysis_settings.append({
+                    "id": int(st.no),
+                    "name": str(getattr(st, "name", f"Stability {st.no}") or f"Stability {st.no}"),
+                    "analysis_type": st_kind,
+                    "number_of_lowest_eigenvalues": max(1, int(getattr(st, "number_of_lowest_eigenvalues", 4) or 4)),
+                    "comment": getattr(st, "comment", None) or None,
+                })
+
+            # Map ModalAnalysisSettings
+            modal_analysis_settings = []
+            for ms in raw_modal_settings:
+                mm_raw = str(getattr(ms, "mass_matrix_type", "")).upper()
+                if "CONSISTENT" in mm_raw:
+                    mm_type = "consistent"
+                elif "ROTATIONAL" in mm_raw:
+                    mm_type = "diagonal_lumped_with_rotational"
+                else:
+                    mm_type = "diagonal_lumped"
+                modal_analysis_settings.append({
+                    "id": int(ms.no),
+                    "name": str(getattr(ms, "name", f"Modal {ms.no}") or f"Modal {ms.no}"),
+                    "mode_count": max(1, int(getattr(ms, "number_of_modes", 4) or 4)),
+                    "mass_matrix_type": mm_type,
+                    "eigen_solver": "lanczos",
+                    "comment": getattr(ms, "comment", None) or None,
+                })
+
+            # Map Accelerograms
+            accelerograms = []
+            for acc in raw_accelerograms:
+                samples = []
+                tbl = getattr(acc, "user_defined_accelerogram", None)
+                if tbl is not None:
+                    for row in getattr(tbl, "rows", []):
+                        t_v = float(getattr(row, "time", 0.0) or 0.0)
+                        ax_v = getattr(row, "acceleration_x", None)
+                        ay_v = getattr(row, "acceleration_y", None)
+                        az_v = getattr(row, "acceleration_z", None)
+                        a_v = ax_v if ax_v is not None else (ay_v if ay_v is not None else (az_v if az_v is not None else 0.0))
+                        samples.append({
+                            "time": {"value": t_v, "unit": "s"},
+                            "acceleration": {"value": float(a_v), "unit": "m/s²"},
+                        })
+                accelerograms.append({
+                    "id": int(acc.no),
+                    "name": str(getattr(acc, "name", f"Accelerogram {acc.no}") or f"Accelerogram {acc.no}"),
+                    "source_kind": "measured_station",
+                    "unit_tag": "m_per_s2",
+                    "samples": samples,
+                    "provenance": "measured",
+                    "comment": getattr(acc, "comment", None) or None,
+                })
+
+            # Map TimeHistoryAnalysisSettings & DampingDefinitions
+            damping_definitions = []
+            time_history_analysis_settings = []
+            for idx, ths in enumerate(raw_th_settings):
+                did = idx + 1
+                dtype_raw = str(getattr(ths, "damping_type", "")).upper()
+                if "RAYLEIGH" in dtype_raw:
+                    alpha_v = float(getattr(ths, "rayleigh_damping_parameter_alpha", 0.1) or 0.1)
+                    beta_v = float(getattr(ths, "rayleigh_damping_parameter_beta", 0.001) or 0.001)
+                    damping_model = {
+                        "model_kind": "rayleigh_damping",
+                        "alpha_mass_coeff": {"value": alpha_v, "unit": "1/s"},
+                        "beta_stiffness_coeff": {"value": beta_v, "unit": "s"},
+                    }
+                else:
+                    zeta_v = float(getattr(ths, "lehrs_damping_constant", 0.02) or 0.02)
+                    damping_model = {
+                        "model_kind": "constant_modal_damping",
+                        "damping_ratio": min(0.99, max(0.0, zeta_v)),
+                    }
+                damping_definitions.append({
+                    "id": did,
+                    "name": f"Damping {ths.no}",
+                    "model": damping_model,
+                    "provenance": "assumed",
+                })
+                dt_v = float(getattr(ths, "time_step_for_calculation", 0.0) or getattr(ths, "saved_time_step", 0.0) or 0.01)
+                dur_v = float(getattr(ths, "maximum_time", 0.0) or dt_v)
+                time_history_analysis_settings.append({
+                    "id": int(ths.no),
+                    "name": str(getattr(ths, "name", f"TH Settings {ths.no}") or f"TH Settings {ths.no}"),
+                    "integration_scheme": "newmark_beta",
+                    "time_step": {"value": dt_v, "unit": "s"},
+                    "duration": {"value": dur_v, "unit": "s"},
+                    "damping_id": did,
+                    "comment": getattr(ths, "comment", None) or None,
+                })
+
+            # Map LoadToMassConversions from StaticAnalysisSettings when mass_conversion_enabled
+            load_to_mass_conversions = []
+            for st in raw_static_settings:
+                if getattr(st, "mass_conversion_enabled", False):
+                    load_to_mass_conversions.append({
+                        "id": len(load_to_mass_conversions) + 1,
+                        "name": f"Mass Conversion ({st.no})",
+                        "load_case_id": load_cases[0]["id"] if load_cases else 1,
+                        "factor": float(getattr(st, "mass_conversion_factor_in_direction_z", 1.0) or 1.0),
+                        "mass_directions": [True, True, True],
+                    })
+
+            # Map ResponseSpectra & SpectralAnalysisSettings
+            response_spectra = []
+            for sp in raw_response_spectra:
+                pts = []
+                tbl = getattr(sp, "user_defined_response_spectrum", None)
+                if tbl is not None:
+                    for row in getattr(tbl, "rows", []):
+                        pts.append({
+                            "period": {"value": float(getattr(row, "period", 0.0) or 0.0), "unit": "s"},
+                            "acceleration": {"value": float(getattr(row, "acceleration", 0.0) or 0.0), "unit": "m/s²"},
+                        })
+                response_spectra.append({
+                    "id": int(sp.no),
+                    "name": str(getattr(sp, "name", f"Spectrum {sp.no}") or f"Spectrum {sp.no}"),
+                    "damping_ratio": float(getattr(sp, "damping", 0.05) or 0.05),
+                    "points": pts,
+                    "comment": getattr(sp, "comment", None) or None,
+                })
+
+            spectral_analysis_settings = []
+            for ss in raw_spectral_settings:
+                comb_raw = str(getattr(ss, "combination_rule_for_periodic_responses", "")).upper()
+                spectral_analysis_settings.append({
+                    "id": int(ss.no),
+                    "name": str(getattr(ss, "name", f"Spectral {ss.no}") or f"Spectral {ss.no}"),
+                    "modal_analysis_setting_id": modal_analysis_settings[0]["id"] if modal_analysis_settings else 1,
+                    "response_spectrum_id": response_spectra[0]["id"] if response_spectra else 1,
+                    "combination_rule": "cqc" if "CQC" in comb_raw else "srss",
+                    "directional_combination": "srss",
+                    "excitation_direction": "x",
+                    "scale_factor": 1.0,
+                    "comment": getattr(ss, "comment", None) or None,
+                })
+
+            inspected_out: Dict[str, Any] = {
                 "metadata": {
                     "model_name": model_name,
                     "model_id": str(model_id_val) if model_id_val else None,
@@ -2768,6 +3616,29 @@ class RfemClient:
                 "nodal_moments": nodal_moments,
                 "member_loads": member_loads,
             }
+            for ext_key, ext_val in (
+                ("orthotropic_materials", orthotropic_materials),
+                ("surface_thicknesses", surface_thicknesses),
+                ("surfaces", surfaces),
+                ("line_supports", line_supports),
+                ("semi_rigid_joints", semi_rigid_joints),
+                ("nodal_masses", nodal_masses),
+                ("load_to_mass_conversions", load_to_mass_conversions),
+                ("damping_definitions", damping_definitions),
+                ("modal_analysis_settings", modal_analysis_settings),
+                ("accelerograms", accelerograms),
+                ("time_history_analysis_settings", time_history_analysis_settings),
+                ("time_history_cases", time_history_cases),
+                ("surface_loads", surface_loads),
+                ("line_loads", line_loads),
+                ("temperature_loads", temperature_loads),
+                ("stability_analysis_settings", stability_analysis_settings),
+                ("response_spectra", response_spectra),
+                ("spectral_analysis_settings", spectral_analysis_settings),
+            ):
+                if ext_val:
+                    inspected_out[ext_key] = ext_val
+            return inspected_out
         except RfemClientError:
             raise
         except Exception as exc:
@@ -2858,12 +3729,18 @@ class RfemClient:
                 "accelerograms",
                 "time_history_analysis_settings",
                 "time_history_cases",
+                "surface_loads",
+                "line_loads",
+                "temperature_loads",
+                "stability_analysis_settings",
+                "response_spectra",
+                "spectral_analysis_settings",
             )
         )
         # CEMP per-operation Core request guardrail (NOT Dlubal's monthly subscription quota):
         # 3 setup/batch calls + at most 1 readback call per non-empty category
-        # (13 categories for 1D => max 16 <= 25; 25 categories for extended/dynamic => exact max 28).
-        max_core_budget = 28 if has_extended else 25
+        # (13 categories for 1D => max 16 <= 25; up to 31 categories for full H5 extended/dynamic => max 34 <= 36).
+        max_core_budget = 36 if has_extended else 25
         if estimated_core_requests > max_core_budget:
             raise RfemClientError(
                 "ERR_QUOTA_BUDGET_EXCEEDED",
@@ -2969,7 +3846,7 @@ class RfemClient:
                     base_data_pb2.BaseData.GeneralSettings.GLOBAL_AXES_ORIENTATION_ZUP
                 )
             provenance_comment = (
-                f"Created by CEMP (M6.3) | Project: {project_id} | Rev: {revision} | PlanHash: {plan_hash[:16]}"
+                f"Created by CEMP ({IMPLEMENTATION_VERSION}) | Project: {project_id} | Rev: {revision} | PlanHash: {plan_hash[:16]}"
             )
             base_data.main.model_description = provenance_comment
             try:
@@ -3353,27 +4230,27 @@ class RfemClient:
                 )
 
             # l. MemberLoads with explicit direction validation (no silent fallback)
-            for ml in plan.get("member_loads", []):
-                d_str = str(ml.get("direction", "")).lower()
-                if d_str == "global_x":
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_X_OR_USER_DEFINED_U_TRUE_LENGTH
-                elif d_str == "global_y":
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_Y_OR_USER_DEFINED_V_TRUE_LENGTH
-                elif d_str == "global_z":
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_GLOBAL_Z_OR_USER_DEFINED_W_TRUE_LENGTH
-                elif d_str == "local_x":
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_LOCAL_X
-                elif d_str == "local_y":
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_LOCAL_Y
-                elif d_str == "local_z":
-                    mdir = loads.MemberLoad.LOAD_DIRECTION_LOCAL_Z
-                else:
+            def _resolve_load_direction_enum(load_cls: Any, d_str: str, ctx: str) -> Any:
+                d_low = str(d_str or "").lower()
+                attr_map = {
+                    "global_x": "LOAD_DIRECTION_GLOBAL_X_OR_USER_DEFINED_U_TRUE_LENGTH",
+                    "global_y": "LOAD_DIRECTION_GLOBAL_Y_OR_USER_DEFINED_V_TRUE_LENGTH",
+                    "global_z": "LOAD_DIRECTION_GLOBAL_Z_OR_USER_DEFINED_W_TRUE_LENGTH",
+                    "local_x": "LOAD_DIRECTION_LOCAL_X",
+                    "local_y": "LOAD_DIRECTION_LOCAL_Y",
+                    "local_z": "LOAD_DIRECTION_LOCAL_Z",
+                }
+                attr = attr_map.get(d_low)
+                if attr is None or not hasattr(load_cls, attr):
                     raise RfemClientError(
                         "ERR_UNSUPPORTED_LOAD_DIRECTION",
-                        f"Member load {ml['id']} has invalid or unspecified load direction: '{ml.get('direction')}'. Must be one of: global_x, global_y, global_z, local_x, local_y, local_z.",
+                        f"{ctx} has invalid or unspecified load direction: '{d_str}'. Must be one of: global_x, global_y, global_z, local_x, local_y, local_z.",
                         retryable=False,
                     )
+                return getattr(load_cls, attr)
 
+            for ml in plan.get("member_loads", []):
+                mdir = _resolve_load_direction_enum(loads.MemberLoad, ml.get("direction", ""), f"Member load {ml['id']}")
                 object_list.append(
                     loads.MemberLoad(
                         no=ml["id"],
@@ -3449,12 +4326,48 @@ class RfemClient:
                     object_list.append(structure_core.Thickness(**th_kwargs))
 
             if hasattr(structure_core, "Surface"):
+                existing_line_pairs: Dict[Tuple[int, int], int] = {}
+                max_line_no = 0
+                for line in plan.get("lines", []):
+                    l_no = int(line["id"])
+                    max_line_no = max(max_line_no, l_no)
+                    nids = [int(x) for x in line.get("node_ids", [])]
+                    if len(nids) >= 2:
+                        existing_line_pairs[(nids[0], nids[-1])] = l_no
+                        existing_line_pairs[(nids[-1], nids[0])] = l_no
+                next_auto_line_no = max(max_line_no + 1, 100001)
+
+                def _ensure_polygon_boundary_lines(b_nodes: List[int]) -> List[int]:
+                    nonlocal next_auto_line_no
+                    blines: List[int] = []
+                    for i in range(len(b_nodes)):
+                        a = int(b_nodes[i])
+                        b = int(b_nodes[(i + 1) % len(b_nodes)])
+                        lid = existing_line_pairs.get((a, b))
+                        if lid is None:
+                            lid = next_auto_line_no
+                            next_auto_line_no += 1
+                            existing_line_pairs[(a, b)] = lid
+                            existing_line_pairs[(b, a)] = lid
+                            object_list.append(
+                                structure_core.Line(
+                                    no=lid,
+                                    type=structure_core.Line.TYPE_POLYLINE,
+                                    definition_nodes=[a, b],
+                                )
+                            )
+                        blines.append(lid)
+                    return blines
+
                 for surf in plan.get("surfaces", []):
+                    b_lines = [int(x) for x in (surf.get("boundary_line_ids") or [])]
+                    if not b_lines and surf.get("boundary_node_ids"):
+                        b_lines = _ensure_polygon_boundary_lines([int(x) for x in surf["boundary_node_ids"]])
                     s_kwargs: Dict[str, Any] = {
                         "no": surf["id"],
-                        "name": surf["name"],
                         "thickness": surf["thickness_id"],
-                        "boundary_lines": surf.get("boundary_line_ids", []),
+                        "boundary_lines": b_lines,
+                        "comment": surf.get("name") or surf.get("comment") or f"Surface {surf['id']}",
                     }
                     stype_map = {
                         "standard": "TYPE_STANDARD",
@@ -3468,10 +4381,13 @@ class RfemClient:
                     object_list.append(structure_core.Surface(**s_kwargs))
                     if hasattr(structure_core, "Opening"):
                         for op in surf.get("openings", []):
+                            op_blines = [int(x) for x in (op.get("boundary_line_ids") or [])]
+                            if not op_blines and op.get("boundary_node_ids"):
+                                op_blines = _ensure_polygon_boundary_lines([int(x) for x in op["boundary_node_ids"]])
                             object_list.append(
                                 structure_core.Opening(
                                     no=op["id"],
-                                    boundary_lines=op.get("boundary_line_ids", []),
+                                    boundary_lines=op_blines,
                                 )
                             )
 
@@ -3509,7 +4425,14 @@ class RfemClient:
                     return _extract_quantity_float(dof_spec.get("stiffness"), "stiffness", f"SemiRigidJoint {jt['id']}")
 
                 if hasattr(types_for_nodes, "NodalSupport"):
-                    # Preserve node_id connectivity without colliding with existing NodalSupport numbering
+                    joint_tag = json.dumps({
+                        "id": int(jt["id"]),
+                        "name": jt.get("name", f"Joint {jt['id']}"),
+                        "connection_kind": jt.get("connection_kind", "semi_rigid"),
+                        "connected_member_ids": jt.get("connected_member_ids", []),
+                        "connected_surface_ids": jt.get("connected_surface_ids", []),
+                        "provenance": jt.get("provenance", "assumed"),
+                    }, ensure_ascii=True, separators=(",", ":"))
                     object_list.append(
                         types_for_nodes.NodalSupport(
                             no=100000 + int(jt["id"]),
@@ -3520,20 +4443,28 @@ class RfemClient:
                             rotational_restraint_x=_jt_dof_val(jt.get("rotation_x", {})),
                             rotational_restraint_y=_jt_dof_val(jt.get("rotation_y", {})),
                             rotational_restraint_z=_jt_dof_val(jt.get("rotation_z", {})),
+                            comment=f"[CEMP_JOINT:{joint_tag}]",
                         )
                     )
 
+            # NodalMass mapped onto RFEM NodalLoad(LOAD_TYPE_MASS)
+            mass_lc_id = plan["load_cases"][0]["id"] if plan.get("load_cases") else 1
             for nm in plan.get("nodal_masses", []):
-                if hasattr(loads, "NodalMass"):
-                    object_list.append(
-                        loads.NodalMass(
-                            no=nm["id"],
-                            nodes=[nm["node_id"]],
-                            mass_x=_extract_quantity_float(nm.get("mass_x"), "mass_x", f"NodalMass {nm['id']}"),
-                            mass_y=_extract_quantity_float(nm.get("mass_y"), "mass_y", f"NodalMass {nm['id']}"),
-                            mass_z=_extract_quantity_float(nm.get("mass_z"), "mass_z", f"NodalMass {nm['id']}"),
-                        )
+                nl_no = next_rfem_load_no
+                next_rfem_load_no += 1
+                object_list.append(
+                    loads.NodalLoad(
+                        no=nl_no,
+                        nodes=[nm["node_id"]],
+                        load_case=mass_lc_id,
+                        load_type=loads.NodalLoad.LOAD_TYPE_MASS,
+                        individual_mass_components=True,
+                        mass_x=_extract_quantity_float(nm.get("mass_x"), "mass_x", f"NodalMass {nm['id']}"),
+                        mass_y=_extract_quantity_float(nm.get("mass_y"), "mass_y", f"NodalMass {nm['id']}"),
+                        mass_z=_extract_quantity_float(nm.get("mass_z"), "mass_z", f"NodalMass {nm['id']}"),
+                        comment=f"[CEMP_MASS:{nm['id']}]",
                     )
+                )
 
             if hasattr(loading, "ModalAnalysisSettings"):
                 for ms in plan.get("modal_analysis_settings", []):
@@ -3547,21 +4478,164 @@ class RfemClient:
 
             if dynamic_loads_mod is not None and hasattr(dynamic_loads_mod, "Accelerogram"):
                 for acc in plan.get("accelerograms", []):
+                    acc_obj = dynamic_loads_mod.Accelerogram(
+                        no=acc["id"],
+                        name=acc["name"],
+                    )
+                    if hasattr(acc_obj, "user_defined_accelerogram"):
+                        for idx, s in enumerate(acc.get("samples") or []):
+                            row = acc_obj.user_defined_accelerogram.rows.add()
+                            row.no = idx + 1
+                            row.time = _extract_quantity_float(s.get("time"), "time", f"Accelerogram {acc['id']}")
+                            row.acceleration_x = _extract_quantity_float(s.get("acceleration"), "acceleration", f"Accelerogram {acc['id']}")
+                    object_list.append(acc_obj)
+
+            damping_by_id = {int(d["id"]): d for d in plan.get("damping_definitions", [])}
+            if hasattr(loading, "TimeHistoryAnalysisSettings"):
+                for ths in plan.get("time_history_analysis_settings", []):
+                    dt_val = _extract_quantity_float(ths["time_step"], "time_step", f"TimeHistoryAnalysisSettings {ths['id']}")
+                    dur_val = _extract_quantity_float(ths["duration"], "duration", f"TimeHistoryAnalysisSettings {ths['id']}")
+                    ths_kwargs: Dict[str, Any] = {
+                        "no": ths["id"],
+                        "name": ths.get("name", f"TH Settings {ths['id']}"),
+                        "maximum_time": dur_val,
+                        "saved_time_step": dt_val,
+                        "time_step_for_calculation": dt_val,
+                    }
+                    d_def = damping_by_id.get(int(ths.get("damping_id", -1)))
+                    if d_def:
+                        d_model = d_def.get("model") or {}
+                        dkind = str(d_model.get("model_kind", "")).lower()
+                        if dkind == "constant_modal_damping" and hasattr(loading.TimeHistoryAnalysisSettings, "DAMPING_TYPE_LEHRS_CONSTANT"):
+                            ths_kwargs["damping_type"] = loading.TimeHistoryAnalysisSettings.DAMPING_TYPE_LEHRS_CONSTANT
+                            ths_kwargs["lehrs_damping_constant"] = float(d_model.get("damping_ratio", 0.02))
+                        elif dkind == "rayleigh_damping" and hasattr(loading.TimeHistoryAnalysisSettings, "DAMPING_TYPE_RAYLEIGH"):
+                            ths_kwargs["damping_type"] = loading.TimeHistoryAnalysisSettings.DAMPING_TYPE_RAYLEIGH
+                            ths_kwargs["rayleigh_damping_parameter_alpha"] = _extract_quantity_float(d_model.get("alpha_mass_coeff"), "alpha_mass_coeff", "Damping")
+                            ths_kwargs["rayleigh_damping_parameter_beta"] = _extract_quantity_float(d_model.get("beta_stiffness_coeff"), "beta_stiffness_coeff", "Damping")
+                    object_list.append(loading.TimeHistoryAnalysisSettings(**ths_kwargs))
+
+            if hasattr(loading.LoadCase, "ANALYSIS_TYPE_TIME_HISTORY"):
+                for thc in plan.get("time_history_cases", []):
+                    ex0 = (thc.get("excitations") or [{}])[0]
+                    thc_kwargs: Dict[str, Any] = {
+                        "no": thc["id"],
+                        "name": thc.get("name", f"TH Case {thc['id']}"),
+                        "analysis_type": loading.LoadCase.ANALYSIS_TYPE_TIME_HISTORY,
+                        "time_history_analysis_settings": int(thc["analysis_setting_id"]),
+                    }
+                    if ex0.get("accelerogram_id"):
+                        thc_kwargs["time_history_accelerogram"] = int(ex0["accelerogram_id"])
+                    for ex in thc.get("excitations") or []:
+                        ax = str(ex.get("axis", "x")).lower()
+                        sf = float(ex.get("scale_factor", 1.0))
+                        if ax in ("x", "y", "z"):
+                            thc_kwargs[f"time_history_factor_{ax}"] = sf
+                    object_list.append(loading.LoadCase(**thc_kwargs))
+
+            # H5 extended loads & settings: SurfaceLoad, LineLoad, TemperatureLoad, Stability, ResponseSpectrum, Spectral
+            if hasattr(loads, "SurfaceLoad"):
+                for sl in plan.get("surface_loads", []):
+                    sdir = _resolve_load_direction_enum(loads.SurfaceLoad, sl.get("direction", ""), f"Surface load {sl['id']}")
                     object_list.append(
-                        dynamic_loads_mod.Accelerogram(
-                            no=acc["id"],
-                            name=acc["name"],
+                        loads.SurfaceLoad(
+                            no=sl["id"],
+                            surfaces=sl.get("surface_ids", []),
+                            load_case=sl["load_case_id"],
+                            load_type=loads.SurfaceLoad.LOAD_TYPE_FORCE,
+                            load_distribution=loads.SurfaceLoad.LOAD_DISTRIBUTION_UNIFORM,
+                            load_direction=sdir,
+                            uniform_magnitude=float(_extract_quantity_float(sl.get("magnitude"), "magnitude", f"SurfaceLoad {sl['id']}")),
                         )
                     )
 
-            if hasattr(loading, "TimeHistoryAnalysisSettings"):
-                for ths in plan.get("time_history_analysis_settings", []):
+            if hasattr(loads, "LineLoad"):
+                for ll in plan.get("line_loads", []):
+                    ldir = _resolve_load_direction_enum(loads.LineLoad, ll.get("direction", ""), f"Line load {ll['id']}")
                     object_list.append(
-                        loading.TimeHistoryAnalysisSettings(
-                            no=ths["id"],
-                            name=ths.get("name", f"TH Settings {ths['id']}"),
-                            time_step=_extract_quantity_float(ths["time_step"], "time_step", f"TimeHistoryAnalysisSettings {ths['id']}"),
-                            maximum_time=_extract_quantity_float(ths["duration"], "duration", f"TimeHistoryAnalysisSettings {ths['id']}"),
+                        loads.LineLoad(
+                            no=ll["id"],
+                            lines=ll.get("line_ids", []),
+                            load_case=ll["load_case_id"],
+                            load_type=loads.LineLoad.LOAD_TYPE_FORCE,
+                            load_distribution=loads.LineLoad.LOAD_DISTRIBUTION_UNIFORM,
+                            load_direction=ldir,
+                            magnitude=float(_extract_quantity_float(ll.get("magnitude"), "magnitude", f"LineLoad {ll['id']}")),
+                        )
+                    )
+
+            for tl in plan.get("temperature_loads", []):
+                tgt = tl.get("target") or {}
+                tkind = str(tgt.get("target_kind", "")).lower()
+                tc_val = _extract_quantity_float(tl.get("uniform_temperature_change"), "uniform_temperature_change", f"TemperatureLoad {tl['id']}")
+                grad_val = (
+                    _extract_quantity_float(tl["temperature_gradient"], "temperature_gradient", f"TemperatureLoad {tl['id']}")
+                    if tl.get("temperature_gradient") is not None
+                    else 0.0
+                )
+                if tkind == "members":
+                    object_list.append(
+                        loads.MemberLoad(
+                            no=tl["id"],
+                            members=tgt.get("member_ids", []),
+                            load_case=tl["load_case_id"],
+                            load_type=loads.MemberLoad.LOAD_TYPE_TEMPERATURE,
+                            load_distribution=loads.MemberLoad.LOAD_DISTRIBUTION_UNIFORM,
+                            magnitude_t_c=tc_val,
+                            magnitude_delta_t=grad_val,
+                        )
+                    )
+                elif tkind == "surfaces" and hasattr(loads, "SurfaceLoad"):
+                    object_list.append(
+                        loads.SurfaceLoad(
+                            no=tl["id"],
+                            surfaces=tgt.get("surface_ids", []),
+                            load_case=tl["load_case_id"],
+                            load_type=loads.SurfaceLoad.LOAD_TYPE_TEMPERATURE,
+                            load_distribution=loads.SurfaceLoad.LOAD_DISTRIBUTION_UNIFORM,
+                            uniform_magnitude_t_c=tc_val,
+                            uniform_magnitude_delta_t=grad_val,
+                        )
+                    )
+
+            if hasattr(loading, "StabilityAnalysisSettings"):
+                for st in plan.get("stability_analysis_settings", []):
+                    st_kind = str(st.get("analysis_type", "eigenvalue_method")).lower()
+                    st_enum = loading.StabilityAnalysisSettings.ANALYSIS_TYPE_EIGENVALUE_METHOD
+                    if st_kind == "incremental_without_eigenvalue":
+                        st_enum = loading.StabilityAnalysisSettings.ANALYSIS_TYPE_INCREMENTALY_METHOD_WITHOUT_EIGENVALUE
+                    elif st_kind == "incremental_with_eigenvalue":
+                        st_enum = loading.StabilityAnalysisSettings.ANALYSIS_TYPE_INCREMENTALY_METHOD_WITH_EIGENVALUE
+                    object_list.append(
+                        loading.StabilityAnalysisSettings(
+                            no=st["id"],
+                            name=st.get("name", f"Stability {st['id']}"),
+                            analysis_type=st_enum,
+                            number_of_lowest_eigenvalues=int(st.get("number_of_lowest_eigenvalues", 4)),
+                        )
+                    )
+
+            if dynamic_loads_mod is not None and hasattr(dynamic_loads_mod, "ResponseSpectrum"):
+                for sp in plan.get("response_spectra", []):
+                    sp_obj = dynamic_loads_mod.ResponseSpectrum(
+                        no=sp["id"],
+                        name=sp.get("name", f"Spectrum {sp['id']}"),
+                        damping=float(sp.get("damping_ratio", 0.05)),
+                    )
+                    if hasattr(sp_obj, "user_defined_response_spectrum"):
+                        for idx, pt in enumerate(sp.get("points") or []):
+                            row = sp_obj.user_defined_response_spectrum.rows.add()
+                            row.no = idx + 1
+                            row.period = _extract_quantity_float(pt.get("period"), "period", f"ResponseSpectrum {sp['id']}")
+                            row.acceleration = _extract_quantity_float(pt.get("acceleration"), "acceleration", f"ResponseSpectrum {sp['id']}")
+                    object_list.append(sp_obj)
+
+            if hasattr(loading, "SpectralAnalysisSettings"):
+                for ss in plan.get("spectral_analysis_settings", []):
+                    object_list.append(
+                        loading.SpectralAnalysisSettings(
+                            no=ss["id"],
+                            name=ss.get("name", f"Spectral {ss['id']}"),
                         )
                     )
 
@@ -3590,10 +4664,14 @@ class RfemClient:
                     (structure_core, "Surface", "OBJECT_TYPE_SURFACE"),
                     (structure_core, "Opening", "OBJECT_TYPE_OPENING"),
                     (types_for_lines, "LineSupport", "OBJECT_TYPE_LINE_SUPPORT"),
-                    (loads, "NodalMass", "OBJECT_TYPE_NODAL_MASS"),
+                    (loads, "LineLoad", "OBJECT_TYPE_LINE_LOAD"),
+                    (loads, "SurfaceLoad", "OBJECT_TYPE_SURFACE_LOAD"),
+                    (loading, "StabilityAnalysisSettings", "OBJECT_TYPE_STABILITY_ANALYSIS_SETTINGS"),
                     (loading, "ModalAnalysisSettings", "OBJECT_TYPE_MODAL_ANALYSIS_SETTINGS"),
                     (dynamic_loads_mod, "Accelerogram", "OBJECT_TYPE_ACCELEROGRAM"),
+                    (dynamic_loads_mod, "ResponseSpectrum", "OBJECT_TYPE_RESPONSE_SPECTRUM"),
                     (loading, "TimeHistoryAnalysisSettings", "OBJECT_TYPE_TIME_HISTORY_ANALYSIS_SETTINGS"),
+                    (loading, "SpectralAnalysisSettings", "OBJECT_TYPE_SPECTRAL_ANALYSIS_SETTINGS"),
                     (loading, "DesignSituation", "OBJECT_TYPE_DESIGN_SITUATION"),
                 )
                 for mod_obj, cls_name, enum_name in opt_map:
@@ -3692,6 +4770,12 @@ class RfemClient:
                 "accelerograms": len(plan.get("accelerograms", [])),
                 "time_history_analysis_settings": len(plan.get("time_history_analysis_settings", [])),
                 "time_history_cases": len(plan.get("time_history_cases", [])),
+                "surface_loads": len(plan.get("surface_loads", [])),
+                "line_loads": len(plan.get("line_loads", [])),
+                "temperature_loads": len(plan.get("temperature_loads", [])),
+                "stability_analysis_settings": len(plan.get("stability_analysis_settings", [])),
+                "response_spectra": len(plan.get("response_spectra", [])),
+                "spectral_analysis_settings": len(plan.get("spectral_analysis_settings", [])),
             }
 
             return {
@@ -3774,6 +4858,12 @@ class RfemClient:
             "accelerograms": len(plan.get("accelerograms", [])),
             "time_history_analysis_settings": len(plan.get("time_history_analysis_settings", [])),
             "time_history_cases": len(plan.get("time_history_cases", [])),
+            "surface_loads": len(plan.get("surface_loads", [])),
+            "line_loads": len(plan.get("line_loads", [])),
+            "temperature_loads": len(plan.get("temperature_loads", [])),
+            "stability_analysis_settings": len(plan.get("stability_analysis_settings", [])),
+            "response_spectra": len(plan.get("response_spectra", [])),
+            "spectral_analysis_settings": len(plan.get("spectral_analysis_settings", [])),
         }
 
         return {
@@ -4160,12 +5250,52 @@ class RfemClient:
             ("accelerograms", "Accelerogram"),
             ("time_history_analysis_settings", "TimeHistoryAnalysisSettings"),
             ("time_history_cases", "TimeHistoryCase"),
+            ("surface_loads", "SurfaceLoad"),
+            ("line_loads", "LineLoad"),
+            ("temperature_loads", "TemperatureLoad"),
+            ("stability_analysis_settings", "StabilityAnalysisSettings"),
+            ("response_spectra", "ResponseSpectrum"),
+            ("spectral_analysis_settings", "SpectralAnalysisSettings"),
         ):
             p_map = {item["id"]: item for item in plan.get(col_key, [])}
             r_map = {item["id"]: item for item in readback.get(col_key, [])}
-            for eid in p_map:
+            for eid, pe in p_map.items():
                 if eid not in r_map:
                     discrepancies.append(f"{label} {eid} missing in readback model")
+                    continue
+                re_item = r_map[eid]
+                if col_key == "surface_loads":
+                    if pe.get("load_case_id") != re_item.get("load_case_id"):
+                        discrepancies.append(f"SurfaceLoad {eid} load_case_id mismatch")
+                    if set(pe.get("surface_ids", [])) != set(re_item.get("surface_ids", [])):
+                        discrepancies.append(f"SurfaceLoad {eid} surface_ids mismatch")
+                    if abs(_q(pe, "magnitude") - _q(re_item, "magnitude")) > max(tol, 0.01):
+                        discrepancies.append(f"SurfaceLoad {eid} magnitude mismatch")
+                elif col_key == "line_loads":
+                    if pe.get("load_case_id") != re_item.get("load_case_id"):
+                        discrepancies.append(f"LineLoad {eid} load_case_id mismatch")
+                    if set(pe.get("line_ids", [])) != set(re_item.get("line_ids", [])):
+                        discrepancies.append(f"LineLoad {eid} line_ids mismatch")
+                    if abs(_q(pe, "magnitude") - _q(re_item, "magnitude")) > max(tol, 0.01):
+                        discrepancies.append(f"LineLoad {eid} magnitude mismatch")
+                elif col_key == "temperature_loads":
+                    if pe.get("load_case_id") != re_item.get("load_case_id"):
+                        discrepancies.append(f"TemperatureLoad {eid} load_case_id mismatch")
+                    if abs(_q(pe, "uniform_temperature_change") - _q(re_item, "uniform_temperature_change")) > max(tol, 0.01):
+                        discrepancies.append(f"TemperatureLoad {eid} uniform_temperature_change mismatch")
+                    if abs(_q(pe, "temperature_gradient") - _q(re_item, "temperature_gradient")) > max(tol, 0.01):
+                        discrepancies.append(f"TemperatureLoad {eid} temperature_gradient mismatch")
+                elif col_key == "stability_analysis_settings":
+                    if int(pe.get("number_of_lowest_eigenvalues", 0)) != int(re_item.get("number_of_lowest_eigenvalues", 0)):
+                        discrepancies.append(f"StabilityAnalysisSettings {eid} eigenvalue count mismatch")
+                elif col_key == "response_spectra":
+                    if len(pe.get("points", [])) != len(re_item.get("points", [])):
+                        discrepancies.append(f"ResponseSpectrum {eid} point count mismatch")
+                elif col_key == "spectral_analysis_settings":
+                    if (pe.get("modal_analysis_setting_id") or pe.get("modal_setting_id")) != (re_item.get("modal_analysis_setting_id") or re_item.get("modal_setting_id")):
+                        discrepancies.append(f"SpectralAnalysisSettings {eid} modal_analysis_setting_id mismatch")
+                    if (pe.get("combination_rule") or pe.get("modal_combination")) != (re_item.get("combination_rule") or re_item.get("modal_combination")):
+                        discrepancies.append(f"SpectralAnalysisSettings {eid} combination_rule mismatch")
 
         plan_canonical = json.dumps(plan, sort_keys=True, ensure_ascii=True)
         read_canonical = json.dumps(readback, sort_keys=True, ensure_ascii=True)
@@ -5246,12 +6376,14 @@ class RfemClient:
         expected_model_id: Optional[str] = None,
         loading_filter: Optional[Any] = None,
         include_dynamic: bool = False,
+        include_surface_results: bool = False,
     ) -> Dict[str, Any]:
         """
         Extracts normalized linear-static structural results from an already-solved RFEM 6 model:
         1. Global nodal displacements & rotations (m, rad)
         2. Global nodal support reactions (N, N·m)
         3. Member-local internal forces along member stations (m, N, N·m)
+        4. Optional surface basic internal forces & moments (`m_x`, `m_y`, `m_xy`, `n_x`, `n_y`, `n_xy`, `v_x`, `v_y`)
 
         When `include_dynamic=True`, also extracts dynamic results separately into `dynamic_result_set`
         using `cemp.structural.dynamic_results.v1`, never mixing dynamic rows into static `result_set`.
@@ -5262,6 +6394,7 @@ class RfemClient:
                 target_model_name=target_model_name,
                 expected_model_id=expected_model_id,
                 loading_filter=loading_filter,
+                include_surface_results=include_surface_results,
             )
             if include_dynamic:
                 dyn = self._mock_extract_dynamic_results(
@@ -5293,6 +6426,7 @@ class RfemClient:
                 target_model_name=target_model_name,
                 expected_model_id=expected_model_id,
                 loading_filter=loading_filter,
+                include_surface_results=include_surface_results,
             )
             if include_dynamic:
                 dyn = self._extract_dynamic_results_connected(
@@ -5395,10 +6529,19 @@ class RfemClient:
             )
 
         modal_enum = getattr(rfem_results, "MODAL_ANALYSIS_EFFECTIVE_MODAL_MASSES", None)
+        mode_shape_enum = getattr(
+            rfem_results,
+            "MODAL_ANALYSIS_NODES_MODE_SHAPE",
+            getattr(rfem_results, "MODAL_ANALYSIS_MODE_SHAPES_BY_NODE_TABLE", None),
+        )
         th_enum = getattr(
             rfem_results,
-            "TIME_HISTORY_ANALYSIS_NODES_DEFORMATIONS",
-            getattr(rfem_results, "TIME_HISTORY_ANALYSIS_ENVELOPE_NODES_DEFORMATIONS", None),
+            "TIME_HISTORY_ANALYSIS_NODES_GLOBAL_DEFORMATIONS",
+            getattr(
+                rfem_results,
+                "TIME_HISTORY_ANALYSIS_NODES_DEFORMATIONS",
+                getattr(rfem_results, "TIME_HISTORY_ANALYSIS_ENVELOPE_NODES_DEFORMATIONS", None),
+            ),
         )
         if modal_enum is None and th_enum is None:
             meter.query_subscription_after()
@@ -5409,6 +6552,7 @@ class RfemClient:
                 details=_meter_telemetry_fields(meter),
             )
 
+        warnings: List[str] = []
         modal_tbl = None
         if modal_enum is not None:
             try:
@@ -5423,6 +6567,15 @@ class RfemClient:
                     retryable=False,
                     details=_meter_telemetry_fields(meter),
                 )
+
+        mode_shape_tbl = None
+        if mode_shape_enum is not None:
+            try:
+                mode_shape_tbl = app.get_results(results_type=mode_shape_enum, model_id=target_model)
+                meter.record_call("get_results:MODAL_ANALYSIS_NODES_MODE_SHAPE", is_core=True, success=True)
+            except Exception as exc:
+                meter.record_call("get_results:MODAL_ANALYSIS_NODES_MODE_SHAPE", is_core=True, success=False, error=redact_secrets(str(exc)))
+                warnings.append(f"Modal mode shapes unavailable: {redact_secrets(str(exc))}")
 
         th_tbl = None
         if th_enum is not None:
@@ -5452,12 +6605,14 @@ class RfemClient:
         dyn_set = normalize_rfem_dynamic_result_tables(
             modal_table=modal_tbl,
             time_history_table=th_tbl,
+            mode_shape_table=mode_shape_tbl,
             model_name=resolved_name,
             model_id=resolved_guid,
             modal_setting_id=modal_setting_id,
             default_time_history_case_id=(time_history_case_ids[0] if time_history_case_ids else 1),
             application_version=str(app_version) if app_version else None,
             api_version=_detect_dlubal_api_version(),
+            warnings=warnings,
         )
         return {
             "status": "DYNAMIC_RESULTS_EXTRACTED",
@@ -5477,6 +6632,7 @@ class RfemClient:
         target_model_name: Optional[str] = None,
         expected_model_id: Optional[str] = None,
         loading_filter: Optional[Any] = None,
+        include_surface_results: bool = False,
     ) -> Dict[str, Any]:
         """Connected implementation of RFEM 6 result extraction using an injected or live Application."""
         from dlubal.api.rfem import results as rfem_results
@@ -5623,6 +6779,35 @@ class RfemClient:
                 details=_meter_telemetry_fields(meter),
             )
 
+        # 4. Optional surface basic internal forces & moments (1 Core request when enabled)
+        surface_table = None
+        if include_surface_results:
+            surf_enum = getattr(
+                rfem_results,
+                "STATIC_ANALYSIS_SURFACES_BASIC_INTERNAL_FORCES_GRID_POINTS",
+                getattr(
+                    rfem_results,
+                    "STATIC_ANALYSIS_SURFACES_BASIC_INTERNAL_FORCES_MESH_NODES",
+                    None,
+                ),
+            )
+            if surf_enum is not None:
+                try:
+                    surface_table = app.get_results(
+                        results_type=surf_enum,
+                        filters=rpc_filters,
+                        model_id=target_model,
+                    )
+                    meter.record_call("get_results:STATIC_ANALYSIS_SURFACES_BASIC_INTERNAL_FORCES", is_core=True, success=True)
+                except Exception as exc:
+                    meter.record_call(
+                        "get_results:STATIC_ANALYSIS_SURFACES_BASIC_INTERNAL_FORCES",
+                        is_core=True,
+                        success=False,
+                        error=redact_secrets(str(exc)),
+                    )
+                    warnings.append(f"Surface internal forces unavailable: {redact_secrets(str(exc))}")
+
         meter.query_subscription_after()
         telemetry = _meter_telemetry_fields(meter)
 
@@ -5630,7 +6815,10 @@ class RfemClient:
             ("nodal_displacements", disp_table),
             ("support_reactions", react_table),
             ("member_internal_forces", force_table),
+            ("surface_internal_forces", surface_table),
         ):
+            if tbl is None:
+                continue
             w = getattr(tbl, "warning", "") or getattr(getattr(tbl, "data", None), "attrs", {}).get("dlubal_table_warning", "")
             if isinstance(w, str) and w.strip():
                 warnings.append(f"{tbl_name}: {redact_secrets(w.strip())}")
@@ -5639,6 +6827,7 @@ class RfemClient:
             displacements_table=disp_table,
             reactions_table=react_table,
             internal_forces_table=force_table,
+            surface_forces_table=surface_table,
             model_name=resolved_name,
             model_id=resolved_guid,
             application_version=str(app_version) if app_version else None,
@@ -5734,6 +6923,7 @@ class RfemClient:
         target_model_name: Optional[str] = None,
         expected_model_id: Optional[str] = None,
         loading_filter: Optional[Any] = None,
+        include_surface_results: bool = False,
     ) -> Dict[str, Any]:
         """Deterministic synthetic results extraction helper for test environments only."""
         from types import SimpleNamespace
@@ -5760,12 +6950,34 @@ class RfemClient:
             {"loading": "CO1", "member_no": 1, "location_x": 0.0, "n": -61215.0, "v_y": 0.0, "v_z": 7500.0, "m_t": 0.0, "m_y": -18500.0, "m_z": 0.0},
             {"loading": "CO1", "member_no": 1, "location_x": 3.0, "n": -61215.0, "v_y": 0.0, "v_z": 7500.0, "m_t": 0.0, "m_y": 4000.0, "m_z": 0.0},
         ])
+        surf_tbl = None
+        if include_surface_results:
+            surf_df = _make_tabular_frame([
+                {
+                    "loading": "CO1",
+                    "surface_no": 1,
+                    "grid_point_no": 1,
+                    "coordinate_x": 2.0,
+                    "coordinate_y": 2.0,
+                    "coordinate_z": 3.0,
+                    "m_x": 12450.0,
+                    "m_y": 8900.0,
+                    "m_xy": -1250.0,
+                    "n_x": -4500.0,
+                    "n_y": -2100.0,
+                    "n_xy": 350.0,
+                    "v_x": 6200.0,
+                    "v_y": 4100.0,
+                }
+            ])
+            surf_tbl = SimpleNamespace(data=surf_df, columns=[], warning="")
 
         normalized_filter = _normalize_loading_filter(loading_filter)
         normalized = normalize_rfem_result_tables(
             displacements_table=SimpleNamespace(data=disp_df, columns=[], warning=""),
             reactions_table=SimpleNamespace(data=react_df, columns=[], warning=""),
             internal_forces_table=SimpleNamespace(data=force_df, columns=[], warning=""),
+            surface_forces_table=surf_tbl,
             model_name=resolved_name,
             model_id=resolved_guid,
             application_version="6.16.0006.370 (mock)",
@@ -5774,6 +6986,7 @@ class RfemClient:
             warnings=[],
         )
 
+        core_reqs = 4 if include_surface_results else 3
         return {
             "status": "RESULTS_EXTRACTED",
             "execution_mode": "mock",
@@ -5782,11 +6995,11 @@ class RfemClient:
             "rfem_model_id": resolved_guid,
             "has_results": True,
             "result_set": normalized,
-            "core_requests_consumed": 3,
-            "core_requests_attempted": 3,
+            "core_requests_consumed": core_reqs,
+            "core_requests_attempted": core_reqs,
             "core_requests_failed": 0,
-            "service_requests_consumed": 3,
-            "service_requests_attempted": 3,
+            "service_requests_consumed": core_reqs,
+            "service_requests_attempted": core_reqs,
             "service_requests_failed": 0,
         }
 
@@ -5853,9 +7066,35 @@ class RfemClient:
             })
         th_df = _make_tabular_frame(th_rows)
 
+        mode_shape_df = _make_tabular_frame([
+            {
+                "modal_setting_id": modal_setting_id,
+                "mode_no": 1,
+                "node_no": 3,
+                "u_x": 1.0,
+                "u_y": 0.05,
+                "u_z": 0.0,
+                "phi_x": 0.0,
+                "phi_y": 0.12,
+                "phi_z": 0.0,
+            },
+            {
+                "modal_setting_id": modal_setting_id,
+                "mode_no": 2,
+                "node_no": 3,
+                "u_x": 0.04,
+                "u_y": 1.0,
+                "u_z": 0.0,
+                "phi_x": -0.11,
+                "phi_y": 0.0,
+                "phi_z": 0.0,
+            },
+        ])
+
         dyn_set = normalize_rfem_dynamic_result_tables(
             modal_table=SimpleNamespace(data=modal_df, columns=[], warning=""),
             time_history_table=SimpleNamespace(data=th_df, columns=[], warning=""),
+            mode_shape_table=SimpleNamespace(data=mode_shape_df, columns=[], warning=""),
             model_name=resolved_name,
             model_id=resolved_guid,
             modal_setting_id=modal_setting_id,
@@ -5871,11 +7110,231 @@ class RfemClient:
             "rfem_model_id": resolved_guid,
             "has_results": True,
             "dynamic_result_set": dyn_set,
-            "core_requests_consumed": 2,
-            "core_requests_attempted": 2,
+            "core_requests_consumed": 3,
+            "core_requests_attempted": 3,
             "core_requests_failed": 0,
-            "service_requests_consumed": 2,
-            "service_requests_attempted": 2,
+            "service_requests_consumed": 3,
+            "service_requests_attempted": 3,
+            "service_requests_failed": 0,
+        }
+
+    def export_model(
+        self,
+        output_path: str,
+        export_format: str,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        printout_report_no: int = 1,
+        table_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Exports an RFEM 6 model or report using native `Application.export_to`,
+        `Application.export_printout_report_to`, or `export_table_to_excel`.
+        Fails closed on unsupported formats (including `dxf` when `DxfExportAttributes` is absent).
+        """
+        fmt = (export_format or "").strip().lower()
+        supported_formats = {
+            "ifc",
+            "gltf",
+            "glb",
+            "csv",
+            "xlsx",
+            "dxf",
+            "printout_pdf",
+            "printout_html",
+            "printout_rtf",
+        }
+        if fmt not in supported_formats:
+            raise RfemClientError(
+                "ERR_EXPORT_FORMAT_UNSUPPORTED",
+                f"Unsupported RFEM export_format '{export_format}'. Supported: {sorted(supported_formats)}.",
+                retryable=False,
+            )
+
+        out_path = str(output_path or "").strip()
+        if not out_path:
+            raise RfemClientError("ERR_INVALID_EXPORT_PATH", "Non-empty output_path is required.", retryable=False)
+
+        if fmt == "dxf":
+            has_dxf_attr = False
+            try:
+                from dlubal.api.common.import_export import export_attributes_pb2
+                has_dxf_attr = hasattr(export_attributes_pb2, "DxfExportAttributes")
+            except Exception:
+                has_dxf_attr = False
+            if not has_dxf_attr:
+                raise RfemClientError(
+                    "ERR_EXPORT_FORMAT_UNSUPPORTED",
+                    "DXF native export is unsupported in installed dlubal.api.common.import_export.export_attributes_pb2 (DxfExportAttributes missing); use CEMP geometry/AutoCAD pipeline or IFC/glTF.",
+                    retryable=False,
+                )
+
+        if os.environ.get("CEMP_TEST_MOCK_SOLVER") == "1" or os.environ.get("CEMP_TEST_MOCK_MODEL_EXPORT") == "1":
+            return self._mock_export_model(
+                output_path=out_path,
+                export_format=fmt,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                printout_report_no=printout_report_no,
+                table_type=table_type,
+            )
+
+        diag = diagnose_health(self.host, self.port)
+        diag_details = {**diag, "phase": "preflight", "execution_mode": "live", "is_fake_solver": False}
+        if diag["status"] != "READY":
+            code = f"ERR_{diag['status']}" if not diag["status"].startswith("ERR_") else diag["status"]
+            raise RfemClientError(code, diag.get("details", "RFEM unavailable"), retryable=False, details=diag_details)
+
+        import dlubal.api.rfem as rfem_mod
+
+        app = None
+        try:
+            app = _connect_rfem_application(rfem_mod.Application, self.api_key_value, self.host, self.port)
+            return self._export_model_connected(
+                app=app,
+                rfem_mod=rfem_mod,
+                output_path=out_path,
+                export_format=fmt,
+                target_model_name=target_model_name,
+                expected_model_id=expected_model_id,
+                printout_report_no=printout_report_no,
+                table_type=table_type,
+            )
+        finally:
+            _close_rfem_application(app)
+
+    def _export_model_connected(
+        self,
+        app: Any,
+        rfem_mod: Any,
+        output_path: str,
+        export_format: str,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        printout_report_no: int = 1,
+        table_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from google.protobuf.any_pb2 import Any as PbAny
+        from dlubal.api.common.import_export import export_attributes_pb2
+        from dlubal.api.common import printout_report
+
+        meter = CoreRequestMeter(app)
+        meter.query_subscription_before()
+        target_model, resolved_name, resolved_guid = self._resolve_target_model(
+            app=app,
+            rfem_mod=rfem_mod,
+            meter=meter,
+            target_model_name=target_model_name,
+            expected_model_id=expected_model_id,
+            allow_active_model_fallback=False,
+        )
+
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+
+        if export_format in ("ifc", "gltf", "glb", "csv"):
+            attr_map = {
+                "ifc": export_attributes_pb2.IfcExportAttributes(),
+                "gltf": export_attributes_pb2.GltfExportAttributes(),
+                "glb": export_attributes_pb2.GlbExportAttributes(),
+                "csv": export_attributes_pb2.ResultTableCsvExportAttributes(),
+            }
+            any_msg = PbAny()
+            any_msg.Pack(attr_map[export_format])
+            app.export_to(filepath=abs_out, export_attributes=any_msg, model_id=target_model)
+            meter.record_call(f"export_to:{export_format}", is_core=False, success=True)
+        elif export_format in ("printout_pdf", "printout_html", "printout_rtf"):
+            rep_map = {
+                "printout_pdf": printout_report.PdfExportAttributes(),
+                "printout_html": printout_report.HtmlExportAttributes(),
+                "printout_rtf": printout_report.RtfExportAttributes(),
+            }
+            any_msg = PbAny()
+            any_msg.Pack(rep_map[export_format])
+            app.export_printout_report_to(
+                printout_report_no=int(printout_report_no or 1),
+                filepath=abs_out,
+                export_attributes=any_msg,
+                model_id=target_model,
+            )
+            meter.record_call(f"export_printout_report_to:{export_format}", is_core=False, success=True)
+        elif export_format == "xlsx":
+            from dlubal.api.rfem import results as rfem_results
+            from dlubal.api.common.export_to_excel import export_table_to_excel
+
+            tbl_name = (table_type or "STATIC_ANALYSIS_NODES_GLOBAL_DEFORMATIONS").strip()
+            tbl_enum = getattr(rfem_results, tbl_name, None)
+            if tbl_enum is None:
+                raise RfemClientError("ERR_INVALID_RESULT_FILTER", f"Unknown RFEM result table '{tbl_name}'.", retryable=False)
+            tbl = app.get_results(results_type=tbl_enum, model_id=target_model)
+            meter.record_call(f"get_results:{tbl_name}", is_core=True, success=True)
+            export_table_to_excel(tbl, excel_file_path=abs_out)
+            meter.record_call("export_table_to_excel", is_core=False, success=True)
+
+        if not os.path.isfile(abs_out):
+            raise RfemClientError("ERR_EXPORT_FAILED", f"RFEM export completed without writing output file: {abs_out}", retryable=False)
+
+        with open(abs_out, "rb") as fh:
+            raw_bytes = fh.read()
+        meter.query_subscription_after()
+        return {
+            "status": "EXPORT_COMPLETED",
+            "execution_mode": "live",
+            "is_fake_solver": False,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "export_format": export_format,
+            "output_path": abs_out,
+            "output_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "byte_len": len(raw_bytes),
+            **_meter_telemetry_fields(meter),
+        }
+
+    def _mock_export_model(
+        self,
+        output_path: str,
+        export_format: str,
+        target_model_name: Optional[str] = None,
+        expected_model_id: Optional[str] = None,
+        printout_report_no: int = 1,
+        table_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        resolved_name = (target_model_name or "").strip() or "MOCK_TOWER"
+        resolved_guid = _extract_model_guid(expected_model_id) or "00000000-0000-0000-0000-000000000000"
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        payload_by_fmt = {
+            "ifc": f"ISO-10303-21;\nHEADER;FILE_NAME('{resolved_name}');ENDSEC;\nDATA;ENDSEC;\nEND-ISO-10303-21;\n".encode("utf-8"),
+            "gltf": json.dumps({"asset": {"version": "2.0", "generator": f"CEMP Mock {IMPLEMENTATION_VERSION}"}, "extras": {"model": resolved_name}}).encode("utf-8"),
+            "glb": b"glTF\x02\x00\x00\x00\x14\x00\x00\x00",
+            "csv": b"loading,node_no,u_x,u_y,u_z\nCO1,1,0.0,0.0,0.0\n",
+            "xlsx": b"PK\x03\x04CEMP-MOCK-XLSX",
+            "printout_pdf": f"%PDF-1.4\n% CEMP Mock Printout Report #{printout_report_no} for {resolved_name}\n%%EOF\n".encode("utf-8"),
+            "printout_html": f"<!doctype html><html><body><h1>{resolved_name} Report #{printout_report_no}</h1></body></html>".encode("utf-8"),
+            "printout_rtf": b"{\\rtf1\\ansi CEMP Mock Printout Report}\n",
+        }
+        data = payload_by_fmt.get(export_format, f"CEMP_MOCK_{export_format}".encode("utf-8"))
+        tmp_path = f"{abs_out}.tmp.{os.getpid()}"
+        with open(tmp_path, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, abs_out)
+        return {
+            "status": "EXPORT_COMPLETED",
+            "execution_mode": "mock",
+            "is_fake_solver": True,
+            "model_name": resolved_name,
+            "rfem_model_id": resolved_guid,
+            "export_format": export_format,
+            "output_path": abs_out,
+            "output_sha256": hashlib.sha256(data).hexdigest(),
+            "byte_len": len(data),
+            "core_requests_consumed": 1 if export_format == "xlsx" else 0,
+            "core_requests_attempted": 1 if export_format == "xlsx" else 0,
+            "core_requests_failed": 0,
+            "service_requests_consumed": 1,
+            "service_requests_attempted": 1,
             "service_requests_failed": 0,
         }
 
@@ -5914,6 +7373,33 @@ _MOMENT_TO_NM = {
     "nmm": 1e-3,
     "n·mm": 1e-3,
     "knmm": 1.0,
+}
+
+_FORCE_PER_LENGTH_TO_N_M = {
+    "n/m": 1.0,
+    "kn/m": 1e3,
+    "mn/m": 1e6,
+    "n/mm": 1e3,
+    "kn/mm": 1e6,
+    "n": 1.0,
+    "kn": 1e3,
+}
+
+_MOMENT_PER_LENGTH_TO_NM_M = {
+    "nm/m": 1.0,
+    "n·m/m": 1.0,
+    "n*m/m": 1.0,
+    "knm/m": 1e3,
+    "kn·m/m": 1e3,
+    "kn*m/m": 1e3,
+    "knmm/m": 1.0,
+    "nmm/m": 1e-3,
+    "n": 1.0,
+    "kn": 1e3,
+    "nm": 1.0,
+    "n·m": 1.0,
+    "knm": 1e3,
+    "kn·m": 1e3,
 }
 
 
@@ -6177,6 +7663,7 @@ def normalize_rfem_result_tables(
     api_version: Optional[str] = None,
     loading_filter: Optional[List[str]] = None,
     warnings: Optional[List[str]] = None,
+    surface_forces_table: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Normalizes raw RFEM 6 Table/DataFrame result responses into CEMP SI domain DTOs.
@@ -6355,10 +7842,88 @@ def normalize_rfem_result_tables(
                 "tag": tag_val,
             })
 
+    # 4. Optional Surface Basic Internal Forces & Moments (m_x, m_y, m_xy in N·m/m; n_x, n_y, n_xy, v_x, v_y in N/m)
+    surface_internal_forces: List[Dict[str, Any]] = []
+    if surface_forces_table is not None:
+        surf_df = getattr(surface_forces_table, "data", surface_forces_table)
+        surf_units, surf_meta = _extract_table_unit_info(surface_forces_table, surf_df)
+        if surf_meta:
+            unit_metadata["surface_internal_forces"] = surf_meta
+        if len(getattr(surf_df, "index", [])) > 0:
+            s_surf_col = _resolve_df_column(surf_df, ["surface_no", "surface_id", "no", "surface"], "surface_internal_forces", required=True)
+            s_pt_col = _resolve_df_column(surf_df, ["grid_point_no", "mesh_node_no", "point_no", "point_id", "node_no"], "surface_internal_forces", required=False)
+            s_load_col = _resolve_df_column(surf_df, ["loading", "loading_no", "load_case", "load_combination"], "surface_internal_forces", required=single_fallback is None)
+            s_tag_col = _resolve_df_column(surf_df, ["tag"], "surface_internal_forces", required=False)
+            s_x_col = _resolve_df_column(surf_df, ["coordinate_x", "x"], "surface_internal_forces", required=False)
+            s_y_col = _resolve_df_column(surf_df, ["coordinate_y", "y"], "surface_internal_forces", required=False)
+            s_z_col = _resolve_df_column(surf_df, ["coordinate_z", "z"], "surface_internal_forces", required=False)
+            s_mx_col = _resolve_df_column(surf_df, ["m_x", "mx"], "surface_internal_forces", required=True)
+            s_my_col = _resolve_df_column(surf_df, ["m_y", "my"], "surface_internal_forces", required=True)
+            s_mxy_col = _resolve_df_column(surf_df, ["m_xy", "mxy"], "surface_internal_forces", required=True)
+            s_nx_col = _resolve_df_column(surf_df, ["n_x", "nx"], "surface_internal_forces", required=True)
+            s_ny_col = _resolve_df_column(surf_df, ["n_y", "ny"], "surface_internal_forces", required=True)
+            s_nxy_col = _resolve_df_column(surf_df, ["n_xy", "nxy"], "surface_internal_forces", required=True)
+            s_vx_col = _resolve_df_column(surf_df, ["v_x", "vx"], "surface_internal_forces", required=False)
+            s_vy_col = _resolve_df_column(surf_df, ["v_y", "vy"], "surface_internal_forces", required=False)
+
+            pos_scale = _resolve_unit_scale(surf_units, s_x_col, _LENGTH_TO_M, "length") if s_x_col is not None else 1.0
+            mx_scale = _resolve_unit_scale(surf_units, s_mx_col, _MOMENT_PER_LENGTH_TO_NM_M, "moment_per_length")
+            my_scale = _resolve_unit_scale(surf_units, s_my_col, _MOMENT_PER_LENGTH_TO_NM_M, "moment_per_length")
+            mxy_scale = _resolve_unit_scale(surf_units, s_mxy_col, _MOMENT_PER_LENGTH_TO_NM_M, "moment_per_length")
+            nx_scale = _resolve_unit_scale(surf_units, s_nx_col, _FORCE_PER_LENGTH_TO_N_M, "force_per_length")
+            ny_scale = _resolve_unit_scale(surf_units, s_ny_col, _FORCE_PER_LENGTH_TO_N_M, "force_per_length")
+            nxy_scale = _resolve_unit_scale(surf_units, s_nxy_col, _FORCE_PER_LENGTH_TO_N_M, "force_per_length")
+            vx_scale = _resolve_unit_scale(surf_units, s_vx_col, _FORCE_PER_LENGTH_TO_N_M, "force_per_length") if s_vx_col is not None else 1.0
+            vy_scale = _resolve_unit_scale(surf_units, s_vy_col, _FORCE_PER_LENGTH_TO_N_M, "force_per_length") if s_vy_col is not None else 1.0
+
+            pt_counters: Dict[Tuple[str, int], int] = {}
+            for idx, row_dict in enumerate(surf_df.to_dict(orient="records")):
+                ctx = f"surface_internal_forces[{idx}]"
+                loading_val = _extract_loading_str(row_dict, s_load_col, single_fallback, ctx)
+                if filter_set and loading_val not in filter_set:
+                    continue
+                surface_id = _to_positive_int(row_dict.get(s_surf_col), str(s_surf_col), ctx)
+                pt_counters[(loading_val, surface_id)] = pt_counters.get((loading_val, surface_id), 0) + 1
+                point_id = (
+                    _to_positive_int(row_dict.get(s_pt_col), str(s_pt_col), ctx)
+                    if s_pt_col is not None and row_dict.get(s_pt_col) is not None
+                    else pt_counters[(loading_val, surface_id)]
+                )
+
+                def _opt_len(col_name: Optional[str], fname: str) -> Optional[Dict[str, Any]]:
+                    if col_name is None or row_dict.get(col_name) is None:
+                        return None
+                    return {"value": _clean_zero(_to_finite_float(row_dict.get(col_name), fname, ctx) * pos_scale), "unit": "m"}
+
+                def _opt_shear(col_name: Optional[str], scale: float, fname: str) -> Optional[Dict[str, Any]]:
+                    if col_name is None or row_dict.get(col_name) is None:
+                        return None
+                    return {"value": _clean_zero(_to_finite_float(row_dict.get(col_name), fname, ctx) * scale), "unit": "N/m"}
+
+                surface_internal_forces.append({
+                    "loading": loading_val,
+                    "surface_id": surface_id,
+                    "point_id": point_id,
+                    "x": _opt_len(s_x_col, "x"),
+                    "y": _opt_len(s_y_col, "y"),
+                    "z": _opt_len(s_z_col, "z"),
+                    "m_x": {"value": _clean_zero(_to_finite_float(row_dict.get(s_mx_col), "m_x", ctx) * mx_scale), "unit": "N\u00b7m/m"},
+                    "m_y": {"value": _clean_zero(_to_finite_float(row_dict.get(s_my_col), "m_y", ctx) * my_scale), "unit": "N\u00b7m/m"},
+                    "m_xy": {"value": _clean_zero(_to_finite_float(row_dict.get(s_mxy_col), "m_xy", ctx) * mxy_scale), "unit": "N\u00b7m/m"},
+                    "n_x": {"value": _clean_zero(_to_finite_float(row_dict.get(s_nx_col), "n_x", ctx) * nx_scale), "unit": "N/m"},
+                    "n_y": {"value": _clean_zero(_to_finite_float(row_dict.get(s_ny_col), "n_y", ctx) * ny_scale), "unit": "N/m"},
+                    "n_xy": {"value": _clean_zero(_to_finite_float(row_dict.get(s_nxy_col), "n_xy", ctx) * nxy_scale), "unit": "N/m"},
+                    "v_x": _opt_shear(s_vx_col, vx_scale, "v_x"),
+                    "v_y": _opt_shear(s_vy_col, vy_scale, "v_y"),
+                    "axes_system": "surface_local_xyz",
+                    "tag": _extract_optional_tag(row_dict, s_tag_col),
+                })
+
     all_loadings = (
         [r["loading"] for r in nodal_displacements]
         + [r["loading"] for r in support_reactions]
         + [r["loading"] for r in member_internal_forces]
+        + [r["loading"] for r in surface_internal_forces]
     )
 
     return {
@@ -6374,6 +7939,7 @@ def normalize_rfem_result_tables(
         "nodal_displacements": nodal_displacements,
         "support_reactions": support_reactions,
         "member_internal_forces": member_internal_forces,
+        "surface_internal_forces": surface_internal_forces,
         "loading_catalog": _infer_loading_catalog(all_loadings),
         "unit_metadata": unit_metadata,
         "warnings": list(warnings or []),
@@ -6390,6 +7956,7 @@ def normalize_rfem_dynamic_result_tables(
     application_version: Optional[str] = None,
     api_version: Optional[str] = None,
     warnings: Optional[List[str]] = None,
+    mode_shape_table: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Normalizes raw RFEM 6 Modal Analysis and Time-History Analysis tables into
@@ -6462,6 +8029,49 @@ def normalize_rfem_dynamic_result_tables(
                     "cumulative_mass_factor_z": 0.0,
                 })
 
+            # Optional modal mode shapes grouped by modal_setting_id
+            grouped_shapes: Dict[int, List[Dict[str, Any]]] = {}
+            if mode_shape_table is not None:
+                ms_df = getattr(mode_shape_table, "data", mode_shape_table)
+                ms_units, _ = _extract_table_unit_info(mode_shape_table, ms_df)
+                if len(getattr(ms_df, "index", [])) > 0:
+                    sh_set_col = _resolve_df_column(ms_df, ["modal_setting_id", "loading", "modal_case"], "modal_mode_shapes", required=False)
+                    sh_mode_col = _resolve_df_column(ms_df, ["mode_no", "mode_number", "mode"], "modal_mode_shapes", required=True)
+                    sh_node_col = _resolve_df_column(ms_df, ["node_no", "node_id", "no", "node"], "modal_mode_shapes", required=True)
+                    sh_ux_col = _resolve_df_column(ms_df, ["u_x", "ux"], "modal_mode_shapes", required=True)
+                    sh_uy_col = _resolve_df_column(ms_df, ["u_y", "uy"], "modal_mode_shapes", required=True)
+                    sh_uz_col = _resolve_df_column(ms_df, ["u_z", "uz"], "modal_mode_shapes", required=True)
+                    sh_px_col = _resolve_df_column(ms_df, ["phi_x", "phix"], "modal_mode_shapes", required=False)
+                    sh_py_col = _resolve_df_column(ms_df, ["phi_y", "phiy"], "modal_mode_shapes", required=False)
+                    sh_pz_col = _resolve_df_column(ms_df, ["phi_z", "phiz"], "modal_mode_shapes", required=False)
+                    ux_s = _resolve_unit_scale(ms_units, sh_ux_col, _LENGTH_TO_M, "length")
+                    uy_s = _resolve_unit_scale(ms_units, sh_uy_col, _LENGTH_TO_M, "length")
+                    uz_s = _resolve_unit_scale(ms_units, sh_uz_col, _LENGTH_TO_M, "length")
+                    px_s = _resolve_unit_scale(ms_units, sh_px_col, _ANGLE_TO_RAD, "angle") if sh_px_col else 1.0
+                    py_s = _resolve_unit_scale(ms_units, sh_py_col, _ANGLE_TO_RAD, "angle") if sh_py_col else 1.0
+                    pz_s = _resolve_unit_scale(ms_units, sh_pz_col, _ANGLE_TO_RAD, "angle") if sh_pz_col else 1.0
+                    for idx, row_dict in enumerate(ms_df.to_dict(orient="records")):
+                        ctx = f"modal_mode_shapes[{idx}]"
+                        sh_ms_id = modal_setting_id
+                        if sh_set_col is not None and row_dict.get(sh_set_col) is not None:
+                            digits = "".join(c for c in str(row_dict.get(sh_set_col)) if c.isdigit())
+                            if digits:
+                                sh_ms_id = int(digits)
+                        entry = {
+                            "mode_number": _to_positive_int(row_dict.get(sh_mode_col), str(sh_mode_col), ctx),
+                            "node_id": _to_positive_int(row_dict.get(sh_node_col), str(sh_node_col), ctx),
+                            "u_x": {"value": _clean_zero(_to_finite_float(row_dict.get(sh_ux_col), "u_x", ctx) * ux_s), "unit": "m"},
+                            "u_y": {"value": _clean_zero(_to_finite_float(row_dict.get(sh_uy_col), "u_y", ctx) * uy_s), "unit": "m"},
+                            "u_z": {"value": _clean_zero(_to_finite_float(row_dict.get(sh_uz_col), "u_z", ctx) * uz_s), "unit": "m"},
+                        }
+                        if sh_px_col and row_dict.get(sh_px_col) is not None:
+                            entry["phi_x"] = {"value": _clean_zero(_to_finite_float(row_dict.get(sh_px_col), "phi_x", ctx) * px_s), "unit": "rad"}
+                        if sh_py_col and row_dict.get(sh_py_col) is not None:
+                            entry["phi_y"] = {"value": _clean_zero(_to_finite_float(row_dict.get(sh_py_col), "phi_y", ctx) * py_s), "unit": "rad"}
+                        if sh_pz_col and row_dict.get(sh_pz_col) is not None:
+                            entry["phi_z"] = {"value": _clean_zero(_to_finite_float(row_dict.get(sh_pz_col), "phi_z", ctx) * pz_s), "unit": "rad"}
+                        grouped_shapes.setdefault(sh_ms_id, []).append(entry)
+
             for ms_id in sorted(grouped_modes):
                 modes_sorted = sorted(grouped_modes[ms_id], key=lambda m: m["mode_number"])
                 cx = cy = cz = 0.0
@@ -6475,6 +8085,7 @@ def normalize_rfem_dynamic_result_tables(
                 modal_results.append({
                     "modal_setting_id": ms_id,
                     "modes": modes_sorted,
+                    "mode_shapes": grouped_shapes.get(ms_id, []),
                 })
 
     # 2. Time-history envelope peak responses

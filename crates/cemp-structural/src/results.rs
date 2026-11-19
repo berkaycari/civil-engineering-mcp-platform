@@ -5,9 +5,10 @@
 //! `EngineeringTable` conversion via `cemp-units`, and canonical SHA-256 digests.
 
 use cemp_units::{
-    AngleRad, Dimension, EngineeringTable, EngineeringUnit, ForceN, LengthMeter, MomentNm,
-    QuantityValue, SourceCoordinate, TableCell, TableCellValue, TableColumn, TableDataType,
-    TableDefinition, TableDiagnostic, TableProvenance, TableRow, UnitError,
+    AngleRad, Dimension, EngineeringTable, EngineeringUnit, ForceN, ForcePerLengthNM, LengthMeter,
+    MomentNm, MomentPerLengthNmM, QuantityValue, SourceCoordinate, TableCell, TableCellValue,
+    TableColumn, TableDataType, TableDefinition, TableDiagnostic, TableProvenance, TableRow,
+    UnitError,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -174,6 +175,34 @@ pub struct StructuralMemberInternalForce {
     pub tag: Option<String>,
 }
 
+/// Normalized 2D surface internal forces and plate moments at a grid/mesh point
+/// (SI base: `N·m/m` for moments `m_x, m_y, m_xy`; `N/m` for membrane/shear `n_x, n_y, n_xy, v_x, v_y`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralSurfaceInternalForce {
+    pub loading: String,
+    pub surface_id: u32,
+    pub point_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<LengthMeter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<LengthMeter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<LengthMeter>,
+    pub m_x: MomentPerLengthNmM,
+    pub m_y: MomentPerLengthNmM,
+    pub m_xy: MomentPerLengthNmM,
+    pub n_x: ForcePerLengthNM,
+    pub n_y: ForcePerLengthNM,
+    pub n_xy: ForcePerLengthNM,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_x: Option<ForcePerLengthNM>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_y: Option<ForcePerLengthNM>,
+    pub axes_system: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
 /// Summary statistics computed strictly from validated result rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralResultSummary {
@@ -184,6 +213,10 @@ pub struct StructuralResultSummary {
     pub distinct_nodes_with_displacements: usize,
     pub distinct_supported_nodes_with_reactions: usize,
     pub distinct_members_with_internal_forces: usize,
+    #[serde(default)]
+    pub surface_internal_force_count: usize,
+    #[serde(default)]
+    pub distinct_surfaces_with_internal_forces: usize,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -204,15 +237,17 @@ pub struct StructuralResultSummary {
     pub max_abs_moment_y_nm: Option<MomentNm>,
 }
 
-/// Validated `EngineeringTable` trio produced from a [`StructuralResultSet`].
+/// Validated `EngineeringTable` collection produced from a [`StructuralResultSet`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralEngineeringTables {
     pub nodal_displacements: EngineeringTable,
     pub support_reactions: EngineeringTable,
     pub member_internal_forces: EngineeringTable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_internal_forces: Option<EngineeringTable>,
 }
 
-/// Complete normalized structural result set across displacements, reactions, and member forces.
+/// Complete normalized structural result set across displacements, reactions, member forces, and surface forces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralResultSet {
     pub schema_version: String,
@@ -223,6 +258,8 @@ pub struct StructuralResultSet {
     pub support_reactions: Vec<StructuralSupportReaction>,
     #[serde(default)]
     pub member_internal_forces: Vec<StructuralMemberInternalForce>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surface_internal_forces: Vec<StructuralSurfaceInternalForce>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loading_catalog: Vec<StructuralLoadingMetadata>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -272,6 +309,24 @@ fn internal_force_row_key(row: &StructuralMemberInternalForce) -> String {
             row.loading.trim(),
             row.member_id,
             row.station_index
+        ),
+    }
+}
+
+fn surface_force_row_key(row: &StructuralSurfaceInternalForce) -> String {
+    match row.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(tag) => format!(
+            "{}:SF{}:P{}:{}",
+            row.loading.trim(),
+            row.surface_id,
+            row.point_id,
+            tag
+        ),
+        None => format!(
+            "{}:SF{}:P{}",
+            row.loading.trim(),
+            row.surface_id,
+            row.point_id
         ),
     }
 }
@@ -512,6 +567,46 @@ impl StructuralResultSet {
             check_finite("member_internal_force", &key, "m_z", row.m_z.value())?;
         }
 
+        let mut surf_keys = BTreeSet::new();
+        for row in &self.surface_internal_forces {
+            if row.loading.trim().is_empty() {
+                return Err(StructuralResultValidationError::EmptyIdentifier {
+                    entity: "surface_internal_force",
+                    field: "loading",
+                });
+            }
+            if row.axes_system.trim().is_empty() {
+                return Err(StructuralResultValidationError::EmptyIdentifier {
+                    entity: "surface_internal_force",
+                    field: "axes_system",
+                });
+            }
+            let key = surface_force_row_key(row);
+            if !surf_keys.insert(key.clone()) {
+                return Err(StructuralResultValidationError::DuplicateRowKey {
+                    entity: "surface_internal_force",
+                    key,
+                });
+            }
+            for (opt_coord, field) in [(row.x, "x"), (row.y, "y"), (row.z, "z")] {
+                if let Some(c) = opt_coord {
+                    check_finite("surface_internal_force", &key, field, c.value())?;
+                }
+            }
+            check_finite("surface_internal_force", &key, "m_x", row.m_x.value())?;
+            check_finite("surface_internal_force", &key, "m_y", row.m_y.value())?;
+            check_finite("surface_internal_force", &key, "m_xy", row.m_xy.value())?;
+            check_finite("surface_internal_force", &key, "n_x", row.n_x.value())?;
+            check_finite("surface_internal_force", &key, "n_y", row.n_y.value())?;
+            check_finite("surface_internal_force", &key, "n_xy", row.n_xy.value())?;
+            if let Some(vx) = row.v_x {
+                check_finite("surface_internal_force", &key, "v_x", vx.value())?;
+            }
+            if let Some(vy) = row.v_y {
+                check_finite("surface_internal_force", &key, "v_y", vy.value())?;
+            }
+        }
+
         Ok(())
     }
 
@@ -555,6 +650,12 @@ impl StructuralResultSet {
             }
         }
 
+        let mut surfaces = BTreeSet::new();
+        for row in &self.surface_internal_forces {
+            loadings.insert(row.loading.trim().to_string());
+            surfaces.insert(row.surface_id);
+        }
+
         StructuralResultSummary {
             nodal_displacement_count: self.nodal_displacements.len(),
             support_reaction_count: self.support_reactions.len(),
@@ -563,6 +664,8 @@ impl StructuralResultSet {
             distinct_nodes_with_displacements: disp_nodes.len(),
             distinct_supported_nodes_with_reactions: react_nodes.len(),
             distinct_members_with_internal_forces: members.len(),
+            surface_internal_force_count: self.surface_internal_forces.len(),
+            distinct_surfaces_with_internal_forces: surfaces.len(),
             max_abs_displacement_magnitude_m: max_u.map(LengthMeter::new),
             max_abs_support_reaction_z_n: max_rz.map(ForceN::new),
             max_abs_moment_y_nm: max_my.map(MomentNm::new),
@@ -941,10 +1044,145 @@ impl StructuralResultSet {
         }
         validate_engineering_table(&force_table)?;
 
+        let surface_table = if self.surface_internal_forces.is_empty() {
+            None
+        } else {
+            let surf_provenance = project_id.map(|id| TableProvenance {
+                project_id: Some(id.to_string()),
+                project_revision,
+            });
+            let mut tbl = EngineeringTable::new(TableDefinition {
+                id: "structural.surface_internal_forces".to_string(),
+                name: "Surface Internal Forces".to_string(),
+                worksheet: "SurfaceInternalForces".to_string(),
+                columns: vec![
+                    col("loading", "Loading", TableDataType::Text, true),
+                    col("surface_id", "Surface ID", TableDataType::Integer, true),
+                    col("point_id", "Point ID", TableDataType::Integer, true),
+                    col("axes_system", "Axes System", TableDataType::Text, true),
+                    col(
+                        "m_x",
+                        "m_x",
+                        TableDataType::Quantity(EngineeringUnit::NmPerM),
+                        true,
+                    ),
+                    col(
+                        "m_y",
+                        "m_y",
+                        TableDataType::Quantity(EngineeringUnit::NmPerM),
+                        true,
+                    ),
+                    col(
+                        "m_xy",
+                        "m_xy",
+                        TableDataType::Quantity(EngineeringUnit::NmPerM),
+                        true,
+                    ),
+                    col(
+                        "n_x",
+                        "n_x",
+                        TableDataType::Quantity(EngineeringUnit::NPerM),
+                        true,
+                    ),
+                    col(
+                        "n_y",
+                        "n_y",
+                        TableDataType::Quantity(EngineeringUnit::NPerM),
+                        true,
+                    ),
+                    col(
+                        "n_xy",
+                        "n_xy",
+                        TableDataType::Quantity(EngineeringUnit::NPerM),
+                        true,
+                    ),
+                    col("tag", "Tag", TableDataType::Text, false),
+                ],
+                provenance: surf_provenance,
+            });
+            for (idx, row) in self.surface_internal_forces.iter().enumerate() {
+                let key = surface_force_row_key(row);
+                let src = |col_idx: usize| {
+                    Some(SourceCoordinate {
+                        worksheet: "SurfaceInternalForces".to_string(),
+                        row: idx + 2,
+                        column: col_idx,
+                    })
+                };
+                tbl.add_row(TableRow {
+                    id: key.clone(),
+                    cells: vec![
+                        text_cell(row.loading.trim(), src(1)),
+                        int_cell(i64::from(row.surface_id), src(2)),
+                        int_cell(i64::from(row.point_id), src(3)),
+                        text_cell(row.axes_system.trim(), src(4)),
+                        convert_cell_quantity(
+                            "surface_internal_force",
+                            &key,
+                            "m_x",
+                            row.m_x.value(),
+                            EngineeringUnit::NmPerM,
+                            EngineeringUnit::NmPerM,
+                            src(5),
+                        )?,
+                        convert_cell_quantity(
+                            "surface_internal_force",
+                            &key,
+                            "m_y",
+                            row.m_y.value(),
+                            EngineeringUnit::NmPerM,
+                            EngineeringUnit::NmPerM,
+                            src(6),
+                        )?,
+                        convert_cell_quantity(
+                            "surface_internal_force",
+                            &key,
+                            "m_xy",
+                            row.m_xy.value(),
+                            EngineeringUnit::NmPerM,
+                            EngineeringUnit::NmPerM,
+                            src(7),
+                        )?,
+                        convert_cell_quantity(
+                            "surface_internal_force",
+                            &key,
+                            "n_x",
+                            row.n_x.value(),
+                            EngineeringUnit::NPerM,
+                            EngineeringUnit::NPerM,
+                            src(8),
+                        )?,
+                        convert_cell_quantity(
+                            "surface_internal_force",
+                            &key,
+                            "n_y",
+                            row.n_y.value(),
+                            EngineeringUnit::NPerM,
+                            EngineeringUnit::NPerM,
+                            src(9),
+                        )?,
+                        convert_cell_quantity(
+                            "surface_internal_force",
+                            &key,
+                            "n_xy",
+                            row.n_xy.value(),
+                            EngineeringUnit::NPerM,
+                            EngineeringUnit::NPerM,
+                            src(10),
+                        )?,
+                        opt_text_cell(row.tag.as_deref(), src(11)),
+                    ],
+                });
+            }
+            validate_engineering_table(&tbl)?;
+            Some(tbl)
+        };
+
         Ok(StructuralEngineeringTables {
             nodal_displacements: disp_table,
             support_reactions: react_table,
             member_internal_forces: force_table,
+            surface_internal_forces: surface_table,
         })
     }
 }
@@ -975,6 +1213,9 @@ impl StructuralResultBundle {
         validate_engineering_table(&self.tables.nodal_displacements)?;
         validate_engineering_table(&self.tables.support_reactions)?;
         validate_engineering_table(&self.tables.member_internal_forces)?;
+        if let Some(surface_tbl) = &self.tables.surface_internal_forces {
+            validate_engineering_table(surface_tbl)?;
+        }
         Ok(())
     }
 

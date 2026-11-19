@@ -61,7 +61,9 @@ pub enum Dimension {
     RotationalStiffness,
     RotationalInertia,
     Temperature,
+    TemperatureDelta,
     ThermalExpansion,
+    MomentPerLength,
     RayleighMassCoeff,
     RayleighStiffnessCoeff,
     Time,
@@ -282,6 +284,28 @@ impl PhysicalDimension for TemperatureDimension {
     }
     fn dimension_name() -> &'static str {
         "Temperature"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TemperatureDeltaDimension;
+impl PhysicalDimension for TemperatureDeltaDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::TemperatureDelta
+    }
+    fn dimension_name() -> &'static str {
+        "TemperatureDelta"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MomentPerLengthDimension;
+impl PhysicalDimension for MomentPerLengthDimension {
+    fn dimension_type() -> Dimension {
+        Dimension::MomentPerLength
+    }
+    fn dimension_name() -> &'static str {
+        "MomentPerLength"
     }
 }
 
@@ -1037,6 +1061,58 @@ impl Unit for PerDegreeCelsius {
     }
     fn to_base_factor() -> f64 {
         1.0
+    }
+}
+
+/// Linear (non-affine) temperature interval/difference in Kelvin (`ΔK`, signed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeltaKelvin;
+impl Unit for DeltaKelvin {
+    type Dimension = TemperatureDeltaDimension;
+    fn symbol() -> &'static str {
+        "K"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+/// Linear (non-affine) temperature interval/difference in Celsius (`Δ°C`, signed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeltaDegreeCelsius;
+impl Unit for DeltaDegreeCelsius {
+    type Dimension = TemperatureDeltaDimension;
+    fn symbol() -> &'static str {
+        "°C"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+/// Surface distributed bending/twisting moment per unit width (`N·m/m`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NewtonMeterPerMeter;
+impl Unit for NewtonMeterPerMeter {
+    type Dimension = MomentPerLengthDimension;
+    fn symbol() -> &'static str {
+        "N·m/m"
+    }
+    fn to_base_factor() -> f64 {
+        1.0
+    }
+}
+
+/// Surface distributed bending/twisting moment per unit width (`kN·m/m`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KilonewtonMeterPerMeter;
+impl Unit for KilonewtonMeterPerMeter {
+    type Dimension = MomentPerLengthDimension;
+    fn symbol() -> &'static str {
+        "kN·m/m"
+    }
+    fn to_base_factor() -> f64 {
+        1000.0
     }
 }
 
@@ -1910,6 +1986,10 @@ pub type PressureNPerM2 = Quantity<NewtonPerSquareMeter>;
 pub type PressureKNPerM2 = Quantity<KilonewtonPerSquareMeter>;
 pub type TemperatureK = Quantity<Kelvin>;
 pub type TemperatureC = Quantity<DegreeCelsius>;
+pub type TemperatureDeltaK = Quantity<DeltaKelvin>;
+pub type TemperatureDeltaC = Quantity<DeltaDegreeCelsius>;
+pub type MomentPerLengthNmM = Quantity<NewtonMeterPerMeter>;
+pub type MomentPerLengthKNmM = Quantity<KilonewtonMeterPerMeter>;
 pub type ThermalExpansionPerK = Quantity<PerKelvin>;
 pub type ThermalExpansionPerC = Quantity<PerDegreeCelsius>;
 pub type TranslationalStiffnessNM = Quantity<StiffnessNewtonPerMeter>;
@@ -1964,6 +2044,34 @@ impl Temperature {
 
     pub const fn celsius(v: f64) -> TemperatureC {
         TemperatureC::new(v)
+    }
+}
+
+/// Linear temperature difference constructors (`ΔT`, signed finite).
+pub struct TemperatureDelta;
+impl TemperatureDelta {
+    pub fn try_kelvin(v: f64) -> Result<TemperatureDeltaK, UnitError> {
+        TemperatureDeltaK::try_new(v)
+    }
+    pub fn try_celsius(v: f64) -> Result<TemperatureDeltaC, UnitError> {
+        TemperatureDeltaC::try_new(v)
+    }
+    pub const fn kelvin(v: f64) -> TemperatureDeltaK {
+        TemperatureDeltaK::new(v)
+    }
+    pub const fn celsius(v: f64) -> TemperatureDeltaC {
+        TemperatureDeltaC::new(v)
+    }
+}
+
+/// Distributed moment per unit length constructors (surface plate moments `m_x`, `m_y`, `m_xy`).
+pub struct MomentPerLength;
+impl MomentPerLength {
+    pub const fn newton_meters_per_meter(v: f64) -> MomentPerLengthNmM {
+        MomentPerLengthNmM::new(v)
+    }
+    pub const fn kilonewton_meters_per_meter(v: f64) -> MomentPerLengthKNmM {
+        MomentPerLengthKNmM::new(v)
     }
 }
 

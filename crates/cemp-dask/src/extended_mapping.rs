@@ -1409,6 +1409,7 @@ pub fn convert_dask_intermediate_to_extended(
         accelerograms: vec![kyh1_th, kyh2_th],
         time_history_analysis_settings,
         time_history_cases,
+        ..Default::default()
     };
 
     extended_model

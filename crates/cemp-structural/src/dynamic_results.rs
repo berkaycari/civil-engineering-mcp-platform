@@ -6,9 +6,10 @@
 
 use crate::results::StructuralResultSource;
 use cemp_units::{
-    AccelerationMps2, AngularFrequencyRadS, EngineeringTable, EngineeringUnit, FrequencyHz,
-    LengthMeter, MassKg, QuantityValue, SourceCoordinate, TableCell, TableCellValue, TableColumn,
-    TableDataType, TableDefinition, TableDiagnostic, TableProvenance, TableRow, TimeS, VelocityMps,
+    AccelerationMps2, AngleRad, AngularFrequencyRadS, EngineeringTable, EngineeringUnit,
+    FrequencyHz, LengthMeter, MassKg, QuantityValue, SourceCoordinate, TableCell, TableCellValue,
+    TableColumn, TableDataType, TableDefinition, TableDiagnostic, TableProvenance, TableRow, TimeS,
+    VelocityMps,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,22 @@ pub struct StructuralModalModeResult {
     pub cumulative_mass_factor_z: f64,
 }
 
+/// Single nodal eigenvector / normalized mode shape entry for a natural mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralModalModeShapeNode {
+    pub mode_number: u32,
+    pub node_id: u32,
+    pub u_x: LengthMeter,
+    pub u_y: LengthMeter,
+    pub u_z: LengthMeter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phi_x: Option<AngleRad>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phi_y: Option<AngleRad>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phi_z: Option<AngleRad>,
+}
+
 /// Complete modal eigensolution for one [`crate::StructuralModalAnalysisSettings`] run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StructuralModalResultSet {
@@ -96,6 +113,8 @@ pub struct StructuralModalResultSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_participating_mass_z: Option<MassKg>,
     pub modes: Vec<StructuralModalModeResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mode_shapes: Vec<StructuralModalModeShapeNode>,
 }
 
 /// Envelope peak transient nodal response from a dynamic time-history analysis case.
@@ -196,6 +215,8 @@ pub struct StructuralDynamicResultSummary {
 pub struct DynamicEngineeringTables {
     pub modal_modes: EngineeringTable,
     pub time_history_peaks: EngineeringTable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_shapes: Option<EngineeringTable>,
 }
 
 /// Auditable dynamic result artifact bundle separate from static result bundles.
@@ -415,6 +436,65 @@ impl StructuralDynamicResultSet {
                         });
                     }
                     prev_cum[axis] = cv;
+                }
+            }
+
+            let mut shape_keys = BTreeSet::new();
+            for ms in &mset.mode_shapes {
+                let key = format!(
+                    "{}:mode{}:node{}",
+                    mset.modal_setting_id, ms.mode_number, ms.node_id
+                );
+                if ms.mode_number == 0 || ms.node_id == 0 {
+                    return Err(DynamicResultValidationError::PhysicalInconsistency {
+                        entity: "modal_mode_shape",
+                        key,
+                        reason: "mode_number and node_id must be >= 1".to_string(),
+                    });
+                }
+                if !mode_keys.contains(&ms.mode_number) {
+                    return Err(DynamicResultValidationError::PhysicalInconsistency {
+                        entity: "modal_mode_shape",
+                        key,
+                        reason: format!(
+                            "Mode shape references mode_number {} not present in modal_modes",
+                            ms.mode_number
+                        ),
+                    });
+                }
+                if !shape_keys.insert((ms.mode_number, ms.node_id)) {
+                    return Err(DynamicResultValidationError::DuplicateKey {
+                        entity: "modal_mode_shape",
+                        key,
+                    });
+                }
+                for (val, field) in [
+                    (ms.u_x.value(), "u_x"),
+                    (ms.u_y.value(), "u_y"),
+                    (ms.u_z.value(), "u_z"),
+                ] {
+                    if !val.is_finite() {
+                        return Err(DynamicResultValidationError::NonFiniteValue {
+                            entity: "modal_mode_shape",
+                            key,
+                            field,
+                        });
+                    }
+                }
+                for (opt, field) in [
+                    (ms.phi_x.map(|a| a.value()), "phi_x"),
+                    (ms.phi_y.map(|a| a.value()), "phi_y"),
+                    (ms.phi_z.map(|a| a.value()), "phi_z"),
+                ] {
+                    if let Some(v) = opt {
+                        if !v.is_finite() {
+                            return Err(DynamicResultValidationError::NonFiniteValue {
+                                entity: "modal_mode_shape",
+                                key,
+                                field,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -863,9 +943,101 @@ impl StructuralDynamicResultSet {
         }
         validate_table(&peak_table)?;
 
+        let has_mode_shapes = self.modal_results.iter().any(|m| !m.mode_shapes.is_empty());
+        let mode_shapes_table = if has_mode_shapes {
+            let mut tbl = EngineeringTable::new(TableDefinition {
+                id: "structural.dynamic.mode_shapes".to_string(),
+                name: "Modal Nodal Mode Shapes".to_string(),
+                worksheet: "ModeShapes".to_string(),
+                columns: vec![
+                    col(
+                        "modal_setting_id",
+                        "Modal Setting ID",
+                        TableDataType::Integer,
+                        true,
+                    ),
+                    col("mode_number", "Mode", TableDataType::Integer, true),
+                    col("node_id", "Node ID", TableDataType::Integer, true),
+                    col(
+                        "u_x",
+                        "u_x",
+                        TableDataType::Quantity(EngineeringUnit::M),
+                        true,
+                    ),
+                    col(
+                        "u_y",
+                        "u_y",
+                        TableDataType::Quantity(EngineeringUnit::M),
+                        true,
+                    ),
+                    col(
+                        "u_z",
+                        "u_z",
+                        TableDataType::Quantity(EngineeringUnit::M),
+                        true,
+                    ),
+                ],
+                provenance: peak_table.definition.provenance.clone(),
+            });
+            let mut row_idx = 0usize;
+            for mset in &self.modal_results {
+                for ms in &mset.mode_shapes {
+                    row_idx += 1;
+                    let key = format!(
+                        "{}:{}:{}",
+                        mset.modal_setting_id, ms.mode_number, ms.node_id
+                    );
+                    let src = |col_idx: usize| {
+                        Some(SourceCoordinate {
+                            worksheet: "ModeShapes".to_string(),
+                            row: row_idx + 1,
+                            column: col_idx,
+                        })
+                    };
+                    tbl.add_row(TableRow {
+                        id: key.clone(),
+                        cells: vec![
+                            int_cell(i64::from(mset.modal_setting_id), src(1)),
+                            int_cell(i64::from(ms.mode_number), src(2)),
+                            int_cell(i64::from(ms.node_id), src(3)),
+                            qty_cell(
+                                "modal_mode_shape",
+                                &key,
+                                "u_x",
+                                ms.u_x.value(),
+                                EngineeringUnit::M,
+                                src(4),
+                            )?,
+                            qty_cell(
+                                "modal_mode_shape",
+                                &key,
+                                "u_y",
+                                ms.u_y.value(),
+                                EngineeringUnit::M,
+                                src(5),
+                            )?,
+                            qty_cell(
+                                "modal_mode_shape",
+                                &key,
+                                "u_z",
+                                ms.u_z.value(),
+                                EngineeringUnit::M,
+                                src(6),
+                            )?,
+                        ],
+                    });
+                }
+            }
+            validate_table(&tbl)?;
+            Some(tbl)
+        } else {
+            None
+        };
+
         Ok(DynamicEngineeringTables {
             modal_modes: modal_table,
             time_history_peaks: peak_table,
+            mode_shapes: mode_shapes_table,
         })
     }
 }

@@ -301,6 +301,7 @@ fn cantilever_bundle(with_combination: bool) -> StructuralResultBundle {
         nodal_displacements,
         support_reactions,
         member_internal_forces: Vec::new(),
+        surface_internal_forces: Vec::new(),
         warnings: Vec::new(),
     };
     StructuralResultBundle::build_si(set, Some("proj-m687".to_string()), Some(1))

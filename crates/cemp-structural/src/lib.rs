@@ -19,6 +19,7 @@ use thiserror::Error;
 
 pub mod dynamic;
 pub mod dynamic_results;
+pub mod extended_loads;
 pub mod results;
 pub mod sap2000_extensions;
 pub mod solver;
@@ -35,16 +36,23 @@ pub use dynamic::{
 pub use dynamic_results::{
     DynamicAnalysisKind, DynamicEngineeringTables, DynamicResultValidationError,
     StructuralDynamicResultBundle, StructuralDynamicResultSet, StructuralDynamicResultSummary,
-    StructuralModalModeResult, StructuralModalResultSet, StructuralTimeHistoryResultSet,
-    TimeHistoryPeakResponse, TimeHistoryStepPoint, TimeHistoryStepSeries,
-    STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION, STRUCTURAL_DYNAMIC_RESULT_BUNDLE_SCHEMA_VERSION,
+    StructuralModalModeResult, StructuralModalModeShapeNode, StructuralModalResultSet,
+    StructuralTimeHistoryResultSet, TimeHistoryPeakResponse, TimeHistoryStepPoint,
+    TimeHistoryStepSeries, STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION,
+    STRUCTURAL_DYNAMIC_RESULT_BUNDLE_SCHEMA_VERSION,
+};
+pub use extended_loads::{
+    DirectionalCombinationRule, ResponseSpectrumPoint, SpectralCombinationRule,
+    StabilityAnalysisType, StructuralLineLoad, StructuralResponseSpectrum,
+    StructuralSpectralAnalysisSettings, StructuralStabilityAnalysisSettings, StructuralSurfaceLoad,
+    StructuralTemperatureLoad, TemperatureLoadTarget,
 };
 pub use results::{
     RawResultUnitMetadata, StructuralEngineeringTables, StructuralLoadingMetadata,
     StructuralMemberInternalForce, StructuralNodalDisplacement, StructuralResultBundle,
     StructuralResultSet, StructuralResultSource, StructuralResultSummary,
-    StructuralResultValidationError, StructuralSupportReaction, STRUCTURAL_RESULTS_SCHEMA_VERSION,
-    STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION,
+    StructuralResultValidationError, StructuralSupportReaction, StructuralSurfaceInternalForce,
+    STRUCTURAL_RESULTS_SCHEMA_VERSION, STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION,
 };
 pub use sap2000_extensions::{
     Sap2000ExtensionError, Sap2000LoadComboRef, Sap2000LoadPatternRef, Sap2000ModelMetadata,

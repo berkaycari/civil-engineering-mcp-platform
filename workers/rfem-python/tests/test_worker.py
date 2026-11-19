@@ -106,12 +106,18 @@ class TestRfemWorker(unittest.TestCase):
                 self.assertFalse(cap["supports_preview"])
                 self.assertEqual(cap["idempotency"], "non_idempotent_mutation")
                 self.assertEqual(cap["retry_policy"], "never_retry_automatically")
-            elif cap["id"] == "rfem.results.extract":
+            elif cap["id"] in ("rfem.results.extract", "rfem.dynamic_results.extract"):
                 self.assertEqual(cap["required_permission"], "DeliverableExport")
                 self.assertTrue(cap["requires_approval"])
                 self.assertFalse(cap["supports_preview"])
                 self.assertEqual(cap["idempotency"], "non_idempotent_analysis")
                 self.assertEqual(cap["retry_policy"], "reconciliation_required_before_retry")
+            elif cap["id"] == "rfem.model.export":
+                self.assertEqual(cap["required_permission"], "DeliverableExport")
+                self.assertTrue(cap["requires_approval"])
+                self.assertTrue(cap["supports_preview"])
+                self.assertEqual(cap["idempotency"], "non_idempotent_mutation")
+                self.assertEqual(cap["retry_policy"], "never_retry_automatically")
             else:
                 self.assertEqual(cap["required_permission"], "ReadOnly")
                 self.assertFalse(cap["requires_approval"])
@@ -4167,6 +4173,124 @@ class M685MultiLoadCombinationTests(unittest.TestCase):
                     },
                     expected_operation_id=op_id,
                 )
+
+
+    def test_h5_extended_inspect_and_create_25_categories(self) -> None:
+        import os
+        import sys
+        from unittest.mock import patch
+
+        worker_dir = str(Path(__file__).resolve().parent.parent)
+        scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+        if worker_dir not in sys.path:
+            sys.path.insert(0, worker_dir)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import client
+        import verify_h5_live_extended_and_dynamic as verifier
+
+        plan = verifier.build_h5_extended_dynamic_plan()
+        with patch.dict(
+            os.environ,
+            {
+                "CEMP_TEST_MOCK_SOLVER": "1",
+                "CEMP_TEST_MOCK_MODEL_INSPECT": "1",
+                "CEMP_TEST_MOCK_MODEL_INSPECT_EXTENDED": "1",
+                "CEMP_TEST_MOCK_MODEL_CREATE": "1",
+            },
+        ):
+            cli = client.RfemClient()
+            inspected = cli.inspect_model(model_id="H5_MOCK_EXT")
+            self.assertGreaterEqual(len(inspected["surfaces"]), 1)
+            self.assertGreaterEqual(len(inspected["surface_loads"]), 1)
+            self.assertGreaterEqual(len(inspected["line_loads"]), 1)
+            self.assertGreaterEqual(len(inspected["temperature_loads"]), 1)
+            self.assertGreaterEqual(len(inspected["stability_analysis_settings"]), 1)
+            self.assertGreaterEqual(len(inspected["response_spectra"]), 1)
+            self.assertGreaterEqual(len(inspected["spectral_analysis_settings"]), 1)
+
+            created = cli.create_and_populate_model(plan=plan, target_model_name="H5_MOCK_CREATED")
+            self.assertEqual(created["verification"]["status"], "VERIFIED_MATCH")
+            self.assertEqual(created["verification"]["discrepancies"], [])
+            self.assertEqual(created["created_counts"]["surface_loads"], 1)
+            self.assertEqual(created["created_counts"]["line_loads"], 1)
+            self.assertEqual(created["created_counts"]["temperature_loads"], 1)
+            self.assertEqual(created["created_counts"]["stability_analysis_settings"], 1)
+            self.assertEqual(created["created_counts"]["response_spectra"], 1)
+            self.assertEqual(created["created_counts"]["spectral_analysis_settings"], 1)
+
+    def test_h5_surface_results_and_mode_shapes_normalization(self) -> None:
+        import os
+        import sys
+        from unittest.mock import patch
+
+        worker_dir = str(Path(__file__).resolve().parent.parent)
+        if worker_dir not in sys.path:
+            sys.path.insert(0, worker_dir)
+        import client
+
+        with patch.dict(os.environ, {"CEMP_TEST_MOCK_SOLVER": "1"}):
+            cli = client.RfemClient()
+            res = cli.extract_results(target_model_name="H5_SURF", include_surface_results=True)
+            surf_rows = res["result_set"]["surface_internal_forces"]
+            self.assertEqual(len(surf_rows), 1)
+            self.assertEqual(surf_rows[0]["m_x"]["unit"], "N\u00b7m/m")
+            self.assertEqual(surf_rows[0]["n_x"]["unit"], "N/m")
+            self.assertAlmostEqual(surf_rows[0]["m_x"]["value"], 12450.0)
+
+            dyn = cli.extract_dynamic_results(target_model_name="H5_SURF", modal_setting_id=1, time_history_case_ids=[1])
+            modal = dyn["dynamic_result_set"]["modal_results"][0]
+            self.assertEqual(len(modal["modes"]), 3)
+            self.assertGreaterEqual(len(modal["mode_shapes"]), 2)
+            self.assertEqual(modal["mode_shapes"][0]["u_x"]["unit"], "m")
+
+    def test_h5_model_export_and_fail_closed_dxf(self) -> None:
+        import os
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        worker_dir = str(Path(__file__).resolve().parent.parent)
+        if worker_dir not in sys.path:
+            sys.path.insert(0, worker_dir)
+        import client
+
+        with tempfile.TemporaryDirectory() as tmpdir, patch.dict(
+            os.environ, {"CEMP_TEST_MOCK_SOLVER": "1", "CEMP_TEST_MOCK_MODEL_EXPORT": "1"}
+        ):
+            cli = client.RfemClient()
+            for fmt in ("ifc", "gltf", "csv", "xlsx", "printout_pdf"):
+                out_file = Path(tmpdir) / f"out.{fmt.replace('printout_', '')}"
+                rep = cli.export_model(output_path=str(out_file), export_format=fmt, target_model_name="H5_EXP")
+                self.assertEqual(rep["status"], "EXPORT_COMPLETED")
+                self.assertTrue(out_file.is_file())
+                self.assertEqual(len(rep["output_sha256"]), 64)
+
+            with self.assertRaises(client.RfemClientError) as ctx:
+                cli.export_model(output_path=str(Path(tmpdir) / "bad.dxf"), export_format="dxf", target_model_name="H5_EXP")
+            self.assertEqual(ctx.exception.code, "ERR_EXPORT_FORMAT_UNSUPPORTED")
+
+    def test_h5_verify_script_offline_mock(self) -> None:
+        import io
+        import os
+        import sys
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import verify_h5_live_extended_and_dynamic as verifier
+
+        buf = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), redirect_stdout(buf):
+            rc = verifier.main(["--mock"])
+        self.assertEqual(rc, 0)
+        summary = json.loads(buf.getvalue())
+        self.assertEqual(summary["status"], "OK")
+        self.assertEqual(summary["dynamic_status"], "EXTRACTED")
+        self.assertGreaterEqual(summary["modal_mode_shapes"], 2)
+        self.assertEqual(summary["export_formats"]["dxf_fail_closed"], "ERR_EXPORT_FORMAT_UNSUPPORTED")
 
 
 if __name__ == "__main__":

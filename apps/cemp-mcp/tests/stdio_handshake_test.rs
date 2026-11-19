@@ -124,7 +124,20 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_excel_patch_preview"));
     assert!(tool_names.contains(&"cemp_excel_patch_apply"));
     assert!(tool_names.contains(&"cemp_excel_com_recalculate_export"));
-    assert_eq!(tools.len(), 58);
+    assert!(tool_names.contains(&"cemp_rfem_model_preview"));
+    assert!(tool_names.contains(&"cemp_rfem_model_apply"));
+    assert!(tool_names.contains(&"cemp_rfem_dynamic_results_extract"));
+    assert!(tool_names.contains(&"cemp_rfem_export_preview"));
+    assert!(tool_names.contains(&"cemp_rfem_export_apply"));
+    assert!(
+        !tool_names.contains(&"cemp_model_preview"),
+        "Removed alias cemp_model_preview must not appear in tools/list"
+    );
+    assert!(
+        !tool_names.contains(&"cemp_model_apply"),
+        "Removed alias cemp_model_apply must not appear in tools/list"
+    );
+    assert_eq!(tools.len(), 59);
 
     // Call cemp_system_info over real stdio
     stdin
