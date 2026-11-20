@@ -205,6 +205,47 @@ internal sealed class FakeDrawingSession : IDrawingSession
             Succeeded = true,
             Summary = $"Fake apply {request.Request.Action}"
         };
+
+    public AutoCadMeasureAndAnalyzeResponse? MeasureAndAnalyzeResponse { get; set; }
+    public AutoCadQaAndCompareResponse? QaAndCompareResponse { get; set; }
+
+    public AutoCadMeasureAndAnalyzeResponse MeasureAndAnalyze(AutoCadMeasureAndAnalyzeRequest request)
+    {
+        request.Validate();
+        return MeasureAndAnalyzeResponse ?? new AutoCadMeasureAndAnalyzeResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DrawingStateDigest = "testdigest123456",
+            InsunitsCode = 6,
+            Action = request.Action,
+            AnalyzedHandles = request.Handles ?? ["1A", "1B"],
+            PairwiseIntersections =
+            [
+                new AutoCadCurveIntersectionDto { HandleA = "1A", HandleB = "1B", Kind = "on_both_operands", Point = [5.0, 0.0, 0.0], ParamA = 0.5, ParamB = 0.5 }
+            ],
+            OsnapPoints =
+            [
+                new AutoCadOsnapPointDto { Handle = "1A", EntityType = "LINE", OsnapKind = "endpoint", Point = [0.0, 0.0, 0.0] }
+            ]
+        };
+    }
+
+    public AutoCadQaAndCompareResponse QaAndCompare(AutoCadQaAndCompareRequest request)
+    {
+        request.Validate();
+        return QaAndCompareResponse ?? new AutoCadQaAndCompareResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DrawingStateDigest = "testdigest123456",
+            InsunitsCode = 6,
+            Action = request.Action,
+            EvaluatedEntities = 4,
+            TotalFindings = 0,
+            IsClean = true
+        };
+    }
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -263,7 +304,8 @@ public static class Program
             ("H3Cf7ADimensionVerificationSuite", TestH3Cf7ADimensionVerificationAsync),
             ("H3Cf7BOffsetVerificationSuite", TestH3Cf7BOffsetVerificationAsync),
             ("H3Cf7CStrictMissingFieldReadbackSuite", TestH3Cf7CStrictMissingFieldReadbackAsync),
-            ("H3Cf7EAuditFreshnessAndStaleProtectionSuite", TestH3Cf7EAuditFreshnessAndStaleProtectionAsync)
+            ("H3Cf7EAuditFreshnessAndStaleProtectionSuite", TestH3Cf7EAuditFreshnessAndStaleProtectionAsync),
+            ("CadX1GeometrySolverPostconditionAndIpcSuite", CadX1Tests.RunAsync)
         };
 
         int passed = 0;

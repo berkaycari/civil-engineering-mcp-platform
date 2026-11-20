@@ -1,5 +1,6 @@
 using System.Globalization;
 using Cemp.AutoCad.Contracts;
+using Cemp.AutoCad.Core.Geometry;
 
 namespace Cemp.AutoCad.Core.Mutation;
 
@@ -102,6 +103,7 @@ public sealed class EntityPostconditionSnapshot
     public double[]? Scale { get; set; }
     public double? RotationDeg { get; set; }
     public Dictionary<string, string>? Attributes { get; set; }
+    public List<EntityPostconditionSnapshot>? AttributeEntities { get; set; }
 
     // Text / MText / Dimension
     public double[]? TextPosition { get; set; }
@@ -113,6 +115,19 @@ public sealed class EntityPostconditionSnapshot
     public double[]? DimensionLinePoint { get; set; }
     public double? DimensionRotationDeg { get; set; }
     public string? DimensionStyleName { get; set; }
+
+    // Polyline constant width (e.g. DONUT / PEDIT Width)
+    public double? ConstantWidth { get; set; }
+
+    // Ellipse / Spline / Ray / XLine / Solid2d / Region2d (CAD-X1)
+    public double[]? MajorAxis { get; set; }
+    public double? RadiusRatio { get; set; }
+    public List<double[]>? FitPoints { get; set; }
+    public List<double[]>? ControlPoints { get; set; }
+    public double[]? DirectionVector { get; set; }
+    public List<double[]>? Corners { get; set; }
+    public double? RegionArea { get; set; }
+    public double? RegionPerimeter { get; set; }
 
     // Generic fallback for remaining entity types (bounds check)
     public double[]? BboxMin { get; set; }
@@ -139,11 +154,21 @@ public sealed class EntityPostconditionSnapshot
             Vertices = Vertices?.Select(v => v.Clone()).ToList(),
             IsClosed = IsClosed,
             Elevation = Elevation,
+            ConstantWidth = ConstantWidth,
+            MajorAxis = MajorAxis?.ToArray(),
+            RadiusRatio = RadiusRatio,
+            FitPoints = FitPoints?.Select(p => p.ToArray()).ToList(),
+            ControlPoints = ControlPoints?.Select(p => p.ToArray()).ToList(),
+            DirectionVector = DirectionVector?.ToArray(),
+            Corners = Corners?.Select(p => p.ToArray()).ToList(),
+            RegionArea = RegionArea,
+            RegionPerimeter = RegionPerimeter,
             BlockName = BlockName,
             InsertionPoint = InsertionPoint?.ToArray(),
             Scale = Scale?.ToArray(),
             RotationDeg = RotationDeg,
             Attributes = Attributes is null ? null : new Dictionary<string, string>(Attributes, StringComparer.OrdinalIgnoreCase),
+            AttributeEntities = AttributeEntities?.Select(a => a.Clone()).ToList(),
             TextPosition = TextPosition?.ToArray(),
             TextValue = TextValue,
             TextHeight = TextHeight,
@@ -186,6 +211,7 @@ public sealed class ExpectedPostconditionManifest
     public List<EntityPostconditionSnapshot> CreatedEntities { get; } = [];
     public Dictionary<string, EntityPostconditionSnapshot> ModifiedEntities { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> ErasedHandles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> VerifiedCleanHandles { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, LayerPostconditionSnapshot> ModifiedLayers { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> MissingPostconditions { get; } = [];
 }
@@ -208,7 +234,7 @@ public sealed class PostconditionVerificationResult
     public List<ReadbackMismatchDto> Mismatches { get; init; } = [];
 }
 
-public static class AutoCadPostconditionVerifier
+public static partial class AutoCadPostconditionVerifier
 {
     public static ExpectedPostconditionManifest BuildExpectedManifest(
         IReadOnlyDictionary<string, EntityPostconditionSnapshot> preEntities,
@@ -216,7 +242,8 @@ public static class AutoCadPostconditionVerifier
         IReadOnlyList<AutoCadEditOpDto> ops,
         IReadOnlyList<string> createdHandles,
         IReadOnlyList<string> modifiedHandles,
-        IReadOnlyList<string> erasedHandles)
+        IReadOnlyList<string> erasedHandles,
+        IReadOnlyDictionary<string, List<EntityPostconditionSnapshot>>? preBlocks = null)
     {
         var manifest = new ExpectedPostconditionManifest();
         var workingEntities = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
@@ -575,6 +602,9 @@ public static class AutoCadPostconditionVerifier
                     }
                     break;
                 }
+                default:
+                    HandleCadX1ExpectedOp(op, opLayer, workingEntities, preBlocks, manifest, createdHandles, ref createIdx);
+                    break;
             }
         }
 
@@ -729,6 +759,19 @@ public static class AutoCadPostconditionVerifier
             }
             VerifyMandatoryLayerFields(exp, actual, mismatches, ref requiredPostconditions, ref missingFieldCount);
             CompareLayer(exp, actual, mismatches);
+        }
+
+        foreach (string ch in manifest.VerifiedCleanHandles)
+        {
+            checkedCount++;
+            requiredPostconditions++;
+            verifiedEntityTypes.Add("CLEAN_VERIFIED");
+            var actual = source.TryGetEntity(ch);
+            if (actual is null)
+            {
+                missingFieldCount++;
+                AddMismatch("clean_entity", ch, "existence", "live", "missing_or_erased", mismatches);
+            }
         }
 
         if (checkedCount == 0)
@@ -915,6 +958,34 @@ public static class AutoCadPostconditionVerifier
                 }
                 break;
             }
+            case "POINT":
+                Require("start", IsFiniteVec(exp.Start, 2), IsFiniteVec(act.Start, 2));
+                break;
+            case "RAY":
+            case "XLINE":
+                Require("start", IsFiniteVec(exp.Start, 2), IsFiniteVec(act.Start, 2));
+                Require("direction_vector", IsFiniteVec(exp.DirectionVector, 2), IsFiniteVec(act.DirectionVector, 2));
+                break;
+            case "ELLIPSE":
+                Require("center", IsFiniteVec(exp.Center, 2), IsFiniteVec(act.Center, 2));
+                Require("major_axis", IsFiniteVec(exp.MajorAxis, 2), IsFiniteVec(act.MajorAxis, 2));
+                Require("radius_ratio", exp.RadiusRatio.HasValue && double.IsFinite(exp.RadiusRatio.Value), act.RadiusRatio.HasValue && double.IsFinite(act.RadiusRatio.Value));
+                Require("start_angle_rad", exp.StartAngleRad.HasValue && double.IsFinite(exp.StartAngleRad.Value), act.StartAngleRad.HasValue && double.IsFinite(act.StartAngleRad.Value));
+                Require("end_angle_rad", exp.EndAngleRad.HasValue && double.IsFinite(exp.EndAngleRad.Value), act.EndAngleRad.HasValue && double.IsFinite(act.EndAngleRad.Value));
+                break;
+            case "SPLINE":
+                Require("spline_points", (exp.FitPoints is { Count: >= 2 }) || (exp.ControlPoints is { Count: >= 2 }), (act.FitPoints is { Count: >= 2 }) || (act.ControlPoints is { Count: >= 2 }));
+                Require("is_closed", exp.IsClosed.HasValue, act.IsClosed.HasValue);
+                break;
+            case "SOLID":
+                Require("corners", exp.Corners is { Count: >= 3 }, act.Corners is { Count: >= 3 });
+                break;
+            case "REGION":
+                Require("region_area", act.RegionArea.HasValue && double.IsFinite(act.RegionArea.Value) && act.RegionArea.Value > 0.0, act.RegionArea.HasValue && double.IsFinite(act.RegionArea.Value) && act.RegionArea.Value > 0.0);
+                Require("region_perimeter", act.RegionPerimeter.HasValue && double.IsFinite(act.RegionPerimeter.Value) && act.RegionPerimeter.Value > 0.0, act.RegionPerimeter.HasValue && double.IsFinite(act.RegionPerimeter.Value) && act.RegionPerimeter.Value > 0.0);
+                Require("bbox_min", true, IsFiniteVec(act.BboxMin, 2));
+                Require("bbox_max", true, IsFiniteVec(act.BboxMax, 2));
+                break;
             default:
                 Require("bbox_min", IsFiniteVec(exp.BboxMin, 2), IsFiniteVec(act.BboxMin, 2));
                 Require("bbox_max", IsFiniteVec(exp.BboxMax, 2), IsFiniteVec(act.BboxMax, 2));
@@ -947,6 +1018,8 @@ public static class AutoCadPostconditionVerifier
             AddMismatch(kind, exp.Handle, "normal", FormatVec(exp.Normal), FormatVec(act.Normal), mismatches);
         if (exp.Elevation.HasValue && (!act.Elevation.HasValue || !tol.LengthEquals(exp.Elevation.Value, act.Elevation.Value)))
             AddMismatch(kind, exp.Handle, "elevation", exp.Elevation.Value.ToString("R", CultureInfo.InvariantCulture), act.Elevation?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.ConstantWidth.HasValue && (!act.ConstantWidth.HasValue || !tol.LengthEquals(exp.ConstantWidth.Value, act.ConstantWidth.Value)))
+            AddMismatch(kind, exp.Handle, "constant_width", exp.ConstantWidth.Value.ToString("R", CultureInfo.InvariantCulture), act.ConstantWidth?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
 
         if (exp.Start is not null && !tol.Point3Equals(exp.Start, act.Start))
             AddMismatch(kind, exp.Handle, "start", FormatVec(exp.Start), FormatVec(act.Start), mismatches);
@@ -960,6 +1033,57 @@ public static class AutoCadPostconditionVerifier
             AddMismatch(kind, exp.Handle, "start_angle_rad", exp.StartAngleRad.Value.ToString("R", CultureInfo.InvariantCulture), act.StartAngleRad?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
         if (exp.EndAngleRad.HasValue && (!act.EndAngleRad.HasValue || !tol.AngleRadEquals(exp.EndAngleRad.Value, act.EndAngleRad.Value)))
             AddMismatch(kind, exp.Handle, "end_angle_rad", exp.EndAngleRad.Value.ToString("R", CultureInfo.InvariantCulture), act.EndAngleRad?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+
+        if (exp.MajorAxis is not null && !tol.Point3Equals(exp.MajorAxis, act.MajorAxis))
+            AddMismatch(kind, exp.Handle, "major_axis", FormatVec(exp.MajorAxis), FormatVec(act.MajorAxis), mismatches);
+        if (exp.RadiusRatio.HasValue && (!act.RadiusRatio.HasValue || Math.Abs(exp.RadiusRatio.Value - act.RadiusRatio.Value) > 1e-5))
+            AddMismatch(kind, exp.Handle, "radius_ratio", exp.RadiusRatio.Value.ToString("R", CultureInfo.InvariantCulture), act.RadiusRatio?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.DirectionVector is not null && !tol.Vector3Equals(exp.DirectionVector, act.DirectionVector))
+            AddMismatch(kind, exp.Handle, "direction_vector", FormatVec(exp.DirectionVector), FormatVec(act.DirectionVector), mismatches);
+        if (exp.RegionArea.HasValue && (!act.RegionArea.HasValue || Math.Abs(exp.RegionArea.Value - act.RegionArea.Value) > Math.Max(tol.BaseLengthTol * 10.0, tol.RelativeTol * exp.RegionArea.Value)))
+            AddMismatch(kind, exp.Handle, "region_area", exp.RegionArea.Value.ToString("R", CultureInfo.InvariantCulture), act.RegionArea?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.RegionPerimeter.HasValue && (!act.RegionPerimeter.HasValue || !tol.LengthEquals(exp.RegionPerimeter.Value, act.RegionPerimeter.Value)))
+            AddMismatch(kind, exp.Handle, "region_perimeter", exp.RegionPerimeter.Value.ToString("R", CultureInfo.InvariantCulture), act.RegionPerimeter?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+
+        if (exp.Corners is not null)
+        {
+            if (act.Corners is null || exp.Corners.Count != act.Corners.Count)
+                AddMismatch(kind, exp.Handle, "corners.count", exp.Corners.Count.ToString(CultureInfo.InvariantCulture), act.Corners?.Count.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+            else
+            {
+                for (int i = 0; i < exp.Corners.Count; i++)
+                {
+                    if (!tol.Point3Equals(exp.Corners[i], act.Corners[i]))
+                        AddMismatch(kind, exp.Handle, $"corners[{i}]", FormatVec(exp.Corners[i]), FormatVec(act.Corners[i]), mismatches);
+                }
+            }
+        }
+        if (exp.FitPoints is { Count: > 0 })
+        {
+            if (act.FitPoints is null || exp.FitPoints.Count != act.FitPoints.Count)
+                AddMismatch(kind, exp.Handle, "fit_points.count", exp.FitPoints.Count.ToString(CultureInfo.InvariantCulture), act.FitPoints?.Count.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+            else
+            {
+                for (int i = 0; i < exp.FitPoints.Count; i++)
+                {
+                    if (!tol.Point3Equals(exp.FitPoints[i], act.FitPoints[i]))
+                        AddMismatch(kind, exp.Handle, $"fit_points[{i}]", FormatVec(exp.FitPoints[i]), FormatVec(act.FitPoints[i]), mismatches);
+                }
+            }
+        }
+        else if (exp.ControlPoints is { Count: > 0 })
+        {
+            if (act.ControlPoints is null || exp.ControlPoints.Count != act.ControlPoints.Count)
+                AddMismatch(kind, exp.Handle, "control_points.count", exp.ControlPoints.Count.ToString(CultureInfo.InvariantCulture), act.ControlPoints?.Count.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+            else
+            {
+                for (int i = 0; i < exp.ControlPoints.Count; i++)
+                {
+                    if (!tol.Point3Equals(exp.ControlPoints[i], act.ControlPoints[i]))
+                        AddMismatch(kind, exp.Handle, $"control_points[{i}]", FormatVec(exp.ControlPoints[i]), FormatVec(act.ControlPoints[i]), mismatches);
+                }
+            }
+        }
 
         if (exp.Vertices is not null)
         {
@@ -1037,6 +1161,7 @@ public static class AutoCadPostconditionVerifier
 
         // Generic bounds comparison if no explicit point geometry was modeled for that entity type
         if (exp.Start is null && exp.Center is null && exp.InsertionPoint is null && exp.TextPosition is null && exp.Vertices is null
+            && exp.FitPoints is null && exp.ControlPoints is null && exp.Corners is null && !exp.RegionArea.HasValue
             && string.IsNullOrWhiteSpace(exp.DimensionSubtype) && exp.BboxMin is not null && exp.BboxMax is not null)
         {
             if (!tol.Point3Equals(exp.BboxMin, act.BboxMin))
@@ -1132,6 +1257,9 @@ public static class AutoCadPostconditionVerifier
         {
             dst.DefinitionPoints = dst.DefinitionPoints.Select(p => Shift(p, delta)!).ToList();
         }
+        if (dst.FitPoints is not null) dst.FitPoints = dst.FitPoints.Select(p => Shift(p, delta)!).ToList();
+        if (dst.ControlPoints is not null) dst.ControlPoints = dst.ControlPoints.Select(p => Shift(p, delta)!).ToList();
+        if (dst.Corners is not null) dst.Corners = dst.Corners.Select(p => Shift(p, delta)!).ToList();
         dst.BboxMin = Shift(dst.BboxMin, delta);
         dst.BboxMax = Shift(dst.BboxMax, delta);
         if (dst.Vertices is not null)
@@ -1155,14 +1283,19 @@ public static class AutoCadPostconditionVerifier
         dst.InsertionPoint = Rot(dst.InsertionPoint, bp, rad);
         dst.TextPosition = Rot(dst.TextPosition, bp, rad);
         dst.DimensionLinePoint = Rot(dst.DimensionLinePoint, bp, rad);
+        if (dst.MajorAxis is not null) dst.MajorAxis = Rot(dst.MajorAxis, [0.0, 0.0, 0.0], rad);
+        if (dst.DirectionVector is not null) dst.DirectionVector = Rot(dst.DirectionVector, [0.0, 0.0, 0.0], rad);
+        if (dst.FitPoints is not null) dst.FitPoints = dst.FitPoints.Select(p => Rot(p, bp, rad)!).ToList();
+        if (dst.ControlPoints is not null) dst.ControlPoints = dst.ControlPoints.Select(p => Rot(p, bp, rad)!).ToList();
+        if (dst.Corners is not null) dst.Corners = dst.Corners.Select(p => Rot(p, bp, rad)!).ToList();
         if (dst.DefinitionPoints is not null)
         {
             dst.DefinitionPoints = dst.DefinitionPoints.Select(p => Rot(p, bp, rad)!).ToList();
         }
         if (dst.DimensionRotationDeg.HasValue) dst.DimensionRotationDeg += angleDeg;
         if (dst.RotationDeg.HasValue) dst.RotationDeg += angleDeg;
-        if (dst.StartAngleRad.HasValue) dst.StartAngleRad += rad;
-        if (dst.EndAngleRad.HasValue) dst.EndAngleRad += rad;
+        if (dst.StartAngleRad.HasValue && !string.Equals(dst.EntityType, "ELLIPSE", StringComparison.OrdinalIgnoreCase)) dst.StartAngleRad += rad;
+        if (dst.EndAngleRad.HasValue && !string.Equals(dst.EntityType, "ELLIPSE", StringComparison.OrdinalIgnoreCase)) dst.EndAngleRad += rad;
         if (dst.Vertices is not null)
         {
             double c = Math.Cos(rad), s = Math.Sin(rad);
@@ -1187,6 +1320,13 @@ public static class AutoCadPostconditionVerifier
         dst.InsertionPoint = ScalePt(dst.InsertionPoint, bp, factor);
         dst.TextPosition = ScalePt(dst.TextPosition, bp, factor);
         dst.DimensionLinePoint = ScalePt(dst.DimensionLinePoint, bp, factor);
+        if (dst.MajorAxis is not null) dst.MajorAxis = ScalePt(dst.MajorAxis, [0.0, 0.0, 0.0], factor);
+        if (dst.FitPoints is not null) dst.FitPoints = dst.FitPoints.Select(p => ScalePt(p, bp, factor)!).ToList();
+        if (dst.ControlPoints is not null) dst.ControlPoints = dst.ControlPoints.Select(p => ScalePt(p, bp, factor)!).ToList();
+        if (dst.Corners is not null) dst.Corners = dst.Corners.Select(p => ScalePt(p, bp, factor)!).ToList();
+        if (dst.ConstantWidth.HasValue) dst.ConstantWidth *= factor;
+        if (dst.RegionArea.HasValue) dst.RegionArea *= factor * factor;
+        if (dst.RegionPerimeter.HasValue) dst.RegionPerimeter *= factor;
         if (dst.DefinitionPoints is not null)
         {
             dst.DefinitionPoints = dst.DefinitionPoints.Select(p => ScalePt(p, bp, factor)!).ToList();
@@ -1224,6 +1364,11 @@ public static class AutoCadPostconditionVerifier
         dst.InsertionPoint = MirrorPt(dst.InsertionPoint, p1, ux, uy);
         dst.TextPosition = MirrorPt(dst.TextPosition, p1, ux, uy);
         dst.DimensionLinePoint = MirrorPt(dst.DimensionLinePoint, p1, ux, uy);
+        if (dst.MajorAxis is not null) dst.MajorAxis = MirrorPt(dst.MajorAxis, [0.0, 0.0, 0.0], ux, uy);
+        if (dst.DirectionVector is not null) dst.DirectionVector = MirrorPt(dst.DirectionVector, [0.0, 0.0, 0.0], ux, uy);
+        if (dst.FitPoints is not null) dst.FitPoints = dst.FitPoints.Select(p => MirrorPt(p, p1, ux, uy)!).ToList();
+        if (dst.ControlPoints is not null) dst.ControlPoints = dst.ControlPoints.Select(p => MirrorPt(p, p1, ux, uy)!).ToList();
+        if (dst.Corners is not null) dst.Corners = dst.Corners.Select(p => MirrorPt(p, p1, ux, uy)!).ToList();
         if (dst.DefinitionPoints is not null)
         {
             dst.DefinitionPoints = dst.DefinitionPoints.Select(p => MirrorPt(p, p1, ux, uy)!).ToList();

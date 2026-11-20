@@ -23,6 +23,7 @@ pub mod point;
 pub mod polyline;
 pub mod spatial3d;
 pub mod tolerance;
+pub mod topology2d;
 pub mod validation;
 pub mod vector;
 

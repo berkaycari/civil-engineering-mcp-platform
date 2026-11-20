@@ -167,6 +167,16 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
         return AutoCadDocumentLifecycleManager.Apply(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
     }
 
+    public AutoCadMeasureAndAnalyzeResponse MeasureAndAnalyze(AutoCadMeasureAndAnalyzeRequest request)
+    {
+        return AutoCadInspectorH3.MeasureAndAnalyze(_instanceId, request, _editCounters);
+    }
+
+    public AutoCadQaAndCompareResponse QaAndCompare(AutoCadQaAndCompareRequest request)
+    {
+        return AutoCadInspectorH3.QaAndCompare(_instanceId, request, _editCounters);
+    }
+
 #if AUTOCAD_SDK_AVAILABLE
     public static string ComputeDocumentId(Document doc, Database db)
     {

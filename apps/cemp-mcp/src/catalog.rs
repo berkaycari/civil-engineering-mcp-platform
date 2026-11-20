@@ -701,7 +701,7 @@ fn op_list(
         .collect()
 }
 
-const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 17] = [
+const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 32] = [
     (
         "create_layer",
         "op=create_layer",
@@ -787,9 +787,84 @@ const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 17] = [
         "op=set_properties",
         "Reassign layer or ACI color index on handle-addressed entities",
     ),
+    (
+        "create_point_or_divide",
+        "op=create_point_or_divide",
+        "Create POINT markers explicitly or divide/measure curves into points or tangent-aligned block inserts",
+    ),
+    (
+        "create_ellipse",
+        "op=create_ellipse",
+        "Create a closed or elliptical-arc ELLIPSE entity in SI meters",
+    ),
+    (
+        "create_spline",
+        "op=create_spline",
+        "Create a 2D NURBS SPLINE entity from fit points or control points",
+    ),
+    (
+        "create_ray_or_xline",
+        "op=create_ray_or_xline",
+        "Create a semi-infinite RAY or infinite construction XLINE entity",
+    ),
+    (
+        "create_donut_or_solid2d",
+        "op=create_donut_or_solid2d",
+        "Create a closed ring DONUT polyline or filled 2D SOLID quad/triangle",
+    ),
+    (
+        "trim_curves",
+        "op=trim_curves",
+        "Trim 2D curve operands against cutting edge handles using a pick point",
+    ),
+    (
+        "extend_curves",
+        "op=extend_curves",
+        "Extend 2D open curve endpoints to meet boundary edge handles",
+    ),
+    (
+        "fillet_curves",
+        "op=fillet_curves",
+        "Fillet two 2D curves with a tangent arc of radius >= 0 (radius=0 creates sharp corner)",
+    ),
+    (
+        "chamfer_curves",
+        "op=chamfer_curves",
+        "Bevel/chamfer two intersecting or extendible lines with explicit distances",
+    ),
+    (
+        "join_curves",
+        "op=join_curves",
+        "Join connected open LINE/ARC/LWPOLYLINE segments into continuous polylines within fuzz tolerance",
+    ),
+    (
+        "break_or_split_curve",
+        "op=break_or_split_curve",
+        "Break or split a 2D curve at one point or between two break points",
+    ),
+    (
+        "explode_entities",
+        "op=explode_entities",
+        "Explode LWPOLYLINE, SOLID, or INSERT entities into atomic primitives with optional attribute-to-text conversion",
+    ),
+    (
+        "polyline_edit_vertices",
+        "op=polyline_edit_vertices",
+        "Edit LWPOLYLINE vertices, bulges, closure, constant width, reverse order, or RDP simplify",
+    ),
+    (
+        "array_entities",
+        "op=array_entities",
+        "Generate rectangular grid or polar radial arrays of handle-addressed DXF entities",
+    ),
+    (
+        "overkill_and_snap_endpoints",
+        "op=overkill_and_snap_endpoints",
+        "Deduplicate, merge collinear overlaps, and snap micro-gaps across 2D geometry",
+    ),
 ];
 
-const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 18] = [
+const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 34] = [
     (
         "create_layer",
         "op=create_layer",
@@ -875,6 +950,86 @@ const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 18] = [
         "set_properties",
         "op=set_properties",
         "Modify layer, color, linetype, or lineweight on handle-addressed entities",
+    ),
+    (
+        "create_point_or_divide",
+        "op=create_point_or_divide",
+        "Create DBPoint markers explicitly or divide/measure curves into DBPoint or tangent-aligned BlockReference placements",
+    ),
+    (
+        "create_ellipse",
+        "op=create_ellipse",
+        "Create a closed or elliptical-arc AutoCAD Ellipse entity",
+    ),
+    (
+        "create_spline",
+        "op=create_spline",
+        "Create a NURBS AutoCAD Spline entity from fit points or control points",
+    ),
+    (
+        "create_ray_or_xline",
+        "op=create_ray_or_xline",
+        "Create an AutoCAD Ray or construction Xline entity",
+    ),
+    (
+        "create_donut_or_solid2d",
+        "op=create_donut_or_solid2d",
+        "Create a thick-arc donut Polyline or filled 2D Solid quad/triangle",
+    ),
+    (
+        "create_region_2d",
+        "op=create_region_2d",
+        "Create a planar AutoCAD Region with optional Boolean island subtraction",
+    ),
+    (
+        "trim_curves",
+        "op=trim_curves",
+        "Trim AutoCAD 2D curves against cutting edges using a pick point",
+    ),
+    (
+        "extend_curves",
+        "op=extend_curves",
+        "Extend AutoCAD 2D curve endpoints to boundary edges",
+    ),
+    (
+        "fillet_curves",
+        "op=fillet_curves",
+        "Fillet two AutoCAD curves with tangent arc radius >= 0 (sharp corner when radius = 0)",
+    ),
+    (
+        "chamfer_curves",
+        "op=chamfer_curves",
+        "Chamfer two AutoCAD lines with explicit bevel distances",
+    ),
+    (
+        "join_curves",
+        "op=join_curves",
+        "Join connected AutoCAD curves into continuous polylines within fuzz tolerance",
+    ),
+    (
+        "break_or_split_curve",
+        "op=break_or_split_curve",
+        "Break or split an AutoCAD curve at one or two points",
+    ),
+    (
+        "explode_entities",
+        "op=explode_entities",
+        "Explode Polyline, Solid, Region, or BlockReference entities into primitives",
+    ),
+    (
+        "polyline_edit_vertices",
+        "op=polyline_edit_vertices",
+        "Edit AutoCAD Polyline vertices, bulges, closure, constant width, reverse order, or RDP simplify",
+    ),
+    (
+        "array_entities",
+        "op=array_entities",
+        "Create rectangular or polar arrays of handle-addressed AutoCAD entities",
+    ),
+    (
+        "overkill_and_snap_endpoints",
+        "op=overkill_and_snap_endpoints",
+        "Clean duplicate curves, merge collinear overlaps, and snap micro-gaps cleanly",
     ),
 ];
 
@@ -1279,7 +1434,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_dxf_batch_apply"),
-        summary: "Validate a headless DXF batch mutation plan across 17 typed `DxfMutationOp` operations and issue a single-use HMAC token.",
+        summary: "Validate a headless DXF batch mutation plan across 32 typed `DxfMutationOp` operations and issue a single-use HMAC token.",
         preconditions: &["Coordinates and distances in SI meters; operations validated against `DxfMutationOp` tagged union."],
         tags: &["cad", "dxf", "batch", "mutation", "preview", "blocks", "text", "dimensions"],
         operations: dxf_batch_ops("cemp_dxf_batch_preview", ToolRiskClass::PreviewCompute, "preview"),
@@ -1530,7 +1685,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_edit_apply"),
-        summary: "Preview chunked AutoCAD 2027 H3 drafting operations across 18 op types (blocks, text/mtext, dims, transforms, layers) with HMAC token.",
+        summary: "Preview chunked AutoCAD 2027 H3 + CAD-X1 drafting operations across 34 op types (2D primitives, blocks, text/mtext, dims, topology editing, layers) with HMAC token.",
         preconditions: &["Supports automatic chunk splitting beyond 1,000 operations."],
         tags: &["cad", "autocad", "edit", "preview", "blocks", "text", "dimensions"],
         operations: acad_edit_ops("cemp_autocad_edit_preview", ToolRiskClass::PreviewCompute, "preview"),
@@ -1605,6 +1760,46 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         preconditions: &["Requires `approved=true`, `approval_reference`, `expected_drawing_state_digest`, and `preview_token`."],
         tags: &["cad", "autocad", "document", "save", "plot", "pdf", "manifest"],
         operations: acad_doc_ops("cemp_autocad_document_apply", ToolRiskClass::ApprovedMutation, "apply"),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_measure_and_analyze",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_qa_and_compare"),
+        summary: "Read-only 2D intersection (true/extended/tangent) and OSNAP point extraction for live AutoCAD curves or workspace DXF fallback.",
+        preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
+        tags: &["cad", "autocad", "dxf", "measure", "intersection", "osnap", "cad-x1"],
+        operations: op_list("cemp_autocad_measure_and_analyze", ToolRiskClass::ReadOnly, &[
+            ("autocad.drawing.measure_and_analyze.compute_intersections_and_osnaps", "action=compute_intersections_and_osnaps", "Compute pairwise 2D intersections (none/extend_first/extend_both) and extract endpoint/midpoint/center/quadrant/nearest/perpendicular/tangent OSNAP points", &["intersection", "osnap", "measure"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_qa_and_compare",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_measure_and_analyze"),
+        summary: "Read-only 2D topology QA audit for duplicates, collinear overlaps, micro-gaps, dangling overshoots, and annotation collisions.",
+        preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
+        tags: &["cad", "autocad", "dxf", "qa", "topology", "gap", "overlap", "collision", "cad-x1"],
+        operations: op_list("cemp_autocad_qa_and_compare", ToolRiskClass::ReadOnly, &[
+            ("autocad.drawing.qa_and_compare.topology_gaps_overlaps_and_collisions", "action=topology_gaps_overlaps_and_collisions", "Audit 2D geometry for exact/reversed duplicates, collinear overlaps, near-gaps, dangling overshoots, and text/dimension collisions", &["qa", "topology", "gap", "overlap", "collision"]),
+        ]),
     }));
 
     // -------------------------------------------------------------------------
@@ -2760,7 +2955,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 67);
+        assert_eq!(catalog.len(), 69);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

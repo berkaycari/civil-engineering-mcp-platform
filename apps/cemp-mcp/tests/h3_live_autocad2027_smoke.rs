@@ -12,7 +12,8 @@ mod live_windows {
         build_autocad_worker_spec, locate_autocad_worker_exe, AUTOCAD_INSTANCE_DIR_ENV,
         AUTOCAD_WORKER_ID, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT, CAP_AUTOCAD_DOCUMENT_APPLY,
         CAP_AUTOCAD_DOCUMENT_LIST, CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY,
-        CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
+        CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
+        CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_INSTANCE_LIST,
     };
     use cemp_mcp::workers::{
@@ -45,6 +46,43 @@ mod live_windows {
         root.join(
             "workers/autocad-dotnet/src/Cemp.AutoCad.Plugin/bin/Release/net10.0-windows/Cemp.AutoCad.Plugin.dll",
         )
+    }
+
+    fn newer_path(a: PathBuf, b: Option<PathBuf>) -> Option<PathBuf> {
+        match (a.is_file(), b.filter(|p| p.is_file())) {
+            (true, Some(pb)) => {
+                let ta = std::fs::metadata(&a).and_then(|m| m.modified()).ok();
+                let tb = std::fs::metadata(&pb).and_then(|m| m.modified()).ok();
+                if ta >= tb {
+                    Some(a)
+                } else {
+                    Some(pb)
+                }
+            }
+            (true, None) => Some(a),
+            (false, pb) => pb,
+        }
+    }
+
+    fn cad_x1_locate_plugin_dll() -> PathBuf {
+        let root = repo_root();
+        let release = root.join(
+            "workers/autocad-dotnet/src/Cemp.AutoCad.Plugin/bin/Release/net10.0-windows/Cemp.AutoCad.Plugin.dll",
+        );
+        newer_path(release, Some(locate_plugin_dll())).unwrap_or_else(locate_plugin_dll)
+    }
+
+    fn cad_x1_locate_worker_exe() -> PathBuf {
+        if let Ok(p) = std::env::var("CEMP_AUTOCAD_WORKER_EXE") {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return pb;
+            }
+        }
+        let release = repo_root().join(
+            "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe",
+        );
+        newer_path(release, locate_autocad_worker_exe()).expect("Cemp.AutoCad.Worker.exe not built")
     }
 
     #[tokio::test]
@@ -989,6 +1027,496 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         std::fs::write(&done_file, "done").unwrap();
         let _ = runtime
             .stop_worker(AUTOCAD_WORKER_ID, "live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires local AutoCAD 2027 installation at D:\\Autocad\\AutoCAD 2027"]
+    async fn cad_x1_live_autocad2027_geometry_and_topology_smoke() {
+        let accore = Path::new(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(
+            plugin_dll.is_file(),
+            "Cemp.AutoCad.Plugin.dll not found at {}",
+            plugin_dll.display()
+        );
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx1.done");
+        let scr_file = scratch.path().join("run_cad_x1_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\n\
+(entmake '((0 . \"BLOCK\") (2 . \"CEMP_LIVE_BLK\") (70 . 2) (10 0.0 0.0 0.0)))\n\
+(entmake '((0 . \"CIRCLE\") (8 . \"0\") (10 0.0 0.0 0.0) (40 . 40.0)))\n\
+(entmake '((0 . \"ATTDEF\") (8 . \"0\") (10 0.0 0.0 0.0) (40 . 20.0) (1 . \"DEF\") (2 . \"MARK\") (3 . \"Mark\") (70 . 0)))\n\
+(entmake '((0 . \"ENDBLK\")))\n\
+NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx1_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "35000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X1 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut registry = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(256),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        registry.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_version.unwrap().minor, 1);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 14);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx1-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx1-doc-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.active_document_id.expect("active doc id");
+
+        async fn cadx1_edit_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx1-ep-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 8000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "preview {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx1-ea-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("CADX1-{tag}")),
+                    },
+                    timeout_ms: 15000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("CADX1-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "apply {tag}: {:?}",
+                a_res.error
+            );
+            let data = a_res.data.unwrap();
+            assert_eq!(
+                data["transaction_state"], "committed",
+                "{tag} response={data}"
+            );
+            assert_eq!(
+                data["readback_verified"], true,
+                "{tag} readback mismatches={:?}",
+                data["readback_mismatches"]
+            );
+            let summary = data["verification_summary"].as_str().unwrap_or("");
+            assert!(
+                summary.contains("missing_fields=0"),
+                "{tag} missing_fields != 0: {summary}"
+            );
+            data
+        }
+
+        // Batch 1: Layer + base curves + polyline + closed loop + block for topology tests
+        let seed = cadx1_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "seed",
+            json!([
+                { "op": "create_layer", "name": "CAD_X1_LIVE", "color_index": 3 },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [0.0, 0.0, 0.0], "end": [2000.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [1000.0, -500.0, 0.0], "end": [1000.0, 1000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [1500.0, 200.0, 0.0], "end": [1500.0, 800.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [3000.0, 0.0, 0.0], "end": [4000.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [4000.0, 0.0, 0.0], "end": [4000.0, 1000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [5000.0, 0.0, 0.0], "end": [5800.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [6000.0, 200.0, 0.0], "end": [6000.0, 1000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [7000.0, 0.0, 0.0], "end": [8000.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [8000.0, 0.0, 0.0], "end": [8000.0, 1000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [9000.0, 0.0, 0.0], "end": [9500.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [9500.0, 0.0, 0.0], "end": [10000.0, 500.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [11000.0, 0.0, 0.0], "end": [12000.0, 0.0, 0.0] },
+                { "op": "create_lwpolyline", "layer": "CAD_X1_LIVE", "vertices": [{"x":0.0,"y":3000.0},{"x":500.0,"y":3000.0},{"x":1000.0,"y":3000.0}], "is_closed": false },
+                { "op": "create_lwpolyline", "layer": "CAD_X1_LIVE", "vertices": [{"x":2000.0,"y":3000.0},{"x":6000.0,"y":3000.0},{"x":6000.0,"y":5000.0},{"x":2000.0,"y":5000.0}], "is_closed": true },
+                { "op": "create_circle", "layer": "CAD_X1_LIVE", "center": [4000.0, 4000.0, 0.0], "radius": 400.0 },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [8000.0, 3000.0, 0.0], "end": [8200.0, 3000.0, 0.0] },
+                { "op": "insert_block", "block_name": "CEMP_LIVE_BLK", "layer": "CAD_X1_LIVE", "insertion_point": [10000.0, 3500.0, 0.0], "rotation_deg": 0.0, "scale": [1.0, 1.0, 1.0], "attributes": { "MARK": "CADX1" } },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [0.0, 2000.0, 0.0], "end": [2000.0, 2000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [0.0, 6000.0, 0.0], "end": [1000.0, 6000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [0.0, 6000.0, 0.0], "end": [1000.0, 6000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [0.0, 7000.0, 0.0], "end": [499.0, 7000.0, 0.0] },
+                { "op": "create_line", "layer": "CAD_X1_LIVE", "start": [500.0, 7000.0, 0.0], "end": [1000.0, 7000.0, 0.0] }
+            ]),
+        )
+        .await;
+        let h: Vec<String> = seed["created_handles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(h.len(), 22);
+
+        // Batch 2: 6 new creation ops (#23..#28) incl. create_region_2d with hole subtraction
+        let prims = cadx1_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "create-prims",
+            json!([
+                { "op": "create_point_or_divide", "layer": "CAD_X1_LIVE", "points": [[100.0, -500.0, 0.0], [200.0, -500.0, 0.0]] },
+                { "op": "create_point_or_divide", "layer": "CAD_X1_LIVE", "along_curve_handle": h[17], "equal_segments": 4, "block_name": "CEMP_LIVE_BLK", "align_block_to_tangent": true },
+                { "op": "create_ellipse", "layer": "CAD_X1_LIVE", "center": [1000.0, -2000.0, 0.0], "major_axis": [500.0, 0.0, 0.0], "radius_ratio": 0.5 },
+                { "op": "create_spline", "layer": "CAD_X1_LIVE", "fit_points": [[2500.0, -2000.0, 0.0], [3000.0, -1700.0, 0.0], [3500.0, -2000.0, 0.0]], "degree": 3 },
+                { "op": "create_ray_or_xline", "layer": "CAD_X1_LIVE", "sub_kind": "ray", "base_point": [4500.0, -2000.0, 0.0], "direction_vector": [1.0, 0.0, 0.0] },
+                { "op": "create_ray_or_xline", "layer": "CAD_X1_LIVE", "sub_kind": "xline", "base_point": [6000.0, -2000.0, 0.0], "angle_deg": 45.0 },
+                { "op": "create_donut_or_solid2d", "layer": "CAD_X1_LIVE", "sub_kind": "donut", "center": [7500.0, -2000.0, 0.0], "inner_diameter": 200.0, "outer_diameter": 500.0 },
+                { "op": "create_donut_or_solid2d", "layer": "CAD_X1_LIVE", "sub_kind": "solid2d", "corners": [[8500.0, -2000.0, 0.0], [9000.0, -2000.0, 0.0], [9000.0, -1500.0, 0.0], [8500.0, -1500.0, 0.0]] },
+                { "op": "create_region_2d", "layer": "CAD_X1_LIVE", "outer_curve_handles": [h[13]], "inner_hole_curve_handles": [h[14]], "keep_source_curves": true }
+            ]),
+        )
+        .await;
+        let prim_handles = prims["created_handles"].as_array().unwrap();
+        let region_handle = prim_handles.last().unwrap().as_str().unwrap().to_string();
+
+        // Read back region & verify area = 4000*2000 - pi*400^2 via query_entities
+        let reg_q = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx1-q-region".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QUERY_ENTITIES.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "handles": [region_handle]
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(reg_q["entities"][0]["type"], "REGION");
+        let expected_area = 8_000_000.0 - std::f64::consts::PI * 400.0 * 400.0;
+        let actual_area = reg_q["entities"][0]["region2d"]["area"].as_f64().unwrap();
+        assert!(
+            (actual_area - expected_area).abs() < 1e-2,
+            "expected region area ~{expected_area}, got {actual_area}"
+        );
+        println!("[LIVE CAD-X1] Created & verified POINT, ELLIPSE, SPLINE, RAY, XLINE, DONUT, SOLID, REGION (area={actual_area:.2})!");
+
+        // #76 measure_and_analyze: extended intersection between L_CUT (h[0]) and L_EXT (h[2]) + OSNAPs
+        let meas_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx1-measure-1".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "compute_intersections_and_osnaps",
+                    "handles": [h[0], h[2]],
+                    "extend_mode": "extend_both",
+                    "osnap_kinds": ["endpoint", "midpoint"],
+                    "tolerance": 1e-4
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            meas_res.state,
+            OperationState::Succeeded,
+            "err={:?}",
+            meas_res.error
+        );
+        let meas_data = meas_res.data.unwrap();
+        assert_eq!(
+            meas_data["pairwise_intersections"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            (meas_data["pairwise_intersections"][0]["point"][0]
+                .as_f64()
+                .unwrap()
+                - 1500.0)
+                .abs()
+                < 1e-3
+        );
+        assert_eq!(meas_data["osnap_points"].as_array().unwrap().len(), 6);
+
+        // #82 qa_and_compare before overkill detects duplicate (h[18],h[19]) & near gap (h[20],h[21])
+        let qa_before = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx1-qa-before".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "topology_gaps_overlaps_and_collisions",
+                    "layer": "CAD_X1_LIVE",
+                    "gap_max_threshold": 2.0,
+                    "limit": 200
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert!(!qa_before["duplicate_pairs"].as_array().unwrap().is_empty());
+        assert!(!qa_before["near_gap_pairs"].as_array().unwrap().is_empty());
+
+        // Batch 3a: All 9 topology/edit ops (#31..#39)
+        let topo_res = cadx1_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "topo-ops",
+            json!([
+                { "op": "trim_curves", "handles": [h[1]], "cutting_edge_handles": [h[0]], "pick_point": [1000.0, -250.0, 0.0] },
+                { "op": "extend_curves", "handles": [h[2]], "boundary_edge_handles": [h[0]], "end_selector": "nearest_to_pick", "pick_point": [1500.0, 100.0, 0.0] },
+                { "op": "fillet_curves", "handles": [h[3], h[4]], "radius": 200.0, "trim_inputs": true, "first_pick_point": [3200.0, 0.0, 0.0], "second_pick_point": [4000.0, 800.0, 0.0] },
+                { "op": "fillet_curves", "handles": [h[5], h[6]], "radius": 0.0, "trim_inputs": true, "first_pick_point": [5200.0, 0.0, 0.0], "second_pick_point": [6000.0, 800.0, 0.0] },
+                { "op": "chamfer_curves", "handles": [h[7], h[8]], "distance_1": 200.0, "distance_2": 300.0, "trim_inputs": true, "first_pick_point": [7200.0, 0.0, 0.0], "second_pick_point": [8000.0, 800.0, 0.0] },
+                { "op": "join_curves", "handles": [h[9], h[10]], "fuzz_tolerance": 0.01 },
+                { "op": "break_or_split_curve", "handles": [h[11]], "point_1": [11300.0, 0.0, 0.0], "point_2": [11700.0, 0.0, 0.0] },
+                { "op": "explode_entities", "handles": [h[16]], "convert_attributes_to_text": true, "erase_source": true },
+                { "op": "polyline_edit_vertices", "handles": [h[12]], "sub_action": "insert_vertex", "vertex_index": 1, "point_1": [250.0, 3200.0, 0.0] },
+                { "op": "polyline_edit_vertices", "handles": [h[12]], "sub_action": "set_constant_width", "constant_width": 25.0 },
+                { "op": "array_entities", "handles": [h[15]], "array_kind": "rectangular", "rows": 2, "columns": 2, "row_spacing": 500.0, "column_spacing": 500.0 },
+                { "op": "array_entities", "handles": [h[15]], "array_kind": "polar", "center": [8100.0, 3500.0, 0.0], "item_count": 3, "fill_angle_deg": 180.0, "rotate_items": true }
+            ]),
+        )
+        .await;
+        assert!(!topo_res["created_handles"].as_array().unwrap().is_empty());
+
+        // Batch 3b: #40 overkill_and_snap_endpoints
+        let overkill_res = cadx1_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "overkill",
+            json!([
+                {
+                    "op": "overkill_and_snap_endpoints",
+                    "handles": [h[18], h[19], h[20], h[21]],
+                    "tolerance": 1e-4,
+                    "merge_collinear_overlaps": true,
+                    "snap_micro_gaps": true,
+                    "max_snap_gap": 2.0
+                }
+            ]),
+        )
+        .await;
+        assert!(!overkill_res["erased_handles"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        // Verify QA after overkill reports 0 duplicates & 0 near gaps
+        let qa_after = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx1-qa-after".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "topology_gaps_overlaps_and_collisions",
+                    "layer": "CAD_X1_LIVE",
+                    "gap_max_threshold": 2.0,
+                    "limit": 200
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(qa_after["duplicate_pairs"].as_array().unwrap().len(), 0);
+        assert_eq!(qa_after["near_gap_pairs"].as_array().unwrap().len(), 0);
+        println!("[LIVE CAD-X1] All 18 logical CAD-X1 ops verified in live AutoCAD 2027 (readback_verified=true, missing_fields=0)!");
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x1 live smoke finished")
             .await;
         let _ = acad_child.wait();
     }

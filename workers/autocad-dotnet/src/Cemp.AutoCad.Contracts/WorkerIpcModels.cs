@@ -27,6 +27,8 @@ public static class WorkerProtocolConstants
     public const string CapDrawingEditApply = "autocad.drawing.edit_apply";
     public const string CapDocumentLifecyclePreview = "autocad.document.preview";
     public const string CapDocumentLifecycleApply = "autocad.document.apply";
+    public const string CapDrawingMeasureAndAnalyze = "autocad.drawing.measure_and_analyze";
+    public const string CapDrawingQaAndCompare = "autocad.drawing.qa_and_compare";
 
     public static bool IsValidIdentifier(string? value)
     {

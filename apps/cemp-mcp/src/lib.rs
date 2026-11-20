@@ -783,7 +783,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_autocad_edit_preview",
-        description = "Preview chunked AutoCAD 2027 drafting operations (move/copy/rotate/scale/mirror/offset/erase/set_properties/blocks/text/dimensions) and issue single-use HMAC preview token."
+        description = "Preview chunked AutoCAD 2027 drafting operations across 34 H3 + CAD-X1 op types (2D primitives, blocks, text/dimensions, transforms, trim/extend/fillet/chamfer/join/break/explode/pedit/array/overkill, layers, region2d) and issue single-use HMAC preview token."
     )]
     pub async fn cemp_autocad_edit_preview(
         &self,
@@ -813,7 +813,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_autocad_edit_apply",
-        description = "Apply approved AutoCAD 2027 drafting operations in transactional chunks with single-use token verification and readback."
+        description = "Apply approved AutoCAD 2027 H3 + CAD-X1 drafting operations (34 op types) in transactional chunks with single-use token verification and readback."
     )]
     pub async fn cemp_autocad_edit_apply(
         &self,
@@ -897,6 +897,66 @@ impl CempServer {
             }
             Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                 "AutoCAD document apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_measure_and_analyze",
+        description = "Read-only 2D intersection (true/extended/tangent) and OSNAP point extraction across live AutoCAD 2027 curves or workspace DXF fallback."
+    )]
+    pub async fn cemp_autocad_measure_and_analyze(
+        &self,
+        params: Parameters<workflows::AutocadMeasureAndAnalyzeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_measure_and_analyze_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD measure and analyze serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD measure and analyze failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_qa_and_compare",
+        description = "Read-only 2D topology QA audit detecting duplicate entities, collinear overlaps, micro-gaps, dangling overshoots, and annotation collisions in live AutoCAD 2027 or workspace DXF fallback."
+    )]
+    pub async fn cemp_autocad_qa_and_compare(
+        &self,
+        params: Parameters<workflows::AutocadQaAndCompareParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_qa_and_compare_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD QA and compare serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD QA and compare failed: {error}"
             ))])),
         }
     }

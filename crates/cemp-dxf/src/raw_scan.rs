@@ -139,14 +139,13 @@ pub fn classify_dxf_entity(entity_type: &str, is_ascii: bool) -> DxfEntitySuppor
     }
     match entity_type.to_ascii_uppercase().as_str() {
         "LINE" | "CIRCLE" | "ARC" | "LWPOLYLINE" | "POLYLINE" | "3DPOLY" | "VERTEX" | "SEQEND"
-        | "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF" | "POINT" => {
-            DxfEntitySupportClass::FullyStructured
-        }
+        | "TEXT" | "MTEXT" | "INSERT" | "ATTRIB" | "ATTDEF" | "POINT" | "RAY" | "XLINE"
+        | "SOLID" => DxfEntitySupportClass::FullyStructured,
         "HATCH" | "DIMENSION" | "SPLINE" | "ELLIPSE" | "3DFACE" => {
             DxfEntitySupportClass::StructuredWithRawSupplement
         }
-        // Recognized-but-unhandled (3DSOLID, ACAD_PROXY_ENTITY, BODY, REGION, WIPEOUT, RAY,
-        // XLINE, LEADER, MLINE, etc.) AND unrecognized (MULTILEADER, AEC custom entities):
+        // Recognized-but-unhandled (3DSOLID, ACAD_PROXY_ENTITY, BODY, REGION, WIPEOUT,
+        // LEADER, MLINE, etc.) AND unrecognized (MULTILEADER, AEC custom entities):
         _ => DxfEntitySupportClass::UnsupportedRawPreserved,
     }
 }

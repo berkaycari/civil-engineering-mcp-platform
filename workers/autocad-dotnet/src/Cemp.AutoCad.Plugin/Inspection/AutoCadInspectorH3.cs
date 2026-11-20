@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Cemp.AutoCad.Contracts;
 using Cemp.AutoCad.Core;
+using Cemp.AutoCad.Core.Geometry;
 using Cemp.AutoCad.Core.Mutation;
 
 #if AUTOCAD_SDK_AVAILABLE
@@ -12,7 +13,7 @@ using Autodesk.AutoCAD.Geometry;
 
 namespace Cemp.AutoCad.Plugin.Inspection;
 
-public static class AutoCadInspectorH3
+public static partial class AutoCadInspectorH3
 {
     public static AutoCadQueryEntitiesResponse QueryEntities(
         string instanceId,
@@ -757,6 +758,51 @@ public static class AutoCadInspectorH3
 
             case DBPoint pt:
                 dto.Point = [pt.Position.X, pt.Position.Y, pt.Position.Z];
+                break;
+
+            case Ray ray:
+                dto.Ray = new RawRayXlineEntityDto
+                {
+                    BasePoint = [ray.BasePoint.X, ray.BasePoint.Y, ray.BasePoint.Z],
+                    DirectionVector = [ray.UnitDir.X, ray.UnitDir.Y, ray.UnitDir.Z]
+                };
+                break;
+
+            case Xline xl:
+                dto.Xline = new RawRayXlineEntityDto
+                {
+                    BasePoint = [xl.BasePoint.X, xl.BasePoint.Y, xl.BasePoint.Z],
+                    DirectionVector = [xl.UnitDir.X, xl.UnitDir.Y, xl.UnitDir.Z]
+                };
+                break;
+
+            case Solid sol:
+            {
+                dto.CoordinateSpace = IsWcsNormal(sol.Normal) ? "WCS" : "OCS";
+                var c0 = sol.GetPointAt(0);
+                var c1 = sol.GetPointAt(1);
+                var c2r = sol.GetPointAt(2);
+                var c3r = sol.GetPointAt(3);
+                List<double[]> corners = c2r.DistanceTo(c3r) <= 1e-9
+                    ? [[c0.X, c0.Y, c0.Z], [c1.X, c1.Y, c1.Z], [c2r.X, c2r.Y, c2r.Z]]
+                    : [[c0.X, c0.Y, c0.Z], [c1.X, c1.Y, c1.Z], [c3r.X, c3r.Y, c3r.Z], [c2r.X, c2r.Y, c2r.Z]];
+                dto.Solid2d = new RawSolid2dEntityDto
+                {
+                    Corners = corners,
+                    Thickness = sol.Thickness,
+                    Normal = [sol.Normal.X, sol.Normal.Y, sol.Normal.Z]
+                };
+                break;
+            }
+
+            case Region reg:
+                dto.CoordinateSpace = IsWcsNormal(reg.Normal) ? "WCS" : "OCS";
+                dto.Region2d = new RawRegion2dEntityDto
+                {
+                    Area = reg.Area,
+                    Perimeter = reg.Perimeter,
+                    Normal = [reg.Normal.X, reg.Normal.Y, reg.Normal.Z]
+                };
                 break;
 
             default:

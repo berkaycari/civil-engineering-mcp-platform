@@ -344,6 +344,42 @@ public sealed class RawPolyline3dEntityDto
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class RawRayXlineEntityDto
+{
+    [JsonPropertyName("base_point")]
+    public double[] BasePoint { get; set; } = [];
+
+    [JsonPropertyName("direction_vector")]
+    public double[] DirectionVector { get; set; } = [];
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class RawSolid2dEntityDto
+{
+    [JsonPropertyName("corners")]
+    public List<double[]> Corners { get; set; } = [];
+
+    [JsonPropertyName("thickness")]
+    public double Thickness { get; set; }
+
+    [JsonPropertyName("normal")]
+    public double[] Normal { get; set; } = [0.0, 0.0, 1.0];
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class RawRegion2dEntityDto
+{
+    [JsonPropertyName("area")]
+    public double Area { get; set; }
+
+    [JsonPropertyName("perimeter")]
+    public double Perimeter { get; set; }
+
+    [JsonPropertyName("normal")]
+    public double[] Normal { get; set; } = [0.0, 0.0, 1.0];
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class AutoCadRichEntityDto
 {
     [JsonPropertyName("handle")]
@@ -425,6 +461,22 @@ public sealed class AutoCadRichEntityDto
     [JsonPropertyName("point")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double[]? Point { get; set; }
+
+    [JsonPropertyName("ray")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RawRayXlineEntityDto? Ray { get; set; }
+
+    [JsonPropertyName("xline")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RawRayXlineEntityDto? Xline { get; set; }
+
+    [JsonPropertyName("solid2d")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RawSolid2dEntityDto? Solid2d { get; set; }
+
+    [JsonPropertyName("region2d")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RawRegion2dEntityDto? Region2d { get; set; }
 
     [JsonPropertyName("unsupported_reason")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -789,11 +841,229 @@ public sealed class AutoCadEditOpDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? OffsetDistance { get; set; }
 
+    // CAD-X1 (16 new 2D creation, editing & topology ops)
+    [JsonPropertyName("sub_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SubKind { get; set; }
+
+    [JsonPropertyName("sub_action")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SubAction { get; set; }
+
+    [JsonPropertyName("points")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? Points { get; set; }
+
+    [JsonPropertyName("along_curve_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AlongCurveHandle { get; set; }
+
+    [JsonPropertyName("equal_segments")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? EqualSegments { get; set; }
+
+    [JsonPropertyName("spacing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Spacing { get; set; }
+
+    [JsonPropertyName("align_block_to_tangent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AlignBlockToTangent { get; set; }
+
+    [JsonPropertyName("major_axis")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? MajorAxis { get; set; }
+
+    [JsonPropertyName("radius_ratio")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? RadiusRatio { get; set; }
+
+    [JsonPropertyName("fit_points")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? FitPoints { get; set; }
+
+    [JsonPropertyName("control_points")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? ControlPoints { get; set; }
+
+    [JsonPropertyName("knots")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double>? Knots { get; set; }
+
+    [JsonPropertyName("degree")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Degree { get; set; }
+
+    [JsonPropertyName("start_tangent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? StartTangent { get; set; }
+
+    [JsonPropertyName("end_tangent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? EndTangent { get; set; }
+
+    [JsonPropertyName("direction_vector")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? DirectionVector { get; set; }
+
+    [JsonPropertyName("inner_diameter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? InnerDiameter { get; set; }
+
+    [JsonPropertyName("outer_diameter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? OuterDiameter { get; set; }
+
+    [JsonPropertyName("corners")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? Corners { get; set; }
+
+    [JsonPropertyName("outer_curve_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OuterCurveHandles { get; set; }
+
+    [JsonPropertyName("inner_hole_curve_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InnerHoleCurveHandles { get; set; }
+
+    [JsonPropertyName("keep_source_curves")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? KeepSourceCurves { get; set; }
+
+    [JsonPropertyName("cutting_edge_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? CuttingEdgeHandles { get; set; }
+
+    [JsonPropertyName("boundary_edge_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? BoundaryEdgeHandles { get; set; }
+
+    [JsonPropertyName("pick_point")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? PickPoint { get; set; }
+
+    [JsonPropertyName("end_selector")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EndSelector { get; set; }
+
+    [JsonPropertyName("second_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SecondHandle { get; set; }
+
+    [JsonPropertyName("trim_inputs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TrimInputs { get; set; }
+
+    [JsonPropertyName("first_pick_point")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? FirstPickPoint { get; set; }
+
+    [JsonPropertyName("second_pick_point")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? SecondPickPoint { get; set; }
+
+    [JsonPropertyName("distance_1")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Distance1 { get; set; }
+
+    [JsonPropertyName("distance_2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Distance2 { get; set; }
+
+    [JsonPropertyName("fuzz_tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FuzzTolerance { get; set; }
+
+    [JsonPropertyName("point_1")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? Point1 { get; set; }
+
+    [JsonPropertyName("point_2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? Point2 { get; set; }
+
+    [JsonPropertyName("convert_attributes_to_text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ConvertAttributesToText { get; set; }
+
+    [JsonPropertyName("vertex_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? VertexIndex { get; set; }
+
+    [JsonPropertyName("bulge")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Bulge { get; set; }
+
+    [JsonPropertyName("constant_width")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ConstantWidth { get; set; }
+
+    [JsonPropertyName("simplify_tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? SimplifyTolerance { get; set; }
+
+    [JsonPropertyName("array_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArrayKind { get; set; }
+
+    [JsonPropertyName("rows")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Rows { get; set; }
+
+    [JsonPropertyName("columns")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Columns { get; set; }
+
+    [JsonPropertyName("row_spacing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? RowSpacing { get; set; }
+
+    [JsonPropertyName("column_spacing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ColumnSpacing { get; set; }
+
+    [JsonPropertyName("grid_angle_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GridAngleDeg { get; set; }
+
+    [JsonPropertyName("item_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ItemCount { get; set; }
+
+    [JsonPropertyName("fill_angle_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FillAngleDeg { get; set; }
+
+    [JsonPropertyName("rotate_items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RotateItems { get; set; }
+
+    [JsonPropertyName("tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Tolerance { get; set; }
+
+    [JsonPropertyName("merge_collinear_overlaps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? MergeCollinearOverlaps { get; set; }
+
+    [JsonPropertyName("snap_micro_gaps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SnapMicroGaps { get; set; }
+
+    [JsonPropertyName("max_snap_gap")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MaxSnapGap { get; set; }
+
     public static readonly HashSet<string> AllowedOps = new(StringComparer.Ordinal)
     {
         "create_layer", "set_layer_properties", "create_line", "create_circle", "create_arc", "create_lwpolyline",
         "insert_block", "create_text", "create_mtext", "create_dimension",
-        "move", "copy", "rotate", "scale", "mirror", "offset", "erase", "set_properties"
+        "move", "copy", "rotate", "scale", "mirror", "offset", "erase", "set_properties",
+        "create_point_or_divide", "create_ellipse", "create_spline", "create_ray_or_xline",
+        "create_donut_or_solid2d", "create_region_2d",
+        "trim_curves", "extend_curves", "fillet_curves", "chamfer_curves", "join_curves",
+        "break_or_split_curve", "explode_entities", "polyline_edit_vertices",
+        "array_entities", "overkill_and_snap_endpoints"
     };
 
     public static readonly HashSet<string> AllowedDimensionSubtypes = new(StringComparer.OrdinalIgnoreCase)
@@ -817,10 +1087,27 @@ public sealed class AutoCadEditOpDto
         ValidateFiniteArray(BasePoint, "base_point");
         ValidateFiniteArray(AxisP1, "axis_p1");
         ValidateFiniteArray(AxisP2, "axis_p2");
+        ValidateFiniteArray(MajorAxis, "major_axis");
+        ValidateFiniteArray(StartTangent, "start_tangent");
+        ValidateFiniteArray(EndTangent, "end_tangent");
+        ValidateFiniteArray(DirectionVector, "direction_vector");
+        ValidateFiniteArray(PickPoint, "pick_point");
+        ValidateFiniteArray(FirstPickPoint, "first_pick_point");
+        ValidateFiniteArray(SecondPickPoint, "second_pick_point");
+        ValidateFiniteArray(Point1, "point_1");
+        ValidateFiniteArray(Point2, "point_2");
+        if (Points is not null) foreach (var p in Points) ValidateFiniteArray(p, "points[]");
+        if (FitPoints is not null) foreach (var p in FitPoints) ValidateFiniteArray(p, "fit_points[]");
+        if (ControlPoints is not null) foreach (var p in ControlPoints) ValidateFiniteArray(p, "control_points[]");
+        if (Corners is not null) foreach (var p in Corners) ValidateFiniteArray(p, "corners[]");
 
-        if (Radius.HasValue && (!double.IsFinite(Radius.Value) || Radius.Value <= 0.0))
+        if (Radius.HasValue)
         {
-            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "radius must be finite and > 0.");
+            bool allowZero = Op == "fillet_curves";
+            if (!double.IsFinite(Radius.Value) || (allowZero ? Radius.Value < 0.0 : Radius.Value <= 0.0))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", allowZero ? "fillet radius must be finite and >= 0." : "radius must be finite and > 0.");
+            }
         }
         if (Factor.HasValue && (!double.IsFinite(Factor.Value) || Factor.Value <= 0.0))
         {
@@ -875,9 +1162,147 @@ public sealed class AutoCadEditOpDto
                 throw new ProtocolValidationException("ERR_INVALID_DIMENSION_GEOMETRY", "create_dimension requires start and end points with non-zero distance.");
             }
         }
+        ValidateCadX1Op();
         if (Vertices is not null)
         {
             foreach (var v in Vertices) v.Validate();
+        }
+    }
+
+    private void ValidateCadX1Op()
+    {
+        switch (Op)
+        {
+            case "create_point_or_divide":
+                if (Points is { Count: > 0 }) break;
+                if (string.IsNullOrWhiteSpace(AlongCurveHandle)
+                    || !((EqualSegments is >= 2) || (Spacing.HasValue && double.IsFinite(Spacing.Value) && Spacing.Value > 0.0)))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_point_or_divide requires non-empty points or along_curve_handle with equal_segments>=2 or spacing>0.");
+                }
+                break;
+            case "create_ellipse":
+                if (Center is null || MajorAxis is null || !RadiusRatio.HasValue || !double.IsFinite(RadiusRatio.Value) || RadiusRatio.Value <= 0.0 || RadiusRatio.Value > 1.0)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_ellipse requires center, major_axis, and 0 < radius_ratio <= 1.");
+                }
+                if (Math.Sqrt(MajorAxis[0] * MajorAxis[0] + MajorAxis[1] * MajorAxis[1]) <= 1e-9)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_ellipse requires non-zero XY major_axis.");
+                }
+                break;
+            case "create_spline":
+                if ((FitPoints?.Count ?? 0) < 2 && (ControlPoints?.Count ?? 0) < 2)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_spline requires at least 2 fit_points or control_points.");
+                }
+                if (Degree.HasValue && (Degree.Value < 1 || Degree.Value > 11))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_spline degree must be in 1..=11.");
+                }
+                break;
+            case "create_ray_or_xline":
+                if (SubKind is not ("ray" or "xline") || BasePoint is null || (DirectionVector is null && !AngleDeg.HasValue))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_ray_or_xline requires sub_kind ('ray'|'xline'), base_point, and direction_vector or angle_deg.");
+                }
+                if (DirectionVector is not null && Math.Sqrt(DirectionVector[0] * DirectionVector[0] + DirectionVector[1] * DirectionVector[1]) <= 1e-9)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_ray_or_xline direction_vector must be non-zero in XY.");
+                }
+                break;
+            case "create_donut_or_solid2d":
+                if (SubKind == "donut")
+                {
+                    double inner = InnerDiameter ?? 0.0, outer = OuterDiameter ?? 0.0;
+                    if (Center is null || !double.IsFinite(inner) || !double.IsFinite(outer) || inner < 0.0 || outer <= 0.0 || inner >= outer)
+                    {
+                        throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "donut requires center and 0 <= inner_diameter < outer_diameter.");
+                    }
+                }
+                else if (SubKind == "solid2d")
+                {
+                    if (Corners is null || Corners.Count < 3 || Corners.Count > 4)
+                    {
+                        throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "solid2d requires 3 or 4 corners.");
+                    }
+                }
+                else
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "create_donut_or_solid2d sub_kind must be 'donut' or 'solid2d'.");
+                }
+                break;
+            case "create_region_2d":
+                if (OuterCurveHandles is null || OuterCurveHandles.Count == 0 || OuterCurveHandles.Any(string.IsNullOrWhiteSpace))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_HANDLE", "create_region_2d requires non-empty outer_curve_handles.");
+                }
+                break;
+            case "trim_curves":
+                if (Handles is null || CuttingEdgeHandles is null || CuttingEdgeHandles.Count == 0 || PickPoint is null)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "trim_curves requires handles, cutting_edge_handles, and pick_point.");
+                }
+                break;
+            case "extend_curves":
+                if (Handles is null || BoundaryEdgeHandles is null || BoundaryEdgeHandles.Count == 0)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "extend_curves requires handles and boundary_edge_handles.");
+                }
+                break;
+            case "fillet_curves":
+                if (Handles is null || !Radius.HasValue || Radius.Value < 0.0)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "fillet_curves requires handles and finite radius >= 0.");
+                }
+                break;
+            case "chamfer_curves":
+                if (Handles is null || !Distance1.HasValue || !Distance2.HasValue || !double.IsFinite(Distance1.Value) || !double.IsFinite(Distance2.Value) || Distance1.Value < 0.0 || Distance2.Value < 0.0)
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "chamfer_curves requires handles, distance_1 >= 0, and distance_2 >= 0.");
+                }
+                break;
+            case "join_curves":
+                if (Handles is null) throw new ProtocolValidationException("ERR_INVALID_HANDLE", "join_curves requires handles.");
+                if (FuzzTolerance.HasValue && (!double.IsFinite(FuzzTolerance.Value) || FuzzTolerance.Value < 0.0))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "fuzz_tolerance must be >= 0.");
+                }
+                break;
+            case "break_or_split_curve":
+                if (Handles is null || Point1 is null) throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "break_or_split_curve requires handles and point_1.");
+                break;
+            case "explode_entities":
+                if (Handles is null) throw new ProtocolValidationException("ERR_INVALID_HANDLE", "explode_entities requires handles.");
+                break;
+            case "polyline_edit_vertices":
+                if (Handles is null || SubAction is not ("replace_vertices" or "insert_vertex" or "remove_vertex" or "move_vertex" or "set_closed" or "reverse" or "simplify" or "set_constant_width"))
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "polyline_edit_vertices requires valid handles and sub_action.");
+                }
+                break;
+            case "array_entities":
+                if (Handles is null) throw new ProtocolValidationException("ERR_INVALID_HANDLE", "array_entities requires handles.");
+                if (ArrayKind == "rectangular")
+                {
+                    int r = Rows ?? 1, c = Columns ?? 1;
+                    if (r <= 0 || c <= 0 || r * c < 2 || r * c > 5000) throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "rectangular array requires 2 <= rows * columns <= 5000.");
+                }
+                else if (ArrayKind == "polar")
+                {
+                    if (Center is null || ItemCount is not (>= 2 and <= 5000)) throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "polar array requires center and 2 <= item_count <= 5000.");
+                }
+                else
+                {
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "array_kind must be 'rectangular' or 'polar'.");
+                }
+                break;
+            case "overkill_and_snap_endpoints":
+                if (Tolerance.HasValue && (!double.IsFinite(Tolerance.Value) || Tolerance.Value <= 0.0))
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "tolerance must be > 0.");
+                if (MaxSnapGap.HasValue && (!double.IsFinite(MaxSnapGap.Value) || MaxSnapGap.Value <= 0.0))
+                    throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "max_snap_gap must be > 0.");
+                break;
         }
     }
 
@@ -1379,4 +1804,343 @@ public sealed class AutoCadDocumentApplyResponse
 
     [JsonPropertyName("summary")]
     public string Summary { get; set; } = string.Empty;
+}
+
+// ============================================================================
+// CAD-X1 Measure / Analyze (#76) & Spatial Topology QA (#82) Contracts
+// ============================================================================
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadMeasureAndAnalyzeRequest
+{
+    [JsonPropertyName("instance_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InstanceId { get; set; }
+
+    [JsonPropertyName("document_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DocumentId { get; set; }
+
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = "compute_intersections_and_osnaps";
+
+    [JsonPropertyName("handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Handles { get; set; }
+
+    [JsonPropertyName("layer")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Layer { get; set; }
+
+    [JsonPropertyName("extend_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExtendMode { get; set; }
+
+    [JsonPropertyName("osnap_kinds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OsnapKinds { get; set; }
+
+    [JsonPropertyName("reference_point")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? ReferencePoint { get; set; }
+
+    [JsonPropertyName("tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Tolerance { get; set; }
+
+    public void Validate()
+    {
+        if (!string.Equals(Action, "compute_intersections_and_osnaps", StringComparison.Ordinal))
+        {
+            throw new ProtocolValidationException("ERR_UNSUPPORTED_MEASURE_ACTION", $"Unsupported measure action '{Action}'.");
+        }
+        if (Handles is not null && Handles.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_HANDLE", "handles cannot contain empty strings.");
+        }
+        if (ExtendMode is not null && ExtendMode is not ("none" or "extend_first" or "extend_both"))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "extend_mode must be 'none', 'extend_first', or 'extend_both'.");
+        }
+        if (ReferencePoint is not null && (ReferencePoint.Length < 2 || ReferencePoint.Length > 3 || ReferencePoint.Any(v => !double.IsFinite(v))))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_COORDINATE", "reference_point must have 2 or 3 finite numbers.");
+        }
+        if (Tolerance.HasValue && (!double.IsFinite(Tolerance.Value) || Tolerance.Value <= 0.0))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "tolerance must be finite and > 0.");
+        }
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadCurveIntersectionDto
+{
+    [JsonPropertyName("handle_a")]
+    public string HandleA { get; set; } = string.Empty;
+
+    [JsonPropertyName("handle_b")]
+    public string HandleB { get; set; } = string.Empty;
+
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "on_both_operands";
+
+    [JsonPropertyName("point")]
+    public double[] Point { get; set; } = [];
+
+    [JsonPropertyName("param_a")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ParamA { get; set; }
+
+    [JsonPropertyName("param_b")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ParamB { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadOsnapPointDto
+{
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("entity_type")]
+    public string EntityType { get; set; } = string.Empty;
+
+    [JsonPropertyName("osnap_kind")]
+    public string OsnapKind { get; set; } = string.Empty;
+
+    [JsonPropertyName("point")]
+    public double[] Point { get; set; } = [];
+
+    [JsonPropertyName("tangent_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? TangentDeg { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadMeasureAndAnalyzeResponse
+{
+    [JsonPropertyName("instance_id")]
+    public string InstanceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("document_id")]
+    public string DocumentId { get; set; } = string.Empty;
+
+    [JsonPropertyName("drawing_state_digest")]
+    public string DrawingStateDigest { get; set; } = string.Empty;
+
+    [JsonPropertyName("insunits_code")]
+    public int InsunitsCode { get; set; }
+
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = "compute_intersections_and_osnaps";
+
+    [JsonPropertyName("analyzed_handles")]
+    public List<string> AnalyzedHandles { get; set; } = [];
+
+    [JsonPropertyName("pairwise_intersections")]
+    public List<AutoCadCurveIntersectionDto> PairwiseIntersections { get; set; } = [];
+
+    [JsonPropertyName("osnap_points")]
+    public List<AutoCadOsnapPointDto> OsnapPoints { get; set; } = [];
+
+    [JsonPropertyName("warnings")]
+    public List<string> Warnings { get; set; } = [];
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadQaAndCompareRequest
+{
+    [JsonPropertyName("instance_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InstanceId { get; set; }
+
+    [JsonPropertyName("document_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DocumentId { get; set; }
+
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = "topology_gaps_overlaps_and_collisions";
+
+    [JsonPropertyName("layer")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Layer { get; set; }
+
+    [JsonPropertyName("duplicate_tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DuplicateTolerance { get; set; }
+
+    [JsonPropertyName("gap_min_tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GapMinTolerance { get; set; }
+
+    [JsonPropertyName("gap_max_threshold")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? GapMaxThreshold { get; set; }
+
+    [JsonPropertyName("overshoot_max_length")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? OvershootMaxLength { get; set; }
+
+    [JsonPropertyName("check_annotation_collisions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CheckAnnotationCollisions { get; set; }
+
+    [JsonPropertyName("limit")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Limit { get; set; }
+
+    public int Validate()
+    {
+        if (!string.Equals(Action, "topology_gaps_overlaps_and_collisions", StringComparison.Ordinal))
+        {
+            throw new ProtocolValidationException("ERR_UNSUPPORTED_QA_ACTION", $"Unsupported QA action '{Action}'.");
+        }
+        int limit = Limit.GetValueOrDefault(200);
+        if (limit <= 0 || limit > InspectionConstants.MaxPageSize)
+        {
+            throw new ProtocolValidationException("ERR_INVALID_LIMIT", $"limit must be in 1..={InspectionConstants.MaxPageSize}.");
+        }
+        if (DuplicateTolerance.HasValue && (!double.IsFinite(DuplicateTolerance.Value) || DuplicateTolerance.Value <= 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "duplicate_tolerance must be finite and > 0.");
+        if (GapMinTolerance.HasValue && (!double.IsFinite(GapMinTolerance.Value) || GapMinTolerance.Value < 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "gap_min_tolerance must be finite and >= 0.");
+        if (GapMaxThreshold.HasValue && (!double.IsFinite(GapMaxThreshold.Value) || GapMaxThreshold.Value <= 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "gap_max_threshold must be finite and > 0.");
+        if (OvershootMaxLength.HasValue && (!double.IsFinite(OvershootMaxLength.Value) || OvershootMaxLength.Value < 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "overshoot_max_length must be finite and >= 0.");
+        return limit;
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadTopologyDuplicateDto
+{
+    [JsonPropertyName("handle_a")]
+    public string HandleA { get; set; } = string.Empty;
+
+    [JsonPropertyName("handle_b")]
+    public string HandleB { get; set; } = string.Empty;
+
+    [JsonPropertyName("entity_type")]
+    public string EntityType { get; set; } = string.Empty;
+
+    [JsonPropertyName("layer")]
+    public string Layer { get; set; } = string.Empty;
+
+    [JsonPropertyName("overlap_length")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? OverlapLength { get; set; }
+
+    [JsonPropertyName("detail")]
+    public string Detail { get; set; } = string.Empty;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadTopologyNearGapDto
+{
+    [JsonPropertyName("handle_a")]
+    public string HandleA { get; set; } = string.Empty;
+
+    [JsonPropertyName("handle_b")]
+    public string HandleB { get; set; } = string.Empty;
+
+    [JsonPropertyName("point_a")]
+    public double[] PointA { get; set; } = [];
+
+    [JsonPropertyName("point_b")]
+    public double[] PointB { get; set; } = [];
+
+    [JsonPropertyName("gap_distance")]
+    public double GapDistance { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadTopologyOvershootDto
+{
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("cutting_handle")]
+    public string CuttingHandle { get; set; } = string.Empty;
+
+    [JsonPropertyName("free_endpoint")]
+    public double[] FreeEndpoint { get; set; } = [];
+
+    [JsonPropertyName("intersection_point")]
+    public double[] IntersectionPoint { get; set; } = [];
+
+    [JsonPropertyName("tail_length")]
+    public double TailLength { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadTopologyCollisionDto
+{
+    [JsonPropertyName("handle_a")]
+    public string HandleA { get; set; } = string.Empty;
+
+    [JsonPropertyName("handle_b")]
+    public string HandleB { get; set; } = string.Empty;
+
+    [JsonPropertyName("type_a")]
+    public string TypeA { get; set; } = string.Empty;
+
+    [JsonPropertyName("type_b")]
+    public string TypeB { get; set; } = string.Empty;
+
+    [JsonPropertyName("overlap_min")]
+    public double[] OverlapMin { get; set; } = [];
+
+    [JsonPropertyName("overlap_max")]
+    public double[] OverlapMax { get; set; } = [];
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class AutoCadQaAndCompareResponse
+{
+    [JsonPropertyName("instance_id")]
+    public string InstanceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("document_id")]
+    public string DocumentId { get; set; } = string.Empty;
+
+    [JsonPropertyName("drawing_state_digest")]
+    public string DrawingStateDigest { get; set; } = string.Empty;
+
+    [JsonPropertyName("insunits_code")]
+    public int InsunitsCode { get; set; }
+
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = "topology_gaps_overlaps_and_collisions";
+
+    [JsonPropertyName("evaluated_entities")]
+    public int EvaluatedEntities { get; set; }
+
+    [JsonPropertyName("skipped_unsupported_entities")]
+    public int SkippedUnsupportedEntities { get; set; }
+
+    [JsonPropertyName("duplicate_pairs")]
+    public List<AutoCadTopologyDuplicateDto> DuplicatePairs { get; set; } = [];
+
+    [JsonPropertyName("collinear_overlap_pairs")]
+    public List<AutoCadTopologyDuplicateDto> CollinearOverlapPairs { get; set; } = [];
+
+    [JsonPropertyName("near_gap_pairs")]
+    public List<AutoCadTopologyNearGapDto> NearGapPairs { get; set; } = [];
+
+    [JsonPropertyName("dangling_overshoots")]
+    public List<AutoCadTopologyOvershootDto> DanglingOvershoots { get; set; } = [];
+
+    [JsonPropertyName("annotation_collisions")]
+    public List<AutoCadTopologyCollisionDto> AnnotationCollisions { get; set; } = [];
+
+    [JsonPropertyName("total_findings")]
+    public int TotalFindings { get; set; }
+
+    [JsonPropertyName("is_clean")]
+    public bool IsClean { get; set; }
+
+    [JsonPropertyName("warnings")]
+    public List<string> Warnings { get; set; } = [];
 }

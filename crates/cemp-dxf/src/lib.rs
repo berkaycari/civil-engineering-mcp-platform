@@ -16,6 +16,7 @@
 //! LINE, CIRCLE, ARC, LWPOLYLINE, and planar legacy 2D POLYLINE. Unsupported
 //! entities remain explicit strict errors or permissive warnings.
 
+pub mod analysis;
 pub mod cad_model;
 pub mod error;
 pub mod mutation;
@@ -26,6 +27,10 @@ pub mod units;
 pub mod workflow;
 pub mod writer;
 
+pub use analysis::{
+    analyze_dxf_intersections_and_osnaps, audit_dxf_topology_gaps_overlaps_and_collisions,
+    DxfCurveIntersection, DxfMeasureAndAnalyzeReport, DxfOsnapPoint, DxfTopologyQaReport,
+};
 pub use cad_model::{
     convert_dxf_entity, convert_raw_hatch, expand_block_hierarchy_checked,
     extract_block_definitions, extract_layer_records, resolve_drawing_units,

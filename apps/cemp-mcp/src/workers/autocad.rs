@@ -55,6 +55,12 @@ pub const CAP_AUTOCAD_DOCUMENT_PREVIEW: &str = "autocad.document.preview";
 /// H3.5 capability: apply approved AutoCAD document/sheet lifecycle operations with backups & verification.
 pub const CAP_AUTOCAD_DOCUMENT_APPLY: &str = "autocad.document.apply";
 
+/// CAD-X1 capability: read-only geometric intersection and OSNAP computation.
+pub const CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE: &str = "autocad.drawing.measure_and_analyze";
+
+/// CAD-X1 capability: read-only 2D topology gap, overlap, and collision QA audit.
+pub const CAP_AUTOCAD_DRAWING_QA_AND_COMPARE: &str = "autocad.drawing.qa_and_compare";
+
 /// Environment variable overriding the per-user AutoCAD instance discovery directory.
 pub const AUTOCAD_INSTANCE_DIR_ENV: &str = "CEMP_AUTOCAD_INSTANCE_DIR";
 
@@ -1036,6 +1042,24 @@ pub fn autocad_capabilities() -> Vec<CapabilityContract> {
         true,
         IdempotencyClassification::NonIdempotentMutation,
         RetryClassification::ReconciliationRequiredBeforeRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
+        "Read-only 2D intersection and OSNAP analysis for AutoCAD curves and entities.",
+        PermissionScope::ReadOnly,
+        false,
+        false,
+        IdempotencyClassification::IdempotentReadOnly,
+        RetryClassification::SafeReadOnlyRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
+        "Read-only 2D topology QA audit for micro-gaps, collinear overlaps, overshoots, and annotation collisions.",
+        PermissionScope::ReadOnly,
+        false,
+        false,
+        IdempotencyClassification::IdempotentReadOnly,
+        RetryClassification::SafeReadOnlyRetry,
     );
     caps
 }

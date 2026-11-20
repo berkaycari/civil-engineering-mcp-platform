@@ -1070,3 +1070,419 @@ fn h3_cf7_d_preserves_interleaved_raw_entity_ordering_across_mutations_and_round
         .collect();
     assert_eq!(hl_types, vec!["LINE", "WIPEOUT", "LINE"]);
 }
+
+#[test]
+fn cad_x1_creation_geometry_ops_and_region_rejection() {
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let dxf_path = write_base_dxf(ws);
+
+    // Explicit rejection of create_region_2d on headless DXF backend
+    let reg_err = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::CreateRegion2d {
+                outer_curve_handles: vec!["101".into()],
+                inner_hole_curve_handles: None,
+                keep_source_curves: Some(true),
+                layer: "0".into(),
+                color_index: None,
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(reg_err, DxfError::MutationError(_)));
+    assert!(reg_err.to_string().contains("LIVE_AUTOCAD_DOTNET"));
+
+    let ops = vec![
+        DxfMutationOp::CreatePointOrDivide {
+            points_m: Some(vec![[1.0, 2.0, 0.0], [2.0, 3.0, 0.0]]),
+            along_curve_handle: None,
+            equal_segments: None,
+            spacing_m: None,
+            block_name: None,
+            align_block_to_tangent: None,
+            layer: "0".into(),
+            color_index: Some(1),
+        },
+        DxfMutationOp::CreatePointOrDivide {
+            points_m: None,
+            along_curve_handle: Some("100".into()),
+            equal_segments: Some(4),
+            spacing_m: None,
+            block_name: Some("COL_SYM".into()),
+            align_block_to_tangent: Some(true),
+            layer: "0".into(),
+            color_index: None,
+        },
+        DxfMutationOp::CreateEllipse {
+            center_m: [4.0, 4.0, 0.0],
+            major_axis_m: [2.0, 0.0, 0.0],
+            radius_ratio: 0.5,
+            start_angle_rad: Some(0.0),
+            end_angle_rad: Some(std::f64::consts::PI),
+            layer: "0".into(),
+            color_index: Some(2),
+        },
+        DxfMutationOp::CreateSpline {
+            fit_points_m: Some(vec![[0.0, 8.0, 0.0], [2.0, 9.0, 0.0], [4.0, 8.0, 0.0]]),
+            control_points_m: Some(vec![
+                [0.0, 8.0, 0.0],
+                [1.3, 9.5, 0.0],
+                [2.7, 9.5, 0.0],
+                [4.0, 8.0, 0.0],
+            ]),
+            knots: None,
+            degree: Some(3),
+            is_closed: Some(false),
+            start_tangent: None,
+            end_tangent: None,
+            layer: "0".into(),
+            color_index: Some(3),
+        },
+        DxfMutationOp::CreateRayOrXline {
+            sub_kind: "ray".into(),
+            base_point_m: [1.0, 1.0, 0.0],
+            direction_vector: Some([1.0, 1.0, 0.0]),
+            angle_deg: None,
+            layer: "0".into(),
+            color_index: None,
+        },
+        DxfMutationOp::CreateRayOrXline {
+            sub_kind: "xline".into(),
+            base_point_m: [0.0, 0.0, 0.0],
+            direction_vector: None,
+            angle_deg: Some(45.0),
+            layer: "0".into(),
+            color_index: None,
+        },
+        DxfMutationOp::CreateDonutOrSolid2d {
+            sub_kind: "donut".into(),
+            center_m: Some([12.0, 2.0, 0.0]),
+            inner_diameter_m: Some(0.4),
+            outer_diameter_m: Some(1.0),
+            corners_m: None,
+            layer: "0".into(),
+            color_index: Some(4),
+        },
+        DxfMutationOp::CreateDonutOrSolid2d {
+            sub_kind: "solid2d".into(),
+            center_m: None,
+            inner_diameter_m: None,
+            outer_diameter_m: None,
+            corners_m: Some(vec![
+                [20.0, 0.0, 0.0],
+                [22.0, 0.0, 0.0],
+                [22.0, 1.0, 0.0],
+                [20.0, 1.0, 0.0],
+            ]),
+            layer: "0".into(),
+            color_index: Some(5),
+        },
+        DxfMutationOp::ArrayEntities {
+            handles: vec!["100".into()],
+            array_kind: "rectangular".into(),
+            rows: Some(2),
+            columns: Some(2),
+            row_spacing_m: Some(10.0),
+            column_spacing_m: Some(15.0),
+            grid_angle_deg: Some(0.0),
+            center_m: None,
+            item_count: None,
+            fill_angle_deg: None,
+            rotate_items: None,
+        },
+        DxfMutationOp::ArrayEntities {
+            handles: vec!["100".into()],
+            array_kind: "polar".into(),
+            rows: None,
+            columns: None,
+            row_spacing_m: None,
+            column_spacing_m: None,
+            grid_angle_deg: None,
+            center_m: Some([0.0, 0.0, 0.0]),
+            item_count: Some(3),
+            fill_angle_deg: Some(180.0),
+            rotate_items: Some(true),
+        },
+    ];
+
+    let prev = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops.clone(),
+        },
+    )
+    .unwrap();
+    let rep = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: prev.source_fingerprint,
+            preview_token: prev.preview_token,
+            approved: true,
+            approval_reference: "CAD-X1-CREATE-DXF".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops,
+        },
+    )
+    .unwrap();
+    assert!(rep.readback_verified);
+    assert!(rep.preservation.order_preserved);
+
+    let q = query_dxf_entities(
+        &dxf_path,
+        &DxfQueryRequest {
+            unit_override: None,
+            expected_drawing_fingerprint: None,
+            layer: None,
+            layers: None,
+            entity_types: None,
+            bbox: None,
+            handles: None,
+            property_filters: None,
+            limit: Some(100),
+            offset: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let types: Vec<&str> = q.entities.iter().map(|e| e.entity_type.as_str()).collect();
+    for expected_type in [
+        "POINT",
+        "INSERT",
+        "ELLIPSE",
+        "SPLINE",
+        "RAY",
+        "XLINE",
+        "LWPOLYLINE",
+        "SOLID",
+        "HATCH",
+        "MULTILEADER",
+    ] {
+        assert!(
+            types.contains(&expected_type),
+            "missing '{expected_type}' in {types:?}"
+        );
+    }
+    let solid = q
+        .entities
+        .iter()
+        .find(|e| e.entity_type == "SOLID")
+        .unwrap();
+    if let DxfCadEntityKind::Solid2d { corners, .. } = &solid.kind {
+        assert_eq!(corners.len(), 4);
+        assert!((corners[2].x.value() - 22.0).abs() < 1e-6);
+        assert!((corners[2].y.value() - 1.0).abs() < 1e-6);
+        assert!((corners[3].x.value() - 20.0).abs() < 1e-6);
+    } else {
+        panic!("expected Solid2d");
+    }
+}
+
+#[test]
+fn cad_x1_topology_editing_overkill_and_analysis_qa() {
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let dxf_path = ws.join("topo.dxf");
+    let content = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n8\n0\n2\nSYM\n70\n2\n10\n0.0\n20\n0.0\n30\n0.0\n\
+0\nLINE\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n1.0\n21\n0.0\n31\n0.0\n\
+0\nATTDEF\n8\n0\n10\n0.2\n20\n0.2\n30\n0.0\n40\n0.2\n1\nDEFVAL\n3\nTAG?\n2\nMARK\n70\n0\n\
+0\nENDBLK\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n5\n200\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n10.0\n21\n0.0\n31\n0.0\n\
+0\nLINE\n5\n201\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n0.0\n21\n10.0\n31\n0.0\n\
+0\nLINE\n5\n202\n8\n0\n10\n5.0\n20\n-2.0\n30\n0.0\n11\n5.0\n21\n5.0\n31\n0.0\n\
+0\nLINE\n5\n203\n8\n0\n10\n8.0\n20\n1.0\n30\n0.0\n11\n8.0\n21\n4.0\n31\n0.0\n\
+0\nLINE\n5\n204\n8\n0\n10\n0.0\n20\n20.0\n30\n0.0\n11\n5.0\n21\n20.0\n31\n0.0\n\
+0\nLINE\n5\n205\n8\n0\n10\n0.0\n20\n20.0\n30\n0.0\n11\n5.0\n21\n20.0\n31\n0.0\n\
+0\nLINE\n5\n206\n8\n0\n10\n4.996\n20\n25.0\n30\n0.0\n11\n0.0\n21\n25.0\n31\n0.0\n\
+0\nLINE\n5\n207\n8\n0\n10\n5.0\n20\n25.0\n30\n0.0\n11\n10.0\n21\n25.0\n31\n0.0\n\
+0\nLWPOLYLINE\n5\n208\n8\n0\n90\n3\n70\n0\n\
+10\n30.0\n20\n0.0\n10\n32.0\n20\n0.0\n10\n35.0\n20\n0.0\n\
+0\nCIRCLE\n5\n209\n8\n0\n10\n50.0\n20\n0.0\n30\n0.0\n40\n2.0\n\
+0\nLINE\n5\n210\n8\n0\n10\n60.0\n20\n0.0\n30\n0.0\n11\n70.0\n21\n0.0\n31\n0.0\n\
+0\nLINE\n5\n211\n8\n0\n10\n60.0\n20\n0.0\n30\n0.0\n11\n60.0\n21\n10.0\n31\n0.0\n\
+0\nINSERT\n5\n212\n8\n0\n2\nSYM\n10\n40.0\n20\n40.0\n30\n0.0\n41\n1.0\n42\n1.0\n43\n1.0\n50\n0.0\n66\n1\n\
+0\nATTRIB\n5\n213\n8\n0\n10\n40.2\n20\n40.2\n30\n0.0\n40\n0.2\n1\nK1\n2\nMARK\n70\n0\n\
+0\nSEQEND\n5\n214\n8\n0\n\
+0\nENDSEC\n\
+0\nEOF\n";
+    std::fs::write(&dxf_path, content).unwrap();
+
+    // #76 measure_and_analyze on extended line 203 vs 200
+    let ana = cemp_dxf::analyze_dxf_intersections_and_osnaps(
+        &dxf_path,
+        None,
+        &["200".into(), "203".into()],
+        None,
+        cemp_geometry::topology2d::ExtendMode::ExtendBoth,
+        &[
+            cemp_geometry::topology2d::OsnapKind::Endpoint,
+            cemp_geometry::topology2d::OsnapKind::Midpoint,
+        ],
+        None,
+        1e-4,
+    )
+    .unwrap();
+    assert_eq!(ana.pairwise_intersections.len(), 1);
+    assert!((ana.pairwise_intersections[0].point_m[0] - 8.0).abs() < 1e-6);
+    assert!((ana.pairwise_intersections[0].point_m[1] - 0.0).abs() < 1e-6);
+    assert_eq!(ana.osnap_points.len(), 6);
+
+    // #82 QA audit before cleanup detects duplicate (204/205) and near gap (206/207)
+    let qa_before = cemp_dxf::audit_dxf_topology_gaps_overlaps_and_collisions(
+        &dxf_path, None, None, 1e-4, 1e-6, 0.01, 0.0, false, 50,
+    )
+    .unwrap();
+    assert_eq!(qa_before.duplicate_pairs.len(), 1);
+    assert_eq!(qa_before.near_gap_pairs.len(), 1);
+
+    let mut ins_attrs = BTreeMap::new();
+    ins_attrs.insert("MARK".to_string(), "K1".to_string());
+
+    let ops = vec![
+        DxfMutationOp::TrimCurves {
+            handles: vec!["202".into()],
+            cutting_edge_handles: vec!["200".into()],
+            pick_point_m: [5.0, -1.0, 0.0],
+        },
+        DxfMutationOp::ExtendCurves {
+            handles: vec!["203".into()],
+            boundary_edge_handles: vec!["200".into()],
+            end_selector: Some("nearest_to_pick".into()),
+            pick_point_m: Some([8.0, 0.5, 0.0]),
+        },
+        DxfMutationOp::FilletCurves {
+            handles: vec!["200".into()],
+            second_handle: Some("201".into()),
+            radius_m: 1.0,
+            trim_inputs: Some(true),
+            first_pick_point_m: Some([5.0, 0.0, 0.0]),
+            second_pick_point_m: Some([0.0, 5.0, 0.0]),
+        },
+        DxfMutationOp::JoinCurves {
+            handles: vec!["200".into(), "201".into()],
+            fuzz_tolerance_m: Some(2.0),
+            target_layer: None,
+        },
+        DxfMutationOp::PolylineEditVertices {
+            handles: vec!["208".into()],
+            sub_action: "simplify".into(),
+            vertex_index: None,
+            point_1_m: None,
+            bulge: None,
+            vertices: None,
+            is_closed: None,
+            constant_width_m: None,
+            simplify_tolerance_m: Some(0.01),
+        },
+        DxfMutationOp::PolylineEditVertices {
+            handles: vec!["208".into()],
+            sub_action: "set_constant_width".into(),
+            vertex_index: None,
+            point_1_m: None,
+            bulge: None,
+            vertices: None,
+            is_closed: None,
+            constant_width_m: Some(0.25),
+            simplify_tolerance_m: None,
+        },
+        DxfMutationOp::BreakOrSplitCurve {
+            handles: vec!["209".into()],
+            point_1_m: [52.0, 0.0, 0.0],
+            point_2_m: Some([50.0, 2.0, 0.0]),
+        },
+        DxfMutationOp::InsertBlock {
+            block_name: "SYM".into(),
+            insertion_point_m: [40.0, 40.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            rotation_deg: 0.0,
+            layer: "0".into(),
+            attributes: ins_attrs,
+        },
+        DxfMutationOp::ExplodeEntities {
+            handles: vec!["208".into(), "212".into()],
+            convert_attributes_to_text: Some(true),
+            erase_source: Some(true),
+        },
+        DxfMutationOp::ChamferCurves {
+            handles: vec!["210".into()],
+            second_handle: Some("211".into()),
+            distance_1_m: 1.5,
+            distance_2_m: 2.0,
+            trim_inputs: Some(true),
+            first_pick_point_m: Some([65.0, 0.0, 0.0]),
+            second_pick_point_m: Some([60.0, 5.0, 0.0]),
+        },
+        DxfMutationOp::OverkillAndSnapEndpoints {
+            handles: Some(vec!["204".into(), "205".into(), "206".into(), "207".into()]),
+            layer: None,
+            tolerance_m: Some(1e-4),
+            merge_collinear_overlaps: Some(true),
+            snap_micro_gaps: Some(true),
+            max_snap_gap_m: Some(0.01),
+        },
+    ];
+
+    let prev = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops.clone(),
+        },
+    )
+    .unwrap();
+    let rep = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: prev.source_fingerprint,
+            preview_token: prev.preview_token,
+            approved: true,
+            approval_reference: "CAD-X1-TOPO".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops,
+        },
+    )
+    .unwrap();
+    assert!(rep.readback_verified);
+
+    // Re-run QA on the overkill lines layer/entities: duplicate & near gap are gone!
+    let qa_after = cemp_dxf::audit_dxf_topology_gaps_overlaps_and_collisions(
+        &dxf_path, None, None, 1e-4, 1e-6, 0.01, 0.0, false, 50,
+    )
+    .unwrap();
+    assert_eq!(qa_after.duplicate_pairs.len(), 0);
+    assert_eq!(qa_after.near_gap_pairs.len(), 0);
+}

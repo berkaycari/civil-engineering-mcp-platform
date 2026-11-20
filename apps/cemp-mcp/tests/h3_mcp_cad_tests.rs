@@ -1,12 +1,15 @@
 use cemp_mcp::tools_cad_h3::{
+    handle_autocad_measure_and_analyze_with_slot, handle_autocad_qa_and_compare_with_slot,
     handle_dxf_batch_apply, handle_dxf_batch_preview, handle_dxf_blocks_and_text_inspect,
     handle_dxf_query_entities, DxfBatchApplyParams, DxfBatchPreviewParams, DxfBlocksAndTextParams,
     DxfQueryEntitiesParams,
 };
+use cemp_mcp::workflows::{AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams};
 use cemp_mcp::workers::autocad::{
     autocad_capabilities, autocad_m5_capabilities, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
     CAP_AUTOCAD_DOCUMENT_APPLY, CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY,
-    CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
+    CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
+    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
 };
 use cemp_mcp::CempServer;
 use serde_json::json;
@@ -44,6 +47,8 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
         "cemp_autocad_edit_apply",
         "cemp_autocad_document_preview",
         "cemp_autocad_document_apply",
+        "cemp_autocad_measure_and_analyze",
+        "cemp_autocad_qa_and_compare",
         // Existing CAD tools remain intact
         "cemp_dxf_inspect",
         "cemp_dxf_workflow",
@@ -61,7 +66,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
 
     assert_eq!(autocad_m5_capabilities().len(), 6);
     let all_caps = autocad_capabilities();
-    assert_eq!(all_caps.len(), 12);
+    assert_eq!(all_caps.len(), 14);
     for cap_id in [
         CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
@@ -69,6 +74,8 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
         CAP_AUTOCAD_DRAWING_EDIT_APPLY,
         CAP_AUTOCAD_DOCUMENT_PREVIEW,
         CAP_AUTOCAD_DOCUMENT_APPLY,
+        CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
+        CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
     ] {
         assert!(
             all_caps.iter().any(|c| c.id == cap_id),
@@ -241,5 +248,167 @@ async fn h3_rust_host_negotiates_v1_1_and_new_capabilities_with_real_csharp_work
 
     let _ = runtime
         .stop_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID, "test complete")
+        .await;
+}
+
+#[tokio::test]
+async fn cad_x1_catalog_discovery_dxf_fallback_and_region_rejection() {
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    let server = CempServer::new(ws.to_path_buf());
+    let edit_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_edit_preview")
+        .unwrap();
+    assert_eq!(edit_meta.operations.len(), 34);
+    let dxf_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_dxf_batch_preview")
+        .unwrap();
+    assert_eq!(dxf_meta.operations.len(), 32);
+
+    let dxf_path = ws.join("cadx1_fallback.dxf");
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n100\n8\nWALLS\n10\n0.0\n20\n0.0\n30\n0.0\n11\n10.0\n21\n0.0\n31\n0.0\n\
+         0\nLINE\n5\n101\n8\nWALLS\n10\n5.0\n20\n1.0\n30\n0.0\n11\n5.0\n21\n5.0\n31\n0.0\n\
+         0\nLINE\n5\n102\n8\nDUP\n10\n0.0\n20\n10.0\n30\n0.0\n11\n4.0\n21\n10.0\n31\n0.0\n\
+         0\nLINE\n5\n103\n8\nDUP\n10\n0.0\n20\n10.0\n30\n0.0\n11\n4.0\n21\n10.0\n31\n0.0\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+
+    // create_region_2d must fail explicitly on headless DXF batch preview
+    let reg_err = handle_dxf_batch_preview(
+        ws,
+        &DxfBatchPreviewParams {
+            input_file: "cadx1_fallback.dxf".into(),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![json!({
+                "op": "create_region_2d",
+                "outer_curve_handles": ["100"],
+                "layer": "WALLS"
+            })],
+        },
+    )
+    .unwrap_err();
+    assert!(reg_err.contains("LIVE_AUTOCAD_DOTNET"), "err={reg_err}");
+
+    let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
+    let esc_err = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("../escape.dxf".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        esc_err.to_lowercase().contains("traversal")
+            || esc_err.to_lowercase().contains("escape")
+            || esc_err.to_lowercase().contains("workspace"),
+        "err={esc_err}"
+    );
+
+    let meas = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx1_fallback.dxf".into()),
+            action: "compute_intersections_and_osnaps".into(),
+            handles: Some(vec!["100".into(), "101".into()]),
+            extend_mode: Some("extend_both".into()),
+            osnap_kinds: Some(vec!["endpoint".into(), "midpoint".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(meas["pairwise_intersections"].as_array().unwrap().len(), 1);
+    assert!(
+        (meas["pairwise_intersections"][0]["point_m"][0]
+            .as_f64()
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(meas["osnap_points"].as_array().unwrap().len(), 6);
+
+    let qa = handle_autocad_qa_and_compare_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx1_fallback.dxf".into()),
+            action: "topology_gaps_overlaps_and_collisions".into(),
+            layer: Some("DUP".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(qa["duplicate_pairs"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cad_x1_rust_host_negotiates_14_capabilities_with_real_csharp_worker() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let fresh_release =
+        repo_root.join("workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe");
+    let worker_exe = if let Ok(p) = std::env::var("CEMP_AUTOCAD_WORKER_EXE") {
+        std::path::PathBuf::from(p)
+    } else if fresh_release.is_file() {
+        fresh_release
+    } else {
+        cemp_mcp::workers::autocad::locate_autocad_worker_exe()
+            .expect("Cemp.AutoCad.Worker.exe must be built")
+    };
+    let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+    let dir = tempdir().unwrap();
+
+    let audit_log = cemp_mcp::workers::WorkerAuditLog::new(128);
+    let mut registry = cemp_mcp::workers::WorkerRegistry::new(
+        vec![exe_dir],
+        vec![dir.path().to_path_buf()],
+        audit_log,
+    )
+    .unwrap();
+    let spec = cemp_mcp::workers::autocad::build_autocad_worker_spec(&worker_exe, dir.path());
+    registry.register(spec).unwrap();
+
+    let mut runtime =
+        cemp_mcp::workers::WorkerRuntime::new(registry, Some(dir.path().to_path_buf()));
+    let snapshot = runtime
+        .start_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.negotiated_capabilities.len(), 14);
+    for expected in [
+        CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
+        CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
+    ] {
+        assert!(
+            snapshot
+                .negotiated_capabilities
+                .contains(&expected.to_string()),
+            "Worker missing '{expected}'"
+        );
+    }
+
+    let _ = runtime
+        .stop_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID, "cad-x1 handshake ok")
         .await;
 }

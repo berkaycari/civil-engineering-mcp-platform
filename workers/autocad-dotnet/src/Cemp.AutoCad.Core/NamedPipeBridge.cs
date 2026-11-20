@@ -708,6 +708,14 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 return DispatchTypedBridgeCommand<AutoCadDocumentApplyRequest, AutoCadDocumentApplyResponse>(
                     request, threadId, _session.ApplyDocumentLifecycle);
 
+            case BridgeProtocolConstants.CmdMeasureAndAnalyze:
+                return DispatchTypedBridgeCommand<AutoCadMeasureAndAnalyzeRequest, AutoCadMeasureAndAnalyzeResponse>(
+                    request, threadId, _session.MeasureAndAnalyze);
+
+            case BridgeProtocolConstants.CmdQaAndCompare:
+                return DispatchTypedBridgeCommand<AutoCadQaAndCompareRequest, AutoCadQaAndCompareResponse>(
+                    request, threadId, _session.QaAndCompare);
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_BRIDGE_COMMAND",

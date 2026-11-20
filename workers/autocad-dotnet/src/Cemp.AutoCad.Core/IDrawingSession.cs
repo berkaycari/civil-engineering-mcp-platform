@@ -58,4 +58,8 @@ public interface IDrawingSession
     AutoCadDocumentPreviewResponse PreviewDocumentLifecycle(AutoCadDocumentLifecycleRequest request);
 
     AutoCadDocumentApplyResponse ApplyDocumentLifecycle(AutoCadDocumentApplyRequest request);
+
+    AutoCadMeasureAndAnalyzeResponse MeasureAndAnalyze(AutoCadMeasureAndAnalyzeRequest request);
+
+    AutoCadQaAndCompareResponse QaAndCompare(AutoCadQaAndCompareRequest request);
 }

@@ -1,4 +1,6 @@
-use crate::cad_model::{resolve_drawing_units, DxfDimensionSubtype, DxfVertex2D};
+use crate::cad_model::{
+    convert_dxf_entity, resolve_drawing_units, DxfDimensionSubtype, DxfVertex2D,
+};
 use crate::error::DxfError;
 use crate::query::{load_dxf_document, MAX_DXF_QUERY_LIMIT};
 use crate::raw_scan::{
@@ -6,14 +8,22 @@ use crate::raw_scan::{
     DxfPreservationSummary, RawHatchEntity, RawPreservedEntity,
 };
 use crate::units::DxfDrawingUnits;
+use cemp_geometry::topology2d::{
+    audit_topology_2d, break_curve_2d, chamfer_lines_2d, compute_divide_or_measure_points_2d,
+    compute_polar_array_transforms, compute_rectangular_array_transforms, extend_curve_2d,
+    fillet_lines_2d, fillet_polyline_2d, join_curves_to_polyline_2d, polyline_to_atomic_curves,
+    reverse_polyline_vertices, simplify_polyline_rdp, trim_curve_2d, Curve2d, EndSelector, Pt2,
+    TopologyAuditEntity, TrimResult2d, Vertex2d,
+};
+use cemp_geometry::GeometricTolerance;
 use cemp_project::security::{
     write_file_atomically, SignedApprovalToken, DEFAULT_APPROVAL_TTL_SECONDS,
 };
 use dxf::entities::{
-    Arc, Attribute, Circle, Entity, EntityCommon, EntityType, Insert, Line, LwPolyline,
-    RadialDimension, RotatedDimension, Text,
+    Arc, Attribute, Circle, Ellipse, Entity, EntityCommon, EntityType, Insert, Line, LwPolyline,
+    ModelPoint, RadialDimension, Ray, RotatedDimension, Solid, Spline, Text, XLine,
 };
-use dxf::enums::DimensionType;
+use dxf::enums::{AcadVersion, DimensionType};
 use dxf::tables::Layer;
 use dxf::{Color, Drawing, LwPolylineVertex, Point, Vector};
 use serde::{Deserialize, Serialize};
@@ -171,6 +181,202 @@ pub enum DxfMutationOp {
         target_layer: Option<String>,
         #[serde(default)]
         color_index: Option<i16>,
+    },
+    CreatePointOrDivide {
+        #[serde(default)]
+        points_m: Option<Vec<[f64; 3]>>,
+        #[serde(default)]
+        along_curve_handle: Option<String>,
+        #[serde(default)]
+        equal_segments: Option<usize>,
+        #[serde(default)]
+        spacing_m: Option<f64>,
+        #[serde(default)]
+        block_name: Option<String>,
+        #[serde(default)]
+        align_block_to_tangent: Option<bool>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    CreateEllipse {
+        center_m: [f64; 3],
+        major_axis_m: [f64; 3],
+        radius_ratio: f64,
+        #[serde(default)]
+        start_angle_rad: Option<f64>,
+        #[serde(default)]
+        end_angle_rad: Option<f64>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    CreateSpline {
+        #[serde(default)]
+        fit_points_m: Option<Vec<[f64; 3]>>,
+        #[serde(default)]
+        control_points_m: Option<Vec<[f64; 3]>>,
+        #[serde(default)]
+        knots: Option<Vec<f64>>,
+        #[serde(default)]
+        degree: Option<i32>,
+        #[serde(default)]
+        is_closed: Option<bool>,
+        #[serde(default)]
+        start_tangent: Option<[f64; 3]>,
+        #[serde(default)]
+        end_tangent: Option<[f64; 3]>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    CreateRayOrXline {
+        sub_kind: String,
+        base_point_m: [f64; 3],
+        #[serde(default)]
+        direction_vector: Option<[f64; 3]>,
+        #[serde(default)]
+        angle_deg: Option<f64>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    CreateDonutOrSolid2d {
+        sub_kind: String,
+        #[serde(default)]
+        center_m: Option<[f64; 3]>,
+        #[serde(default)]
+        inner_diameter_m: Option<f64>,
+        #[serde(default)]
+        outer_diameter_m: Option<f64>,
+        #[serde(default)]
+        corners_m: Option<Vec<[f64; 3]>>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    #[serde(rename = "create_region_2d", alias = "create_region2d")]
+    CreateRegion2d {
+        outer_curve_handles: Vec<String>,
+        #[serde(default)]
+        inner_hole_curve_handles: Option<Vec<String>>,
+        #[serde(default)]
+        keep_source_curves: Option<bool>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    TrimCurves {
+        handles: Vec<String>,
+        cutting_edge_handles: Vec<String>,
+        pick_point_m: [f64; 3],
+    },
+    ExtendCurves {
+        handles: Vec<String>,
+        boundary_edge_handles: Vec<String>,
+        #[serde(default)]
+        end_selector: Option<String>,
+        #[serde(default)]
+        pick_point_m: Option<[f64; 3]>,
+    },
+    FilletCurves {
+        handles: Vec<String>,
+        #[serde(default)]
+        second_handle: Option<String>,
+        radius_m: f64,
+        #[serde(default)]
+        trim_inputs: Option<bool>,
+        #[serde(default)]
+        first_pick_point_m: Option<[f64; 3]>,
+        #[serde(default)]
+        second_pick_point_m: Option<[f64; 3]>,
+    },
+    ChamferCurves {
+        handles: Vec<String>,
+        #[serde(default)]
+        second_handle: Option<String>,
+        distance_1_m: f64,
+        distance_2_m: f64,
+        #[serde(default)]
+        trim_inputs: Option<bool>,
+        #[serde(default)]
+        first_pick_point_m: Option<[f64; 3]>,
+        #[serde(default)]
+        second_pick_point_m: Option<[f64; 3]>,
+    },
+    JoinCurves {
+        handles: Vec<String>,
+        #[serde(default)]
+        fuzz_tolerance_m: Option<f64>,
+        #[serde(default)]
+        target_layer: Option<String>,
+    },
+    BreakOrSplitCurve {
+        handles: Vec<String>,
+        point_1_m: [f64; 3],
+        #[serde(default)]
+        point_2_m: Option<[f64; 3]>,
+    },
+    ExplodeEntities {
+        handles: Vec<String>,
+        #[serde(default)]
+        convert_attributes_to_text: Option<bool>,
+        #[serde(default)]
+        erase_source: Option<bool>,
+    },
+    PolylineEditVertices {
+        handles: Vec<String>,
+        sub_action: String,
+        #[serde(default)]
+        vertex_index: Option<usize>,
+        #[serde(default)]
+        point_1_m: Option<[f64; 3]>,
+        #[serde(default)]
+        bulge: Option<f64>,
+        #[serde(default)]
+        vertices: Option<Vec<DxfVertex2D>>,
+        #[serde(default)]
+        is_closed: Option<bool>,
+        #[serde(default)]
+        constant_width_m: Option<f64>,
+        #[serde(default)]
+        simplify_tolerance_m: Option<f64>,
+    },
+    ArrayEntities {
+        handles: Vec<String>,
+        array_kind: String,
+        #[serde(default)]
+        rows: Option<usize>,
+        #[serde(default)]
+        columns: Option<usize>,
+        #[serde(default)]
+        row_spacing_m: Option<f64>,
+        #[serde(default)]
+        column_spacing_m: Option<f64>,
+        #[serde(default)]
+        grid_angle_deg: Option<f64>,
+        #[serde(default)]
+        center_m: Option<[f64; 3]>,
+        #[serde(default)]
+        item_count: Option<usize>,
+        #[serde(default)]
+        fill_angle_deg: Option<f64>,
+        #[serde(default)]
+        rotate_items: Option<bool>,
+    },
+    OverkillAndSnapEndpoints {
+        #[serde(default)]
+        handles: Option<Vec<String>>,
+        #[serde(default)]
+        layer: Option<String>,
+        #[serde(default)]
+        tolerance_m: Option<f64>,
+        #[serde(default)]
+        merge_collinear_overlaps: Option<bool>,
+        #[serde(default)]
+        snap_micro_gaps: Option<bool>,
+        #[serde(default)]
+        max_snap_gap_m: Option<f64>,
     },
 }
 
@@ -486,6 +692,353 @@ impl DxfMutationOp {
                             "SetProperties.color_index must be 1..=255, got {c}"
                         )));
                     }
+                }
+            }
+            Self::CreatePointOrDivide {
+                points_m,
+                along_curve_handle,
+                equal_segments,
+                spacing_m,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreatePointOrDivide.layer")?;
+                if let Some(pts) = points_m {
+                    if pts.is_empty() {
+                        return Err(DxfError::MutationError(
+                            "CreatePointOrDivide.points_m cannot be empty when supplied".into(),
+                        ));
+                    }
+                    for p in pts {
+                        ensure_finite_pt3(p, "CreatePointOrDivide.points_m")?;
+                    }
+                } else if let Some(ref ch) = along_curve_handle {
+                    ensure_non_empty(ch, "CreatePointOrDivide.along_curve_handle")?;
+                    match (equal_segments, spacing_m) {
+                        (Some(n), _) if *n >= 2 => {}
+                        (_, Some(s)) if s.is_finite() && *s > 0.0 => {}
+                        _ => {
+                            return Err(DxfError::MutationError(
+                                "CreatePointOrDivide with along_curve_handle requires equal_segments >= 2 or positive spacing_m".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(DxfError::MutationError(
+                        "CreatePointOrDivide requires points_m or along_curve_handle".into(),
+                    ));
+                }
+            }
+            Self::CreateEllipse {
+                center_m,
+                major_axis_m,
+                radius_ratio,
+                layer,
+                ..
+            } => {
+                ensure_finite_pt3(center_m, "CreateEllipse.center_m")?;
+                ensure_finite_pt3(major_axis_m, "CreateEllipse.major_axis_m")?;
+                ensure_non_empty(layer, "CreateEllipse.layer")?;
+                let maj_len = (major_axis_m[0].powi(2) + major_axis_m[1].powi(2)).sqrt();
+                if maj_len <= 1e-9 {
+                    return Err(DxfError::MutationError(
+                        "CreateEllipse.major_axis_m XY length must be > 0".into(),
+                    ));
+                }
+                if !radius_ratio.is_finite() || *radius_ratio <= 0.0 || *radius_ratio > 1.0 {
+                    return Err(DxfError::MutationError(format!(
+                        "CreateEllipse.radius_ratio must be in (0.0, 1.0], got {radius_ratio}"
+                    )));
+                }
+            }
+            Self::CreateSpline {
+                fit_points_m,
+                control_points_m,
+                degree,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateSpline.layer")?;
+                let deg = degree.unwrap_or(3);
+                if !(1..=11).contains(&deg) {
+                    return Err(DxfError::MutationError(format!(
+                        "CreateSpline.degree must be in 1..=11, got {deg}"
+                    )));
+                }
+                let has_fit = fit_points_m.as_ref().is_some_and(|v| v.len() >= 2);
+                let has_ctrl = control_points_m.as_ref().is_some_and(|v| v.len() >= 2);
+                if !has_fit && !has_ctrl {
+                    return Err(DxfError::MutationError(
+                        "CreateSpline requires at least 2 fit_points_m or control_points_m".into(),
+                    ));
+                }
+                if let Some(fps) = fit_points_m {
+                    for p in fps {
+                        ensure_finite_pt3(p, "CreateSpline.fit_points_m")?;
+                    }
+                }
+                if let Some(cps) = control_points_m {
+                    for p in cps {
+                        ensure_finite_pt3(p, "CreateSpline.control_points_m")?;
+                    }
+                }
+            }
+            Self::CreateRayOrXline {
+                sub_kind,
+                base_point_m,
+                direction_vector,
+                angle_deg,
+                layer,
+                ..
+            } => {
+                if !matches!(sub_kind.as_str(), "ray" | "xline") {
+                    return Err(DxfError::MutationError(format!(
+                        "CreateRayOrXline.sub_kind must be 'ray' or 'xline', got '{sub_kind}'"
+                    )));
+                }
+                ensure_finite_pt3(base_point_m, "CreateRayOrXline.base_point_m")?;
+                ensure_non_empty(layer, "CreateRayOrXline.layer")?;
+                if let Some(dv) = direction_vector {
+                    ensure_finite_pt3(dv, "CreateRayOrXline.direction_vector")?;
+                    if dv[0].hypot(dv[1]) <= 1e-9 {
+                        return Err(DxfError::MutationError(
+                            "CreateRayOrXline.direction_vector must be non-zero in XY".into(),
+                        ));
+                    }
+                } else if angle_deg.is_none_or(|a| !a.is_finite()) {
+                    return Err(DxfError::MutationError(
+                        "CreateRayOrXline requires finite direction_vector or angle_deg".into(),
+                    ));
+                }
+            }
+            Self::CreateDonutOrSolid2d {
+                sub_kind,
+                center_m,
+                inner_diameter_m,
+                outer_diameter_m,
+                corners_m,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateDonutOrSolid2d.layer")?;
+                match sub_kind.as_str() {
+                    "donut" => {
+                        let c = center_m.as_ref().ok_or_else(|| {
+                            DxfError::MutationError("donut requires center_m".into())
+                        })?;
+                        ensure_finite_pt3(c, "CreateDonutOrSolid2d.center_m")?;
+                        let inner = inner_diameter_m.unwrap_or(0.0);
+                        let outer = outer_diameter_m.unwrap_or(0.0);
+                        if !inner.is_finite()
+                            || !outer.is_finite()
+                            || inner < 0.0
+                            || outer <= 0.0
+                            || inner >= outer
+                        {
+                            return Err(DxfError::MutationError(format!(
+                                "donut requires 0 <= inner_diameter_m ({inner}) < outer_diameter_m ({outer})"
+                            )));
+                        }
+                    }
+                    "solid2d" => {
+                        let cs = corners_m.as_ref().ok_or_else(|| {
+                            DxfError::MutationError("solid2d requires corners_m".into())
+                        })?;
+                        if !(3..=4).contains(&cs.len()) {
+                            return Err(DxfError::MutationError(
+                                "solid2d requires 3 or 4 corners_m".into(),
+                            ));
+                        }
+                        for p in cs {
+                            ensure_finite_pt3(p, "CreateDonutOrSolid2d.corners_m")?;
+                        }
+                    }
+                    _ => {
+                        return Err(DxfError::MutationError(format!(
+                            "CreateDonutOrSolid2d.sub_kind must be 'donut' or 'solid2d', got '{sub_kind}'"
+                        )));
+                    }
+                }
+            }
+            Self::CreateRegion2d { .. } => {
+                return Err(DxfError::MutationError(
+                    "create_region_2d requires LIVE_AUTOCAD_DOTNET (AutoCAD Region.CreateFromCurves ACIS kernel) and is unsupported in headless DXF".into(),
+                ));
+            }
+            Self::TrimCurves {
+                handles,
+                cutting_edge_handles,
+                pick_point_m,
+            } => {
+                ensure_handles_non_empty(handles, "TrimCurves.handles")?;
+                ensure_handles_non_empty(cutting_edge_handles, "TrimCurves.cutting_edge_handles")?;
+                ensure_finite_pt3(pick_point_m, "TrimCurves.pick_point_m")?;
+            }
+            Self::ExtendCurves {
+                handles,
+                boundary_edge_handles,
+                pick_point_m,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "ExtendCurves.handles")?;
+                ensure_handles_non_empty(
+                    boundary_edge_handles,
+                    "ExtendCurves.boundary_edge_handles",
+                )?;
+                if let Some(p) = pick_point_m {
+                    ensure_finite_pt3(p, "ExtendCurves.pick_point_m")?;
+                }
+            }
+            Self::FilletCurves {
+                handles,
+                second_handle,
+                radius_m,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "FilletCurves.handles")?;
+                if !radius_m.is_finite() || *radius_m < 0.0 {
+                    return Err(DxfError::MutationError(format!(
+                        "FilletCurves.radius_m must be finite and >= 0, got {radius_m}"
+                    )));
+                }
+                if handles.len() > 2 || (handles.len() == 2 && second_handle.is_some()) {
+                    return Err(DxfError::MutationError(
+                        "FilletCurves accepts 1 polyline handle or 2 line handles".into(),
+                    ));
+                }
+            }
+            Self::ChamferCurves {
+                handles,
+                distance_1_m,
+                distance_2_m,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "ChamferCurves.handles")?;
+                if !distance_1_m.is_finite()
+                    || !distance_2_m.is_finite()
+                    || *distance_1_m < 0.0
+                    || *distance_2_m < 0.0
+                {
+                    return Err(DxfError::MutationError(
+                        "ChamferCurves distances must be finite and >= 0".into(),
+                    ));
+                }
+            }
+            Self::JoinCurves {
+                handles,
+                fuzz_tolerance_m,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "JoinCurves.handles")?;
+                if let Some(ft) = fuzz_tolerance_m {
+                    if !ft.is_finite() || *ft < 0.0 {
+                        return Err(DxfError::MutationError(
+                            "JoinCurves.fuzz_tolerance_m must be finite and >= 0".into(),
+                        ));
+                    }
+                }
+            }
+            Self::BreakOrSplitCurve {
+                handles,
+                point_1_m,
+                point_2_m,
+            } => {
+                ensure_handles_non_empty(handles, "BreakOrSplitCurve.handles")?;
+                ensure_finite_pt3(point_1_m, "BreakOrSplitCurve.point_1_m")?;
+                if let Some(p2) = point_2_m {
+                    ensure_finite_pt3(p2, "BreakOrSplitCurve.point_2_m")?;
+                }
+            }
+            Self::ExplodeEntities { handles, .. } => {
+                ensure_handles_non_empty(handles, "ExplodeEntities.handles")?;
+            }
+            Self::PolylineEditVertices {
+                handles,
+                sub_action,
+                point_1_m,
+                simplify_tolerance_m,
+                constant_width_m,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "PolylineEditVertices.handles")?;
+                if !matches!(
+                    sub_action.as_str(),
+                    "replace_vertices"
+                        | "insert_vertex"
+                        | "remove_vertex"
+                        | "move_vertex"
+                        | "set_closed"
+                        | "reverse"
+                        | "simplify"
+                        | "set_constant_width"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "unsupported PolylineEditVertices sub_action '{sub_action}'"
+                    )));
+                }
+                if let Some(p) = point_1_m {
+                    ensure_finite_pt3(p, "PolylineEditVertices.point_1_m")?;
+                }
+                if let Some(st) = simplify_tolerance_m {
+                    ensure_positive_finite(*st, "PolylineEditVertices.simplify_tolerance_m")?;
+                }
+                if let Some(cw) = constant_width_m {
+                    if !cw.is_finite() || *cw < 0.0 {
+                        return Err(DxfError::MutationError(
+                            "constant_width_m must be >= 0".into(),
+                        ));
+                    }
+                }
+            }
+            Self::ArrayEntities {
+                handles,
+                array_kind,
+                rows,
+                columns,
+                item_count,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "ArrayEntities.handles")?;
+                match array_kind.as_str() {
+                    "rectangular" => {
+                        let r = rows.unwrap_or(1);
+                        let c = columns.unwrap_or(1);
+                        if r == 0 || c == 0 || r * c < 2 || r * c > 5000 {
+                            return Err(DxfError::MutationError(
+                                "rectangular ArrayEntities requires 2 <= rows * columns <= 5000"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "polar" => {
+                        let n = item_count.unwrap_or(0);
+                        if !(2..=5000).contains(&n) {
+                            return Err(DxfError::MutationError(
+                                "polar ArrayEntities requires 2 <= item_count <= 5000".into(),
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(DxfError::MutationError(format!(
+                            "ArrayEntities.array_kind must be 'rectangular' or 'polar', got '{array_kind}'"
+                        )));
+                    }
+                }
+            }
+            Self::OverkillAndSnapEndpoints {
+                handles,
+                tolerance_m,
+                max_snap_gap_m,
+                ..
+            } => {
+                if let Some(hs) = handles {
+                    ensure_handles_non_empty(hs, "OverkillAndSnapEndpoints.handles")?;
+                }
+                if let Some(t) = tolerance_m {
+                    ensure_positive_finite(*t, "OverkillAndSnapEndpoints.tolerance_m")?;
+                }
+                if let Some(g) = max_snap_gap_m {
+                    ensure_positive_finite(*g, "OverkillAndSnapEndpoints.max_snap_gap_m")?;
                 }
             }
         }
@@ -851,6 +1404,179 @@ pub fn preview_dxf_batch(
                     erased_in_plan.insert(normalize_handle(h));
                 }
                 erased_est += handles.len();
+            }
+            DxfMutationOp::CreatePointOrDivide {
+                points_m,
+                along_curve_handle,
+                equal_segments,
+                block_name,
+                ..
+            } => {
+                if let Some(ref bn) = block_name {
+                    if !known_blocks.contains(bn) {
+                        return Err(DxfError::MutationError(format!(
+                            "CreatePointOrDivide references undefined block '{bn}'"
+                        )));
+                    }
+                }
+                if let Some(pts) = points_m {
+                    created_est += pts.len();
+                } else if let Some(ref ch) = along_curve_handle {
+                    ensure_targets_exist(
+                        &known_handles,
+                        &erased_in_plan,
+                        std::slice::from_ref(ch),
+                    )?;
+                    created_est += equal_segments.unwrap_or(4);
+                }
+            }
+            DxfMutationOp::CreateEllipse { .. }
+            | DxfMutationOp::CreateSpline { .. }
+            | DxfMutationOp::CreateRayOrXline { .. }
+            | DxfMutationOp::CreateDonutOrSolid2d { .. } => {
+                created_est += 1;
+            }
+            DxfMutationOp::CreateRegion2d { .. } => {
+                return Err(DxfError::MutationError(
+                    "create_region_2d requires LIVE_AUTOCAD_DOTNET (AutoCAD Region.CreateFromCurves ACIS kernel) and is unsupported in headless DXF".into(),
+                ));
+            }
+            DxfMutationOp::TrimCurves {
+                handles,
+                cutting_edge_handles,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                ensure_targets_exist(&known_handles, &erased_in_plan, cutting_edge_handles)?;
+                ensure_erase_safe_with_raw_order(
+                    &doc.raw_scan.model_hatches,
+                    &doc.raw_scan.model_unsupported,
+                )?;
+                modified_est += handles.len();
+            }
+            DxfMutationOp::ExtendCurves {
+                handles,
+                boundary_edge_handles,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                ensure_targets_exist(&known_handles, &erased_in_plan, boundary_edge_handles)?;
+                modified_est += handles.len();
+            }
+            DxfMutationOp::FilletCurves {
+                handles,
+                second_handle,
+                radius_m,
+                trim_inputs,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                if let Some(ref sh) = second_handle {
+                    ensure_targets_exist(
+                        &known_handles,
+                        &erased_in_plan,
+                        std::slice::from_ref(sh),
+                    )?;
+                }
+                if *radius_m > 0.0 && (handles.len() == 2 || second_handle.is_some()) {
+                    created_est += 1;
+                }
+                if trim_inputs.unwrap_or(true) {
+                    modified_est += handles.len() + usize::from(second_handle.is_some());
+                }
+            }
+            DxfMutationOp::ChamferCurves {
+                handles,
+                second_handle,
+                trim_inputs,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                if let Some(ref sh) = second_handle {
+                    ensure_targets_exist(
+                        &known_handles,
+                        &erased_in_plan,
+                        std::slice::from_ref(sh),
+                    )?;
+                }
+                created_est += 1;
+                if trim_inputs.unwrap_or(true) {
+                    modified_est += handles.len() + usize::from(second_handle.is_some());
+                }
+            }
+            DxfMutationOp::JoinCurves { handles, .. } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                ensure_erase_safe_with_raw_order(
+                    &doc.raw_scan.model_hatches,
+                    &doc.raw_scan.model_unsupported,
+                )?;
+                for h in handles {
+                    erased_in_plan.insert(normalize_handle(h));
+                }
+                erased_est += handles.len();
+                created_est += 1;
+            }
+            DxfMutationOp::BreakOrSplitCurve { handles, .. } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                ensure_erase_safe_with_raw_order(
+                    &doc.raw_scan.model_hatches,
+                    &doc.raw_scan.model_unsupported,
+                )?;
+                for h in handles {
+                    erased_in_plan.insert(normalize_handle(h));
+                }
+                erased_est += handles.len();
+                created_est += handles.len() * 2;
+            }
+            DxfMutationOp::ExplodeEntities {
+                handles,
+                erase_source,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                if erase_source.unwrap_or(true) {
+                    ensure_erase_safe_with_raw_order(
+                        &doc.raw_scan.model_hatches,
+                        &doc.raw_scan.model_unsupported,
+                    )?;
+                    for h in handles {
+                        erased_in_plan.insert(normalize_handle(h));
+                    }
+                    erased_est += handles.len();
+                }
+                created_est += handles.len() * 2;
+            }
+            DxfMutationOp::PolylineEditVertices { handles, .. } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                modified_est += handles.len();
+            }
+            DxfMutationOp::ArrayEntities {
+                handles,
+                array_kind,
+                rows,
+                columns,
+                item_count,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                let copies_per = if array_kind == "rectangular" {
+                    rows.unwrap_or(1)
+                        .saturating_mul(columns.unwrap_or(1))
+                        .saturating_sub(1)
+                } else {
+                    item_count.unwrap_or(2).saturating_sub(1)
+                };
+                created_est += handles.len() * copies_per;
+            }
+            DxfMutationOp::OverkillAndSnapEndpoints { handles, .. } => {
+                if let Some(hs) = handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, hs)?;
+                }
+                ensure_erase_safe_with_raw_order(
+                    &doc.raw_scan.model_hatches,
+                    &doc.raw_scan.model_unsupported,
+                )?;
+                modified_est += handles.as_ref().map_or(1, Vec::len);
             }
         }
     }
@@ -1860,10 +2586,1710 @@ fn execute_chunk_ops(
                     )));
                 }
             }
+            DxfMutationOp::CreatePointOrDivide {
+                points_m,
+                along_curve_handle,
+                equal_segments,
+                spacing_m,
+                block_name,
+                align_block_to_tangent,
+                layer,
+                color_index,
+            } => {
+                let placements: Vec<(Pt2, f64, f64)> = if let Some(pts) = points_m {
+                    pts.iter()
+                        .map(|p| (Pt2 { x: p[0], y: p[1] }, p[2], 0.0))
+                        .collect()
+                } else if let Some(ref ch) = along_curve_handle {
+                    let scale = 1.0 / inv_scale;
+                    let norm_ch = normalize_handle(ch);
+                    let ent = drawing
+                        .entities()
+                        .find(|e| format!("{:X}", e.common.handle.0) == norm_ch)
+                        .ok_or_else(|| {
+                            DxfError::MutationError(format!(
+                                "CreatePointOrDivide target handle '{ch}' not found"
+                            ))
+                        })?;
+                    let (_, curve) = entity_to_curve2d(ent, scale)?;
+                    let elev_m = ent.common.elevation * scale;
+                    let pts =
+                        compute_divide_or_measure_points_2d(&curve, *equal_segments, *spacing_m)
+                            .map_err(|e| DxfError::MutationError(e.to_string()))?;
+                    pts.into_iter()
+                        .map(|(p, tang_deg)| (p, elev_m, tang_deg))
+                        .collect()
+                } else {
+                    return Err(DxfError::MutationError(
+                        "CreatePointOrDivide requires points_m or along_curve_handle".into(),
+                    ));
+                };
+
+                if let Some(ref bn) = block_name {
+                    if !drawing.blocks().any(|b| b.name == *bn) {
+                        return Err(DxfError::MutationError(format!(
+                            "CreatePointOrDivide references undefined block '{bn}'"
+                        )));
+                    }
+                    let align = align_block_to_tangent.unwrap_or(false);
+                    for (pt, z_m, tang_deg) in placements {
+                        let ins = Insert {
+                            name: bn.clone(),
+                            location: pt_raw(&[pt.x, pt.y, z_m], inv_scale),
+                            x_scale_factor: 1.0,
+                            y_scale_factor: 1.0,
+                            z_scale_factor: 1.0,
+                            rotation: if align { tang_deg } else { 0.0 },
+                            extrusion_direction: Vector::z_axis(),
+                            ..Default::default()
+                        };
+                        let mut ent = Entity::new(EntityType::Insert(ins));
+                        ent.common = make_common(layer, *color_index);
+                        created.push(ensure_unique_handles_on_add(drawing, ent));
+                    }
+                } else {
+                    for (pt, z_m, _) in placements {
+                        let mp = ModelPoint {
+                            location: pt_raw(&[pt.x, pt.y, z_m], inv_scale),
+                            ..Default::default()
+                        };
+                        let mut ent = Entity::new(EntityType::ModelPoint(mp));
+                        ent.common = make_common(layer, *color_index);
+                        created.push(ensure_unique_handles_on_add(drawing, ent));
+                    }
+                }
+            }
+            DxfMutationOp::CreateEllipse {
+                center_m,
+                major_axis_m,
+                radius_ratio,
+                start_angle_rad,
+                end_angle_rad,
+                layer,
+                color_index,
+            } => {
+                ensure_dxf_min_r14(drawing);
+                let el = Ellipse {
+                    center: pt_raw(center_m, inv_scale),
+                    major_axis: Vector::new(
+                        major_axis_m[0] * inv_scale,
+                        major_axis_m[1] * inv_scale,
+                        major_axis_m[2] * inv_scale,
+                    ),
+                    normal: Vector::z_axis(),
+                    minor_axis_ratio: *radius_ratio,
+                    start_parameter: start_angle_rad.unwrap_or(0.0),
+                    end_parameter: end_angle_rad.unwrap_or(std::f64::consts::TAU),
+                };
+                let mut ent = Entity::new(EntityType::Ellipse(el));
+                ent.common = make_common(layer, *color_index);
+                created.push(ensure_unique_handles_on_add(drawing, ent));
+            }
+            DxfMutationOp::CreateSpline {
+                fit_points_m,
+                control_points_m,
+                knots,
+                degree,
+                is_closed,
+                start_tangent,
+                end_tangent,
+                layer,
+                color_index,
+            } => {
+                ensure_dxf_min_r14(drawing);
+                let deg = degree.unwrap_or(3);
+                let fit_pts: Vec<Point> = fit_points_m
+                    .as_ref()
+                    .map(|v| v.iter().map(|p| pt_raw(p, inv_scale)).collect())
+                    .unwrap_or_default();
+                let ctrl_pts: Vec<Point> = control_points_m
+                    .as_ref()
+                    .map(|v| v.iter().map(|p| pt_raw(p, inv_scale)).collect())
+                    .unwrap_or_default();
+                let eff_deg = if !ctrl_pts.is_empty() {
+                    deg.min((ctrl_pts.len() as i32) - 1).max(1)
+                } else {
+                    deg
+                };
+                let knot_values = if let Some(ks) = knots {
+                    ks.clone()
+                } else if !ctrl_pts.is_empty() {
+                    spline_clamped_knots(ctrl_pts.len(), eff_deg)
+                } else {
+                    Vec::new()
+                };
+                let closed_flag = if is_closed.unwrap_or(false) { 1 } else { 0 };
+                let sp = Spline {
+                    normal: Vector::z_axis(),
+                    flags: 8 | closed_flag,
+                    degree_of_curve: eff_deg,
+                    start_tangent: start_tangent
+                        .map(|t| Point::new(t[0], t[1], t[2]))
+                        .unwrap_or_else(Point::origin),
+                    end_tangent: end_tangent
+                        .map(|t| Point::new(t[0], t[1], t[2]))
+                        .unwrap_or_else(Point::origin),
+                    knot_values,
+                    control_points: ctrl_pts,
+                    fit_points: fit_pts,
+                    ..Default::default()
+                };
+                let mut ent = Entity::new(EntityType::Spline(sp));
+                ent.common = make_common(layer, *color_index);
+                created.push(ensure_unique_handles_on_add(drawing, ent));
+            }
+            DxfMutationOp::CreateRayOrXline {
+                sub_kind,
+                base_point_m,
+                direction_vector,
+                angle_deg,
+                layer,
+                color_index,
+            } => {
+                ensure_dxf_min_r14(drawing);
+                let (ux, uy, uz) = if let Some(dv) = direction_vector {
+                    let len = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt();
+                    (dv[0] / len, dv[1] / len, dv[2] / len)
+                } else {
+                    let a = angle_deg.unwrap_or(0.0).to_radians();
+                    (a.cos(), a.sin(), 0.0)
+                };
+                let dir_vec = Vector::new(ux, uy, uz);
+                let specific = if sub_kind == "ray" {
+                    EntityType::Ray(Ray {
+                        start_point: pt_raw(base_point_m, inv_scale),
+                        unit_direction_vector: dir_vec,
+                    })
+                } else {
+                    EntityType::XLine(XLine {
+                        first_point: pt_raw(base_point_m, inv_scale),
+                        unit_direction_vector: dir_vec,
+                    })
+                };
+                let mut ent = Entity::new(specific);
+                ent.common = make_common(layer, *color_index);
+                created.push(ensure_unique_handles_on_add(drawing, ent));
+            }
+            DxfMutationOp::CreateDonutOrSolid2d {
+                sub_kind,
+                center_m,
+                inner_diameter_m,
+                outer_diameter_m,
+                corners_m,
+                layer,
+                color_index,
+            } => {
+                if sub_kind == "donut" {
+                    ensure_dxf_min_r14(drawing);
+                    let c = center_m.unwrap_or([0.0, 0.0, 0.0]);
+                    let inner = inner_diameter_m.unwrap_or(0.0);
+                    let outer = outer_diameter_m.unwrap_or(1.0);
+                    let r_mid = 0.25 * (inner + outer) * inv_scale;
+                    let width = 0.5 * (outer - inner) * inv_scale;
+                    let cx = c[0] * inv_scale;
+                    let cy = c[1] * inv_scale;
+                    let mut poly = LwPolyline {
+                        constant_width: width,
+                        vertices: vec![
+                            LwPolylineVertex {
+                                x: cx - r_mid,
+                                y: cy,
+                                bulge: 1.0,
+                                ..Default::default()
+                            },
+                            LwPolylineVertex {
+                                x: cx + r_mid,
+                                y: cy,
+                                bulge: 1.0,
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    };
+                    poly.set_is_closed(true);
+                    let mut ent = Entity::new(EntityType::LwPolyline(poly));
+                    ent.common = make_common(layer, *color_index);
+                    ent.common.elevation = c[2] * inv_scale;
+                    created.push(ensure_unique_handles_on_add(drawing, ent));
+                } else {
+                    let cs = corners_m.as_ref().ok_or_else(|| {
+                        DxfError::MutationError("solid2d requires corners_m".into())
+                    })?;
+                    // AutoCAD DXF SOLID orders edges 0-1-3-2 (bowtie). Store perimeter [0,1,2,3] as (0,1,3,2).
+                    let p0 = pt_raw(&cs[0], inv_scale);
+                    let p1 = pt_raw(&cs[1], inv_scale);
+                    let p2_raw = if cs.len() == 3 {
+                        pt_raw(&cs[2], inv_scale)
+                    } else {
+                        pt_raw(&cs[3], inv_scale)
+                    };
+                    let p3_raw = pt_raw(&cs[2], inv_scale);
+                    let solid = Solid {
+                        first_corner: p0,
+                        second_corner: p1,
+                        third_corner: p2_raw,
+                        fourth_corner: p3_raw,
+                        thickness: 0.0,
+                        extrusion_direction: Vector::z_axis(),
+                    };
+                    let mut ent = Entity::new(EntityType::Solid(solid));
+                    ent.common = make_common(layer, *color_index);
+                    created.push(ensure_unique_handles_on_add(drawing, ent));
+                }
+            }
+            DxfMutationOp::CreateRegion2d { .. } => {
+                return Err(DxfError::MutationError(
+                    "create_region_2d requires LIVE_AUTOCAD_DOTNET (AutoCAD Region.CreateFromCurves ACIS kernel) and is unsupported in headless DXF".into(),
+                ));
+            }
+            DxfMutationOp::TrimCurves {
+                handles,
+                cutting_edge_handles,
+                pick_point_m,
+            } => {
+                exec_trim_curves(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    handles,
+                    cutting_edge_handles,
+                    *pick_point_m,
+                    &mut created,
+                    &mut modified,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::ExtendCurves {
+                handles,
+                boundary_edge_handles,
+                end_selector,
+                pick_point_m,
+            } => {
+                exec_extend_curves(
+                    drawing,
+                    inv_scale,
+                    handles,
+                    boundary_edge_handles,
+                    end_selector.as_deref(),
+                    *pick_point_m,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::FilletCurves {
+                handles,
+                second_handle,
+                radius_m,
+                trim_inputs,
+                first_pick_point_m,
+                second_pick_point_m,
+            } => {
+                exec_fillet_curves(
+                    drawing,
+                    inv_scale,
+                    handles,
+                    second_handle.as_deref(),
+                    *radius_m,
+                    trim_inputs.unwrap_or(true),
+                    *first_pick_point_m,
+                    *second_pick_point_m,
+                    &mut created,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::ChamferCurves {
+                handles,
+                second_handle,
+                distance_1_m,
+                distance_2_m,
+                trim_inputs,
+                first_pick_point_m,
+                second_pick_point_m,
+            } => {
+                exec_chamfer_curves(
+                    drawing,
+                    inv_scale,
+                    handles,
+                    second_handle.as_deref(),
+                    *distance_1_m,
+                    *distance_2_m,
+                    trim_inputs.unwrap_or(true),
+                    *first_pick_point_m,
+                    *second_pick_point_m,
+                    &mut created,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::JoinCurves {
+                handles,
+                fuzz_tolerance_m,
+                target_layer,
+            } => {
+                exec_join_curves(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    handles,
+                    fuzz_tolerance_m.unwrap_or(1e-4),
+                    target_layer.as_deref(),
+                    &mut created,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::BreakOrSplitCurve {
+                handles,
+                point_1_m,
+                point_2_m,
+            } => {
+                exec_break_or_split(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    handles,
+                    *point_1_m,
+                    *point_2_m,
+                    &mut created,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::ExplodeEntities {
+                handles,
+                convert_attributes_to_text,
+                erase_source,
+            } => {
+                exec_explode_entities(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    handles,
+                    convert_attributes_to_text.unwrap_or(false),
+                    erase_source.unwrap_or(true),
+                    &mut created,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::PolylineEditVertices {
+                handles,
+                sub_action,
+                vertex_index,
+                point_1_m,
+                bulge,
+                vertices,
+                is_closed,
+                constant_width_m,
+                simplify_tolerance_m,
+            } => {
+                exec_polyline_edit_vertices(
+                    drawing,
+                    inv_scale,
+                    handles,
+                    sub_action,
+                    *vertex_index,
+                    *point_1_m,
+                    *bulge,
+                    vertices.as_deref(),
+                    *is_closed,
+                    *constant_width_m,
+                    *simplify_tolerance_m,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::ArrayEntities {
+                handles,
+                array_kind,
+                rows,
+                columns,
+                row_spacing_m,
+                column_spacing_m,
+                grid_angle_deg,
+                center_m,
+                item_count,
+                fill_angle_deg,
+                rotate_items,
+            } => {
+                exec_array_entities(
+                    drawing,
+                    inv_scale,
+                    handles,
+                    array_kind,
+                    *rows,
+                    *columns,
+                    *row_spacing_m,
+                    *column_spacing_m,
+                    *grid_angle_deg,
+                    *center_m,
+                    *item_count,
+                    *fill_angle_deg,
+                    rotate_items.unwrap_or(true),
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::OverkillAndSnapEndpoints {
+                handles,
+                layer,
+                tolerance_m,
+                merge_collinear_overlaps,
+                snap_micro_gaps,
+                max_snap_gap_m,
+            } => {
+                exec_overkill_and_snap(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    handles.as_deref(),
+                    layer.as_deref(),
+                    tolerance_m.unwrap_or(1e-4),
+                    merge_collinear_overlaps.unwrap_or(true),
+                    snap_micro_gaps.unwrap_or(true),
+                    max_snap_gap_m.unwrap_or(0.01),
+                    &mut created,
+                    &mut modified,
+                    &mut erased,
+                )?;
+            }
         }
     }
 
     Ok((created, modified, erased))
+}
+
+fn ensure_dxf_min_r14(drawing: &mut Drawing) {
+    if drawing.header.version < AcadVersion::R14 {
+        drawing.header.version = AcadVersion::R2000;
+    }
+}
+
+fn spline_clamped_knots(control_len: usize, degree: i32) -> Vec<f64> {
+    let p = (degree as usize).min(control_len.saturating_sub(1)).max(1);
+    let total = control_len + p + 1;
+    let interior = total.saturating_sub(2 * (p + 1));
+    let mut knots = Vec::with_capacity(total);
+    knots.extend(std::iter::repeat_n(0.0, p + 1));
+    for i in 1..=interior {
+        knots.push((i as f64) / ((interior + 1) as f64));
+    }
+    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    knots
+}
+
+fn common_without_handle(template: &EntityCommon) -> EntityCommon {
+    EntityCommon {
+        layer: template.layer.clone(),
+        color: template.color.clone(),
+        elevation: template.elevation,
+        ..Default::default()
+    }
+}
+
+fn entity_to_curve2d(ent: &Entity, scale: f64) -> Result<(String, Curve2d), DxfError> {
+    let cad = convert_dxf_entity(ent, scale, &GeometricTolerance::default())?;
+    let curve = crate::analysis::cad_entity_to_curve2d(&cad).ok_or_else(|| {
+        DxfError::MutationError(format!(
+            "Entity '{}' ({}) is not a supported 2D curve",
+            cad.handle.as_deref().unwrap_or("?"),
+            cad.entity_type
+        ))
+    })?;
+    Ok((cad.entity_type, curve))
+}
+
+fn collect_curves_by_handles(
+    drawing: &Drawing,
+    handles: &[String],
+    scale: f64,
+) -> Result<Vec<(String, EntityCommon, Curve2d)>, DxfError> {
+    let mut out = Vec::with_capacity(handles.len());
+    for h in handles {
+        let norm = normalize_handle(h);
+        let ent = drawing
+            .entities()
+            .find(|e| format!("{:X}", e.common.handle.0) == norm)
+            .ok_or_else(|| DxfError::MutationError(format!("Target handle '{h}' not found")))?;
+        let (_, curve) = entity_to_curve2d(ent, scale)?;
+        out.push((norm, ent.common.clone(), curve));
+    }
+    Ok(out)
+}
+
+fn curve2d_to_entity(
+    curve: &Curve2d,
+    template: &EntityCommon,
+    inv_scale: f64,
+) -> Result<Entity, DxfError> {
+    let elev_raw = template.elevation;
+    let specific = match curve {
+        Curve2d::Line { start, end } => EntityType::Line(Line::new(
+            Point::new(start.x * inv_scale, start.y * inv_scale, elev_raw),
+            Point::new(end.x * inv_scale, end.y * inv_scale, elev_raw),
+        )),
+        Curve2d::Arc {
+            center,
+            radius,
+            start_angle_rad,
+            end_angle_rad,
+        } => EntityType::Arc(Arc::new(
+            Point::new(center.x * inv_scale, center.y * inv_scale, elev_raw),
+            radius * inv_scale,
+            start_angle_rad.to_degrees(),
+            end_angle_rad.to_degrees(),
+        )),
+        Curve2d::LwPolyline { vertices, closed } => {
+            let mut poly = LwPolyline::default();
+            poly.set_is_closed(*closed);
+            for v in vertices {
+                poly.vertices.push(LwPolylineVertex {
+                    x: v.x * inv_scale,
+                    y: v.y * inv_scale,
+                    bulge: v.bulge,
+                    ..Default::default()
+                });
+            }
+            EntityType::LwPolyline(poly)
+        }
+        _ => {
+            return Err(DxfError::MutationError(
+                "Unsupported output Curve2d variant for DXF serialization".into(),
+            ));
+        }
+    };
+    let mut ent = Entity::new(specific);
+    ent.common = common_without_handle(template);
+    Ok(ent)
+}
+
+fn apply_curve2d_in_place(
+    ent: &mut Entity,
+    curve: &Curve2d,
+    inv_scale: f64,
+) -> Result<bool, DxfError> {
+    match (&mut ent.specific, curve) {
+        (EntityType::Line(l), Curve2d::Line { start, end }) => {
+            l.p1.x = start.x * inv_scale;
+            l.p1.y = start.y * inv_scale;
+            l.p2.x = end.x * inv_scale;
+            l.p2.y = end.y * inv_scale;
+            Ok(true)
+        }
+        (
+            EntityType::Arc(a),
+            Curve2d::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+            },
+        ) => {
+            a.center.x = center.x * inv_scale;
+            a.center.y = center.y * inv_scale;
+            a.radius = *radius * inv_scale;
+            a.start_angle = start_angle_rad.to_degrees();
+            a.end_angle = end_angle_rad.to_degrees();
+            Ok(true)
+        }
+        (EntityType::LwPolyline(poly), Curve2d::LwPolyline { vertices, closed }) => {
+            poly.set_is_closed(*closed);
+            poly.vertices = vertices
+                .iter()
+                .map(|v| LwPolylineVertex {
+                    x: v.x * inv_scale,
+                    y: v.y * inv_scale,
+                    bulge: v.bulge,
+                    ..Default::default()
+                })
+                .collect();
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_trim_curves(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    handles: &[String],
+    cutting_edge_handles: &[String],
+    pick_point_m: [f64; 3],
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    let cutters: Vec<Curve2d> = collect_curves_by_handles(drawing, cutting_edge_handles, scale)?
+        .into_iter()
+        .map(|(_, _, c)| c)
+        .collect();
+    let pick = Pt2 {
+        x: pick_point_m[0],
+        y: pick_point_m[1],
+    };
+    let targets = collect_curves_by_handles(drawing, handles, scale)?;
+    let mut to_erase = BTreeSet::new();
+    let mut to_create = Vec::new();
+    let mut to_update: Vec<(String, Curve2d)> = Vec::new();
+
+    for (h, common, curve) in targets {
+        let res = trim_curve_2d(&curve, &cutters, pick, 1e-6)
+            .map_err(|e| DxfError::MutationError(e.to_string()))?;
+        match res {
+            TrimResult2d::Modified(new_curve) => {
+                let same_type = matches!(
+                    (&curve, &new_curve),
+                    (Curve2d::Line { .. }, Curve2d::Line { .. })
+                        | (Curve2d::Arc { .. }, Curve2d::Arc { .. })
+                        | (Curve2d::LwPolyline { .. }, Curve2d::LwPolyline { .. })
+                );
+                if same_type {
+                    to_update.push((h, new_curve));
+                } else {
+                    to_erase.insert(h);
+                    to_create.push(curve2d_to_entity(&new_curve, &common, inv_scale)?);
+                }
+            }
+            TrimResult2d::Split(parts) => {
+                to_erase.insert(h);
+                for part in parts {
+                    to_create.push(curve2d_to_entity(&part, &common, inv_scale)?);
+                }
+            }
+            TrimResult2d::Erased => {
+                to_erase.insert(h);
+            }
+        }
+    }
+
+    for (h, new_curve) in to_update {
+        let ent = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == h)
+            .ok_or_else(|| DxfError::MutationError(format!("Target '{h}' disappeared")))?;
+        if !apply_curve2d_in_place(ent, &new_curve, inv_scale)? {
+            return Err(DxfError::MutationError(format!(
+                "Type mismatch updating trimmed entity '{h}'"
+            )));
+        }
+        modified.push(h);
+    }
+    if !to_erase.is_empty() {
+        ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+        remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &to_erase)?;
+        erased.extend(to_erase);
+    }
+    for ent in to_create {
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+    }
+    Ok(())
+}
+
+fn exec_extend_curves(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    handles: &[String],
+    boundary_edge_handles: &[String],
+    end_selector: Option<&str>,
+    pick_point_m: Option<[f64; 3]>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    let boundaries: Vec<Curve2d> =
+        collect_curves_by_handles(drawing, boundary_edge_handles, scale)?
+            .into_iter()
+            .map(|(_, _, c)| c)
+            .collect();
+    let sel = match end_selector.unwrap_or("nearest_to_pick") {
+        "start" => EndSelector::Start,
+        "end" => EndSelector::End,
+        "nearest_to_pick" => EndSelector::NearestToPick,
+        other => {
+            return Err(DxfError::MutationError(format!(
+                "unsupported ExtendCurves end_selector '{other}'"
+            )));
+        }
+    };
+    let pick = pick_point_m.map(|p| Pt2 { x: p[0], y: p[1] });
+    let targets = collect_curves_by_handles(drawing, handles, scale)?;
+    for (h, _, curve) in targets {
+        let new_curve = extend_curve_2d(&curve, &boundaries, sel, pick, 1e-6)
+            .map_err(|e| DxfError::MutationError(e.to_string()))?;
+        let ent = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == h)
+            .ok_or_else(|| DxfError::MutationError(format!("Target '{h}' not found")))?;
+        if !apply_curve2d_in_place(ent, &new_curve, inv_scale)? {
+            return Err(DxfError::MutationError(format!(
+                "Type mismatch updating extended entity '{h}'"
+            )));
+        }
+        modified.push(h);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_fillet_curves(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    handles: &[String],
+    second_handle: Option<&str>,
+    radius_m: f64,
+    trim_inputs: bool,
+    first_pick_m: Option<[f64; 3]>,
+    second_pick_m: Option<[f64; 3]>,
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    if handles.len() == 1 && second_handle.is_none() {
+        let h = normalize_handle(&handles[0]);
+        let items = collect_curves_by_handles(drawing, std::slice::from_ref(&handles[0]), scale)?;
+        let (_, _, curve) = &items[0];
+        let Curve2d::LwPolyline { vertices, closed } = curve else {
+            return Err(DxfError::MutationError(
+                "Single-handle FilletCurves requires an LWPOLYLINE".into(),
+            ));
+        };
+        let new_verts = fillet_polyline_2d(vertices, *closed, radius_m, 1e-6)
+            .map_err(|e| DxfError::MutationError(e.to_string()))?;
+        let ent = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == h)
+            .unwrap();
+        let _ = apply_curve2d_in_place(
+            ent,
+            &Curve2d::LwPolyline {
+                vertices: new_verts,
+                closed: *closed,
+            },
+            inv_scale,
+        )?;
+        modified.push(h);
+        return Ok(());
+    }
+
+    let (h1, h2) = resolve_two_line_handles(handles, second_handle, "FilletCurves")?;
+    let pair = collect_curves_by_handles(drawing, &[h1.to_string(), h2.to_string()], scale)?;
+    let (norm1, common1, c1) = &pair[0];
+    let (norm2, _, c2) = &pair[1];
+    let (Curve2d::Line { start: s1, end: e1 }, Curve2d::Line { start: s2, end: e2 }) = (c1, c2)
+    else {
+        return Err(DxfError::MutationError(
+            "Two-handle FilletCurves requires two LINE entities".into(),
+        ));
+    };
+    let p1 = first_pick_m.map(|p| Pt2 { x: p[0], y: p[1] });
+    let p2 = second_pick_m.map(|p| Pt2 { x: p[0], y: p[1] });
+    let res = fillet_lines_2d(*s1, *e1, *s2, *e2, radius_m, trim_inputs, p1, p2, 1e-6)
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    if let Some((ns, ne)) = res.first_trimmed {
+        let ent1 = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == *norm1)
+            .unwrap();
+        let _ = apply_curve2d_in_place(ent1, &Curve2d::Line { start: ns, end: ne }, inv_scale)?;
+        modified.push(norm1.clone());
+    }
+    if let Some((ns, ne)) = res.second_trimmed {
+        let ent2 = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == *norm2)
+            .unwrap();
+        let _ = apply_curve2d_in_place(ent2, &Curve2d::Line { start: ns, end: ne }, inv_scale)?;
+        modified.push(norm2.clone());
+    }
+    if let Some(arc_curve) = res.fillet_arc {
+        let arc_ent = curve2d_to_entity(&arc_curve, common1, inv_scale)?;
+        created.push(ensure_unique_handles_on_add(drawing, arc_ent));
+    }
+    Ok(())
+}
+
+fn resolve_two_line_handles<'a>(
+    handles: &'a [String],
+    second_handle: Option<&'a str>,
+    op_name: &str,
+) -> Result<(&'a str, &'a str), DxfError> {
+    if handles.len() == 2 {
+        Ok((handles[0].as_str(), handles[1].as_str()))
+    } else if let (Some(h1), Some(h2)) = (handles.first(), second_handle) {
+        Ok((h1.as_str(), h2))
+    } else {
+        Err(DxfError::MutationError(format!(
+            "{op_name} requires two LINE handles"
+        )))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_chamfer_curves(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    handles: &[String],
+    second_handle: Option<&str>,
+    distance_1_m: f64,
+    distance_2_m: f64,
+    trim_inputs: bool,
+    first_pick_m: Option<[f64; 3]>,
+    second_pick_m: Option<[f64; 3]>,
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    let (h1, h2) = resolve_two_line_handles(handles, second_handle, "ChamferCurves")?;
+    let pair = collect_curves_by_handles(drawing, &[h1.to_string(), h2.to_string()], scale)?;
+    let (norm1, common1, c1) = &pair[0];
+    let (norm2, _, c2) = &pair[1];
+    let (Curve2d::Line { start: s1, end: e1 }, Curve2d::Line { start: s2, end: e2 }) = (c1, c2)
+    else {
+        return Err(DxfError::MutationError(
+            "ChamferCurves requires two LINE entities".into(),
+        ));
+    };
+    let p1 = first_pick_m.map(|p| Pt2 { x: p[0], y: p[1] });
+    let p2 = second_pick_m.map(|p| Pt2 { x: p[0], y: p[1] });
+    let res = chamfer_lines_2d(
+        *s1,
+        *e1,
+        *s2,
+        *e2,
+        distance_1_m,
+        distance_2_m,
+        trim_inputs,
+        p1,
+        p2,
+    )
+    .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    if let Some((ns, ne)) = res.first_trimmed {
+        let ent1 = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == *norm1)
+            .unwrap();
+        let _ = apply_curve2d_in_place(ent1, &Curve2d::Line { start: ns, end: ne }, inv_scale)?;
+        modified.push(norm1.clone());
+    }
+    if let Some((ns, ne)) = res.second_trimmed {
+        let ent2 = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == *norm2)
+            .unwrap();
+        let _ = apply_curve2d_in_place(ent2, &Curve2d::Line { start: ns, end: ne }, inv_scale)?;
+        modified.push(norm2.clone());
+    }
+    let ch_line = curve2d_to_entity(
+        &Curve2d::Line {
+            start: res.chamfer_line.0,
+            end: res.chamfer_line.1,
+        },
+        common1,
+        inv_scale,
+    )?;
+    created.push(ensure_unique_handles_on_add(drawing, ch_line));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_join_curves(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    handles: &[String],
+    fuzz_tolerance_m: f64,
+    target_layer: Option<&str>,
+    created: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+    ensure_dxf_min_r14(drawing);
+    let items = collect_curves_by_handles(drawing, handles, scale)?;
+    let mut template = items[0].1.clone();
+    if let Some(tl) = target_layer {
+        template.layer = tl.to_string();
+    }
+    let curves: Vec<Curve2d> = items.iter().map(|(_, _, c)| c.clone()).collect();
+    let (vertices, closed) = join_curves_to_polyline_2d(&curves, fuzz_tolerance_m)
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    let target_set = normalize_handle_set(handles);
+    remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &target_set)?;
+    erased.extend(target_set);
+    let poly_ent = curve2d_to_entity(
+        &Curve2d::LwPolyline { vertices, closed },
+        &template,
+        inv_scale,
+    )?;
+    created.push(ensure_unique_handles_on_add(drawing, poly_ent));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_break_or_split(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    handles: &[String],
+    point_1_m: [f64; 3],
+    point_2_m: Option<[f64; 3]>,
+    created: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+    let items = collect_curves_by_handles(drawing, handles, scale)?;
+    let p1 = Pt2 {
+        x: point_1_m[0],
+        y: point_1_m[1],
+    };
+    let p2 = point_2_m.map(|p| Pt2 { x: p[0], y: p[1] });
+    let mut to_erase = BTreeSet::new();
+    let mut to_create = Vec::new();
+    for (h, common, curve) in items {
+        let pieces = break_curve_2d(&curve, p1, p2, 1e-6)
+            .map_err(|e| DxfError::MutationError(e.to_string()))?;
+        to_erase.insert(h);
+        for piece in pieces {
+            to_create.push(curve2d_to_entity(&piece, &common, inv_scale)?);
+        }
+    }
+    remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &to_erase)?;
+    erased.extend(to_erase);
+    for ent in to_create {
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+    }
+    Ok(())
+}
+
+fn transform_block_child(
+    child: &Entity,
+    base_point: &Point,
+    ins: &Insert,
+    parent_common: &EntityCommon,
+) -> Result<Option<Entity>, DxfError> {
+    let mut cloned = child.clone();
+    transform_entity_translate(&mut cloned, -base_point.x, -base_point.y, -base_point.z)?;
+    let sx = ins.x_scale_factor;
+    let sy = ins.y_scale_factor;
+    let sz = ins.z_scale_factor;
+    if (sx - sy).abs() > 1e-6 || (sx - sz).abs() > 1e-6 || sx <= 0.0 {
+        // Handle axis-aligned scaling on common 2D child entities cleanly.
+        match &mut cloned.specific {
+            EntityType::Line(l) => {
+                l.p1.x *= sx;
+                l.p1.y *= sy;
+                l.p2.x *= sx;
+                l.p2.y *= sy;
+            }
+            EntityType::LwPolyline(p) => {
+                for v in &mut p.vertices {
+                    v.x *= sx;
+                    v.y *= sy;
+                }
+            }
+            EntityType::ModelPoint(pt) => {
+                pt.location.x *= sx;
+                pt.location.y *= sy;
+            }
+            _ => {
+                return Err(DxfError::MutationError(
+                    "Exploding non-uniform/negative scaled block with curved primitives is unsupported in headless DXF".into(),
+                ));
+            }
+        }
+    } else if (sx - 1.0).abs() > 1e-9 {
+        transform_entity_scale(&mut cloned, 0.0, 0.0, 0.0, sx)?;
+    }
+    if ins.rotation.abs() > 1e-9 {
+        transform_entity_rotate(
+            &mut cloned,
+            0.0,
+            0.0,
+            ins.rotation.to_radians(),
+            ins.rotation,
+        )?;
+    }
+    transform_entity_translate(&mut cloned, ins.location.x, ins.location.y, ins.location.z)?;
+    if cloned.common.layer == "0" {
+        cloned.common.layer = parent_common.layer.clone();
+    }
+    cloned.common = common_without_handle(&cloned.common);
+    Ok(Some(cloned))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_explode_entities(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    handles: &[String],
+    convert_attributes_to_text: bool,
+    erase_source: bool,
+    created: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    if erase_source {
+        ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+    }
+    let target_set = normalize_handle_set(handles);
+    let mut matched = 0usize;
+    let mut spawned = Vec::new();
+    let scale = 1.0 / inv_scale;
+
+    for ent in drawing.entities() {
+        let h = format!("{:X}", ent.common.handle.0);
+        if !target_set.contains(&h) {
+            continue;
+        }
+        matched += 1;
+        match &ent.specific {
+            EntityType::LwPolyline(poly) => {
+                let verts: Vec<Vertex2d> = poly
+                    .vertices
+                    .iter()
+                    .map(|v| Vertex2d {
+                        x: v.x * scale,
+                        y: v.y * scale,
+                        bulge: v.bulge,
+                    })
+                    .collect();
+                let atomics = polyline_to_atomic_curves(&verts, poly.is_closed());
+                if atomics.is_empty() {
+                    return Err(DxfError::MutationError(format!(
+                        "Explode on polyline '{h}' yielded zero segments"
+                    )));
+                }
+                for seg in atomics {
+                    spawned.push(curve2d_to_entity(&seg, &ent.common, inv_scale)?);
+                }
+            }
+            EntityType::Solid(solid) => {
+                let c0 = &solid.first_corner;
+                let c1 = &solid.second_corner;
+                let c2_raw = &solid.third_corner;
+                let c3_raw = &solid.fourth_corner;
+                let same_last = ((c2_raw.x - c3_raw.x).powi(2)
+                    + (c2_raw.y - c3_raw.y).powi(2)
+                    + (c2_raw.z - c3_raw.z).powi(2))
+                .sqrt()
+                    <= 1e-9;
+                let corners: Vec<&Point> = if same_last {
+                    vec![c0, c1, c2_raw]
+                } else {
+                    vec![c0, c1, c3_raw, c2_raw]
+                };
+                for i in 0..corners.len() {
+                    let a = corners[i];
+                    let b = corners[(i + 1) % corners.len()];
+                    let mut seg = Entity::new(EntityType::Line(Line::new(a.clone(), b.clone())));
+                    seg.common = common_without_handle(&ent.common);
+                    spawned.push(seg);
+                }
+            }
+            EntityType::Insert(ins) => {
+                let block = drawing
+                    .blocks()
+                    .find(|b| b.name == ins.name)
+                    .ok_or_else(|| {
+                        DxfError::MutationError(format!(
+                            "Explode target INSERT '{h}' references missing block '{}'",
+                            ins.name
+                        ))
+                    })?;
+                let has_attribs = ins.attributes().next().is_some();
+                for child in &block.entities {
+                    if let EntityType::AttributeDefinition(attdef) = &child.specific {
+                        if convert_attributes_to_text && !has_attribs {
+                            let txt = Text {
+                                value: attdef.value.clone(),
+                                location: attdef.location.clone(),
+                                text_height: attdef.text_height,
+                                rotation: attdef.rotation,
+                                ..Default::default()
+                            };
+                            let mut txt_ent = Entity::new(EntityType::Text(txt));
+                            txt_ent.common = common_without_handle(&child.common);
+                            if let Some(placed) = transform_block_child(
+                                &txt_ent,
+                                &block.base_point,
+                                ins,
+                                &ent.common,
+                            )? {
+                                spawned.push(placed);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(placed) =
+                        transform_block_child(child, &block.base_point, ins, &ent.common)?
+                    {
+                        spawned.push(placed);
+                    }
+                }
+                if convert_attributes_to_text {
+                    for att in ins.attributes() {
+                        let txt = Text {
+                            value: att.value.clone(),
+                            location: att.location.clone(),
+                            text_height: att.text_height,
+                            rotation: att.rotation,
+                            text_style_name: att.text_style_name.clone(),
+                            ..Default::default()
+                        };
+                        let mut txt_ent = Entity::new(EntityType::Text(txt));
+                        txt_ent.common = common_without_handle(&ent.common);
+                        spawned.push(txt_ent);
+                    }
+                }
+            }
+            other => {
+                return Err(DxfError::MutationError(format!(
+                    "Explode is unsupported on entity '{h}' ({})",
+                    dxf_specific_type_name(other)
+                )));
+            }
+        }
+    }
+    if matched != target_set.len() {
+        return Err(DxfError::MutationError(format!(
+            "ExplodeEntities expected {} handle(s), found {matched}",
+            target_set.len()
+        )));
+    }
+    if erase_source {
+        remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &target_set)?;
+        erased.extend(target_set);
+    }
+    for ent in spawned {
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_polyline_edit_vertices(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    handles: &[String],
+    sub_action: &str,
+    vertex_index: Option<usize>,
+    point_1_m: Option<[f64; 3]>,
+    bulge: Option<f64>,
+    vertices: Option<&[DxfVertex2D]>,
+    is_closed: Option<bool>,
+    constant_width_m: Option<f64>,
+    simplify_tolerance_m: Option<f64>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let target_set = normalize_handle_set(handles);
+    let scale = 1.0 / inv_scale;
+    let mut matched = 0usize;
+    for ent in drawing.entities_mut() {
+        let h = format!("{:X}", ent.common.handle.0);
+        if !target_set.contains(&h) {
+            continue;
+        }
+        matched += 1;
+        let EntityType::LwPolyline(poly) = &mut ent.specific else {
+            return Err(DxfError::MutationError(format!(
+                "PolylineEditVertices requires LWPOLYLINE, got '{}' ({})",
+                h,
+                dxf_specific_type_name(&ent.specific)
+            )));
+        };
+        match sub_action {
+            "replace_vertices" => {
+                let vs = vertices.ok_or_else(|| {
+                    DxfError::MutationError("replace_vertices requires vertices".into())
+                })?;
+                if vs.len() < 2 {
+                    return Err(DxfError::MutationError(
+                        "replace_vertices requires at least 2 vertices".into(),
+                    ));
+                }
+                poly.vertices = vs
+                    .iter()
+                    .map(|v| LwPolylineVertex {
+                        x: v.x_m * inv_scale,
+                        y: v.y_m * inv_scale,
+                        bulge: v.bulge,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            "insert_vertex" => {
+                let pt = point_1_m.ok_or_else(|| {
+                    DxfError::MutationError("insert_vertex requires point_1_m".into())
+                })?;
+                let idx = vertex_index
+                    .unwrap_or(poly.vertices.len())
+                    .min(poly.vertices.len());
+                poly.vertices.insert(
+                    idx,
+                    LwPolylineVertex {
+                        x: pt[0] * inv_scale,
+                        y: pt[1] * inv_scale,
+                        bulge: bulge.unwrap_or(0.0),
+                        ..Default::default()
+                    },
+                );
+            }
+            "remove_vertex" => {
+                let idx = vertex_index.ok_or_else(|| {
+                    DxfError::MutationError("remove_vertex requires vertex_index".into())
+                })?;
+                if idx >= poly.vertices.len() || poly.vertices.len() <= 2 {
+                    return Err(DxfError::MutationError(
+                        "remove_vertex index out of range or polyline would have < 2 vertices"
+                            .into(),
+                    ));
+                }
+                poly.vertices.remove(idx);
+            }
+            "move_vertex" => {
+                let idx = vertex_index.ok_or_else(|| {
+                    DxfError::MutationError("move_vertex requires vertex_index".into())
+                })?;
+                let pt = point_1_m.ok_or_else(|| {
+                    DxfError::MutationError("move_vertex requires point_1_m".into())
+                })?;
+                let v = poly.vertices.get_mut(idx).ok_or_else(|| {
+                    DxfError::MutationError("move_vertex vertex_index out of range".into())
+                })?;
+                v.x = pt[0] * inv_scale;
+                v.y = pt[1] * inv_scale;
+                if let Some(b) = bulge {
+                    v.bulge = b;
+                }
+            }
+            "set_closed" => {
+                let cl = is_closed.ok_or_else(|| {
+                    DxfError::MutationError("set_closed requires is_closed".into())
+                })?;
+                poly.set_is_closed(cl);
+            }
+            "reverse" => {
+                let cur: Vec<Vertex2d> = poly
+                    .vertices
+                    .iter()
+                    .map(|v| Vertex2d {
+                        x: v.x * scale,
+                        y: v.y * scale,
+                        bulge: v.bulge,
+                    })
+                    .collect();
+                let rev = reverse_polyline_vertices(&cur);
+                poly.vertices = rev
+                    .into_iter()
+                    .map(|v| LwPolylineVertex {
+                        x: v.x * inv_scale,
+                        y: v.y * inv_scale,
+                        bulge: v.bulge,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            "simplify" => {
+                let st = simplify_tolerance_m.unwrap_or(0.001);
+                let cur: Vec<Vertex2d> = poly
+                    .vertices
+                    .iter()
+                    .map(|v| Vertex2d {
+                        x: v.x * scale,
+                        y: v.y * scale,
+                        bulge: v.bulge,
+                    })
+                    .collect();
+                let simp = simplify_polyline_rdp(&cur, poly.is_closed(), st)
+                    .map_err(|e| DxfError::MutationError(e.to_string()))?;
+                poly.vertices = simp
+                    .into_iter()
+                    .map(|v| LwPolylineVertex {
+                        x: v.x * inv_scale,
+                        y: v.y * inv_scale,
+                        bulge: v.bulge,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            "set_constant_width" => {
+                let cw = constant_width_m.ok_or_else(|| {
+                    DxfError::MutationError("set_constant_width requires constant_width_m".into())
+                })?;
+                poly.constant_width = cw * inv_scale;
+            }
+            _ => unreachable!(),
+        }
+        modified.push(h);
+    }
+    if matched != target_set.len() {
+        return Err(DxfError::MutationError(format!(
+            "PolylineEditVertices expected {} handle(s), found {matched}",
+            target_set.len()
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_array_entities(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    handles: &[String],
+    array_kind: &str,
+    rows: Option<usize>,
+    columns: Option<usize>,
+    row_spacing_m: Option<f64>,
+    column_spacing_m: Option<f64>,
+    grid_angle_deg: Option<f64>,
+    center_m: Option<[f64; 3]>,
+    item_count: Option<usize>,
+    fill_angle_deg: Option<f64>,
+    rotate_items: bool,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let target_set = normalize_handle_set(handles);
+    let mut sources = Vec::new();
+    for ent in drawing.entities() {
+        let h = format!("{:X}", ent.common.handle.0);
+        if target_set.contains(&h) {
+            sources.push(ent.clone());
+        }
+    }
+    if sources.len() != target_set.len() {
+        return Err(DxfError::MutationError(format!(
+            "ArrayEntities expected {} handle(s), found {}",
+            target_set.len(),
+            sources.len()
+        )));
+    }
+    let mut clones = Vec::new();
+    if array_kind == "rectangular" {
+        let deltas = compute_rectangular_array_transforms(
+            rows.unwrap_or(1),
+            columns.unwrap_or(1),
+            row_spacing_m.unwrap_or(0.0),
+            column_spacing_m.unwrap_or(0.0),
+            grid_angle_deg.unwrap_or(0.0),
+        )
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+        for (dx_m, dy_m) in deltas {
+            for src in &sources {
+                let mut cloned = src.clone();
+                transform_entity_translate(&mut cloned, dx_m * inv_scale, dy_m * inv_scale, 0.0)?;
+                clones.push(cloned);
+            }
+        }
+    } else {
+        let c = center_m.ok_or_else(|| {
+            DxfError::MutationError("polar ArrayEntities requires center_m".into())
+        })?;
+        let transforms = compute_polar_array_transforms(
+            Pt2 { x: c[0], y: c[1] },
+            item_count.unwrap_or(2),
+            fill_angle_deg.unwrap_or(360.0),
+            rotate_items,
+        )
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+        let cx_raw = c[0] * inv_scale;
+        let cy_raw = c[1] * inv_scale;
+        let step_count = transforms.len() + 1;
+        let fill = fill_angle_deg.unwrap_or(360.0);
+        let full = (fill.abs() - 360.0).abs() <= 1e-6;
+        let step_deg = if full {
+            fill / (step_count as f64)
+        } else {
+            fill / ((step_count - 1) as f64)
+        };
+        for (idx, tr) in transforms.into_iter().enumerate() {
+            let orbit_rad = ((idx + 1) as f64 * step_deg).to_radians();
+            for src in &sources {
+                let mut cloned = src.clone();
+                if rotate_items {
+                    transform_entity_rotate(
+                        &mut cloned,
+                        cx_raw,
+                        cy_raw,
+                        tr.rotation_deg.to_radians(),
+                        tr.rotation_deg,
+                    )?;
+                } else {
+                    let (cur_x, cur_y) = entity_anchor_xy(&cloned)?;
+                    let rx = cur_x - cx_raw;
+                    let ry = cur_y - cy_raw;
+                    let (s, cs) = orbit_rad.sin_cos();
+                    let new_x = cx_raw + rx * cs - ry * s;
+                    let new_y = cy_raw + rx * s + ry * cs;
+                    transform_entity_translate(&mut cloned, new_x - cur_x, new_y - cur_y, 0.0)?;
+                }
+                clones.push(cloned);
+            }
+        }
+    }
+    for c in clones {
+        created.push(ensure_unique_handles_on_add(drawing, c));
+    }
+    Ok(())
+}
+
+fn entity_anchor_xy(ent: &Entity) -> Result<(f64, f64), DxfError> {
+    match &ent.specific {
+        EntityType::Line(l) => Ok((0.5 * (l.p1.x + l.p2.x), 0.5 * (l.p1.y + l.p2.y))),
+        EntityType::Circle(c) => Ok((c.center.x, c.center.y)),
+        EntityType::Arc(a) => Ok((a.center.x, a.center.y)),
+        EntityType::ModelPoint(p) => Ok((p.location.x, p.location.y)),
+        EntityType::Insert(ins) => Ok((ins.location.x, ins.location.y)),
+        EntityType::Ellipse(el) => Ok((el.center.x, el.center.y)),
+        EntityType::Text(t) => Ok((t.location.x, t.location.y)),
+        EntityType::LwPolyline(poly) if !poly.vertices.is_empty() => {
+            let n = poly.vertices.len() as f64;
+            let sx: f64 = poly.vertices.iter().map(|v| v.x).sum();
+            let sy: f64 = poly.vertices.iter().map(|v| v.y).sum();
+            Ok((sx / n, sy / n))
+        }
+        other => Err(DxfError::MutationError(format!(
+            "Polar non-rotated array anchor unsupported for {}",
+            dxf_specific_type_name(other)
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_overkill_and_snap(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    handles: Option<&[String]>,
+    layer: Option<&str>,
+    tolerance_m: f64,
+    merge_collinear_overlaps: bool,
+    snap_micro_gaps: bool,
+    max_snap_gap_m: f64,
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let scale = 1.0 / inv_scale;
+    let tol = GeometricTolerance::default();
+    let target_set = handles.map(normalize_handle_set);
+    if let Some(ref ts) = target_set {
+        let present: BTreeSet<String> = drawing
+            .entities()
+            .filter(|e| e.common.handle.0 != 0)
+            .map(|e| format!("{:X}", e.common.handle.0))
+            .collect();
+        for h in ts {
+            if !present.contains(h) {
+                return Err(DxfError::MutationError(format!(
+                    "OverkillAndSnapEndpoints target handle '{h}' not found"
+                )));
+            }
+        }
+    }
+
+    let audit_entities =
+        collect_overkill_audit_entities(drawing, scale, &tol, target_set.as_ref(), layer, created)?;
+    let rep = audit_topology_2d(
+        &audit_entities,
+        tolerance_m,
+        0.0,
+        max_snap_gap_m,
+        0.0,
+        false,
+        usize::MAX,
+    );
+    let mut erased_here = BTreeSet::new();
+
+    if !rep.duplicate_erase_handles.is_empty() {
+        ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+        let dup_set = normalize_handle_set(&rep.duplicate_erase_handles);
+        remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &dup_set)?;
+        erased.extend(dup_set.iter().cloned());
+        erased_here.extend(dup_set);
+    }
+
+    if merge_collinear_overlaps && !rep.collinear_merge_plans.is_empty() {
+        for plan in &rep.collinear_merge_plans {
+            if plan
+                .erase_handles
+                .iter()
+                .any(|h| erased_here.contains(&normalize_handle(h)))
+            {
+                continue;
+            }
+            ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+            let template_common = drawing
+                .entities()
+                .find(|e| {
+                    format!("{:X}", e.common.handle.0) == normalize_handle(&plan.erase_handles[0])
+                })
+                .map(|e| e.common.clone())
+                .unwrap_or_else(|| make_common(&plan.replacement_layer, None));
+            let merge_set = normalize_handle_set(&plan.erase_handles);
+            remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &merge_set)?;
+            erased.extend(merge_set.iter().cloned());
+            erased_here.extend(merge_set);
+            let merged_ent = curve2d_to_entity(
+                &Curve2d::Line {
+                    start: plan.replacement_start,
+                    end: plan.replacement_end,
+                },
+                &template_common,
+                inv_scale,
+            )?;
+            created.push(ensure_unique_handles_on_add(drawing, merged_ent));
+        }
+    }
+
+    if snap_micro_gaps {
+        let mut endpoints: Vec<(String, u8, Pt2)> = Vec::new();
+        for ae in collect_overkill_audit_entities(
+            drawing,
+            scale,
+            &tol,
+            target_set.as_ref(),
+            layer,
+            created,
+        )? {
+            match ae.curve {
+                Some(Curve2d::Line { start, end }) => {
+                    endpoints.push((ae.handle.clone(), 0, start));
+                    endpoints.push((ae.handle, 1, end));
+                }
+                Some(Curve2d::LwPolyline { vertices, closed })
+                    if !closed && vertices.len() >= 2 =>
+                {
+                    endpoints.push((
+                        ae.handle.clone(),
+                        2,
+                        Pt2 {
+                            x: vertices[0].x,
+                            y: vertices[0].y,
+                        },
+                    ));
+                    let last = vertices.last().unwrap();
+                    endpoints.push((
+                        ae.handle,
+                        3,
+                        Pt2 {
+                            x: last.x,
+                            y: last.y,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let n = endpoints.len();
+        let mut visited = vec![false; n];
+        let mut snapped_handles = BTreeSet::new();
+        for i in 0..n {
+            if visited[i] {
+                continue;
+            }
+            visited[i] = true;
+            let mut stack = vec![i];
+            let mut cluster = vec![i];
+            while let Some(u) = stack.pop() {
+                for v in 0..n {
+                    if !visited[v] && endpoints[u].2.dist(endpoints[v].2) <= max_snap_gap_m {
+                        visited[v] = true;
+                        stack.push(v);
+                        cluster.push(v);
+                    }
+                }
+            }
+            if cluster.len() < 2 {
+                continue;
+            }
+            let mut max_d = 0.0f64;
+            for &a in &cluster {
+                for &b in &cluster {
+                    max_d = max_d.max(endpoints[a].2.dist(endpoints[b].2));
+                }
+            }
+            if max_d <= 1e-9 {
+                continue;
+            }
+            let count = cluster.len() as f64;
+            let cx = cluster.iter().map(|&idx| endpoints[idx].2.x).sum::<f64>() / count;
+            let cy = cluster.iter().map(|&idx| endpoints[idx].2.y).sum::<f64>() / count;
+            for idx in cluster {
+                let (ref h, slot, _) = endpoints[idx];
+                if let Some(ent) = drawing
+                    .entities_mut()
+                    .find(|e| format!("{:X}", e.common.handle.0) == *h)
+                {
+                    match (&mut ent.specific, slot) {
+                        (EntityType::Line(l), 0) => {
+                            l.p1.x = cx * inv_scale;
+                            l.p1.y = cy * inv_scale;
+                        }
+                        (EntityType::Line(l), 1) => {
+                            l.p2.x = cx * inv_scale;
+                            l.p2.y = cy * inv_scale;
+                        }
+                        (EntityType::LwPolyline(p), 2) if !p.vertices.is_empty() => {
+                            p.vertices[0].x = cx * inv_scale;
+                            p.vertices[0].y = cy * inv_scale;
+                        }
+                        (EntityType::LwPolyline(p), 3) if !p.vertices.is_empty() => {
+                            let last = p.vertices.last_mut().unwrap();
+                            last.x = cx * inv_scale;
+                            last.y = cy * inv_scale;
+                        }
+                        _ => {}
+                    }
+                    snapped_handles.insert(h.clone());
+                }
+            }
+        }
+        modified.extend(snapped_handles);
+    }
+
+    Ok(())
+}
+
+fn collect_overkill_audit_entities(
+    drawing: &Drawing,
+    scale: f64,
+    tol: &GeometricTolerance,
+    target_set: Option<&BTreeSet<String>>,
+    layer: Option<&str>,
+    extra_handles: &[String],
+) -> Result<Vec<TopologyAuditEntity>, DxfError> {
+    let extra_set: BTreeSet<String> = extra_handles.iter().map(|h| normalize_handle(h)).collect();
+    let mut out = Vec::new();
+    for e in drawing.entities() {
+        let h = format!("{:X}", e.common.handle.0);
+        if h == "0" {
+            continue;
+        }
+        if let Some(ts) = target_set {
+            if !ts.contains(&h) && !extra_set.contains(&h) {
+                continue;
+            }
+        }
+        if target_set.is_none() && layer.is_some_and(|l| !e.common.layer.eq_ignore_ascii_case(l)) {
+            continue;
+        }
+        let cad = convert_dxf_entity(e, scale, tol)?;
+        let curve = crate::analysis::cad_entity_to_curve2d(&cad);
+        out.push(TopologyAuditEntity {
+            handle: h,
+            layer: cad.layer,
+            entity_type: cad.entity_type,
+            curve,
+            bbox: None,
+        });
+    }
+    Ok(out)
 }
 
 fn normalize_handle_set(handles: &[String]) -> BTreeSet<String> {
@@ -1959,6 +4385,14 @@ fn transform_entity_translate(ent: &mut Entity, dx: f64, dy: f64, dz: f64) -> Re
                 translate_point(pt, dx, dy, dz);
             }
         }
+        EntityType::Ray(r) => translate_point(&mut r.start_point, dx, dy, dz),
+        EntityType::XLine(x) => translate_point(&mut x.first_point, dx, dy, dz),
+        EntityType::Solid(s) => {
+            translate_point(&mut s.first_corner, dx, dy, dz);
+            translate_point(&mut s.second_corner, dx, dy, dz);
+            translate_point(&mut s.third_corner, dx, dy, dz);
+            translate_point(&mut s.fourth_corner, dx, dy, dz);
+        }
         EntityType::Face3D(f) => {
             translate_point(&mut f.first_corner, dx, dy, dz);
             translate_point(&mut f.second_corner, dx, dy, dz);
@@ -2024,6 +4458,47 @@ fn transform_entity_rotate(
             rotate_pt_xy(&mut ins.location, bx, by, angle_rad);
             ins.rotation += angle_deg;
         }
+        EntityType::ModelPoint(pt) => rotate_pt_xy(&mut pt.location, bx, by, angle_rad),
+        EntityType::Ellipse(el) => {
+            rotate_pt_xy(&mut el.center, bx, by, angle_rad);
+            let mut maj = Point::new(el.major_axis.x, el.major_axis.y, el.major_axis.z);
+            rotate_pt_xy(&mut maj, 0.0, 0.0, angle_rad);
+            el.major_axis = Vector::new(maj.x, maj.y, maj.z);
+        }
+        EntityType::Spline(sp) => {
+            for pt in &mut sp.control_points {
+                rotate_pt_xy(pt, bx, by, angle_rad);
+            }
+            for pt in &mut sp.fit_points {
+                rotate_pt_xy(pt, bx, by, angle_rad);
+            }
+        }
+        EntityType::Ray(r) => {
+            rotate_pt_xy(&mut r.start_point, bx, by, angle_rad);
+            let mut dv = Point::new(
+                r.unit_direction_vector.x,
+                r.unit_direction_vector.y,
+                r.unit_direction_vector.z,
+            );
+            rotate_pt_xy(&mut dv, 0.0, 0.0, angle_rad);
+            r.unit_direction_vector = Vector::new(dv.x, dv.y, dv.z);
+        }
+        EntityType::XLine(x) => {
+            rotate_pt_xy(&mut x.first_point, bx, by, angle_rad);
+            let mut dv = Point::new(
+                x.unit_direction_vector.x,
+                x.unit_direction_vector.y,
+                x.unit_direction_vector.z,
+            );
+            rotate_pt_xy(&mut dv, 0.0, 0.0, angle_rad);
+            x.unit_direction_vector = Vector::new(dv.x, dv.y, dv.z);
+        }
+        EntityType::Solid(s) => {
+            rotate_pt_xy(&mut s.first_corner, bx, by, angle_rad);
+            rotate_pt_xy(&mut s.second_corner, bx, by, angle_rad);
+            rotate_pt_xy(&mut s.third_corner, bx, by, angle_rad);
+            rotate_pt_xy(&mut s.fourth_corner, bx, by, angle_rad);
+        }
         EntityType::Face3D(f) => {
             rotate_pt_xy(&mut f.first_corner, bx, by, angle_rad);
             rotate_pt_xy(&mut f.second_corner, bx, by, angle_rad);
@@ -2071,6 +4546,7 @@ fn transform_entity_scale(
                 v.x = bx + (v.x - bx) * f;
                 v.y = by + (v.y - by) * f;
             }
+            p.constant_width *= f;
         }
         EntityType::Polyline(p) => {
             for v in p.vertices_mut() {
@@ -2086,6 +4562,31 @@ fn transform_entity_scale(
             ins.x_scale_factor *= f;
             ins.y_scale_factor *= f;
             ins.z_scale_factor *= f;
+        }
+        EntityType::ModelPoint(pt) => scale_pt(&mut pt.location, bx, by, bz, f),
+        EntityType::Ellipse(el) => {
+            scale_pt(&mut el.center, bx, by, bz, f);
+            el.major_axis = Vector::new(
+                el.major_axis.x * f,
+                el.major_axis.y * f,
+                el.major_axis.z * f,
+            );
+        }
+        EntityType::Spline(sp) => {
+            for pt in &mut sp.control_points {
+                scale_pt(pt, bx, by, bz, f);
+            }
+            for pt in &mut sp.fit_points {
+                scale_pt(pt, bx, by, bz, f);
+            }
+        }
+        EntityType::Ray(r) => scale_pt(&mut r.start_point, bx, by, bz, f),
+        EntityType::XLine(x) => scale_pt(&mut x.first_point, bx, by, bz, f),
+        EntityType::Solid(s) => {
+            scale_pt(&mut s.first_corner, bx, by, bz, f);
+            scale_pt(&mut s.second_corner, bx, by, bz, f);
+            scale_pt(&mut s.third_corner, bx, by, bz, f);
+            scale_pt(&mut s.fourth_corner, bx, by, bz, f);
         }
         other => {
             return Err(DxfError::MutationError(format!(
@@ -2130,12 +4631,81 @@ fn transform_entity_mirror_xy(
             c.center.x = x;
             c.center.y = y;
         }
+        EntityType::Arc(a) => {
+            let sr = a.start_angle.to_radians();
+            let er = a.end_angle.to_radians();
+            let ps = (a.center.x + sr.cos(), a.center.y + sr.sin());
+            let pe = (a.center.x + er.cos(), a.center.y + er.sin());
+            let (cx, cy) = mirror_xy(a.center.x, a.center.y, p1, p2);
+            let (msx, msy) = mirror_xy(ps.0, ps.1, p1, p2);
+            let (mex, mey) = mirror_xy(pe.0, pe.1, p1, p2);
+            a.center.x = cx;
+            a.center.y = cy;
+            a.start_angle = (mey - cy).atan2(mex - cx).to_degrees();
+            a.end_angle = (msy - cy).atan2(msx - cx).to_degrees();
+        }
         EntityType::LwPolyline(poly) => {
             for v in &mut poly.vertices {
                 let (x, y) = mirror_xy(v.x, v.y, p1, p2);
                 v.x = x;
                 v.y = y;
                 v.bulge = -v.bulge;
+            }
+        }
+        EntityType::ModelPoint(pt) => {
+            let (x, y) = mirror_xy(pt.location.x, pt.location.y, p1, p2);
+            pt.location.x = x;
+            pt.location.y = y;
+        }
+        EntityType::Ellipse(el) => {
+            let tip_x = el.center.x + el.major_axis.x;
+            let tip_y = el.center.y + el.major_axis.y;
+            let (cx, cy) = mirror_xy(el.center.x, el.center.y, p1, p2);
+            let (tx, ty) = mirror_xy(tip_x, tip_y, p1, p2);
+            el.center.x = cx;
+            el.center.y = cy;
+            el.major_axis = Vector::new(tx - cx, ty - cy, el.major_axis.z);
+        }
+        EntityType::Spline(sp) => {
+            for pt in &mut sp.control_points {
+                let (x, y) = mirror_xy(pt.x, pt.y, p1, p2);
+                pt.x = x;
+                pt.y = y;
+            }
+            for pt in &mut sp.fit_points {
+                let (x, y) = mirror_xy(pt.x, pt.y, p1, p2);
+                pt.x = x;
+                pt.y = y;
+            }
+        }
+        EntityType::Ray(r) => {
+            let tip_x = r.start_point.x + r.unit_direction_vector.x;
+            let tip_y = r.start_point.y + r.unit_direction_vector.y;
+            let (bx, by) = mirror_xy(r.start_point.x, r.start_point.y, p1, p2);
+            let (tx, ty) = mirror_xy(tip_x, tip_y, p1, p2);
+            r.start_point.x = bx;
+            r.start_point.y = by;
+            r.unit_direction_vector = Vector::new(tx - bx, ty - by, r.unit_direction_vector.z);
+        }
+        EntityType::XLine(xl) => {
+            let tip_x = xl.first_point.x + xl.unit_direction_vector.x;
+            let tip_y = xl.first_point.y + xl.unit_direction_vector.y;
+            let (bx, by) = mirror_xy(xl.first_point.x, xl.first_point.y, p1, p2);
+            let (tx, ty) = mirror_xy(tip_x, tip_y, p1, p2);
+            xl.first_point.x = bx;
+            xl.first_point.y = by;
+            xl.unit_direction_vector = Vector::new(tx - bx, ty - by, xl.unit_direction_vector.z);
+        }
+        EntityType::Solid(s) => {
+            for c in [
+                &mut s.first_corner,
+                &mut s.second_corner,
+                &mut s.third_corner,
+                &mut s.fourth_corner,
+            ] {
+                let (x, y) = mirror_xy(c.x, c.y, p1, p2);
+                c.x = x;
+                c.y = y;
             }
         }
         other => {

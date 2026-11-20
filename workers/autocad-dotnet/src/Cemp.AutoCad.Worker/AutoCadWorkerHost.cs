@@ -179,6 +179,30 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.document.apply.out.v1",
             Idempotency = "non_idempotent_mutation",
             RetryPolicy = "reconciliation_required_before_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingMeasureAndAnalyze,
+            Description = "Compute exact pairwise 2D intersections and OSNAP points across selected AutoCAD entities.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.measure_and_analyze.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.measure_and_analyze.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapDrawingQaAndCompare,
+            Description = "Run automated 2D spatial topology QA audit (duplicates, overlaps, near-gaps, overshoots, annotation collisions).",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.qa_and_compare.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.qa_and_compare.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
         }
     ];
 
@@ -1050,6 +1074,20 @@ public sealed class AutoCadWorkerHost
                 return await DispatchH3BridgeCapabilityAsync<AutoCadDocumentApplyRequest>(
                     operationId, correlationId, req, timeoutMs,
                     BridgeProtocolConstants.CmdDocumentLifecycleApply,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapDrawingMeasureAndAnalyze:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadMeasureAndAnalyzeRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdMeasureAndAnalyze,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapDrawingQaAndCompare:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadQaAndCompareRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdQaAndCompare,
                     r => { r.Validate(); return r.InstanceId; },
                     cancellationToken).ConfigureAwait(false);
 

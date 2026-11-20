@@ -14,7 +14,7 @@ using Autodesk.AutoCAD.Geometry;
 
 namespace Cemp.AutoCad.Plugin.Mutation;
 
-public static class AutoCadMutatorH3
+public static partial class AutoCadMutatorH3
 {
     public static AutoCadEditPreviewResponse PreviewEdit(
         string instanceId,
@@ -63,6 +63,7 @@ public static class AutoCadMutatorH3
                 {
                     throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
                 }
+                ValidateCadX1Preview(db, tr, bt, op);
                 if (op.Handles is not null)
                 {
                     bool isTransform = op.Op is "move" or "copy" or "rotate" or "scale" or "mirror";
@@ -197,7 +198,7 @@ public static class AutoCadMutatorH3
                 var cErased = new List<string>();
 
                 // Snapshot pre-mutation state in a separate read-only transaction before mutating
-                SnapshotPreChunkState(db, slice, out var preEntities, out var preLayers);
+                SnapshotPreChunkState(db, slice, out var preEntities, out var preLayers, out var preBlocks);
 
                 using Transaction tr = db.TransactionManager.StartTransaction();
                 bool committed = false;
@@ -214,7 +215,7 @@ public static class AutoCadMutatorH3
 
                     // Build independent expected postconditions from pre-state + validated ops
                     var manifest = AutoCadPostconditionVerifier.BuildExpectedManifest(
-                        preEntities, preLayers, slice, cCreated, cModified, cErased);
+                        preEntities, preLayers, slice, cCreated, cModified, cErased, preBlocks);
 
                     if (!string.IsNullOrWhiteSpace(request.InjectReadbackMismatchTarget) && cIdx == 0)
                     {
@@ -757,6 +758,9 @@ public static class AutoCadMutatorH3
                     }
                     break;
                 }
+                default:
+                    ExecuteCadX1Op(db, tr, bt, ms, op, layer, created, modified, erased);
+                    break;
             }
         }
     }
@@ -805,10 +809,12 @@ public static class AutoCadMutatorH3
         Database db,
         List<AutoCadEditOpDto> ops,
         out Dictionary<string, EntityPostconditionSnapshot> entities,
-        out Dictionary<string, LayerPostconditionSnapshot> layers)
+        out Dictionary<string, LayerPostconditionSnapshot> layers,
+        out Dictionary<string, List<EntityPostconditionSnapshot>>? blocks)
     {
         entities = new Dictionary<string, EntityPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
         layers = new Dictionary<string, LayerPostconditionSnapshot>(StringComparer.OrdinalIgnoreCase);
+        blocks = null;
 
         using Transaction tr = db.TransactionManager.StartTransaction();
         LayerTable lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
@@ -828,6 +834,7 @@ public static class AutoCadMutatorH3
                     }
                 }
             }
+            SnapshotCadX1Auxiliary(db, tr, op, entities, ref blocks);
             if ((op.Op is "create_layer" or "set_layer_properties") && !string.IsNullOrWhiteSpace(op.Name) && lt.Has(op.Name!))
             {
                 if (tr.GetObject(lt[op.Name!], OpenMode.ForRead) is LayerTableRecord ltr)
@@ -912,6 +919,7 @@ public static class AutoCadMutatorH3
         Polyline => "LWPOLYLINE",
         Polyline3d => "3DPOLY",
         BlockReference => "INSERT",
+        AttributeDefinition => "ATTDEF",
         DBText => "TEXT",
         MText => "MTEXT",
         Dimension => "DIMENSION",
@@ -920,6 +928,10 @@ public static class AutoCadMutatorH3
         Ellipse => "ELLIPSE",
         Face => "3DFACE",
         DBPoint => "POINT",
+        Ray => "RAY",
+        Xline => "XLINE",
+        Solid => "SOLID",
+        Region => "REGION",
         _ => ent.GetType().Name.ToUpperInvariant()
     };
 
@@ -965,6 +977,7 @@ public static class AutoCadMutatorH3
             case Polyline pl:
                 snap.IsClosed = pl.Closed;
                 snap.Elevation = pl.Elevation;
+                snap.ConstantWidth = pl.ConstantWidth;
                 snap.Normal = [pl.Normal.X, pl.Normal.Y, pl.Normal.Z];
                 snap.Vertices = [];
                 for (int i = 0; i < pl.NumberOfVertices; i++)
@@ -972,6 +985,50 @@ public static class AutoCadMutatorH3
                     Point2d p = pl.GetPoint2dAt(i);
                     snap.Vertices.Add(new PolylineVertexSnapshot { X = p.X, Y = p.Y, Bulge = pl.GetBulgeAt(i) });
                 }
+                break;
+            case DBPoint pt:
+                snap.Start = [pt.Position.X, pt.Position.Y, pt.Position.Z];
+                snap.Normal = [0.0, 0.0, 1.0];
+                break;
+            case Ellipse el:
+                snap.Center = [el.Center.X, el.Center.Y, el.Center.Z];
+                snap.MajorAxis = [el.MajorAxis.X, el.MajorAxis.Y, el.MajorAxis.Z];
+                snap.RadiusRatio = el.RadiusRatio;
+                snap.StartAngleRad = el.StartAngle;
+                snap.EndAngleRad = el.EndAngle;
+                snap.Normal = [el.Normal.X, el.Normal.Y, el.Normal.Z];
+                break;
+            case Spline sp:
+                snap.IsClosed = sp.Closed;
+                snap.Normal = [0.0, 0.0, 1.0];
+                snap.FitPoints = [];
+                for (int i = 0; i < sp.NumFitPoints; i++) { Point3d p = sp.GetFitPointAt(i); snap.FitPoints.Add([p.X, p.Y, p.Z]); }
+                snap.ControlPoints = [];
+                for (int i = 0; i < sp.NumControlPoints; i++) { Point3d p = sp.GetControlPointAt(i); snap.ControlPoints.Add([p.X, p.Y, p.Z]); }
+                break;
+            case Ray ray:
+                snap.Start = [ray.BasePoint.X, ray.BasePoint.Y, ray.BasePoint.Z];
+                snap.DirectionVector = [ray.UnitDir.X, ray.UnitDir.Y, ray.UnitDir.Z];
+                snap.Normal = [0.0, 0.0, 1.0];
+                break;
+            case Xline xl:
+                snap.Start = [xl.BasePoint.X, xl.BasePoint.Y, xl.BasePoint.Z];
+                snap.DirectionVector = [xl.UnitDir.X, xl.UnitDir.Y, xl.UnitDir.Z];
+                snap.Normal = [0.0, 0.0, 1.0];
+                break;
+            case Solid sol:
+            {
+                snap.Normal = [sol.Normal.X, sol.Normal.Y, sol.Normal.Z];
+                var c0 = sol.GetPointAt(0); var c1 = sol.GetPointAt(1); var c2r = sol.GetPointAt(2); var c3r = sol.GetPointAt(3);
+                snap.Corners = c2r.DistanceTo(c3r) <= 1e-9
+                    ? [[c0.X, c0.Y, c0.Z], [c1.X, c1.Y, c1.Z], [c2r.X, c2r.Y, c2r.Z]]
+                    : [[c0.X, c0.Y, c0.Z], [c1.X, c1.Y, c1.Z], [c3r.X, c3r.Y, c3r.Z], [c2r.X, c2r.Y, c2r.Z]];
+                break;
+            }
+            case Region reg:
+                snap.RegionArea = reg.Area;
+                snap.RegionPerimeter = reg.Perimeter;
+                snap.Normal = [reg.Normal.X, reg.Normal.Y, reg.Normal.Z];
                 break;
             case BlockReference bref:
             {
@@ -986,16 +1043,35 @@ public static class AutoCadMutatorH3
                 snap.RotationDeg = bref.Rotation * (180.0 / Math.PI);
                 snap.Normal = [bref.Normal.X, bref.Normal.Y, bref.Normal.Z];
                 var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var attrEnts = new List<EntityPostconditionSnapshot>();
                 foreach (ObjectId attId in bref.AttributeCollection)
                 {
                     if (tr.GetObject(attId, OpenMode.ForRead) is AttributeReference ar)
                     {
                         attrs[ar.Tag] = ar.TextString;
+                        attrEnts.Add(new EntityPostconditionSnapshot
+                        {
+                            Handle = ar.Tag,
+                            EntityType = "TEXT",
+                            TextPosition = [ar.Position.X, ar.Position.Y, ar.Position.Z],
+                            TextValue = ar.TextString ?? string.Empty,
+                            TextHeight = ar.Height,
+                            RotationDeg = ar.Rotation * (180.0 / Math.PI),
+                            Normal = [ar.Normal.X, ar.Normal.Y, ar.Normal.Z]
+                        });
                     }
                 }
                 snap.Attributes = attrs;
+                snap.AttributeEntities = attrEnts;
                 break;
             }
+            case AttributeDefinition attdef:
+                snap.TextPosition = [attdef.Position.X, attdef.Position.Y, attdef.Position.Z];
+                snap.TextValue = attdef.TextString;
+                snap.TextHeight = attdef.Height;
+                snap.RotationDeg = attdef.Rotation * (180.0 / Math.PI);
+                snap.Normal = [attdef.Normal.X, attdef.Normal.Y, attdef.Normal.Z];
+                break;
             case DBText t:
                 snap.TextPosition = [t.Position.X, t.Position.Y, t.Position.Z];
                 snap.TextValue = t.TextString;

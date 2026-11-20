@@ -209,6 +209,19 @@ pub enum DxfCadEntityKind {
         location: Point3,
         thickness_m: f64,
     },
+    Ray {
+        base_point: Point3,
+        direction_vector: [f64; 3],
+    },
+    XLine {
+        base_point: Point3,
+        direction_vector: [f64; 3],
+    },
+    Solid2d {
+        corners: Vec<Point3>,
+        thickness_m: f64,
+        normal: [f64; 3],
+    },
     Unsupported {
         entity_type: String,
         reason: String,
@@ -463,6 +476,9 @@ pub fn dxf_entity_type_name(e: &Entity) -> String {
         EntityType::Ellipse(_) => "ELLIPSE".to_string(),
         EntityType::Face3D(_) => "3DFACE".to_string(),
         EntityType::ModelPoint(_) => "POINT".to_string(),
+        EntityType::Ray(_) => "RAY".to_string(),
+        EntityType::XLine(_) => "XLINE".to_string(),
+        EntityType::Solid(_) => "SOLID".to_string(),
         other => format!("{:?}", other)
             .split('(')
             .next()
@@ -1010,6 +1026,64 @@ pub fn convert_dxf_entity(
                 DxfCadEntityKind::PointEntity {
                     location,
                     thickness_m: pt.thickness * scale,
+                },
+            )
+        }
+        EntityType::Ray(ray) => {
+            let base_point = scaled_point(&ray.start_point, scale)?;
+            let direction_vector = validate_normal(&ray.unit_direction_vector)?;
+            let bbox = BoundingBox3::from_points([base_point]).ok();
+            (
+                "RAY".to_string(),
+                "WCS".to_string(),
+                bbox,
+                DxfCadEntityKind::Ray {
+                    base_point,
+                    direction_vector,
+                },
+            )
+        }
+        EntityType::XLine(xl) => {
+            let base_point = scaled_point(&xl.first_point, scale)?;
+            let direction_vector = validate_normal(&xl.unit_direction_vector)?;
+            let bbox = BoundingBox3::from_points([base_point]).ok();
+            (
+                "XLINE".to_string(),
+                "WCS".to_string(),
+                bbox,
+                DxfCadEntityKind::XLine {
+                    base_point,
+                    direction_vector,
+                },
+            )
+        }
+        EntityType::Solid(solid) => {
+            let c0 = scaled_point(&solid.first_corner, scale)?;
+            let c1 = scaled_point(&solid.second_corner, scale)?;
+            let c2_raw = scaled_point(&solid.third_corner, scale)?;
+            let c3_raw = scaled_point(&solid.fourth_corner, scale)?;
+            let normal = validate_normal(&solid.extrusion_direction)?;
+            let coord_sys = if is_wcs_normal(&normal, tol) {
+                "WCS"
+            } else {
+                "OCS"
+            }
+            .to_string();
+            // Un-swap DXF bowtie vertex order (0, 1, 3, 2) back into perimeter order; collapse triangle duplicate corner
+            let corners = if c2_raw.distance_to(&c3_raw).value() <= 1e-9 {
+                vec![c0, c1, c2_raw]
+            } else {
+                vec![c0, c1, c3_raw, c2_raw]
+            };
+            let bbox = BoundingBox3::from_points(corners.iter().copied()).ok();
+            (
+                "SOLID".to_string(),
+                coord_sys,
+                bbox,
+                DxfCadEntityKind::Solid2d {
+                    corners,
+                    thickness_m: solid.thickness * scale,
+                    normal,
                 },
             )
         }
