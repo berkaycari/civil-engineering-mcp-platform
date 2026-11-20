@@ -571,6 +571,7 @@ pub struct AutocadStatusReport {
 
 /// Parameters for `cemp_autocad_status`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadStatusParams {
     /// Optional specific AutoCAD instance ID to inspect. If omitted, discovered instances are listed.
     pub instance_id: Option<String>,
@@ -627,6 +628,7 @@ pub struct AutocadInspectionReport {
 
 /// Parameters for `cemp_autocad_drawing_inspect`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadDrawingInspectParams {
     /// Optional target AutoCAD instance ID. If omitted, target is selected automatically.
     pub instance_id: Option<String>,
@@ -644,6 +646,7 @@ pub struct AutocadDrawingInspectParams {
 
 /// Parameters for `cemp_autocad_drawing_preview_change`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadDrawingPreviewParams {
     /// Optional target AutoCAD instance ID. If omitted, selected automatically.
     pub instance_id: Option<String>,
@@ -661,6 +664,7 @@ pub struct AutocadDrawingPreviewParams {
 
 /// Parameters for `cemp_autocad_drawing_apply_change`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadDrawingApplyParams {
     /// Optional target AutoCAD instance ID.
     pub instance_id: Option<String>,
@@ -682,6 +686,7 @@ pub struct AutocadDrawingApplyParams {
 
 /// Parameters for `cemp_autocad_drawing_export_dxf_copy`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadExportDxfCopyParams {
     /// Optional target AutoCAD instance ID.
     pub instance_id: Option<String>,

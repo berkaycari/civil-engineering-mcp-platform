@@ -1,20 +1,30 @@
+pub mod catalog;
 pub mod stdio_transport;
 pub mod tools;
 pub mod tools_cad_h3;
 pub mod workers;
 pub mod workflows;
 
+use cemp_adapter_api::{McpProfile, ToolCatalogMetadata};
 use rmcp::{
-    handler::server::{router::tool::ToolRouter, tool::Parameters},
-    model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo},
-    tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
+    handler::server::{
+        router::tool::ToolRouter,
+        tool::{Parameters, ToolCallContext},
+    },
+    model::{
+        CallToolRequestParam, CallToolResult, Content, Implementation, ListToolsResult,
+        PaginatedRequestParam, ServerCapabilities, ServerInfo,
+    },
+    service::RequestContext,
+    tool, tool_router, ErrorData as McpError, RoleServer, ServerHandler,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::env;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]
 pub struct CempServer {
@@ -24,9 +34,12 @@ pub struct CempServer {
     pub autocad_runtime: crate::workers::runtime::PersistentWorkerSlot,
     pub rfem_runtime: crate::workers::runtime::PersistentWorkerSlot,
     pub sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot,
+    pub active_profiles: Arc<RwLock<BTreeSet<McpProfile>>>,
+    pub tool_catalog: Arc<Vec<ToolCatalogMetadata>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectInitParams {
     /// Engineering project name (e.g., 'Portal Frame Warehouse')
     pub project_name: String,
@@ -35,6 +48,7 @@ pub struct ProjectInitParams {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestVerifyParams {
     /// Relative path to manifest file (defaults to 'manifest.json')
     pub manifest_file: Option<String>,
@@ -43,25 +57,33 @@ pub struct ManifestVerifyParams {
 #[tool_router(router = tool_router)]
 impl CempServer {
     pub fn new(workspace: PathBuf) -> Self {
+        let active_profiles = resolve_profiles_with_warning();
+        Self::with_profiles(workspace, active_profiles)
+    }
+
+    pub fn with_profiles(workspace: PathBuf, profiles: BTreeSet<McpProfile>) -> Self {
         let py_cfg = workflows::python_runtime::resolve_default_python_config(&workspace);
         let python_runtime = Arc::new(
             cemp_python_runtime::PythonWorkerManager::with_default_registry(py_cfg)
                 .expect("built-in Python worker registry is always valid"),
         );
-        Self {
-            workspace,
-            tool_router: Self::tool_router(),
-            python_runtime,
-            autocad_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
-            rfem_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
-            sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
-        }
+        Self::with_python_runtime_and_profiles(workspace, python_runtime, profiles)
     }
 
     pub fn with_python_runtime(
         workspace: PathBuf,
         python_runtime: Arc<cemp_python_runtime::PythonWorkerManager>,
     ) -> Self {
+        let active_profiles = resolve_profiles_with_warning();
+        Self::with_python_runtime_and_profiles(workspace, python_runtime, active_profiles)
+    }
+
+    pub fn with_python_runtime_and_profiles(
+        workspace: PathBuf,
+        python_runtime: Arc<cemp_python_runtime::PythonWorkerManager>,
+        profiles: BTreeSet<McpProfile>,
+    ) -> Self {
+        let tool_catalog = Arc::new(catalog::build_platform_tool_catalog());
         Self {
             workspace,
             tool_router: Self::tool_router(),
@@ -69,7 +91,87 @@ impl CempServer {
             autocad_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
             rfem_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
             sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
+            active_profiles: Arc::new(RwLock::new(profiles)),
+            tool_catalog,
         }
+    }
+
+    /// Returns the static catalog metadata for all registered CEMP MCP tools.
+    pub fn catalog(&self) -> &[ToolCatalogMetadata] {
+        &self.tool_catalog
+    }
+
+    /// Returns a snapshot of currently active MCP session profiles.
+    pub fn active_profiles(&self) -> BTreeSet<McpProfile> {
+        self.active_profiles
+            .read()
+            .expect("active_profiles lock poisoned")
+            .clone()
+    }
+
+    /// Replaces the active MCP session profiles. Returns `true` if the set changed.
+    pub fn set_active_profiles(&self, profiles: BTreeSet<McpProfile>) -> bool {
+        let mut guard = self
+            .active_profiles
+            .write()
+            .expect("active_profiles lock poisoned");
+        if *guard == profiles {
+            return false;
+        }
+        *guard = profiles;
+        true
+    }
+
+    /// Enables additional MCP profiles for the current session. Returns `true` if the set changed.
+    pub fn enable_profiles<I: IntoIterator<Item = McpProfile>>(&self, profiles: I) -> bool {
+        let mut guard = self
+            .active_profiles
+            .write()
+            .expect("active_profiles lock poisoned");
+        let mut changed = false;
+        for profile in profiles {
+            if guard.insert(profile) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Disables the specified MCP profiles for the current session. Returns `true` if the set changed.
+    pub fn disable_profiles<I: IntoIterator<Item = McpProfile>>(&self, profiles: I) -> bool {
+        let mut guard = self
+            .active_profiles
+            .write()
+            .expect("active_profiles lock poisoned");
+        let mut changed = false;
+        for profile in profiles {
+            if guard.remove(&profile) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Returns `true` when `tool_name` is active for `ListTools` and callable under current profiles.
+    pub fn is_tool_active(&self, tool_name: &str) -> bool {
+        let active = self.active_profiles();
+        catalog::is_tool_active_for_profiles(tool_name, &active, &self.tool_catalog)
+    }
+
+    /// Returns only the MCP tool definitions active for the current session profiles.
+    pub fn list_active_tools(&self) -> Vec<rmcp::model::Tool> {
+        let active = self.active_profiles();
+        self.tool_router
+            .list_all()
+            .into_iter()
+            .filter(|tool| {
+                catalog::is_tool_active_for_profiles(
+                    tool.name.as_ref(),
+                    &active,
+                    &self.tool_catalog,
+                )
+            })
+            .collect()
     }
 
     /// Gracefully shuts down persistent worker runtimes managed by this MCP server (`CORE-002`).
@@ -1476,9 +1578,40 @@ impl CempServer {
             Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
         }
     }
+
+    #[tool(
+        name = "cemp_capabilities_search",
+        description = "Search all CEMP MCP tools and >240 indexed sub-operations across domain profiles (core, cad, excel, rfem, sap2000, schedule, python, dask), inspect schema token-budget metrics, and optionally enable/disable profiles in the active MCP session (emitting notifications/tools/list_changed)."
+    )]
+    pub async fn cemp_capabilities_search(
+        &self,
+        params: Parameters<catalog::CapabilitiesSearchParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match catalog::handle_capabilities_search(self, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_capability_describe",
+        description = "Return authoritative catalog metadata, preconditions, risk classification, discrete sub-operations, and live strict JSON Schema for a specific CEMP MCP tool or operation_id, and optionally enable its owning profile in the active MCP session."
+    )]
+    pub async fn cemp_capability_describe(
+        &self,
+        params: Parameters<catalog::CapabilityDescribeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match catalog::handle_capability_describe(self, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
 }
 
-#[tool_handler(router = self.tool_router)]
 impl ServerHandler for CempServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo {
@@ -1487,12 +1620,126 @@ impl ServerHandler for CempServer {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             instructions: Some(
-                "CEMP (Civil Engineering MCP Platform) - Deterministic civil & structural automation server."
+                "CEMP (Civil Engineering MCP Platform) - Deterministic civil & structural automation server with selective MCP profiles (CEMP_MCP_PROFILES / --profiles) and dynamic capability discovery."
                     .into(),
             ),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
+            capabilities: ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
             ..Default::default()
         }
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParam>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
+        let tools = self.list_active_tools();
+        std::future::ready(Ok(ListToolsResult {
+            tools,
+            next_cursor: None,
+        }))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParam,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let tool_name = request.name.clone();
+        if !self.tool_router.has_route(&tool_name) {
+            let tcc = ToolCallContext::new(self, request, context);
+            return self.tool_router.call(tcc).await;
+        }
+
+        if !self.is_tool_active(tool_name.as_ref()) {
+            let owner_profile = self
+                .tool_catalog
+                .iter()
+                .find(|meta| meta.tool_name == tool_name.as_ref())
+                .map(|meta| meta.profile.as_str())
+                .unwrap_or("unknown");
+            return Err(McpError::invalid_params(
+                format!(
+                    "tool '{}' is inactive in current MCP profiles; owner profile is '{}'. Enable it via cemp_capabilities_search(enable_profiles=[\"{}\"]) or cemp_capability_describe(tool_name=\"{}\", enable_profile=true), or pass --profiles / CEMP_MCP_PROFILES.",
+                    tool_name, owner_profile, owner_profile, tool_name
+                ),
+                None,
+            ));
+        }
+
+        if tool_name.as_ref() == "cemp_system_info"
+            && request
+                .arguments
+                .as_ref()
+                .is_some_and(|args| !args.is_empty())
+        {
+            return Err(McpError::invalid_params(
+                "unexpected field(s) in arguments for parameterless tool 'cemp_system_info'; omit arguments or pass {}"
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let peer = context.peer.clone();
+        let profiles_before = if matches!(
+            tool_name.as_ref(),
+            "cemp_capabilities_search" | "cemp_capability_describe"
+        ) {
+            Some(self.active_profiles())
+        } else {
+            None
+        };
+
+        let tcc = ToolCallContext::new(self, request, context);
+        let result = self.tool_router.call(tcc).await?;
+
+        if let Some(before) = profiles_before {
+            if self.active_profiles() != before {
+                let _ = peer.notify_tool_list_changed().await;
+            }
+        }
+
+        Ok(result)
+    }
+}
+
+fn resolve_profiles_with_warning() -> BTreeSet<McpProfile> {
+    match catalog::resolve_initial_profiles_from_env() {
+        Ok(profiles) => profiles,
+        Err(err) => {
+            eprintln!("warning: invalid CEMP_MCP_PROFILES value ({err}); falling back to 'core'");
+            BTreeSet::from([McpProfile::Core])
+        }
+    }
+}
+
+/// Parses optional `--profiles <value>` or `--profiles=<value>` CLI arguments.
+pub fn resolve_profiles_arg(args: &[String]) -> Result<Option<BTreeSet<McpProfile>>, String> {
+    let mut idx = 0;
+    let mut raw_value: Option<String> = None;
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--profiles" {
+            let next = args.get(idx + 1).ok_or_else(|| {
+                "missing value after --profiles (expected profile CSV, 'all', or 'minimal')"
+                    .to_string()
+            })?;
+            raw_value = Some(next.clone());
+            idx += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--profiles=") {
+            raw_value = Some(val.to_string());
+        }
+        idx += 1;
+    }
+
+    match raw_value {
+        Some(raw) => McpProfile::parse_profile_list(&raw).map(Some),
+        None => Ok(None),
     }
 }
 

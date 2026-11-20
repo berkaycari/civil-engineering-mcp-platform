@@ -207,6 +207,7 @@ impl ApprovalLedger {
 
 /// Cryptographically bound approval token for RFEM model creation and mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemModelApprovalToken {
     pub token_version: String,
     pub plan_hash: String,
@@ -431,6 +432,7 @@ impl RfemModelApprovalToken {
 
 /// Parameters for `cemp_rfem_model_preview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemModelPreviewParams {
     /// Target gRPC host (default: "127.0.0.1").
     pub host: Option<String>,
@@ -469,6 +471,7 @@ pub struct RfemModelPreviewReport {
 
 /// Parameters for `cemp_rfem_model_apply`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemModelApplyParams {
     /// Target gRPC host (default: "127.0.0.1").
     pub host: Option<String>,
@@ -592,6 +595,7 @@ pub fn compute_canonical_analysis_plan_hash(
 /// Bound to canonical analysis plan hash, target model name, optional expected RFEM GUID,
 /// loading scope, project metadata, endpoint, and single-use `analysis-<uuid>` nonce.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemAnalysisApprovalToken {
     pub token_version: String,
     pub analysis_plan_hash: String,
@@ -1443,6 +1447,7 @@ pub fn compute_canonical_results_plan_hash(
 
 /// Cryptographic HMAC-SHA256 approval token bound to a specific RFEM results extraction plan (`results-` nonce domain).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemResultsApprovalToken {
     pub token_version: String,
     pub results_plan_hash: String,
@@ -1959,6 +1964,7 @@ pub fn compute_canonical_export_plan_hash(
 
 /// Cryptographically bound approval token for RFEM native model/report exports (`export-` nonce domain).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemExportApprovalToken {
     pub token_version: String,
     pub export_plan_hash: String,

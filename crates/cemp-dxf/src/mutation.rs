@@ -30,7 +30,7 @@ type ChunkOpHandles = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Strict closed enum of typed headless DXF mutation operations (all coordinates/lengths in SI meters,
 /// angles in degrees unless explicitly suffixed `_rad`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DxfMutationOp {
     CreateLayer {

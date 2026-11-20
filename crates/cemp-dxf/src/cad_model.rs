@@ -20,7 +20,7 @@ pub struct DxfLayerRecord {
     pub lineweight: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DxfVertex2D {
     pub x_m: f64,
     pub y_m: f64,
@@ -54,7 +54,7 @@ pub struct DxfAttributeDefinitionInfo {
     pub rotation_deg: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DxfDimensionSubtype {
     LinearOrAligned,

@@ -48,6 +48,10 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "cemp-mcp");
     assert!(init_resp["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(
+        init_resp["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
 
     // Send notifications/initialized
     stdin
@@ -129,6 +133,8 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_rfem_dynamic_results_extract"));
     assert!(tool_names.contains(&"cemp_rfem_export_preview"));
     assert!(tool_names.contains(&"cemp_rfem_export_apply"));
+    assert!(tool_names.contains(&"cemp_capabilities_search"));
+    assert!(tool_names.contains(&"cemp_capability_describe"));
     assert!(
         !tool_names.contains(&"cemp_model_preview"),
         "Removed alias cemp_model_preview must not appear in tools/list"
@@ -137,7 +143,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         !tool_names.contains(&"cemp_model_apply"),
         "Removed alias cemp_model_apply must not appear in tools/list"
     );
-    assert_eq!(tools.len(), 59);
+    assert_eq!(tools.len(), 61);
 
     // Call cemp_system_info over real stdio
     stdin

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfBboxParam {
     pub min_x_m: f64,
     pub min_y_m: f64,
@@ -33,6 +34,7 @@ pub struct DxfBboxParam {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfPropertyFilterParam {
     #[serde(default)]
     pub text_contains: Option<String>,
@@ -47,6 +49,7 @@ pub struct DxfPropertyFilterParam {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfQueryEntitiesParams {
     pub input_file: String,
     #[serde(default)]
@@ -72,6 +75,7 @@ pub struct DxfQueryEntitiesParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfBlocksAndTextParams {
     pub input_file: String,
     #[serde(default)]
@@ -93,6 +97,7 @@ pub struct DxfBlocksAndTextParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfBatchPreviewParams {
     pub input_file: String,
     #[serde(default)]
@@ -103,11 +108,13 @@ pub struct DxfBatchPreviewParams {
     pub project_revision: Option<u64>,
     #[serde(default)]
     pub chunk_size: Option<usize>,
-    /// Array of typed DXF mutation operation objects (`op`: `create_layer`, `create_line`, `create_circle`, `create_arc`, `create_lwpolyline`, `insert_block`, `create_text`, `create_dimension`, `move`, `copy`, `rotate`, `scale`, `mirror`, `offset`, `erase`, `set_properties`).
+    /// Array of typed DXF mutation operation objects (`op`: `create_layer`, `set_layer_properties`, `create_line`, `create_circle`, `create_arc`, `create_lwpolyline`, `insert_block`, `create_text`, `create_dimension`, `move`, `copy`, `rotate`, `scale`, `mirror`, `offset`, `erase`, `set_properties`).
+    #[schemars(with = "Vec<DxfMutationOp>")]
     pub operations: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfBatchApplyParams {
     pub input_file: String,
     #[serde(default)]
@@ -124,6 +131,7 @@ pub struct DxfBatchApplyParams {
     pub preview_token: String,
     pub approved: bool,
     pub approval_reference: String,
+    #[schemars(with = "Vec<DxfMutationOp>")]
     pub operations: Vec<serde_json::Value>,
 }
 

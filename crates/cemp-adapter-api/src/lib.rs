@@ -15,11 +15,16 @@
 //! worker processes and the host runtime in `apps/cemp-mcp/src/workers/` use the
 //! versioned [`protocol`] envelopes exclusively.
 
+pub mod catalog;
 pub mod containment;
 pub mod protocol;
 pub mod supervision;
 pub mod transport;
 
+pub use catalog::{
+    parse_permission_scope, McpProfile, OperationDescriptor, ProfileSummary,
+    ProfileTokenBudgetMetrics, ToolCatalogMetadata, ToolRiskClass,
+};
 pub use containment::{prepare_std_command, ProcessContainmentGuard};
 pub use protocol::*;
 use schemars::JsonSchema;
@@ -67,7 +72,7 @@ pub enum VerificationLevel {
     EngineeringChecked = 7,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum PermissionScope {
     /// Safe inspection, reading properties and entities
     ReadOnly,

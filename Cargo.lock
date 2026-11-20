@@ -148,6 +148,7 @@ dependencies = [
  "cemp-units",
  "dxf",
  "hex",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",

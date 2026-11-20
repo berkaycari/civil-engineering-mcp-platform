@@ -1,4 +1,7 @@
-use cemp_mcp::{resolve_workspace_dir, stdio_transport::CempStdioTransport, tools, CempServer};
+use cemp_mcp::{
+    catalog, resolve_profiles_arg, resolve_workspace_dir, stdio_transport::CempStdioTransport,
+    tools, CempServer,
+};
 use rmcp::ServiceExt;
 use std::env;
 
@@ -14,15 +17,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    let initial_profiles = match resolve_profiles_arg(&args)? {
+        Some(profiles) => profiles,
+        None => catalog::resolve_initial_profiles_from_env()?,
+    };
+    let active_names: Vec<&str> = initial_profiles.iter().map(|p| p.as_str()).collect();
+
     // Diagnostic messages are written to stderr, preserving stdout for MCP JSON-RPC
     eprintln!(
-        "[cemp-mcp] Initializing CEMP MCP server (version {}) with workspace: {}",
+        "[cemp-mcp] Initializing CEMP MCP server (version {}) with workspace: {}, profiles: [{}]",
         env!("CARGO_PKG_VERSION"),
-        workspace.display()
+        workspace.display(),
+        active_names.join(", ")
     );
 
     let transport = CempStdioTransport::stdio();
-    let server = CempServer::new(workspace);
+    let server = CempServer::with_profiles(workspace, initial_profiles);
     let service = server.serve(transport).await?;
     let ct = service.cancellation_token();
     let mut wait_handle = tokio::spawn(async move { service.waiting().await });

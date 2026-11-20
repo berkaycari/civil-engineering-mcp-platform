@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadBboxFilterParams {
     pub min_x: f64,
     pub min_y: f64,
@@ -28,6 +29,7 @@ pub struct AutocadBboxFilterParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadQueryEntitiesParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
@@ -58,6 +60,7 @@ pub struct AutocadQueryEntitiesParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadAnnotationsAndBlocksParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
@@ -74,6 +77,7 @@ pub struct AutocadAnnotationsAndBlocksParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadEditPolylineVertexParams {
     pub x: f64,
     pub y: f64,
@@ -82,6 +86,7 @@ pub struct AutocadEditPolylineVertexParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadEditOpParams {
     pub op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +160,7 @@ pub struct AutocadEditOpParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadEditPreviewParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
@@ -170,6 +176,7 @@ pub struct AutocadEditPreviewParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadEditApplyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
@@ -192,6 +199,7 @@ pub struct AutocadEditApplyParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadLayoutConfigParams {
     pub layout_name: String,
     #[serde(default = "default_true")]
@@ -207,6 +215,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadDocumentLifecycleParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
@@ -228,6 +237,7 @@ pub struct AutocadDocumentLifecycleParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutocadDocumentApplyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,

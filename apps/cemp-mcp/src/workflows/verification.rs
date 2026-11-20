@@ -19,6 +19,7 @@ use std::path::Path;
 
 /// Input parameters for the read-only `cemp_structural_verify` workflow tool.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StructuralVerifyParams {
     /// Inline 1D structural model JSON. Mutually exclusive with `model_file`, `extended_model`, and `extended_model_file`.
     #[serde(default)]
@@ -424,6 +425,7 @@ pub enum RfemAnalysisProvenanceAction {
 
 /// Loading factor entry for MCP provenance tool input/output.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LoadingFactorEntryDto {
     pub load_case_id: u32,
     pub factor: f64,
@@ -449,6 +451,7 @@ impl From<LoadingFactorEntryDto> for LoadingFactorEntry {
 
 /// JSON-schema-enabled vendor-neutral DTO for `AnalysisProvenanceRecord`.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AnalysisProvenanceRecordDto {
     pub schema_version: String,
     pub project_id: String,
@@ -616,6 +619,7 @@ impl From<AnalysisRecordVerification> for AnalysisRecordVerificationDto {
 
 /// Parameters for creating, verifying, attaching, or auditing solver analysis provenance records.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RfemAnalysisProvenanceParams {
     pub action: RfemAnalysisProvenanceAction,
     #[serde(default)]

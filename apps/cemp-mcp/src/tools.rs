@@ -219,6 +219,7 @@ impl ManifestFileSystem for StandardManifestFileSystem {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfInspectParams {
     pub input_file: String,
     pub layer: Option<String>,
@@ -227,6 +228,7 @@ pub struct DxfInspectParams {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfWorkflowParams {
     pub input_file: String,
     pub output_file: String,
@@ -1038,6 +1040,7 @@ pub fn handle_manifest_verify(
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExcelInspectParams {
     /// Workspace-relative XLSX path.
     pub input_file: String,
@@ -1046,6 +1049,7 @@ pub struct ExcelInspectParams {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExcelReadTableParams {
     /// Workspace-relative XLSX path.
     pub input_file: String,
@@ -1066,6 +1070,7 @@ pub struct ExcelReadTableParams {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExcelTablePreviewParams {
     /// Workspace-relative XLSX path. A missing file creates a new workbook.
     pub output_file: String,
@@ -1075,6 +1080,7 @@ pub struct ExcelTablePreviewParams {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExcelTableApplyParams {
     pub output_file: String,
     pub worksheet: String,
@@ -2050,6 +2056,7 @@ pub fn handle_excel_table_apply_with_filesystem_and_validators(
 // -----------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfQuantityPreviewParams {
     /// Workspace-relative DXF source file path.
     pub input_file: String,
@@ -2092,6 +2099,7 @@ pub struct DxfQuantityPreviewParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DxfQuantityApplyParams {
     /// Workspace-relative DXF source file path.
     pub input_file: String,
