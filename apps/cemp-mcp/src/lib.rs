@@ -1610,6 +1610,102 @@ impl CempServer {
             Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
         }
     }
+
+    #[tool(
+        name = "cemp_dask_inspect_and_validate",
+        description = "Parse and validate a DASK engineering-v1 (1.0.0-1.4.0) model, audit designRelations & wallAssemblies continuity, and summarize competition compliance."
+    )]
+    pub async fn cemp_dask_inspect_and_validate(
+        &self,
+        params: Parameters<workflows::dask::DaskInspectAndValidateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::dask::handle_dask_inspect_and_validate(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dask_convert_extended",
+        description = "Convert a validated DASK engineering-v1 model with optional lab calibration overrides into an SI ExtendedStructuralModel and reversible DaskEntityIdMap (supports atomic file output for >1 MiB models)."
+    )]
+    pub async fn cemp_dask_convert_extended(
+        &self,
+        params: Parameters<workflows::dask::DaskConvertExtendedParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::dask::handle_dask_convert_extended(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dask_reconcile_mass_and_stock",
+        description = "Reconcile geometry-derived balsa masses (120/160/220 kg/m^3 or measured), 300-rod/40-sheet stocks, DASK 1,000 g limits, and optional baseline R04 vs candidate layout deltas."
+    )]
+    pub async fn cemp_dask_reconcile_mass_and_stock(
+        &self,
+        params: Parameters<workflows::dask::DaskReconcileMassAndStockParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::dask::handle_dask_reconcile_mass_and_stock(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dask_calibration_update",
+        description = "Apply laboratory-measured orthotropic balsa properties, specimen masses, joint stiffnesses, or KYH accelerograms into DaskExtendedConversionOptions while preserving Measured vs Estimated provenance."
+    )]
+    pub async fn cemp_dask_calibration_update(
+        &self,
+        params: Parameters<workflows::dask::DaskCalibrationUpdateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::dask::handle_dask_calibration_update(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dask_assembly_schedule",
+        description = "Generate a deterministic bottom-up 1,139-part DASK cut-pack and assembly DAG ScheduleModel, run M7 integer-second CPM scheduling, and optionally export ScheduleModel JSON for Primavera P6."
+    )]
+    pub async fn cemp_dask_assembly_schedule(
+        &self,
+        params: Parameters<workflows::dask::DaskAssemblyScheduleParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::dask::handle_dask_assembly_schedule(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_dask_cross_artifact_verify",
+        description = "Register or verify a fail-closed DaskCrossArtifactProvenanceBundle tying DASK JSON, ExtendedStructuralModel, IdMap, Excel XLSX, AutoCAD DWG/DXF, RFEM results, and StructuralVerificationReport to manifest.json."
+    )]
+    pub async fn cemp_dask_cross_artifact_verify(
+        &self,
+        params: Parameters<workflows::dask::DaskCrossArtifactVerifyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::dask::handle_dask_cross_artifact_verify(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
 }
 
 impl ServerHandler for CempServer {

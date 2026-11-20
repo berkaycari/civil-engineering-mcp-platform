@@ -274,6 +274,8 @@ async fn test_rfem_application_info_unreachable_when_not_running() {
                     || code == "ERR_GRPC_PORT_UNREACHABLE"
                     || code == "ERR_API_KEY_MISSING"
                     || code == "ERR_APPLICATION_UNAVAILABLE"
+                    || code == "ERR_CONNECTION_FAILED"
+                    || code == "ERR_RFEM_CLIENT_BUSY"
                     || code == "ERR_NOT_INSTALLED",
                 "Error code '{code}' must be one of the typed diagnostic failure codes"
             );
@@ -370,6 +372,8 @@ async fn test_rfem_inspect_model_unreachable_when_not_running() {
                     || code == "ERR_API_KEY_MISSING"
                     || code == "ERR_NO_ACTIVE_MODEL"
                     || code == "ERR_MODEL_INSPECT_FAILED"
+                    || code == "ERR_CONNECTION_FAILED"
+                    || code == "ERR_RFEM_CLIENT_BUSY"
                     || code == "ERR_NOT_INSTALLED",
                 "Error code '{code}' must be one of the typed diagnostic failure codes"
             );

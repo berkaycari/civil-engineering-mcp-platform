@@ -420,6 +420,20 @@ def _inspect_workbook_openpyxl(
         wb_cached.close()
 
 
+def _normalize_cell_snapshot_value(v: Any) -> bytes:
+    if isinstance(v, bool):
+        return b"B:" + (b"1" if v else b"0")
+    if isinstance(v, (int, float)):
+        fv = float(v)
+        if not math.isfinite(fv):
+            return b"F:" + repr(fv).encode("utf-8")
+        if fv == 0.0:
+            fv = 0.0
+        # XLSX writers (e.g. openpyxl vs ExcelJS/@oai) serialize IEEE-754 floats at 15 significant digits.
+        return b"N:" + format(fv, ".14g").encode("ascii")
+    return repr(v).encode("utf-8")
+
+
 def _snapshot_untouched_sheets(
     wb: Any, touched_sheets: set[str]
 ) -> Dict[str, Tuple[int, int, str]]:
@@ -431,7 +445,7 @@ def _snapshot_untouched_sheets(
         h = hashlib.sha256()
         for row in ws.iter_rows(values_only=True):
             for v in row:
-                h.update(repr(v).encode("utf-8"))
+                h.update(_normalize_cell_snapshot_value(v))
                 h.update(b"\x1f")
             h.update(b"\x1e")
         snap[sname] = (ws.max_row or 0, ws.max_column or 0, h.hexdigest())

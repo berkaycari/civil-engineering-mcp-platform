@@ -82,7 +82,15 @@ class TestPythonWorkerRuntime(unittest.TestCase):
 
         desc_sci = build_worker_descriptor(WORKER_ID_SCIENTIFIC)
         sci_cap_ids = [c["id"] for c in desc_sci["capabilities"]]
-        self.assertEqual(sci_cap_ids, [OP_LINEAR_SYSTEM_SOLVE])
+        self.assertEqual(
+            sci_cap_ids,
+            [
+                OP_LINEAR_SYSTEM_SOLVE,
+                "cemp.scientific.balsa_coupon_stats.v1",
+                "cemp.scientific.kyh_response_envelope.v1",
+                "cemp.scientific.parameter_sensitivity_sweep.v1",
+            ],
+        )
 
         hs_info = build_python_handshake_info(WORKER_ID_CORE)
         self.assertEqual(hs_info["worker_protocol_version"], PYTHON_WORKER_PROTOCOL_VERSION)
@@ -280,10 +288,10 @@ class TestPythonWorkerRuntime(unittest.TestCase):
             core_ops = list_operation_specs(WORKER_ID_CORE)
             self.assertTrue(all(op["available"] for op in core_ops))
 
-            # Scientific operation reports unavailable cleanly
+            # Scientific operations report unavailable cleanly when numpy is blocked
             sci_ops = list_operation_specs(WORKER_ID_SCIENTIFIC)
-            self.assertEqual(len(sci_ops), 1)
-            self.assertFalse(sci_ops[0]["available"])
+            self.assertEqual(len(sci_ops), 4)
+            self.assertTrue(all(not op["available"] for op in sci_ops))
             self.assertIn("numpy", sci_ops[0]["unavailability_reason"])
 
             state, data, err, _ = execute_python_operation(
@@ -1220,6 +1228,102 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
                 self.assertEqual(mres["recalculated_formula_count"], 1)
                 self.assertTrue((ws / "recalc.xlsx").is_file())
                 self.assertTrue((ws / "calc.pdf").is_file())
+
+    def test_h8_dask_scientific_balsa_kyh_and_sensitivity(self) -> None:
+        from cemp_python_worker.scientific import (
+            OP_BALSA_COUPON_STATS,
+            OP_KYH_RESPONSE_ENVELOPE,
+            OP_PARAMETER_SENSITIVITY_SWEEP,
+        )
+
+        desc = build_worker_descriptor(WORKER_ID_SCIENTIFIC)
+        cap_ids = [c["id"] for c in desc["capabilities"]]
+        self.assertIn(OP_BALSA_COUPON_STATS, cap_ids)
+        self.assertIn(OP_KYH_RESPONSE_ENVELOPE, cap_ids)
+        self.assertIn(OP_PARAMETER_SENSITIVITY_SWEEP, cap_ids)
+
+        if not _has_numpy():
+            return
+
+        # 1. Balsa coupon statistics
+        st_b, resp_b, err_b, _ = execute_python_operation(
+            WORKER_ID_SCIENTIFIC,
+            OP_BALSA_COUPON_STATS,
+            {
+                "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                "request_id": "req-balsa-stats",
+                "operation_id": OP_BALSA_COUPON_STATS,
+                "payload": {
+                    "sample_masses_g": [5.4, 5.6, 5.5, 5.7, 5.5, 5.6, 5.4, 5.5, 5.6, 5.8],
+                    "sample_length_mm": 1000.0,
+                    "sample_width_mm": 6.0,
+                    "sample_thickness_mm": 6.0,
+                    "provenance": "measured",
+                    "material_kind": "balsa_rod",
+                },
+            },
+        )
+        self.assertEqual(st_b, "succeeded", f"balsa stats error: {err_b}")
+        bres = resp_b["result"]
+        self.assertEqual(bres["specimen_count"], 10)
+        self.assertAlmostEqual(bres["mean_mass_g"], 5.56, places=6)
+        self.assertGreater(bres["mean_density_kg_m3"], 150.0)
+        self.assertFalse(resp_b["provenance"]["engineering_certified"])
+
+        # 2. KYH spectral + drift/acceleration envelope
+        dt = 0.005
+        acc = [0.25 * math.sin(2.0 * math.pi * 4.0 * i * dt) for i in range(400)]
+        st_k, resp_k, err_k, _ = execute_python_operation(
+            WORKER_ID_SCIENTIFIC,
+            OP_KYH_RESPONSE_ENVELOPE,
+            {
+                "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                "request_id": "req-kyh-env",
+                "operation_id": OP_KYH_RESPONSE_ENVELOPE,
+                "payload": {
+                    "record_name": "KYH1-SYN",
+                    "dt_s": dt,
+                    "accelerations": acc,
+                    "acceleration_unit": "g",
+                    "damping_ratio": 0.02,
+                    "periods_s": [0.1, 0.25, 0.5],
+                    "story_height_mm": 1236.0,
+                    "floor_relative_displacements_mm": [0.5, 1.8, 3.6],
+                    "floor_absolute_accelerations_g": [0.25, 0.45, 0.72],
+                },
+            },
+        )
+        self.assertEqual(st_k, "succeeded", f"kyh envelope error: {err_k}")
+        kres = resp_k["result"]
+        self.assertAlmostEqual(kres["pga_g"], 0.25, places=3)
+        self.assertEqual(kres["dominant_period_s"], 0.25)
+        self.assertGreater(kres["sa_max_g"], 0.5)
+        self.assertAlmostEqual(kres["peak_roof_drift_ratio"], 3.6 / 1236.0, places=6)
+        self.assertEqual(kres["peak_floor_abs_acceleration_g"], 0.72)
+        self.assertFalse(resp_k["provenance"]["engineering_certified"])
+
+        # 3. Parameter sensitivity sweep
+        st_s, resp_s, err_s, _ = execute_python_operation(
+            WORKER_ID_SCIENTIFIC,
+            OP_PARAMETER_SENSITIVITY_SWEEP,
+            {
+                "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                "request_id": "req-sweep",
+                "operation_id": OP_PARAMETER_SENSITIVITY_SWEEP,
+                "payload": {
+                    "parameter_name": "balsa_e1_gpa",
+                    "parameter_unit": "GPa",
+                    "values": [2.5, 3.5, 4.5],
+                    "baseline_value": 3.5,
+                    "reference_period_s": 0.24,
+                    "reference_drift_mm": 4.2,
+                },
+            },
+        )
+        self.assertEqual(st_s, "succeeded", f"sweep error: {err_s}")
+        sres = resp_s["result"]
+        self.assertEqual(sres["point_count"], 3)
+        self.assertFalse(resp_s["provenance"]["engineering_certified"])
 
 
 if __name__ == "__main__":

@@ -2569,6 +2569,136 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
             ("cemp.runtime.capabilities.v1", "operation_id=cemp.runtime.capabilities.v1", "List capabilities directly from inside isolated Python worker", &["python", "capabilities"]),
             ("cemp.parametric.rectangular_section.v1", "operation_id=cemp.parametric.rectangular_section.v1", "Evaluate high-precision Decimal rectangular section properties with explicit units", &["parametric", "section", "units"]),
             ("cemp.scientific.linear_system.solve.v1", "operation_id=cemp.scientific.linear_system.solve.v1", "Solve dimension-checked square linear system `A*x=b` via NumPy/SciPy", &["scientific", "linear_system", "numpy", "scipy"]),
+            ("cemp.scientific.balsa_coupon_stats.v1", "operation_id=cemp.scientific.balsa_coupon_stats.v1", "Compute balsa coupon statistics, density envelopes, and outlier flags", &["scientific", "balsa", "statistics", "dask"]),
+            ("cemp.scientific.kyh_response_envelope.v1", "operation_id=cemp.scientific.kyh_response_envelope.v1", "Compute Newmark SDOF response spectrum, PGA/PGV, Arias intensity, and KYH drift/acceleration envelopes", &["scientific", "kyh", "spectrum", "dask"]),
+            ("cemp.scientific.parameter_sensitivity_sweep.v1", "operation_id=cemp.scientific.parameter_sensitivity_sweep.v1", "Evaluate bounded deterministic stiffness/drift sensitivity sweep", &["scientific", "sensitivity", "dask"]),
+        ]),
+    }));
+
+    // -------------------------------------------------------------------------
+    // Profile: Dask (6 tools — H8)
+    // -------------------------------------------------------------------------
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_dask_inspect_and_validate",
+        profile: McpProfile::Dask,
+        domain: "dask",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_dask_convert_extended"),
+        summary: "Validate DASK engineering-v1 (1.0.0-1.4.0) geometry, designRelations, wallAssemblies, and competition constraints read-only.",
+        preconditions: &["Read-only validation; estimated balsa weights are never promoted to measured."],
+        tags: &["dask", "inspect", "validate", "designRelations", "wallAssemblies"],
+        operations: op_list("cemp_dask_inspect_and_validate", ToolRiskClass::ReadOnly, &[
+            ("dask.inspect.schema_and_refs", "model_file", "Validate DASK 1.0.0-1.4.0 units, finiteness, and cross-references", &["dask", "schema"]),
+            ("dask.inspect.design_relations_and_walls", "model_file", "Audit 1.4.0 designRelations and wallAssemblies joint continuity", &["dask", "wallAssemblies"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_dask_convert_extended",
+        profile: McpProfile::Dask,
+        domain: "dask",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ManifestExport,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_dask_cross_artifact_verify"),
+        summary: "Convert validated DASK models and optional calibration overrides to SI ExtendedStructuralModel + reversible DaskEntityIdMap files.",
+        preconditions: &["Output files remain workspace-contained and preserve estimated/unknown provenance."],
+        tags: &["dask", "convert", "extended_model", "id_map", "rfem"],
+        operations: op_list("cemp_dask_convert_extended", ToolRiskClass::ManifestExport, &[
+            ("dask.convert.to_extended_model", "output_extended_model_file", "Map 1D rods, 2D surfaces, orthotropic balsa, and KYH records to SI ExtendedStructuralModel", &["dask", "extended"]),
+            ("dask.convert.emit_entity_id_map", "output_entity_id_map_file", "Emit reversible SHA-256-indexed DaskEntityIdMap", &["dask", "id_map"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_dask_reconcile_mass_and_stock",
+        profile: McpProfile::Dask,
+        domain: "dask",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_dask_calibration_update"),
+        summary: "Reconcile geometry-based balsa rod/panel mass envelopes, 300-rod/40-sheet stock usage, 1,000 g rules, and optional R04/R05 deltas.",
+        preconditions: &["Preserves low/nominal/high estimated bounds when lab weighing is missing."],
+        tags: &["dask", "mass", "stock", "reconcile", "compare", "r04", "r05"],
+        operations: op_list("cemp_dask_reconcile_mass_and_stock", ToolRiskClass::ReadOnly, &[
+            ("dask.reconcile.mass_and_1000g_rules", "options", "Compute rod/panel volumes, net mass bounds, and DASK 1,000 g compliance band", &["dask", "mass"]),
+            ("dask.reconcile.compare_revisions", "baseline_model_file", "Compare moved columns, relocated shear walls, and mass delta between two revisions", &["dask", "compare"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_dask_calibration_update",
+        profile: McpProfile::Dask,
+        domain: "dask",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_dask_convert_extended"),
+        summary: "Ingest measured lab balsa coupons, part weights, joint stiffnesses, and KYH accelerograms into DaskExtendedConversionOptions.",
+        preconditions: &["Measured entries require non-empty lab source_reference; fails closed otherwise."],
+        tags: &["dask", "calibration", "measured", "kyh", "provenance"],
+        operations: op_list("cemp_dask_calibration_update", ToolRiskClass::PreviewCompute, &[
+            ("dask.calibration.apply_lab_overrides", "update", "Validate and persist calibrated material/joint/mass/KYH overrides with provenance audit", &["dask", "calibration"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_dask_assembly_schedule",
+        profile: McpProfile::Dask,
+        domain: "dask",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_primavera_export"),
+        summary: "Generate deterministic bottom-up 1,139-part workshop assembly ScheduleModel and execute M7 integer-second CPM scheduling.",
+        preconditions: &["Feeds cemp_schedule_primavera_export cleanly for XER/PMXML export."],
+        tags: &["dask", "assembly", "schedule", "cpm", "1139", "primavera"],
+        operations: op_list("cemp_dask_assembly_schedule", ToolRiskClass::PreviewCompute, &[
+            ("dask.schedule.build_and_cpm", "output_schedule_model_file", "Map DASK parts/splices/stories to acyclic WBS/Activity/Dependency DAG and run CPM", &["dask", "cpm"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_dask_cross_artifact_verify",
+        profile: McpProfile::Dask,
+        domain: "dask",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ManifestExport,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::EngineeringChecked,
+        paired_tool: Some("cemp_structural_verify"),
+        summary: "Register and verify cryptographic SHA-256 cross-artifact provenance across DASK JSON, ExtendedModel, Excel, AutoCAD, RFEM, and verification reports.",
+        preconditions: &["Requires initialized cemp_project.json + manifest.json and fails closed on any digest or revision drift."],
+        tags: &["dask", "provenance", "manifest", "verify", "cross_artifact"],
+        operations: op_list("cemp_dask_cross_artifact_verify", ToolRiskClass::ManifestExport, &[
+            ("dask.provenance.register_and_verify", "register_artifacts=true", "Bind all discipline artifacts to manifest.json and emit DaskCrossArtifactProvenanceBundle", &["dask", "manifest"]),
+            ("dask.provenance.audit_bundle", "bundle_file", "Verify an existing provenance bundle read-only against disk files and manifest", &["dask", "audit"]),
         ]),
     }));
 
@@ -2628,9 +2758,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn static_catalog_has_61_tools_over_240_unique_operations_and_valid_invariants() {
+    fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 61);
+        assert_eq!(catalog.len(), 67);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

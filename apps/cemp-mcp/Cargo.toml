@@ -27,6 +27,7 @@ cemp-dxf = { path = "../../crates/cemp-dxf" }
 cemp-geometry = { path = "../../crates/cemp-geometry" }
 cemp-excel = { path = "../../crates/cemp-excel" }
 cemp-structural = { path = "../../crates/cemp-structural" }
+cemp-dask = { path = "../../crates/cemp-dask" }
 cemp-schedule = { path = "../../crates/cemp-schedule" }
 cemp-primavera = { path = "../../crates/cemp-primavera" }
 

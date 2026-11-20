@@ -128,6 +128,7 @@ version = "0.1.0"
 dependencies = [
  "cemp-adapter-api",
  "cemp-project",
+ "cemp-schedule",
  "cemp-structural",
  "cemp-units",
  "hex",
@@ -192,6 +193,7 @@ name = "cemp-mcp"
 version = "0.1.0"
 dependencies = [
  "cemp-adapter-api",
+ "cemp-dask",
  "cemp-dxf",
  "cemp-excel",
  "cemp-geometry",

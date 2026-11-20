@@ -4,15 +4,25 @@
 //! (`1.0.0`–`1.4.0`) models. Keeps generic CEMP core crates (`cemp-structural`,
 //! `cemp-adapter-api`, `cemp-project`) independent of DASK-specific conventions.
 
+pub mod assembly_schedule;
+pub mod calibration;
 pub mod converter;
 pub mod error;
 pub mod extended_mapping;
 pub mod id_map;
 pub mod provenance_chain;
+pub mod reconciliation;
 pub mod schema;
 pub mod units;
 pub mod validation;
 
+pub use assembly_schedule::{
+    build_dask_assembly_schedule, DaskAssemblyScheduleOptions, DaskAssemblyScheduleReport,
+};
+pub use calibration::{
+    apply_dask_calibration_update, DaskCalibrationProvenanceSummary, DaskCalibrationUpdateReport,
+    DaskCalibrationUpdateRequest,
+};
 pub use converter::{
     convert_dask_to_cemp, ConversionCompleteness, DaskConversionOutput, DaskDiagnostic,
     DaskIntermediateModel, DaskInventorySummary, EntityConversionRecord, EntityDispositionStatus,
@@ -34,6 +44,11 @@ pub use provenance_chain::{
     verify_dask_extended_workflow, DaskCrossArtifactProvenanceBundle,
     DaskCrossArtifactVerificationReport, DaskWorkflowArtifactPaths,
     DASK_PROVENANCE_CHAIN_SCHEMA_VERSION,
+};
+pub use reconciliation::{
+    compare_dask_models, reconcile_dask_mass_and_stock, DaskCompetitionRuleCheck,
+    DaskDesignRelationsAudit, DaskLayoutDeltaItem, DaskMassAndStockReport, DaskMassComplianceBand,
+    DaskMassReconciliationOptions, DaskRevisionComparisonReport, DaskWallAssemblyAudit,
 };
 pub use schema::{
     DaskAccessOpening, DaskAnalysisSegment, DaskBridgeAssembly, DaskColumnLine, DaskConnectionEdge,

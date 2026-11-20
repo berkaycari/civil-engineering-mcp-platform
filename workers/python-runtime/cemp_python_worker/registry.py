@@ -30,7 +30,17 @@ from .protocol import (
     PYTHON_WORKER_PROTOCOL_VERSION,
     current_platform_constraint,
 )
-from .scientific import OP_LINEAR_SYSTEM_SOLVE, probe_scientific_backend, solve_linear_system
+from .scientific import (
+    OP_BALSA_COUPON_STATS,
+    OP_KYH_RESPONSE_ENVELOPE,
+    OP_LINEAR_SYSTEM_SOLVE,
+    OP_PARAMETER_SENSITIVITY_SWEEP,
+    compute_balsa_coupon_stats,
+    compute_kyh_response_envelope,
+    compute_parameter_sensitivity_sweep,
+    probe_scientific_backend,
+    solve_linear_system,
+)
 
 WORKER_ID_CORE = "cemp-python-core"
 WORKER_ID_SCIENTIFIC = "cemp-python-scientific"
@@ -214,6 +224,48 @@ def _all_operation_specs() -> Dict[str, Dict[str, Any]]:
             "available": sci_available,
             "unavailability_reason": sci_reason,
             "handler": solve_linear_system,
+        },
+        OP_BALSA_COUPON_STATS: {
+            "operation_id": OP_BALSA_COUPON_STATS,
+            "worker_id": WORKER_ID_SCIENTIFIC,
+            "description": "Compute descriptive statistics, outlier flags, and density bounds for measured or estimated balsa coupons.",
+            "input_schema_id": "cemp.scientific.balsa_coupon_stats.in.v1",
+            "output_schema_id": "cemp.scientific.balsa_coupon_stats.out.v1",
+            "required_dependencies": ["numpy"],
+            "optional_dependencies": ["scipy"],
+            "deterministic": True,
+            "permission_scope": "ReadOnly",
+            "available": sci_available,
+            "unavailability_reason": sci_reason,
+            "handler": compute_balsa_coupon_stats,
+        },
+        OP_KYH_RESPONSE_ENVELOPE: {
+            "operation_id": OP_KYH_RESPONSE_ENVELOPE,
+            "worker_id": WORKER_ID_SCIENTIFIC,
+            "description": "Compute Newmark SDOF response spectra (Sa/Sd/Sv), Arias intensity, PGA/PGV, and drift/acceleration envelopes from KYH accelerograms.",
+            "input_schema_id": "cemp.scientific.kyh_response_envelope.in.v1",
+            "output_schema_id": "cemp.scientific.kyh_response_envelope.out.v1",
+            "required_dependencies": ["numpy"],
+            "optional_dependencies": ["scipy"],
+            "deterministic": True,
+            "permission_scope": "ReadOnly",
+            "available": sci_available,
+            "unavailability_reason": sci_reason,
+            "handler": compute_kyh_response_envelope,
+        },
+        OP_PARAMETER_SENSITIVITY_SWEEP: {
+            "operation_id": OP_PARAMETER_SENSITIVITY_SWEEP,
+            "worker_id": WORKER_ID_SCIENTIFIC,
+            "description": "Run a bounded deterministic stiffness/mass parameter sensitivity sweep (explicitly below EngineeringChecked).",
+            "input_schema_id": "cemp.scientific.parameter_sensitivity_sweep.in.v1",
+            "output_schema_id": "cemp.scientific.parameter_sensitivity_sweep.out.v1",
+            "required_dependencies": ["numpy"],
+            "optional_dependencies": ["scipy"],
+            "deterministic": True,
+            "permission_scope": "ReadOnly",
+            "available": sci_available,
+            "unavailability_reason": sci_reason,
+            "handler": compute_parameter_sensitivity_sweep,
         },
     }
 

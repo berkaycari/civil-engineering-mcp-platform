@@ -1,5 +1,6 @@
 pub mod autocad;
 pub mod autocad_h3;
+pub mod dask;
 pub mod dxf_quantity;
 pub mod excel_h4;
 pub mod python_runtime;
@@ -10,6 +11,7 @@ pub mod verification;
 
 pub use autocad::*;
 pub use autocad_h3::*;
+pub use dask::*;
 pub use dxf_quantity::*;
 pub use excel_h4::*;
 pub use python_runtime::*;

@@ -135,6 +135,8 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_rfem_export_apply"));
     assert!(tool_names.contains(&"cemp_capabilities_search"));
     assert!(tool_names.contains(&"cemp_capability_describe"));
+    assert!(tool_names.contains(&"cemp_dask_inspect_and_validate"));
+    assert!(tool_names.contains(&"cemp_dask_cross_artifact_verify"));
     assert!(
         !tool_names.contains(&"cemp_model_preview"),
         "Removed alias cemp_model_preview must not appear in tools/list"
@@ -143,7 +145,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         !tool_names.contains(&"cemp_model_apply"),
         "Removed alias cemp_model_apply must not appear in tools/list"
     );
-    assert_eq!(tools.len(), 61);
+    assert_eq!(tools.len(), 67);
 
     // Call cemp_system_info over real stdio
     stdin

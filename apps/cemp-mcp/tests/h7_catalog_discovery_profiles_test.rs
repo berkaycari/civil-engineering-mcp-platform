@@ -96,8 +96,8 @@ fn catalog_completeness_and_router_parity_61_tools_over_240_operations() {
 
     assert_eq!(
         server.catalog().len(),
-        61,
-        "H7 consolidated catalog must contain 61 tools"
+        67,
+        "H8 consolidated catalog must contain 67 tools"
     );
 
     let total_ops: usize = server.catalog().iter().map(|t| t.operations.len()).sum();
@@ -322,7 +322,7 @@ fn selective_profiles_and_token_budget_reduction_exceeds_85_percent() {
         budget.estimated_full_catalog_schema_tokens,
         budget.schema_token_reduction_percent
     );
-    assert_eq!(budget.total_catalog_tool_count, 61);
+    assert_eq!(budget.total_catalog_tool_count, 67);
     assert_eq!(budget.active_tool_count, 5);
     assert!(budget.total_operation_count > 240);
     assert!(
