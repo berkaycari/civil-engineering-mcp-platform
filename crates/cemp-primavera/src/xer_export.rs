@@ -42,6 +42,7 @@ pub struct XerExportOptions {
     pub compatibility_policy: CompatibilityGatePolicy,
     pub authorization_policy: ExportAuthorizationPolicy,
     pub preserve_existing_p6_ids: bool,
+    pub encoding: XerEncoding,
     pub template: Option<XerTemplateSpec>,
     /// Deterministic non-wall-clock date written in `ERMHDR` unless caller overrides it.
     pub export_date_label: String,
@@ -62,6 +63,7 @@ impl Default for XerExportOptions {
             compatibility_policy: CompatibilityGatePolicy::RequireVerifiedNativeCompatibility,
             authorization_policy: ExportAuthorizationPolicy::SourceAware,
             preserve_existing_p6_ids: true,
+            encoding: XerEncoding::Utf8,
             template: None,
             export_date_label: "2026-06-01".to_string(),
             application_label: "CEMP".to_string(),
@@ -273,7 +275,8 @@ pub fn export_schedule_model_to_xer(
         &mut ser_diagnostics,
     );
     pkg.diagnostics.extend(ser_diagnostics);
-    let bytes = text_utf8.as_bytes().to_vec();
+    let (bytes, _) = crate::encoding::encode_xer_text(&text_utf8, options.encoding)
+        .map_err(|e| XerExportError::Internal(format!("XER text encoding failed: {e}")))?;
     let output_sha256 = compute_xer_bytes_sha256(&bytes);
 
     let (syntax_well_formed, foreign_keys_verified, xer_round_trip_audited) =
@@ -547,13 +550,13 @@ fn serialize_canonical_package_to_xer(
         let rated: Vec<_> = pkg
             .resources
             .iter()
-            .filter(|r| r.unit_cost.is_some())
+            .filter(|r| r.unit_cost.is_some() || r.max_qty_per_hr.is_some())
             .collect();
         if !rated.is_empty() {
             write_table_header(
                 &mut out,
                 "RSRCRATE",
-                &["rsrc_rate_id", "rsrc_id", "cost_per_qty"],
+                &["rsrc_rate_id", "rsrc_id", "max_qty_per_hr", "cost_per_qty"],
             );
             for r in rated {
                 write_row(
@@ -565,6 +568,7 @@ fn serialize_canonical_package_to_xer(
                     &[
                         r.p6_rate_id.to_string(),
                         r.p6_rsrc_id.to_string(),
+                        r.max_qty_per_hr.map(|d| d.to_string()).unwrap_or_default(),
                         r.unit_cost.map(|d| d.to_string()).unwrap_or_default(),
                     ],
                 );
@@ -751,6 +755,13 @@ fn write_currtype_table(
                     "curr_short_name" => c.code.clone(),
                     "curr_symbol" => c.symbol.clone(),
                     "decimal_digit_cnt" => "2".to_string(),
+                    "decimal_symbol" => ".".to_string(),
+                    "digit_group_symbol" => ",".to_string(),
+                    "pos_curr_fmt_type" => "#1.1".to_string(),
+                    "neg_curr_fmt_type" => "(#1.1)".to_string(),
+                    "curr_type" => c.code.clone(),
+                    "group_digit_cnt" => "3".to_string(),
+                    "base_exch_rate" => "1".to_string(),
                     _ => String::new(),
                 })
                 .collect();
@@ -1648,9 +1659,11 @@ fn encode_p6_calendar_sexp(cal: &ExportCalendar) -> String {
     }
 
     if exc_buf.is_empty() {
-        format!("(0||CalendarData()((0||DaysOfWeek()({days_buf}))))")
+        format!("(0||CalendarData()((0||DaysOfWeek()({days_buf}))(0||VIEW(ShowTotal|N)())))")
     } else {
-        format!("(0||CalendarData()((0||DaysOfWeek()({days_buf}))(0||Exceptions()({exc_buf}))))")
+        format!(
+            "(0||CalendarData()((0||DaysOfWeek()({days_buf}))(0||VIEW(ShowTotal|N)())(0||Exceptions()({exc_buf}))))"
+        )
     }
 }
 
@@ -1666,7 +1679,7 @@ fn run_xer_self_validation(
     let fk_ok = verify_package_foreign_keys(pkg);
 
     let read_opts = XerReadOptions {
-        encoding: XerEncoding::Utf8,
+        encoding: options.encoding,
         parse_mode: XerParseMode::Strict,
         limits: options.self_validation_limits.clone(),
         selected_project_id: Some(pkg.project.p6_proj_id.to_string()),

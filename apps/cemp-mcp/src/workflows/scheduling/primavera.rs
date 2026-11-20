@@ -102,6 +102,9 @@ pub struct ExportPrimaveraFileParams {
     /// Preserve existing valid P6 internal IDs from `adapter_extensions["primavera_p6"]` (default `true`).
     #[serde(default = "default_true")]
     pub preserve_existing_p6_ids: bool,
+    /// Optional XER character encoding (`utf8`, `windows1254`, `windows1252`, etc.; default `utf8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<XerEncoding>,
     /// Optional XER reference template source (applicable when `format == "xer"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<ExportTemplateInput>,
@@ -358,6 +361,7 @@ pub fn handle_export_primavera_file(
                 compatibility_policy: params.compatibility_policy,
                 authorization_policy: params.authorization_policy,
                 preserve_existing_p6_ids: params.preserve_existing_p6_ids,
+                encoding: params.encoding.unwrap_or(XerEncoding::Utf8),
                 template: template_spec,
                 execution_metadata,
                 extraction_limits: ExtractionLimits::default(),

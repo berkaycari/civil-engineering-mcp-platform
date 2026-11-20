@@ -309,9 +309,14 @@ fn parse_clndr_sexp(input: &str) -> Result<Vec<SexpNode>, String> {
 }
 
 fn skip_ws(bytes: &[u8], pos: &mut usize) {
-    while *pos < bytes.len() && bytes[*pos].is_ascii_whitespace() {
+    while *pos < bytes.len() && (bytes[*pos].is_ascii_whitespace() || bytes[*pos] == b'\x7f') {
         *pos += 1;
     }
+}
+
+fn trim_sexp_label(raw: &str) -> String {
+    raw.trim_matches(|c: char| c.is_whitespace() || c == '\x7f')
+        .to_string()
 }
 
 fn parse_node(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<SexpNode, String> {
@@ -329,9 +334,7 @@ fn parse_node(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<SexpNode, S
     while *pos < bytes.len() && bytes[*pos] != b'(' && bytes[*pos] != b')' {
         *pos += 1;
     }
-    let label = String::from_utf8_lossy(&bytes[label_start..*pos])
-        .trim()
-        .to_string();
+    let label = trim_sexp_label(&String::from_utf8_lossy(&bytes[label_start..*pos]));
 
     let mut children = Vec::new();
     loop {
@@ -351,9 +354,7 @@ fn parse_node(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<SexpNode, S
             while *pos < bytes.len() && bytes[*pos] != b'(' && bytes[*pos] != b')' {
                 *pos += 1;
             }
-            let extra = String::from_utf8_lossy(&bytes[extra_start..*pos])
-                .trim()
-                .to_string();
+            let extra = trim_sexp_label(&String::from_utf8_lossy(&bytes[extra_start..*pos]));
             if !extra.is_empty() {
                 children.push(SexpNode {
                     label: extra,
@@ -391,6 +392,9 @@ fn extract_calendar_sections(
             || norm_label.contains("|Exceptions")
         {
             parse_exceptions(node, p6_clndr_id, row, exceptions, diagnostics);
+            continue;
+        }
+        if norm_label.ends_with("VIEW") || header_token == "VIEW" || norm_label.contains("|VIEW") {
             continue;
         }
         extract_calendar_sections(

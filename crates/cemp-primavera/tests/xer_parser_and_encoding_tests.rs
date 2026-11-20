@@ -404,3 +404,47 @@ fn encoding_windows1254_turkish_and_heuristic_fallback_with_warnings() {
     assert_eq!(doc_utf8.detected_encoding, DetectedEncoding::Utf8WithoutBom);
     assert!(doc_utf8.encoding_warnings.is_empty());
 }
+
+#[test]
+fn encode_xer_text_supports_windows1254_cp1252_and_rejects_unencodable_chars() {
+    let text = "ERMHDR\t25.12\n%T\tPROJECT\n%F\tproj_id\tproj_name\n%R\t1\tÇelik Depo - Carı ĞİŞğıış €\n%E\n";
+    let (cp1254_bytes, detected) = cemp_primavera::encode_xer_text(text, XerEncoding::Windows1254)
+        .expect("CP1254 encoding succeeds");
+    assert_eq!(detected, DetectedEncoding::Windows1254Explicit);
+    assert!(!cp1254_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+    let doc = parse_xer_bytes(
+        &cp1254_bytes,
+        &XerReadOptions {
+            encoding: XerEncoding::Windows1254,
+            ..Default::default()
+        },
+    )
+    .expect("CP1254 round-trips cleanly");
+    assert_eq!(
+        doc.table("PROJECT").unwrap().rows[0].get("proj_name"),
+        Some("Çelik Depo - Carı ĞİŞğıış €")
+    );
+
+    let (bom_bytes, bom_det) =
+        cemp_primavera::encode_xer_text("ERMHDR\t25.12\n%E\n", XerEncoding::Utf8BomRequired)
+            .unwrap();
+    assert_eq!(bom_det, DetectedEncoding::Utf8Bom);
+    assert!(bom_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+    // U+20BA (₺) is not representable in Windows-1254 and must fail closed without lossy replacement.
+    let err = cemp_primavera::encode_xer_text("₺", XerEncoding::Windows1254)
+        .expect_err("unencodable TRY sign must fail");
+    assert!(matches!(
+        err,
+        XerEncodingError::UnencodableCharacter { ch: '₺', .. }
+    ));
+
+    // U+017D (Ž) is CP1252-only (0x8E undefined in CP1254) and must fail closed under CP1254.
+    let err_cp1252_only = cemp_primavera::encode_xer_text("Ž", XerEncoding::Windows1254)
+        .expect_err("CP1252-only Ž must fail under CP1254");
+    assert!(matches!(
+        err_cp1252_only,
+        XerEncodingError::UnencodableCharacter { ch: 'Ž', .. }
+    ));
+}

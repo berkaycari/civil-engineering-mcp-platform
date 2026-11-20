@@ -27,8 +27,8 @@ pub mod xer_provenance;
 pub mod xer_template;
 
 pub use encoding::{
-    compute_xer_bytes_sha256, decode_xer_bytes, decode_xer_bytes_with_warnings, DetectedEncoding,
-    XerEncoding, XerEncodingError, XerSecurityLimits,
+    compute_xer_bytes_sha256, decode_xer_bytes, decode_xer_bytes_with_warnings, encode_xer_text,
+    DetectedEncoding, XerEncoding, XerEncodingError, XerSecurityLimits,
 };
 pub use export_canonical::{
     build_canonical_export_package, CanonicalExportPackage, ExportActivity,

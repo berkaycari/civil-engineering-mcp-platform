@@ -51,3 +51,6 @@ Desktop.ini
 # Generated local RFEM result bundles / benchmark archives
 /results/rfem/
 /cemp_rfem_results_*.json
+
+# Temporary local CE491 course files (never commit)
+/docs/ce491-local/

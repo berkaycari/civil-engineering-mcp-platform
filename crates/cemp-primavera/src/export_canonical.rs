@@ -426,6 +426,7 @@ pub struct ExportResource {
     pub p6_curr_id: u64,
     pub p6_clndr_id: Option<u64>,
     pub unit_cost: Option<ExactDecimal>,
+    pub max_qty_per_hr: Option<ExactDecimal>,
 }
 
 #[derive(Debug, Clone)]
@@ -1203,6 +1204,19 @@ pub fn build_canonical_export_package(
             .unwrap_or_else(|| base_curr_code.clone());
         let p6_curr_id = currency_map[&curr_code].p6_curr_id;
 
+        let max_qty_per_hr = r
+            .adapter_extensions
+            .get("primavera_p6")
+            .and_then(|m| m.get("max_qty_per_hr"))
+            .and_then(|v| {
+                if let Some(s) = v.as_str() {
+                    ExactDecimal::parse(s).ok()
+                } else {
+                    v.as_f64()
+                        .and_then(|n| ExactDecimal::parse(&n.to_string()).ok())
+                }
+            });
+
         export_resources.push(ExportResource {
             cemp_id: r.resource_id.as_str().to_string(),
             p6_rsrc_id,
@@ -1222,6 +1236,7 @@ pub fn build_canonical_export_package(
                 .as_ref()
                 .and_then(|cid| calendar_p6_ids.get(cid).copied()),
             unit_cost: r.unit_cost.as_known().map(|m| m.amount),
+            max_qty_per_hr,
         });
     }
 
@@ -1865,7 +1880,7 @@ fn constraint_type_to_p6(
         ConstraintType::AsSoonAsPossible => "CS_ASAP",
         ConstraintType::AsLateAsPossible => "CS_ALAP",
         ConstraintType::StartOn => "CS_MSO",
-        ConstraintType::StartOnOrAfter => "CS_SNET",
+        ConstraintType::StartOnOrAfter => "CS_MSOA",
         ConstraintType::StartOnOrBefore => "CS_SNLT",
         ConstraintType::FinishOn => "CS_MFO",
         ConstraintType::FinishOnOrAfter => "CS_FNET",

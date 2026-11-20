@@ -1264,4 +1264,144 @@ fn xer_emits_p6_importable_ermhdr_project_obs_fintmpl_schedoptions_and_calendar_
         !clndr_data.contains("(0||0|d|"),
         "must not emit broken (0||0|d|...) syntax: {clndr_data}"
     );
+    assert!(
+        clndr_data.contains("(0||VIEW(ShowTotal|N)())"),
+        "expected P6 25 VIEW(ShowTotal|N)() sibling in clndr_data, got: {clndr_data}"
+    );
+}
+
+#[test]
+fn p6_25_12_real_world_findings_cp1254_csmsoa_maxqty_currtype_and_0x7f_calendar() {
+    let mut model = build_rich_canonical_model();
+    model.project.name = "Çelik Depo - Carı Şantiyesi".to_string();
+    model.activities[1].name = "Kazı ve Bağ Kirişleri".to_string();
+
+    // Finding 4: StartOnOrAfter exports as CS_MSOA and round-trips cleanly.
+    let cstr = model
+        .constraints
+        .first_mut()
+        .expect("at least one constraint in rich model");
+    cstr.constraint_type = ConstraintType::StartOnOrAfter;
+    let cstr_act_id = match &cstr.scope {
+        ConstraintScope::Activity(aid) => aid.clone(),
+        other => panic!("expected Activity constraint scope, got {other:?}"),
+    };
+    let expected_cstr_code = model
+        .activities
+        .iter()
+        .find(|a| a.activity_id == cstr_act_id)
+        .unwrap()
+        .activity_code
+        .clone();
+
+    // Finding 5: RSRCRATE.max_qty_per_hr exported & round-tripped from adapter_extensions.
+    model.resources[0]
+        .adapter_extensions
+        .entry("primavera_p6".to_string())
+        .or_default()
+        .insert("max_qty_per_hr".to_string(), serde_json::json!("3"));
+
+    model.revision.model_sha256 = Some(model.canonical_sha256().unwrap());
+
+    // Findings 1 & 2: Export with CP1254 + synthetic P6 25.12 template (full CURRTYPE schema).
+    let mut opts = synthetic_strict_options(PrimaveraExportVersion::P6R25_12);
+    opts.encoding = cemp_primavera::XerEncoding::Windows1254;
+
+    let res = export_schedule_model_to_xer(&model, &opts, None, None)
+        .expect("P6 25.12 CP1254 XER export succeeds");
+    assert!(res.validation_report.syntax_well_formed);
+    assert!(res.validation_report.foreign_keys_verified);
+    assert!(res.validation_report.xer_round_trip_audited);
+    assert!(!res.bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+    let read_cp1254 = XerReadOptions {
+        encoding: cemp_primavera::XerEncoding::Windows1254,
+        ..Default::default()
+    };
+    let doc = parse_xer_bytes(&res.bytes, &read_cp1254).expect("CP1254 XER parses cleanly");
+    assert_eq!(
+        doc.detected_encoding,
+        cemp_primavera::DetectedEncoding::Windows1254Explicit
+    );
+
+    // Check CURRTYPE decimal_symbol & digit_group_symbol
+    let curr_tbl = doc.table("CURRTYPE").unwrap();
+    assert!(curr_tbl.columns.contains(&"decimal_symbol".to_string()));
+    assert!(curr_tbl.columns.contains(&"digit_group_symbol".to_string()));
+    assert_eq!(curr_tbl.rows[0].get("decimal_symbol"), Some("."));
+    assert_eq!(curr_tbl.rows[0].get("digit_group_symbol"), Some(","));
+
+    // Check CS_MSOA on TASK
+    let task_tbl = doc.table("TASK").unwrap();
+    assert!(task_tbl
+        .rows
+        .iter()
+        .any(|r| r.get("cstr_type") == Some("CS_MSOA")));
+
+    // Check RSRCRATE.max_qty_per_hr
+    let rate_tbl = doc.table("RSRCRATE").unwrap();
+    assert!(rate_tbl.columns.contains(&"max_qty_per_hr".to_string()));
+    assert!(rate_tbl
+        .rows
+        .iter()
+        .any(|r| r.get("max_qty_per_hr") == Some("3")));
+
+    // Round-trip via map_xer_to_schedule_model
+    let mapped = cemp_primavera::map_xer_to_schedule_model(&doc, &read_cp1254)
+        .expect("map_xer_to_schedule_model succeeds");
+    assert_eq!(mapped.model.project.name, "Çelik Depo - Carı Şantiyesi");
+    assert!(mapped.model.constraints.iter().any(|c| {
+        c.constraint_type == ConstraintType::StartOnOrAfter
+            && matches!(&c.scope, ConstraintScope::Activity(aid) if mapped
+                .model
+                .activities
+                .iter()
+                .any(|a| &a.activity_id == aid && a.activity_code == expected_cstr_code))
+    }));
+    assert!(mapped.model.resources.iter().any(|r| {
+        r.resource_code == model.resources[0].resource_code
+            && r.adapter_extensions
+                .get("primavera_p6")
+                .and_then(|m| m.get("max_qty_per_hr"))
+                .and_then(|v| v.as_str())
+                == Some("3")
+    }));
+
+    // Finding 3: P6 25.12 0x7F-delimited clndr_data with VIEW(ShowTotal|N)() parses cleanly.
+    let p6_25_xer = concat!(
+        "ERMHDR\t25.12\t2026-11-20\tProject\tADMIN\tDB\tUSD\n",
+        "%T\tCURRTYPE\n",
+        "%F\tcurr_id\tcurr_short_name\tcurr_symbol\tdecimal_digit_cnt\tdecimal_symbol\tdigit_group_symbol\n",
+        "%R\t1\tUSD\t$\t2\t.\t,\n",
+        "%T\tCALENDAR\n",
+        "%F\tclndr_id\tdefault_flag\tclndr_name\tproj_id\tbase_clndr_id\tclndr_type\tday_hr_cnt\tweek_hr_cnt\tmonth_hr_cnt\tyear_hr_cnt\trsrc_private\tclndr_data\n",
+        "%R\t6610\tY\tMT-23050411020\t10\t\tCA_Project\t8\t40\t173.36\t2080\tN\t(0||CalendarData()(\x7f  (0||DaysOfWeek()(\x7f    (0||1()())\x7f    (0||2()((0||0(s|08:00|f|16:00)())))\x7f    (0||3()((0||0(s|08:00|f|16:00)())))\x7f    (0||4()((0||0(s|08:00|f|16:00)())))\x7f    (0||5()((0||0(s|08:00|f|16:00)())))\x7f    (0||6()((0||0(s|08:00|f|16:00)())))\x7f    (0||7()())))\x7f  (0||VIEW(ShowTotal|N)())\x7f  (0||Exceptions()(\x7f    (0||0(d|46444)())))))
+",
+        "%T\tPROJECT\n",
+        "%F\tproj_id\tproj_short_name\tclndr_id\tplan_start_date\tcurr_id\n",
+        "%R\t10\tCE491\t6610\t2027-02-01 08:00\t1\n",
+        "%T\tPROJWBS\n",
+        "%F\twbs_id\tproj_id\tparent_wbs_id\twbs_short_name\twbs_name\tproj_node_flag\n",
+        "%R\t100\t10\t\tCE491\tCE491\tY\n",
+        "%T\tTASK\n",
+        "%F\ttask_id\tproj_id\twbs_id\tclndr_id\ttask_code\ttask_name\ttask_type\tstatus_code\tremain_drtn_hr_cnt\ttarget_drtn_hr_cnt\tcstr_type\tcstr_date\n",
+        "%R\t200\t10\t100\t6610\tA1150\tSaha\tTT_Task\tTK_NotStart\t16\t16\tCS_MSOA\t2027-04-28 08:00\n",
+        "%E\n"
+    );
+    let read_default = XerReadOptions::default();
+    let p6_doc = parse_xer_bytes(p6_25_xer.as_bytes(), &read_default)
+        .expect("0x7F-delimited P6 25 XER parses");
+    let p6_mapped = cemp_primavera::map_xer_to_schedule_model(&p6_doc, &read_default)
+        .expect("P6 25 XER maps cleanly");
+    assert_eq!(
+        p6_mapped.model.calendars[0].exceptions.len(),
+        1,
+        "issues: {:?}, clndr_data={:?}",
+        p6_mapped.audit.issues,
+        p6_doc.table("CALENDAR").unwrap().rows[0].get("clndr_data")
+    );
+    assert_eq!(
+        p6_mapped.model.constraints[0].constraint_type,
+        ConstraintType::StartOnOrAfter
+    );
 }

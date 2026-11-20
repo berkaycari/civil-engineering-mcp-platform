@@ -199,6 +199,13 @@ pub enum XerEncodingError {
     InvalidWindows1254Byte { offset: usize, byte: u8 },
     #[error("Byte 0x{byte:02X} at offset {offset} is invalid UTF-8 and undefined in both Windows-1254 and Windows-1252")]
     UnrecognizedLegacyEncoding { offset: usize, byte: u8 },
+    #[error("Character '{ch}' (U+{code:04X}) at char offset {offset} cannot be encoded as {encoding:?} without lossy substitution")]
+    UnencodableCharacter {
+        offset: usize,
+        ch: char,
+        code: u32,
+        encoding: XerEncoding,
+    },
 }
 
 /// Computes lowercase hex SHA-256 over the original supplied XER file bytes.
@@ -292,6 +299,96 @@ pub fn decode_xer_bytes_with_warnings(
             Ok((out, DetectedEncoding::Windows1254Explicit, Vec::new()))
         }
     }
+}
+
+/// Encodes XER text strictly into the requested character encoding without lossy substitution.
+pub fn encode_xer_text(
+    text: &str,
+    encoding: XerEncoding,
+) -> Result<(Vec<u8>, DetectedEncoding), XerEncodingError> {
+    match encoding {
+        XerEncoding::Auto | XerEncoding::AutoWithLegacyFallback | XerEncoding::Utf8 => {
+            let detected = if text.is_ascii() {
+                DetectedEncoding::Utf8Ascii
+            } else {
+                DetectedEncoding::Utf8WithoutBom
+            };
+            Ok((text.as_bytes().to_vec(), detected))
+        }
+        XerEncoding::Utf8BomRequired => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(text.as_bytes());
+            Ok((out, DetectedEncoding::Utf8Bom))
+        }
+        XerEncoding::Windows1252 => {
+            let out = encode_windows_1252(text)?;
+            Ok((out, DetectedEncoding::Windows1252Explicit))
+        }
+        XerEncoding::Windows1254 => {
+            let out = encode_windows_1254(text)?;
+            Ok((out, DetectedEncoding::Windows1254Explicit))
+        }
+    }
+}
+
+fn encode_upper_80_9f(ch: char, table: &[Option<char>; 32]) -> Option<u8> {
+    table
+        .iter()
+        .position(|entry| *entry == Some(ch))
+        .map(|idx| 0x80 + idx as u8)
+}
+
+fn encode_windows_1252(text: &str) -> Result<Vec<u8>, XerEncodingError> {
+    let mut out = Vec::with_capacity(text.len());
+    for (offset, ch) in text.chars().enumerate() {
+        let code = ch as u32;
+        let byte = if code < 0x80 || (0xA0..=0xFF).contains(&code) {
+            code as u8
+        } else if let Some(b) = encode_upper_80_9f(ch, &WIN1252_UPPER_80_9F) {
+            b
+        } else {
+            return Err(XerEncodingError::UnencodableCharacter {
+                offset,
+                ch,
+                code,
+                encoding: XerEncoding::Windows1252,
+            });
+        };
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+fn encode_windows_1254(text: &str) -> Result<Vec<u8>, XerEncodingError> {
+    let mut out = Vec::with_capacity(text.len());
+    for (offset, ch) in text.chars().enumerate() {
+        let code = ch as u32;
+        let byte = match ch {
+            '\u{011E}' => 0xD0, // Ğ
+            '\u{0130}' => 0xDD, // İ
+            '\u{015E}' => 0xDE, // Ş
+            '\u{011F}' => 0xF0, // ğ
+            '\u{0131}' => 0xFD, // ı
+            '\u{015F}' => 0xFE, // ş
+            _ if code < 0x80 => code as u8,
+            _ if (0xA0..=0xFF).contains(&code)
+                && !matches!(code as u8, 0xD0 | 0xDD | 0xDE | 0xF0 | 0xFD | 0xFE) =>
+            {
+                code as u8
+            }
+            _ => encode_upper_80_9f(ch, &WIN1254_UPPER_80_9F).ok_or(
+                XerEncodingError::UnencodableCharacter {
+                    offset,
+                    ch,
+                    code,
+                    encoding: XerEncoding::Windows1254,
+                },
+            )?,
+        };
+        out.push(byte);
+    }
+    Ok(out)
 }
 
 fn decode_strict_utf8(

@@ -154,7 +154,7 @@ pub fn map_xer_to_schedule_model(
     let currency_lookup = build_currency_lookup(doc);
     let currency_rate_lookup = build_currency_rate_lookup(doc);
     let unit_lookup = build_unit_lookup(doc);
-    let rate_lookup = build_resource_rate_lookup(doc, &mut issues);
+    let (rate_lookup, max_qty_lookup) = build_resource_rate_lookup(doc, &mut issues);
     let rsrc_curr_lookup = build_resource_currency_lookup(doc, &currency_lookup);
 
     // 1. Parse CALENDARS (needed to resolve project.default_calendar_id and activities).
@@ -743,6 +743,9 @@ pub fn map_xer_to_schedule_model(
             if let Some(uid) = row.get_non_empty("unit_id") {
                 p6_ext.insert("p6_unit_id".to_string(), json!(uid));
             }
+            if let Some(max_qty) = max_qty_lookup.get(raw_rid) {
+                p6_ext.insert("max_qty_per_hr".to_string(), json!(max_qty.to_string()));
+            }
             let mut adapter_extensions = ExtensionMap::new();
             adapter_extensions.insert("primavera_p6".to_string(), p6_ext);
 
@@ -1104,21 +1107,32 @@ fn build_unit_lookup(doc: &XerDocument) -> BTreeMap<String, String> {
 fn build_resource_rate_lookup(
     doc: &XerDocument,
     issues: &mut Vec<XerAuditIssue>,
-) -> BTreeMap<String, ExactDecimal> {
-    let mut map = BTreeMap::new();
+) -> (
+    BTreeMap<String, ExactDecimal>,
+    BTreeMap<String, ExactDecimal>,
+) {
+    let mut cost_map = BTreeMap::new();
+    let mut max_qty_map = BTreeMap::new();
     let Some(tbl) = doc.table("RSRCRATE") else {
-        return map;
+        return (cost_map, max_qty_map);
     };
     for row in &tbl.rows {
         let Some(rid) = row.get_non_empty("rsrc_id") else {
             continue;
         };
+        if let Some(raw_max) = row.get_non_empty("max_qty_per_hr") {
+            if let Ok(dec) = ExactDecimal::parse(raw_max) {
+                if !dec.is_negative() {
+                    max_qty_map.entry(rid.to_string()).or_insert(dec);
+                }
+            }
+        }
         let Some(raw_rate) = row.get_non_empty("cost_per_qty") else {
             continue;
         };
         match ExactDecimal::parse(raw_rate) {
             Ok(dec) if !dec.is_negative() => {
-                map.entry(rid.to_string()).or_insert(dec);
+                cost_map.entry(rid.to_string()).or_insert(dec);
             }
             Ok(_) => {
                 issues.push(XerAuditIssue {
@@ -1154,7 +1168,7 @@ fn build_resource_rate_lookup(
             }
         }
     }
-    map
+    (cost_map, max_qty_map)
 }
 
 fn map_unit_abbr(raw: &str) -> ResourceUnit {
@@ -1623,7 +1637,7 @@ fn map_task_constraint(
             ConstraintType::AsLateAsPossible,
             ConstraintStrength::PreferredTarget,
         ),
-        "CS_SNET" => (
+        "CS_SNET" | "CS_MSOA" => (
             ConstraintType::StartOnOrAfter,
             ConstraintStrength::PreferredTarget,
         ),
