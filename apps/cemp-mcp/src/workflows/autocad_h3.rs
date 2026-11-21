@@ -1075,6 +1075,51 @@ pub struct AutocadMeasureAndAnalyzeParams {
     pub target_table_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_unit_overrides: Option<BTreeMap<String, String>>,
+    // CAD-X5 (#71-#75, #77, #78) engineering measurement, takeoff & crosscheck fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_segment_breakdown: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_hole_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ad_hoc_polygon: Option<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_m_for_volume: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point_1: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point_2: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_b: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_index_a: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_index_b: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angular_tol_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_void_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_min: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_max: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_hatches_in_area: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation_layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry_layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_rel_tolerance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_abs_tolerance_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_search_radius_m: Option<f64>,
 }
 
 impl Default for AutocadMeasureAndAnalyzeParams {
@@ -1102,6 +1147,28 @@ impl Default for AutocadMeasureAndAnalyzeParams {
             header_row_index: None,
             target_table_id: None,
             column_unit_overrides: None,
+            include_segment_breakdown: None,
+            outer_handles: None,
+            inner_hole_handles: None,
+            ad_hoc_polygon: None,
+            thickness_m_for_volume: None,
+            point_1: None,
+            point_2: None,
+            handle_a: None,
+            handle_b: None,
+            segment_index_a: None,
+            segment_index_b: None,
+            angular_tol_deg: None,
+            outer_handle: None,
+            inner_void_handles: None,
+            bbox_min: None,
+            bbox_max: None,
+            include_hatches_in_area: None,
+            annotation_layer_filter: None,
+            geometry_layer_filter: None,
+            area_rel_tolerance: None,
+            length_abs_tolerance_m: None,
+            max_search_radius_m: None,
         }
     }
 }
@@ -1147,6 +1214,50 @@ struct AutocadMeasureAndAnalyzeWorkerRequest<'a> {
     target_table_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     column_unit_overrides: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_segment_breakdown: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outer_handles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inner_hole_handles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ad_hoc_polygon: Option<&'a Vec<[f64; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thickness_m_for_volume: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    point_1: Option<&'a Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    point_2: Option<&'a Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle_a: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle_b: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segment_index_a: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segment_index_b: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angular_tol_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outer_handle: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inner_void_handles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bbox_min: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bbox_max: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_hatches_in_area: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotation_layer_filter: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry_layer_filter: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    area_rel_tolerance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length_abs_tolerance_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_search_radius_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1292,6 +1403,13 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
         "compute_intersections_and_osnaps"
             | "block_attribute_extract_bom"
             | "table_extract_to_engineering_table"
+            | "measure_curves"
+            | "measure_area_and_perimeter"
+            | "measure_distance"
+            | "measure_angle_and_curvature"
+            | "measure_section_properties_2d"
+            | "layer_and_entity_quantity_summary"
+            | "dimension_and_text_quantity_crosscheck"
     ) {
         return Err(AutocadWorkflowError::OperationFailed(
             CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
@@ -1357,6 +1475,225 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
             })?;
             return serde_json::to_value(report)
                 .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
+        let map_dxf_err = |e: cemp_dxf::DxfError| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                e.to_string(),
+            )
+        };
+
+        if params.action == "measure_curves" {
+            let report = cemp_dxf::measure_dxf_curves(
+                &safe_dxf,
+                unit_override,
+                params.handles.as_deref().unwrap_or(&[]),
+                params.include_segment_breakdown.unwrap_or(true),
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "measure_curves",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "curve_measurements": report.entities,
+                "total_length_m": report.total_length_m,
+                "display_unit_totals": report.display_unit_totals,
+            }));
+        }
+
+        if params.action == "measure_area_and_perimeter" {
+            let report = cemp_dxf::measure_dxf_area_and_perimeter(
+                &safe_dxf,
+                unit_override,
+                params.outer_handles.as_deref().unwrap_or(&[]),
+                params.inner_hole_handles.as_deref().unwrap_or(&[]),
+                params.ad_hoc_polygon.as_deref(),
+                params.thickness_m_for_volume,
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "measure_area_and_perimeter",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "area_and_perimeter": {
+                    "gross_area_m2": report.gross_area_m2,
+                    "holes_area_m2": report.holes_area_m2,
+                    "net_area_m2": report.net_area_m2,
+                    "outer_perimeter_m": report.outer_perimeter_m,
+                    "total_perimeter_with_holes_m": report.total_perimeter_with_holes_m,
+                    "centroid_m": report.centroid_m,
+                    "computed_volume_m3": report.computed_volume_m3,
+                    "per_entity_breakdown": report.per_entity_breakdown,
+                }
+            }));
+        }
+
+        if params.action == "measure_distance" {
+            let to_pt2 = |v: Option<&Vec<f64>>,
+                          name: &str|
+             -> Result<Option<[f64; 2]>, AutocadWorkflowError> {
+                let Some(arr) = v else { return Ok(None) };
+                if arr.len() < 2 || arr.len() > 3 || arr.iter().any(|x| !x.is_finite()) {
+                    return Err(AutocadWorkflowError::OperationFailed(
+                        CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                        format!("{name} must have 2 or 3 finite numbers."),
+                    ));
+                }
+                Ok(Some([arr[0], arr[1]]))
+            };
+            let p1 = to_pt2(params.point_1.as_ref(), "point_1")?;
+            let p2 = to_pt2(params.point_2.as_ref(), "point_2")?;
+            let report = cemp_dxf::measure_dxf_distance(
+                &safe_dxf,
+                unit_override,
+                p1,
+                p2,
+                params.handle_a.as_deref(),
+                params.handle_b.as_deref(),
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "measure_distance",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "distance_measurement": {
+                    "distance_2d_m": report.distance_2d_m,
+                    "delta_x_m": report.delta_x_m,
+                    "delta_y_m": report.delta_y_m,
+                    "angle_in_xy_deg": report.angle_in_xy_deg,
+                    "witness_point_a_m": report.witness_point_a_m,
+                    "witness_point_b_m": report.witness_point_b_m,
+                    "entities_intersect": report.entities_intersect,
+                }
+            }));
+        }
+
+        if params.action == "measure_angle_and_curvature" {
+            let ha = params.handle_a.as_deref().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                    "measure_angle_and_curvature requires handle_a.".into(),
+                )
+            })?;
+            let report = cemp_dxf::measure_dxf_angle_and_curvature(
+                &safe_dxf,
+                unit_override,
+                ha,
+                params.segment_index_a,
+                params.handle_b.as_deref(),
+                params.segment_index_b,
+                params.angular_tol_deg.unwrap_or(0.01),
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "measure_angle_and_curvature",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "angle_and_curvature": {
+                    "acute_angle_deg": report.acute_angle_deg,
+                    "obtuse_angle_deg": report.obtuse_angle_deg,
+                    "ccw_angle_deg": report.ccw_angle_deg,
+                    "is_parallel": report.is_parallel,
+                    "is_perpendicular": report.is_perpendicular,
+                    "intersection_point_m": report.intersection_point_m,
+                    "radius_m": report.radius_m,
+                    "diameter_m": report.diameter_m,
+                    "center_m": report.center_m,
+                    "sweep_angle_deg": report.sweep_angle_deg,
+                    "chord_length_m": report.chord_length_m,
+                    "arc_length_m": report.arc_length_m,
+                    "sagitta_m": report.sagitta_m,
+                }
+            }));
+        }
+
+        if params.action == "measure_section_properties_2d" {
+            let oh = params.outer_handle.as_deref().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                    "measure_section_properties_2d requires outer_handle.".into(),
+                )
+            })?;
+            let report = cemp_dxf::measure_dxf_section_properties_2d(
+                &safe_dxf,
+                unit_override,
+                oh,
+                params.inner_void_handles.as_deref().unwrap_or(&[]),
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "measure_section_properties_2d",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "section_properties_2d": report.properties,
+            }));
+        }
+
+        if params.action == "layer_and_entity_quantity_summary" {
+            let bbox = match (params.bbox_min, params.bbox_max) {
+                (Some(mn), Some(mx)) => Some(cemp_dxf::DxfBbox2 {
+                    min_x: mn[0],
+                    min_y: mn[1],
+                    max_x: mx[0],
+                    max_y: mx[1],
+                }),
+                _ => None,
+            };
+            let report = cemp_dxf::summarize_dxf_layer_and_entity_quantities(
+                &safe_dxf,
+                unit_override,
+                params.layer_filter.as_deref().unwrap_or(&[]),
+                bbox,
+                params.include_hatches_in_area.unwrap_or(false),
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "layer_and_entity_quantity_summary",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "layer_quantity_summary": {
+                    "include_hatches_in_area": report.include_hatches_in_area,
+                    "total_entities": report.total_entities,
+                    "total_open_length_m": report.total_open_length_m,
+                    "total_closed_perimeter_m": report.total_closed_perimeter_m,
+                    "total_closed_area_m2": report.total_closed_area_m2,
+                    "total_hatch_area_m2": report.total_hatch_area_m2,
+                    "effective_total_area_m2": report.effective_total_area_m2,
+                    "counts_by_type": report.counts_by_type,
+                    "block_counts": report.block_counts,
+                    "layers": report.layers,
+                },
+                "engineering_table": report.engineering_table,
+                "warnings": report.warnings,
+            }));
+        }
+
+        if params.action == "dimension_and_text_quantity_crosscheck" {
+            let report = cemp_dxf::crosscheck_dxf_annotations_and_quantities(
+                &safe_dxf,
+                unit_override,
+                params.annotation_layer_filter.as_deref().unwrap_or(&[]),
+                params.geometry_layer_filter.as_deref().unwrap_or(&[]),
+                params.area_rel_tolerance.unwrap_or(0.01),
+                params.length_abs_tolerance_m.unwrap_or(0.005),
+                params.max_search_radius_m.unwrap_or(5.0),
+            )
+            .map_err(map_dxf_err)?;
+            return Ok(serde_json::json!({
+                "action": "dimension_and_text_quantity_crosscheck",
+                "drawing_fingerprint": report.drawing_fingerprint,
+                "source_units": report.source_units,
+                "annotation_crosscheck": {
+                    "total_checked_annotations": report.total_checked_annotations,
+                    "verified_matches_count": report.verified_matches_count,
+                    "skipped_non_quantity_texts_count": report.skipped_non_quantity_texts_count,
+                    "verified_matches": report.verified_matches,
+                    "discrepancies": report.discrepancies,
+                    "unbound_annotations": report.unbound_annotations,
+                    "is_clean": report.is_clean,
+                }
+            }));
         }
 
         if let Some(ref hs) = params.handles {
@@ -1430,6 +1767,28 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
         header_row_index: params.header_row_index,
         target_table_id: params.target_table_id.as_deref(),
         column_unit_overrides: params.column_unit_overrides.as_ref(),
+        include_segment_breakdown: params.include_segment_breakdown,
+        outer_handles: params.outer_handles.as_ref(),
+        inner_hole_handles: params.inner_hole_handles.as_ref(),
+        ad_hoc_polygon: params.ad_hoc_polygon.as_ref(),
+        thickness_m_for_volume: params.thickness_m_for_volume,
+        point_1: params.point_1.as_ref(),
+        point_2: params.point_2.as_ref(),
+        handle_a: params.handle_a.as_deref(),
+        handle_b: params.handle_b.as_deref(),
+        segment_index_a: params.segment_index_a,
+        segment_index_b: params.segment_index_b,
+        angular_tol_deg: params.angular_tol_deg,
+        outer_handle: params.outer_handle.as_deref(),
+        inner_void_handles: params.inner_void_handles.as_ref(),
+        bbox_min: params.bbox_min,
+        bbox_max: params.bbox_max,
+        include_hatches_in_area: params.include_hatches_in_area,
+        annotation_layer_filter: params.annotation_layer_filter.as_ref(),
+        geometry_layer_filter: params.geometry_layer_filter.as_ref(),
+        area_rel_tolerance: params.area_rel_tolerance,
+        length_abs_tolerance_m: params.length_abs_tolerance_m,
+        max_search_radius_m: params.max_search_radius_m,
     };
     let mut val = execute_autocad_worker_json(
         workspace,
@@ -1489,6 +1848,38 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
                 if let Ok(table) =
                     cemp_dxf::build_bom_engineering_table(doc_label, group_tags, &bom_rows)
                 {
+                    if let Ok(tval) = serde_json::to_value(table) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("engineering_table".to_string(), tval);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if params.action == "layer_and_entity_quantity_summary" {
+        if let Some(raw_layers) = val
+            .get("layer_quantity_summary")
+            .and_then(|s| s.get("layers"))
+        {
+            if let Ok(layer_rows) =
+                serde_json::from_value::<Vec<cemp_dxf::DxfLayerQuantityRow>>(raw_layers.clone())
+            {
+                let doc_label = val
+                    .get("document_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("autocad");
+                let include_hatch = val
+                    .get("layer_quantity_summary")
+                    .and_then(|s| s.get("include_hatches_in_area"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Ok(table) = cemp_dxf::build_layer_quantity_engineering_table(
+                    doc_label,
+                    &layer_rows,
+                    include_hatch,
+                ) {
                     if let Ok(tval) = serde_json::to_value(table) {
                         if let Some(obj) = val.as_object_mut() {
                             obj.insert("engineering_table".to_string(), tval);

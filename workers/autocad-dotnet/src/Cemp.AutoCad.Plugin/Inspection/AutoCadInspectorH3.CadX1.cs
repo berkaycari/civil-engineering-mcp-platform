@@ -33,6 +33,16 @@ public static partial class AutoCadInspectorH3
         {
             return MeasureTableExtractToEngineeringTable(instanceId, request, editCounters);
         }
+        if (request.Action is "measure_curves"
+            or "measure_area_and_perimeter"
+            or "measure_distance"
+            or "measure_angle_and_curvature"
+            or "measure_section_properties_2d"
+            or "layer_and_entity_quantity_summary"
+            or "dimension_and_text_quantity_crosscheck")
+        {
+            return MeasureCadX5Analysis(instanceId, request, editCounters);
+        }
         Document targetDoc = ResolveTargetDocument(request.DocumentId, requireActive: false);
         Database db = targetDoc.Database;
         string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);

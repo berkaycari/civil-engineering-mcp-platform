@@ -416,7 +416,8 @@ public static class Program
             ("CadX1GeometrySolverPostconditionAndIpcSuite", CadX1Tests.RunAsync),
             ("CadX2LayerStyleBlockXrefAndDocUtilitiesSuite", CadX2Tests.RunAsync),
             ("CadX3SelectionAnnotationsTablesHatchesSuite", CadX3Tests.RunAsync),
-            ("CadX4LayoutViewportPlotAndNamedViewsSuite", CadX4Tests.RunAsync)
+            ("CadX4LayoutViewportPlotAndNamedViewsSuite", CadX4Tests.RunAsync),
+            ("CadX5MeasurementsSectionPropsAndCrosscheckSuite", CadX5Tests.RunAsync)
         };
 
         int passed = 0;

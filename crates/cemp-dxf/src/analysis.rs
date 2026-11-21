@@ -1,18 +1,23 @@
 //! 2D Intersection, OSNAP Extraction (`#76`) and Spatial Topology QA (`#82`) on DXF documents.
 
 use crate::cad_model::{
-    convert_dxf_entity, extract_block_definitions, extract_layer_records, resolve_drawing_units,
-    DxfCadEntity, DxfCadEntityKind,
+    convert_dxf_entity, convert_raw_hatch, extract_block_definitions, extract_layer_records,
+    resolve_drawing_units, strip_mtext_formatting, DxfCadEntity, DxfCadEntityKind,
 };
 use crate::error::DxfError;
 use crate::query::load_dxf_document;
+use crate::raw_scan::DxfRawCodePair;
 use crate::units::DxfDrawingUnits;
 use cemp_geometry::topology2d::{
-    audit_topology_2d, compute_curve_intersections_2d, curve_fence_intersections_2d,
-    curve_in_polygon_2d, curve_in_window_2d, extract_osnap_points_2d,
-    validate_boundaries_and_islands_2d, validate_simple_polygon_2d, Curve2d, ExtendMode,
-    IntersectionKind2d, OsnapKind, Pt2, TopologyAuditEntity, TopologyCollisionFinding,
-    TopologyDuplicateFinding, TopologyNearGapFinding, TopologyOvershootFinding, Vertex2d,
+    audit_topology_2d, closest_point_on_curve_2d, compute_curve_intersections_2d,
+    compute_section_properties_2d, curve_fence_intersections_2d, curve_in_polygon_2d,
+    curve_in_window_2d, extract_osnap_points_2d, measure_angle_and_curvature_2d,
+    measure_closed_area_and_perimeter_2d, measure_curve_metrics_2d, measure_distance_2d,
+    measure_single_closed_loop_2d, point_in_polygon_2d, validate_boundaries_and_islands_2d,
+    validate_simple_polygon_2d, Curve2d, CurveSegmentMetric2d, ExtendMode, IntersectionKind2d,
+    LoopAreaBreakdown2d, OsnapKind, Pt2, SectionProperties2d, TopologyAuditEntity,
+    TopologyCollisionFinding, TopologyDuplicateFinding, TopologyNearGapFinding,
+    TopologyOvershootFinding, Vertex2d,
 };
 use cemp_units::{
     EngineeringTable, EngineeringUnit, QuantityValue, TableCell, TableCellValue, TableColumn,
@@ -108,6 +113,22 @@ pub(crate) fn cad_entity_to_curve2d(cad: &DxfCadEntity) -> Option<Curve2d> {
             is_closed,
             ..
         } => Some(Curve2d::LwPolyline {
+            vertices: vertices
+                .iter()
+                .map(|v| Vertex2d {
+                    x: v.x_m,
+                    y: v.y_m,
+                    bulge: v.bulge,
+                })
+                .collect(),
+            closed: *is_closed,
+        }),
+        DxfCadEntityKind::Polyline {
+            vertices,
+            is_closed,
+            is_3d,
+            ..
+        } if !*is_3d => Some(Curve2d::LwPolyline {
             vertices: vertices
                 .iter()
                 .map(|v| Vertex2d {
@@ -2918,6 +2939,1812 @@ pub fn validate_dxf_boundary_closure_and_islands(
         island_containment_errors: rep.island_containment_errors,
         net_valid_area_m2: rep.net_valid_area_m2,
         total_findings,
+        is_clean,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// CAD-X5: Engineering Measurements, Quantity Takeoff & Geometry Cross-Checks
+// ---------------------------------------------------------------------------
+
+fn norm_handle_cadx5(s: &str) -> String {
+    let trimmed = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    let no_zero = trimmed.trim_start_matches('0');
+    if no_zero.is_empty() && !trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        no_zero.to_ascii_uppercase()
+    }
+}
+
+fn layer_matches_filter_cadx5(layer: &str, filter: &[String]) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let layer_upper = layer.trim().to_ascii_uppercase();
+    filter.iter().any(|f| {
+        let pat = f.trim();
+        if pat.is_empty() {
+            return false;
+        }
+        glob_match(&pat.to_ascii_uppercase(), &layer_upper)
+    })
+}
+
+/// Parses raw DXF `HATCH` boundary loops (`code 92..`) into `(is_external, Curve2d)` pairs.
+fn extract_raw_hatch_boundary_loops(
+    raw_pairs: &[DxfRawCodePair],
+    scale: f64,
+) -> Vec<(bool, Curve2d)> {
+    let mut loops = Vec::new();
+    let mut i = 0usize;
+    while i < raw_pairs.len() {
+        if raw_pairs[i].code == 92 {
+            let path_flag = raw_pairs[i].value.trim().parse::<i32>().unwrap_or(0);
+            let is_external = (path_flag & 1) != 0;
+            let is_polyline = (path_flag & 2) != 0;
+            i += 1;
+            if is_polyline {
+                let mut is_closed = true;
+                let mut count: Option<usize> = None;
+                let mut verts: Vec<Vertex2d> = Vec::new();
+                while i < raw_pairs.len() {
+                    let c = raw_pairs[i].code;
+                    if c == 92 || c == 75 || c == 97 || c == 98 {
+                        break;
+                    }
+                    let v = raw_pairs[i].value.trim();
+                    match c {
+                        73 => is_closed = v.parse::<i32>().unwrap_or(1) != 0,
+                        93 => count = v.parse::<usize>().ok(),
+                        10 => {
+                            let x = v.parse::<f64>().unwrap_or(0.0) * scale;
+                            verts.push(Vertex2d {
+                                x,
+                                y: 0.0,
+                                bulge: 0.0,
+                            });
+                        }
+                        20 => {
+                            if let Some(last) = verts.last_mut() {
+                                last.y = v.parse::<f64>().unwrap_or(0.0) * scale;
+                            }
+                        }
+                        42 => {
+                            if let Some(last) = verts.last_mut() {
+                                last.bulge = v.parse::<f64>().unwrap_or(0.0);
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                    if let Some(n) = count {
+                        if verts.len() >= n {
+                            // peek if next isn't code 20 or 42 for last vertex
+                            if i < raw_pairs.len() && !matches!(raw_pairs[i].code, 20 | 42) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if verts.len() >= 2 {
+                    loops.push((
+                        is_external,
+                        Curve2d::LwPolyline {
+                            vertices: verts,
+                            closed: is_closed,
+                        },
+                    ));
+                }
+                continue;
+            } else {
+                // Non-polyline boundary edge loop
+                let mut edge_pts: Vec<(Pt2, Pt2)> = Vec::new();
+                let mut circle_or_arc: Option<Curve2d> = None;
+                let mut cur_x1 = 0.0_f64;
+                let mut cur_y1 = 0.0_f64;
+                let mut cur_x2 = 0.0_f64;
+                let mut cur_y2 = 0.0_f64;
+                let mut edge_type: Option<i32> = None;
+                let mut rad = 0.0_f64;
+                let mut sa = 0.0_f64;
+                let mut ea = 0.0_f64;
+                let mut ccw = true;
+                let mut expected_edges: usize = 0;
+
+                let flush_edge = |etype: Option<i32>,
+                                  x1: f64,
+                                  y1: f64,
+                                  x2: f64,
+                                  y2: f64,
+                                  r: f64,
+                                  s: f64,
+                                  e: f64,
+                                  is_ccw: bool,
+                                  segs: &mut Vec<(Pt2, Pt2)>,
+                                  ca: &mut Option<Curve2d>| {
+                    match etype {
+                        Some(1) => segs.push((Pt2 { x: x1, y: y1 }, Pt2 { x: x2, y: y2 })),
+                        Some(2) if r > 0.0 => {
+                            let sweep = if is_ccw { e - s } else { s - e }.abs();
+                            if sweep >= 359.9 {
+                                *ca = Some(Curve2d::Circle {
+                                    center: Pt2 { x: x1, y: y1 },
+                                    radius: r,
+                                });
+                            } else {
+                                segs.push((
+                                    Pt2 {
+                                        x: x1 + r * s.to_radians().cos(),
+                                        y: y1 + r * s.to_radians().sin(),
+                                    },
+                                    Pt2 {
+                                        x: x1 + r * e.to_radians().cos(),
+                                        y: y1 + r * e.to_radians().sin(),
+                                    },
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                };
+
+                while i < raw_pairs.len() {
+                    let c = raw_pairs[i].code;
+                    if c == 92 || c == 75 || c == 97 || c == 98 {
+                        break;
+                    }
+                    let v = raw_pairs[i].value.trim();
+                    match c {
+                        93 => expected_edges = v.parse::<usize>().unwrap_or(0),
+                        72 => {
+                            flush_edge(
+                                edge_type,
+                                cur_x1,
+                                cur_y1,
+                                cur_x2,
+                                cur_y2,
+                                rad,
+                                sa,
+                                ea,
+                                ccw,
+                                &mut edge_pts,
+                                &mut circle_or_arc,
+                            );
+                            edge_type = v.parse::<i32>().ok();
+                            ccw = true;
+                        }
+                        10 => cur_x1 = v.parse::<f64>().unwrap_or(0.0) * scale,
+                        20 => cur_y1 = v.parse::<f64>().unwrap_or(0.0) * scale,
+                        11 => cur_x2 = v.parse::<f64>().unwrap_or(0.0) * scale,
+                        21 => cur_y2 = v.parse::<f64>().unwrap_or(0.0) * scale,
+                        40 => rad = v.parse::<f64>().unwrap_or(0.0) * scale,
+                        50 => sa = v.parse::<f64>().unwrap_or(0.0),
+                        51 => ea = v.parse::<f64>().unwrap_or(0.0),
+                        73 => ccw = v.parse::<i32>().unwrap_or(1) != 0,
+                        _ => {}
+                    }
+                    i += 1;
+                    if expected_edges > 0 && edge_pts.len() >= expected_edges {
+                        break;
+                    }
+                }
+                flush_edge(
+                    edge_type,
+                    cur_x1,
+                    cur_y1,
+                    cur_x2,
+                    cur_y2,
+                    rad,
+                    sa,
+                    ea,
+                    ccw,
+                    &mut edge_pts,
+                    &mut circle_or_arc,
+                );
+                if let Some(c) = circle_or_arc {
+                    loops.push((is_external, c));
+                } else if edge_pts.len() >= 2 {
+                    let verts = edge_pts
+                        .iter()
+                        .map(|(a, _)| Vertex2d {
+                            x: a.x,
+                            y: a.y,
+                            bulge: 0.0,
+                        })
+                        .collect();
+                    loops.push((
+                        is_external,
+                        Curve2d::LwPolyline {
+                            vertices: verts,
+                            closed: true,
+                        },
+                    ));
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    loops
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfCurveMeasurementEntity {
+    pub handle: String,
+    pub entity_type: String,
+    pub layer: String,
+    pub length_m: f64,
+    pub chord_length_m: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sagitta_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_angle_deg: Option<f64>,
+    pub is_closed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<CurveSegmentMetric2d>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfCurveMeasurementsReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub entities: Vec<DxfCurveMeasurementEntity>,
+    pub total_length_m: f64,
+    pub display_unit_totals: BTreeMap<String, f64>,
+}
+
+/// Measures handle-addressed 2D curve lengths, chords, radii, sagittas, and segment breakdowns (`#71`).
+pub fn measure_dxf_curves(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    handles: &[String],
+    include_segment_breakdown: bool,
+) -> Result<DxfCurveMeasurementsReport, DxfError> {
+    if handles.is_empty() {
+        return Err(DxfError::InvalidQuery(
+            "measure_curves requires at least one non-empty handle".into(),
+        ));
+    }
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut by_handle: BTreeMap<String, DxfCadEntity> = BTreeMap::new();
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        if let Some(ref h) = cad.handle {
+            by_handle.insert(norm_handle_cadx5(h), cad);
+        }
+    }
+
+    let mut out = Vec::with_capacity(handles.len());
+    let mut total_m = 0.0;
+    for raw_h in handles {
+        let hn = norm_handle_cadx5(raw_h);
+        let cad = by_handle.get(&hn).ok_or_else(|| {
+            DxfError::InvalidQuery(format!("Entity handle '{raw_h}' not found in DXF"))
+        })?;
+        let curve = cad_entity_to_curve2d(cad).ok_or_else(|| {
+            DxfError::InvalidQuery(format!(
+                "Entity '{raw_h}' ({}) is not a measurable 2D curve",
+                cad.entity_type
+            ))
+        })?;
+        let m = measure_curve_metrics_2d(&curve, include_segment_breakdown)?;
+        total_m += m.length_m;
+        out.push(DxfCurveMeasurementEntity {
+            handle: cad.handle.clone().unwrap_or_else(|| raw_h.clone()),
+            entity_type: cad.entity_type.clone(),
+            layer: cad.layer.clone(),
+            length_m: m.length_m,
+            chord_length_m: m.chord_length_m,
+            sagitta_m: m.sagitta_m,
+            radius_m: m.radius_m,
+            sweep_angle_deg: m.sweep_angle_deg,
+            is_closed: m.is_closed,
+            segments: m.segments,
+        });
+    }
+
+    let mut display_unit_totals = BTreeMap::new();
+    display_unit_totals.insert("m".to_string(), total_m);
+    display_unit_totals.insert("cm".to_string(), total_m * 100.0);
+    display_unit_totals.insert("mm".to_string(), total_m * 1000.0);
+    display_unit_totals.insert("ft".to_string(), total_m / 0.3048);
+    display_unit_totals.insert("in".to_string(), total_m / 0.0254);
+
+    Ok(DxfCurveMeasurementsReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        entities: out,
+        total_length_m: total_m,
+        display_unit_totals,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfAreaAndPerimeterReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub gross_area_m2: f64,
+    pub holes_area_m2: f64,
+    pub net_area_m2: f64,
+    pub outer_perimeter_m: f64,
+    pub total_perimeter_with_holes_m: f64,
+    pub centroid_m: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_volume_m3: Option<f64>,
+    pub per_entity_breakdown: Vec<LoopAreaBreakdown2d>,
+}
+
+/// Computes net area, island subtractions, perimeters, centroid, and optional volume (`#72`).
+pub fn measure_dxf_area_and_perimeter(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    outer_handles: &[String],
+    inner_hole_handles: &[String],
+    ad_hoc_polygon_m: Option<&[[f64; 2]]>,
+    thickness_m_for_volume: Option<f64>,
+) -> Result<DxfAreaAndPerimeterReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut curves_by_handle: BTreeMap<String, Curve2d> = BTreeMap::new();
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        if let Some(ref h) = cad.handle {
+            if let Some(c) = cad_entity_to_curve2d(&cad) {
+                curves_by_handle.insert(norm_handle_cadx5(h), c);
+            }
+        }
+    }
+    let mut hatch_loops_by_handle: BTreeMap<String, Vec<(bool, Curve2d)>> = BTreeMap::new();
+    for rh in &doc.raw_scan.model_hatches {
+        if let Some(ref h) = rh.handle {
+            let loops = extract_raw_hatch_boundary_loops(&rh.raw_pairs, scale);
+            if !loops.is_empty() {
+                hatch_loops_by_handle.insert(norm_handle_cadx5(h), loops);
+            }
+        }
+    }
+
+    let mut outer: Vec<(String, Curve2d)> = Vec::new();
+    let mut holes: Vec<(String, Curve2d)> = Vec::new();
+
+    if let Some(poly_pts) = ad_hoc_polygon_m {
+        if poly_pts.len() < 3 {
+            return Err(DxfError::InvalidQuery(
+                "ad_hoc_polygon requires at least 3 XY coordinates".into(),
+            ));
+        }
+        outer.push((
+            "AD_HOC_POLYGON".to_string(),
+            Curve2d::LwPolyline {
+                vertices: poly_pts
+                    .iter()
+                    .map(|&[x, y]| Vertex2d { x, y, bulge: 0.0 })
+                    .collect(),
+                closed: true,
+            },
+        ));
+    } else {
+        if outer_handles.is_empty() {
+            return Err(DxfError::InvalidQuery(
+                "measure_area_and_perimeter requires outer_handles or ad_hoc_polygon".into(),
+            ));
+        }
+        for raw_h in outer_handles {
+            let hn = norm_handle_cadx5(raw_h);
+            if let Some(c) = curves_by_handle.get(&hn) {
+                outer.push((raw_h.clone(), c.clone()));
+            } else if let Some(hloops) = hatch_loops_by_handle.get(&hn) {
+                let mut found_ext = false;
+                for (is_ext, c) in hloops {
+                    if *is_ext || !found_ext {
+                        outer.push((raw_h.clone(), c.clone()));
+                        found_ext = true;
+                    } else {
+                        holes.push((format!("{raw_h}:island"), c.clone()));
+                    }
+                }
+            } else {
+                return Err(DxfError::InvalidQuery(format!(
+                    "Outer closed entity '{raw_h}' not found or has no closed 2D loop"
+                )));
+            }
+        }
+    }
+
+    for raw_h in inner_hole_handles {
+        let hn = norm_handle_cadx5(raw_h);
+        let c = curves_by_handle.get(&hn).ok_or_else(|| {
+            DxfError::InvalidQuery(format!(
+                "Inner hole entity '{raw_h}' not found or not a closed curve"
+            ))
+        })?;
+        holes.push((raw_h.clone(), c.clone()));
+    }
+
+    let rep = measure_closed_area_and_perimeter_2d(&outer, &holes, thickness_m_for_volume)?;
+    Ok(DxfAreaAndPerimeterReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        gross_area_m2: rep.gross_area_m2,
+        holes_area_m2: rep.holes_area_m2,
+        net_area_m2: rep.net_area_m2,
+        outer_perimeter_m: rep.outer_perimeter_m,
+        total_perimeter_with_holes_m: rep.total_perimeter_with_holes_m,
+        centroid_m: [rep.centroid_m.x, rep.centroid_m.y],
+        computed_volume_m3: rep.computed_volume_m3,
+        per_entity_breakdown: rep.per_entity_breakdown,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfDistanceReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub distance_2d_m: f64,
+    pub delta_x_m: f64,
+    pub delta_y_m: f64,
+    pub angle_in_xy_deg: f64,
+    pub witness_point_a_m: [f64; 2],
+    pub witness_point_b_m: [f64; 2],
+    pub entities_intersect: bool,
+}
+
+/// Measures point-to-point, point-to-curve, or curve-to-curve minimum 2D clearance (`#73`).
+pub fn measure_dxf_distance(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    point_1_m: Option<[f64; 2]>,
+    point_2_m: Option<[f64; 2]>,
+    handle_a: Option<&str>,
+    handle_b: Option<&str>,
+) -> Result<DxfDistanceReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let lookup_curve = |raw_h: &str| -> Result<Curve2d, DxfError> {
+        let hn = norm_handle_cadx5(raw_h);
+        for ent in doc.drawing.entities() {
+            let cad = convert_dxf_entity(ent, scale, &tol)?;
+            if cad.handle.as_deref().map(norm_handle_cadx5).as_deref() == Some(hn.as_str()) {
+                return cad_entity_to_curve2d(&cad).ok_or_else(|| {
+                    DxfError::InvalidQuery(format!(
+                        "Entity '{raw_h}' ({}) cannot be converted to a 2D curve",
+                        cad.entity_type
+                    ))
+                });
+            }
+        }
+        Err(DxfError::InvalidQuery(format!(
+            "Entity handle '{raw_h}' not found"
+        )))
+    };
+
+    let mut c_a_opt = handle_a.map(lookup_curve).transpose()?;
+    let mut c_b_opt = handle_b.map(lookup_curve).transpose()?;
+    let p1 = point_1_m.map(|[x, y]| Pt2 { x, y });
+    let p2 = point_2_m.map(|[x, y]| Pt2 { x, y });
+
+    // Normalize single point + handle_b case smoothly into (p1, handle_a)
+    if p1.is_some() && p2.is_none() && c_a_opt.is_none() && c_b_opt.is_some() {
+        c_a_opt = c_b_opt.take();
+    }
+    let eff_p1 = if p1.is_none() && p2.is_some() && c_a_opt.is_some() && c_b_opt.is_none() {
+        p2
+    } else {
+        p1
+    };
+
+    let m = measure_distance_2d(
+        eff_p1,
+        if eff_p1 == p2 { None } else { p2 },
+        c_a_opt.as_ref(),
+        c_b_opt.as_ref(),
+    )?;
+
+    Ok(DxfDistanceReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        distance_2d_m: m.distance_2d_m,
+        delta_x_m: m.delta_x_m,
+        delta_y_m: m.delta_y_m,
+        angle_in_xy_deg: m.angle_in_xy_deg,
+        witness_point_a_m: [m.witness_point_a_m.x, m.witness_point_a_m.y],
+        witness_point_b_m: [m.witness_point_b_m.x, m.witness_point_b_m.y],
+        entities_intersect: m.entities_intersect,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfAngleAndCurvatureReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acute_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obtuse_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccw_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_parallel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_perpendicular: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intersection_point_m: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_m: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chord_length_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc_length_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sagitta_m: Option<f64>,
+}
+
+/// Measures inter-segment angles/parallelism/perpendicularity and arc/circle curvature (`#74`).
+pub fn measure_dxf_angle_and_curvature(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    handle_a: &str,
+    segment_index_a: Option<usize>,
+    handle_b: Option<&str>,
+    segment_index_b: Option<usize>,
+    angular_tol_deg: f64,
+) -> Result<DxfAngleAndCurvatureReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut by_handle: BTreeMap<String, Curve2d> = BTreeMap::new();
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        if let Some(ref h) = cad.handle {
+            if let Some(c) = cad_entity_to_curve2d(&cad) {
+                by_handle.insert(norm_handle_cadx5(h), c);
+            }
+        }
+    }
+
+    let curve_a = by_handle.get(&norm_handle_cadx5(handle_a)).ok_or_else(|| {
+        DxfError::InvalidQuery(format!("Entity '{handle_a}' not found or not a curve"))
+    })?;
+    let curve_b = if let Some(hb) = handle_b {
+        Some(by_handle.get(&norm_handle_cadx5(hb)).ok_or_else(|| {
+            DxfError::InvalidQuery(format!("Entity '{hb}' not found or not a curve"))
+        })?)
+    } else {
+        None
+    };
+
+    let rep = measure_angle_and_curvature_2d(
+        curve_a,
+        segment_index_a,
+        curve_b,
+        segment_index_b,
+        angular_tol_deg,
+    )?;
+
+    Ok(DxfAngleAndCurvatureReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        acute_angle_deg: rep.acute_angle_deg,
+        obtuse_angle_deg: rep.obtuse_angle_deg,
+        ccw_angle_deg: rep.ccw_angle_deg,
+        is_parallel: rep.is_parallel,
+        is_perpendicular: rep.is_perpendicular,
+        intersection_point_m: rep.intersection_point_m.map(|p| [p.x, p.y]),
+        radius_m: rep.radius_m,
+        diameter_m: rep.diameter_m,
+        center_m: rep.center_m.map(|p| [p.x, p.y]),
+        sweep_angle_deg: rep.sweep_angle_deg,
+        chord_length_m: rep.chord_length_m,
+        arc_length_m: rep.arc_length_m,
+        sagitta_m: rep.sagitta_m,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfSectionPropertiesReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    #[serde(flatten)]
+    pub properties: SectionProperties2d,
+}
+
+/// Computes exact planar 2D cross-section properties ($A, P, \bar{x}, \bar{y}, I_{xx}, I_{yy}, I_{xy}, I_1, I_2, r_x, r_y, W_{\min}$) (`#75`).
+pub fn measure_dxf_section_properties_2d(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    outer_handle: &str,
+    inner_void_handles: &[String],
+) -> Result<DxfSectionPropertiesReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut curves_by_handle: BTreeMap<String, Curve2d> = BTreeMap::new();
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        if let Some(ref h) = cad.handle {
+            if let Some(c) = cad_entity_to_curve2d(&cad) {
+                curves_by_handle.insert(norm_handle_cadx5(h), c);
+            }
+        }
+    }
+    let mut hatch_loops_by_handle: BTreeMap<String, Vec<(bool, Curve2d)>> = BTreeMap::new();
+    for rh in &doc.raw_scan.model_hatches {
+        if let Some(ref h) = rh.handle {
+            let loops = extract_raw_hatch_boundary_loops(&rh.raw_pairs, scale);
+            if !loops.is_empty() {
+                hatch_loops_by_handle.insert(norm_handle_cadx5(h), loops);
+            }
+        }
+    }
+
+    let hn_outer = norm_handle_cadx5(outer_handle);
+    let mut voids: Vec<Curve2d> = Vec::new();
+    let outer_curve = if let Some(c) = curves_by_handle.get(&hn_outer) {
+        c.clone()
+    } else if let Some(hloops) = hatch_loops_by_handle.get(&hn_outer) {
+        let mut ext: Option<Curve2d> = None;
+        for (is_ext, c) in hloops {
+            if *is_ext && ext.is_none() {
+                ext = Some(c.clone());
+            } else {
+                voids.push(c.clone());
+            }
+        }
+        ext.ok_or_else(|| {
+            DxfError::InvalidQuery(format!(
+                "HATCH '{outer_handle}' has no reconstructible outer loop"
+            ))
+        })?
+    } else {
+        return Err(DxfError::InvalidQuery(format!(
+            "Outer closed section boundary '{outer_handle}' not found or unsupported"
+        )));
+    };
+
+    for vh in inner_void_handles {
+        let c = curves_by_handle
+            .get(&norm_handle_cadx5(vh))
+            .ok_or_else(|| {
+                DxfError::InvalidQuery(format!("Inner void entity '{vh}' not found or unsupported"))
+            })?;
+        voids.push(c.clone());
+    }
+
+    let props = compute_section_properties_2d(&outer_curve, &voids)?;
+    Ok(DxfSectionPropertiesReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        properties: props,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfLayerQuantityRow {
+    pub layer: String,
+    pub entity_count: usize,
+    pub open_curve_count: usize,
+    pub closed_curve_count: usize,
+    pub total_open_length_m: f64,
+    pub total_closed_perimeter_m: f64,
+    pub total_closed_area_m2: f64,
+    pub hatch_count: usize,
+    pub hatch_area_m2: f64,
+    pub counts_by_type: BTreeMap<String, usize>,
+    pub block_counts: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfLayerQuantitySummaryReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub include_hatches_in_area: bool,
+    pub total_entities: usize,
+    pub total_open_length_m: f64,
+    pub total_closed_perimeter_m: f64,
+    pub total_closed_area_m2: f64,
+    pub total_hatch_area_m2: f64,
+    pub effective_total_area_m2: f64,
+    pub counts_by_type: BTreeMap<String, usize>,
+    pub block_counts: BTreeMap<String, usize>,
+    pub layers: Vec<DxfLayerQuantityRow>,
+    pub engineering_table: EngineeringTable,
+    pub warnings: Vec<String>,
+}
+
+/// Builds a validated `EngineeringTable` from per-layer takeoff rows (`#77`).
+pub fn build_layer_quantity_engineering_table(
+    doc_label: &str,
+    rows: &[DxfLayerQuantityRow],
+    include_hatches_in_area: bool,
+) -> Result<EngineeringTable, DxfError> {
+    let columns = vec![
+        TableColumn {
+            id: "layer".into(),
+            name: "Layer".into(),
+            data_type: TableDataType::Text,
+            required: true,
+        },
+        TableColumn {
+            id: "entity_count".into(),
+            name: "Entities".into(),
+            data_type: TableDataType::Integer,
+            required: true,
+        },
+        TableColumn {
+            id: "open_curve_count".into(),
+            name: "Open Curves".into(),
+            data_type: TableDataType::Integer,
+            required: true,
+        },
+        TableColumn {
+            id: "closed_curve_count".into(),
+            name: "Closed Loops".into(),
+            data_type: TableDataType::Integer,
+            required: true,
+        },
+        TableColumn {
+            id: "open_length_m".into(),
+            name: "Open Length".into(),
+            data_type: TableDataType::Quantity(EngineeringUnit::M),
+            required: true,
+        },
+        TableColumn {
+            id: "closed_perimeter_m".into(),
+            name: "Closed Perimeter".into(),
+            data_type: TableDataType::Quantity(EngineeringUnit::M),
+            required: true,
+        },
+        TableColumn {
+            id: "closed_area_m2".into(),
+            name: if include_hatches_in_area {
+                "Effective Area (incl. Hatch)".into()
+            } else {
+                "Closed Area".into()
+            },
+            data_type: TableDataType::Quantity(EngineeringUnit::M2),
+            required: true,
+        },
+        TableColumn {
+            id: "hatch_area_m2".into(),
+            name: "Hatch Area".into(),
+            data_type: TableDataType::Quantity(EngineeringUnit::M2),
+            required: true,
+        },
+        TableColumn {
+            id: "block_insert_count".into(),
+            name: "Block Inserts".into(),
+            data_type: TableDataType::Integer,
+            required: true,
+        },
+    ];
+
+    let mut table = EngineeringTable::new(TableDefinition {
+        id: format!(
+            "cad_takeoff_{}",
+            doc_label.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        ),
+        name: "CAD Layer & Entity Quantity Takeoff".into(),
+        worksheet: "CAD_TAKEOFF".into(),
+        columns,
+        provenance: None,
+    });
+
+    for (idx, r) in rows.iter().enumerate() {
+        let block_total: usize = r.block_counts.values().sum();
+        let reported_area = if include_hatches_in_area {
+            r.total_closed_area_m2 + r.hatch_area_m2
+        } else {
+            r.total_closed_area_m2
+        };
+        table.add_row(TableRow {
+            id: format!("layer_row_{}", idx + 1),
+            cells: vec![
+                TableCell {
+                    value: TableCellValue::Text(r.layer.clone()),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Integer(r.entity_count as i64),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Integer(r.open_curve_count as i64),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Integer(r.closed_curve_count as i64),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Quantity(
+                        QuantityValue::new(r.total_open_length_m, EngineeringUnit::M)
+                            .map_err(|e| DxfError::MutationError(e.to_string()))?,
+                    ),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Quantity(
+                        QuantityValue::new(r.total_closed_perimeter_m, EngineeringUnit::M)
+                            .map_err(|e| DxfError::MutationError(e.to_string()))?,
+                    ),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Quantity(
+                        QuantityValue::new(reported_area, EngineeringUnit::M2)
+                            .map_err(|e| DxfError::MutationError(e.to_string()))?,
+                    ),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Quantity(
+                        QuantityValue::new(r.hatch_area_m2, EngineeringUnit::M2)
+                            .map_err(|e| DxfError::MutationError(e.to_string()))?,
+                    ),
+                    source: None,
+                },
+                TableCell {
+                    value: TableCellValue::Integer(block_total as i64),
+                    source: None,
+                },
+            ],
+        });
+    }
+
+    let diags = table.validate();
+    if let Some(first) = diags.first() {
+        return Err(DxfError::MutationError(format!(
+            "CAD quantity summary EngineeringTable failed validation: {}",
+            first.message
+        )));
+    }
+    Ok(table)
+}
+
+/// Computes single-pass layer-by-layer open lengths, closed areas/perimeters, separate HATCH areas, and block counts (`#77`).
+pub fn summarize_dxf_layer_and_entity_quantities(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    layer_filter: &[String],
+    bbox_m: Option<DxfBbox2>,
+    include_hatches_in_area: bool,
+) -> Result<DxfLayerQuantitySummaryReport, DxfError> {
+    if let Some(ref b) = bbox_m {
+        if !b.min_x.is_finite()
+            || !b.min_y.is_finite()
+            || !b.max_x.is_finite()
+            || !b.max_y.is_finite()
+            || b.min_x > b.max_x
+            || b.min_y > b.max_y
+        {
+            return Err(DxfError::InvalidQuery(
+                "bbox must have finite min <= max".into(),
+            ));
+        }
+    }
+
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut per_layer: BTreeMap<String, DxfLayerQuantityRow> = BTreeMap::new();
+    fn ensure_layer_row<'a>(
+        map: &'a mut BTreeMap<String, DxfLayerQuantityRow>,
+        layer: &str,
+    ) -> &'a mut DxfLayerQuantityRow {
+        map.entry(layer.to_string())
+            .or_insert_with(|| DxfLayerQuantityRow {
+                layer: layer.to_string(),
+                entity_count: 0,
+                open_curve_count: 0,
+                closed_curve_count: 0,
+                total_open_length_m: 0.0,
+                total_closed_perimeter_m: 0.0,
+                total_closed_area_m2: 0.0,
+                hatch_count: 0,
+                hatch_area_m2: 0.0,
+                counts_by_type: BTreeMap::new(),
+                block_counts: BTreeMap::new(),
+            })
+    }
+
+    let mut warnings = Vec::new();
+    let mut total_entities = 0usize;
+    let mut grand_open_len = 0.0;
+    let mut grand_closed_perim = 0.0;
+    let mut grand_closed_area = 0.0;
+    let mut grand_hatch_area = 0.0;
+    let mut grand_types: BTreeMap<String, usize> = BTreeMap::new();
+    let mut grand_blocks: BTreeMap<String, usize> = BTreeMap::new();
+
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        if !layer_matches_filter_cadx5(&cad.layer, layer_filter) {
+            continue;
+        }
+        if let Some(ref b) = bbox_m {
+            if let Some(ref eb) = cad.bbox {
+                if eb.max.x.value() < b.min_x - 1e-9
+                    || eb.min.x.value() > b.max_x + 1e-9
+                    || eb.max.y.value() < b.min_y - 1e-9
+                    || eb.min.y.value() > b.max_y + 1e-9
+                {
+                    continue;
+                }
+            }
+        }
+
+        total_entities += 1;
+        *grand_types.entry(cad.entity_type.clone()).or_insert(0) += 1;
+        let row = ensure_layer_row(&mut per_layer, &cad.layer);
+        row.entity_count += 1;
+        *row.counts_by_type
+            .entry(cad.entity_type.clone())
+            .or_insert(0) += 1;
+
+        if let DxfCadEntityKind::Insert {
+            ref block_name,
+            column_count,
+            row_count,
+            ..
+        } = cad.kind
+        {
+            let copies = (column_count.max(1) as usize) * (row_count.max(1) as usize);
+            *row.block_counts.entry(block_name.clone()).or_insert(0) += copies;
+            *grand_blocks.entry(block_name.clone()).or_insert(0) += copies;
+            continue;
+        }
+
+        if let Some(curve) = cad_entity_to_curve2d(&cad) {
+            if matches!(curve, Curve2d::Ray { .. } | Curve2d::XLine { .. }) {
+                continue;
+            }
+            if let Ok(cm) = measure_curve_metrics_2d(&curve, false) {
+                if cm.is_closed {
+                    if let Ok((area, perim, _)) = measure_single_closed_loop_2d(&curve) {
+                        row.closed_curve_count += 1;
+                        row.total_closed_area_m2 += area;
+                        row.total_closed_perimeter_m += perim;
+                        grand_closed_area += area;
+                        grand_closed_perim += perim;
+                    } else {
+                        row.open_curve_count += 1;
+                        row.total_open_length_m += cm.length_m;
+                        grand_open_len += cm.length_m;
+                    }
+                } else {
+                    row.open_curve_count += 1;
+                    row.total_open_length_m += cm.length_m;
+                    grand_open_len += cm.length_m;
+                }
+            }
+        }
+    }
+
+    for rh in &doc.raw_scan.model_hatches {
+        if !layer_matches_filter_cadx5(&rh.layer, layer_filter) {
+            continue;
+        }
+        let cad_h = convert_raw_hatch(rh, scale, &tol)?;
+        if let Some(ref b) = bbox_m {
+            if let Some(ref eb) = cad_h.bbox {
+                if eb.max.x.value() < b.min_x - 1e-9
+                    || eb.min.x.value() > b.max_x + 1e-9
+                    || eb.max.y.value() < b.min_y - 1e-9
+                    || eb.min.y.value() > b.max_y + 1e-9
+                {
+                    continue;
+                }
+            }
+        }
+        total_entities += 1;
+        *grand_types.entry("HATCH".to_string()).or_insert(0) += 1;
+        let row = ensure_layer_row(&mut per_layer, &rh.layer);
+        row.entity_count += 1;
+        *row.counts_by_type.entry("HATCH".to_string()).or_insert(0) += 1;
+        row.hatch_count += 1;
+
+        let loops = extract_raw_hatch_boundary_loops(&rh.raw_pairs, scale);
+        if loops.is_empty() {
+            warnings.push(format!(
+                "HATCH {:?} on layer '{}' has no offline reconstructible boundary loop; area=0 in DXF mode",
+                rh.handle, rh.layer
+            ));
+        } else {
+            let mut ext_area = 0.0;
+            let mut hole_area = 0.0;
+            for (is_ext, c) in &loops {
+                if let Ok((a, _, _)) = measure_single_closed_loop_2d(c) {
+                    if *is_ext || ext_area == 0.0 {
+                        ext_area += a;
+                    } else {
+                        hole_area += a;
+                    }
+                }
+            }
+            let h_area = (ext_area - hole_area).max(0.0);
+            row.hatch_area_m2 += h_area;
+            grand_hatch_area += h_area;
+        }
+    }
+
+    let layers: Vec<DxfLayerQuantityRow> = per_layer.into_values().collect();
+    let table =
+        build_layer_quantity_engineering_table(&doc.fingerprint, &layers, include_hatches_in_area)?;
+    let effective_total_area_m2 = if include_hatches_in_area {
+        grand_closed_area + grand_hatch_area
+    } else {
+        grand_closed_area
+    };
+
+    Ok(DxfLayerQuantitySummaryReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        include_hatches_in_area,
+        total_entities,
+        total_open_length_m: grand_open_len,
+        total_closed_perimeter_m: grand_closed_perim,
+        total_closed_area_m2: grand_closed_area,
+        total_hatch_area_m2: grand_hatch_area,
+        effective_total_area_m2,
+        counts_by_type: grand_types,
+        block_counts: grand_blocks,
+        layers,
+        engineering_table: table,
+        warnings,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParsedCalloutQuantity {
+    Area {
+        area_m2: f64,
+    },
+    RectangularSection {
+        width_m: f64,
+        height_m: f64,
+        expected_area_m2: f64,
+    },
+    Length {
+        length_m: f64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfAnnotationCrosscheckMatch {
+    pub annotation_handle: String,
+    pub annotation_layer: String,
+    pub raw_text: String,
+    pub callout_kind: String,
+    pub parsed_value: f64,
+    pub measured_value: f64,
+    pub unit: String,
+    pub geometry_handle: String,
+    pub delta: f64,
+    pub rel_error: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfAnnotationCrosscheckDiscrepancy {
+    pub annotation_handle: String,
+    pub annotation_layer: String,
+    pub raw_text: String,
+    pub callout_kind: String,
+    pub parsed_value: f64,
+    pub measured_value: f64,
+    pub unit: String,
+    pub geometry_handle: String,
+    pub delta: f64,
+    pub rel_error: f64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfUnboundAnnotation {
+    pub annotation_handle: String,
+    pub annotation_layer: String,
+    pub raw_text: String,
+    pub location_m: [f64; 2],
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfAnnotationCrosscheckReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub total_checked_annotations: usize,
+    pub verified_matches_count: usize,
+    pub skipped_non_quantity_texts_count: usize,
+    pub verified_matches: Vec<DxfAnnotationCrosscheckMatch>,
+    pub discrepancies: Vec<DxfAnnotationCrosscheckDiscrepancy>,
+    pub unbound_annotations: Vec<DxfUnboundAnnotation>,
+    pub is_clean: bool,
+}
+
+fn normalize_decimal_commas(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    for i in 0..chars.len() {
+        if chars[i] == ','
+            && i > 0
+            && i + 1 < chars.len()
+            && chars[i - 1].is_ascii_digit()
+            && chars[i + 1].is_ascii_digit()
+        {
+            out.push('.');
+        } else {
+            out.push(chars[i]);
+        }
+    }
+    out
+}
+
+fn read_leading_number(s: &str) -> Option<(f64, &str)> {
+    let trimmed = s.trim_start();
+    let mut end = 0usize;
+    let mut has_digit = false;
+    let mut seen_dot = false;
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_ascii_digit() {
+            has_digit = true;
+            end = idx + ch.len_utf8();
+        } else if ch == '.' && !seen_dot {
+            seen_dot = true;
+            end = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if !has_digit {
+        return None;
+    }
+    let val = trimmed[..end]
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())?;
+    Some((val, &trimmed[end..]))
+}
+
+/// Parses structured engineering callouts (`24.5 m²`, `A=24.5 m2`, `300x500 mm`, `L=4.50 m`) without guessing.
+pub fn parse_engineering_callout_text(raw: &str) -> Option<ParsedCalloutQuantity> {
+    let clean = normalize_decimal_commas(&strip_mtext_formatting(raw));
+    let lower = clean.to_ascii_lowercase();
+
+    // 1. Explicit area expressions: "<num> m2 / m² / cm2 / mm2 / sqm" or "A=..." / "Alan=..."
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            if let Some((v1, rest1)) = read_leading_number(&lower[i..]) {
+                let r1 = rest1.trim_start();
+                if r1.starts_with("m²") || r1.starts_with("m2") || r1.starts_with("sqm") {
+                    return Some(ParsedCalloutQuantity::Area { area_m2: v1 });
+                }
+                if r1.starts_with("cm²") || r1.starts_with("cm2") {
+                    return Some(ParsedCalloutQuantity::Area { area_m2: v1 * 1e-4 });
+                }
+                if r1.starts_with("mm²") || r1.starts_with("mm2") {
+                    return Some(ParsedCalloutQuantity::Area { area_m2: v1 * 1e-6 });
+                }
+            }
+        }
+    }
+
+    // 2. Explicit length callouts: "L=..." or "L = ..."
+    if let Some(pos) = lower.find("l=").or_else(|| lower.find("l =")) {
+        let after = lower[pos..].split_once('=').map(|(_, r)| r).unwrap_or("");
+        if let Some((val, rest)) = read_leading_number(after) {
+            let unit_rest = rest.trim_start();
+            let len_m = if unit_rest.starts_with("mm") {
+                val * 0.001
+            } else if unit_rest.starts_with("cm") {
+                val * 0.01
+            } else {
+                val
+            };
+            return Some(ParsedCalloutQuantity::Length { length_m: len_m });
+        }
+    }
+
+    // 3. Rectangular section callouts: "<w> x <h> [mm|cm|m]"
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            if let Some((w_raw, rest_w)) = read_leading_number(&lower[i..]) {
+                let sep = rest_w.trim_start();
+                let after_sep = if let Some(r) = sep.strip_prefix('x') {
+                    r
+                } else if let Some(r) = sep.strip_prefix('×') {
+                    r
+                } else if let Some(r) = sep.strip_prefix('*') {
+                    r
+                } else {
+                    continue;
+                };
+                if let Some((h_raw, rest_h)) = read_leading_number(after_sep) {
+                    let u = rest_h.trim_start();
+                    let factor = if u.starts_with("mm") {
+                        0.001
+                    } else if u.starts_with("cm") {
+                        0.01
+                    } else if u.starts_with("m") && !u[1..].starts_with(char::is_alphabetic) {
+                        1.0
+                    } else if w_raw >= 100.0 && h_raw >= 100.0 {
+                        0.001
+                    } else if w_raw >= 10.0 && h_raw >= 10.0 {
+                        0.01
+                    } else {
+                        1.0
+                    };
+                    let width_m = w_raw * factor;
+                    let height_m = h_raw * factor;
+                    return Some(ParsedCalloutQuantity::RectangularSection {
+                        width_m,
+                        height_m,
+                        expected_area_m2: width_m * height_m,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Standalone area label ("A = 24.5", "Alan = 24.5")
+    for prefix in ["alan=", "alan =", "area=", "area =", "a=", "a ="] {
+        if let Some(pos) = lower.find(prefix) {
+            if let Some((val, _)) = read_leading_number(&lower[pos + prefix.len()..]) {
+                return Some(ParsedCalloutQuantity::Area { area_m2: val });
+            }
+        }
+    }
+
+    // 5. Standalone explicit length "<num> mm / cm / m"
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            if let Some((val, rest)) = read_leading_number(&lower[i..]) {
+                let r = rest.trim_start();
+                if r.starts_with("mm") {
+                    return Some(ParsedCalloutQuantity::Length {
+                        length_m: val * 0.001,
+                    });
+                }
+                if r.starts_with("cm") {
+                    return Some(ParsedCalloutQuantity::Length {
+                        length_m: val * 0.01,
+                    });
+                }
+                if r.starts_with('m') && !r[1..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
+                    return Some(ParsedCalloutQuantity::Length { length_m: val });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn looks_like_malformed_quantity_callout(raw: &str) -> bool {
+    let lower = strip_mtext_formatting(raw).to_ascii_lowercase();
+    (lower.contains("m2")
+        || lower.contains("m²")
+        || lower.contains("l=")
+        || lower.contains("area="))
+        && !lower.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Cross-checks engineering text/MTEXT/DIMENSION callouts against underlying DXF 2D geometry (`#78`).
+#[allow(clippy::too_many_arguments)]
+pub fn crosscheck_dxf_annotations_and_quantities(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    annotation_layer_filter: &[String],
+    geometry_layer_filter: &[String],
+    area_rel_tolerance: f64,
+    length_abs_tolerance_m: f64,
+    max_search_radius_m: f64,
+) -> Result<DxfAnnotationCrosscheckReport, DxfError> {
+    if !area_rel_tolerance.is_finite() || area_rel_tolerance <= 0.0 {
+        return Err(DxfError::InvalidQuery(
+            "area_rel_tolerance must be finite and > 0".into(),
+        ));
+    }
+    if !length_abs_tolerance_m.is_finite() || length_abs_tolerance_m <= 0.0 {
+        return Err(DxfError::InvalidQuery(
+            "length_abs_tolerance_m must be finite and > 0".into(),
+        ));
+    }
+    if !max_search_radius_m.is_finite() || max_search_radius_m <= 0.0 {
+        return Err(DxfError::InvalidQuery(
+            "max_search_radius_m must be finite and > 0".into(),
+        ));
+    }
+
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    struct ClosedLoopGeom {
+        handle: String,
+        curve: Curve2d,
+        area_m2: f64,
+        centroid: Pt2,
+        samples: Vec<Pt2>,
+        bbox_wh: (f64, f64),
+    }
+
+    struct OpenCurveGeom {
+        handle: String,
+        curve: Curve2d,
+        length_m: f64,
+    }
+
+    struct AnnotCandidate {
+        handle: String,
+        layer: String,
+        raw_text: String,
+        location: Pt2,
+        dim_actual_m: Option<f64>,
+    }
+
+    let mut closed_loops: Vec<ClosedLoopGeom> = Vec::new();
+    let mut open_curves: Vec<OpenCurveGeom> = Vec::new();
+    let mut annots: Vec<AnnotCandidate> = Vec::new();
+
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        let handle = cad.handle.clone().unwrap_or_default();
+
+        if layer_matches_filter_cadx5(&cad.layer, annotation_layer_filter) {
+            match &cad.kind {
+                DxfCadEntityKind::Text {
+                    value, location, ..
+                } => {
+                    annots.push(AnnotCandidate {
+                        handle: handle.clone(),
+                        layer: cad.layer.clone(),
+                        raw_text: value.clone(),
+                        location: Pt2 {
+                            x: location.x.value(),
+                            y: location.y.value(),
+                        },
+                        dim_actual_m: None,
+                    });
+                }
+                DxfCadEntityKind::MText {
+                    plain_text,
+                    raw_text,
+                    insertion_point,
+                    ..
+                } => {
+                    let txt = if plain_text.is_empty() {
+                        strip_mtext_formatting(raw_text)
+                    } else {
+                        plain_text.clone()
+                    };
+                    annots.push(AnnotCandidate {
+                        handle: handle.clone(),
+                        layer: cad.layer.clone(),
+                        raw_text: txt,
+                        location: Pt2 {
+                            x: insertion_point.x.value(),
+                            y: insertion_point.y.value(),
+                        },
+                        dim_actual_m: None,
+                    });
+                }
+                DxfCadEntityKind::Dimension {
+                    actual_measurement,
+                    override_text: Some(ov),
+                    is_text_overridden,
+                    text_mid_point,
+                    ..
+                } if *is_text_overridden && !ov.trim().is_empty() => {
+                    annots.push(AnnotCandidate {
+                        handle: handle.clone(),
+                        layer: cad.layer.clone(),
+                        raw_text: ov.clone(),
+                        location: Pt2 {
+                            x: text_mid_point.x.value(),
+                            y: text_mid_point.y.value(),
+                        },
+                        dim_actual_m: Some(*actual_measurement),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        if layer_matches_filter_cadx5(&cad.layer, geometry_layer_filter) {
+            if let Some(curve) = cad_entity_to_curve2d(&cad) {
+                if let Ok(cm) = measure_curve_metrics_2d(&curve, false) {
+                    open_curves.push(OpenCurveGeom {
+                        handle: handle.clone(),
+                        curve: curve.clone(),
+                        length_m: cm.length_m,
+                    });
+                    if cm.is_closed {
+                        if let Ok((area, _, centroid)) = measure_single_closed_loop_2d(&curve) {
+                            let samples = match &curve {
+                                Curve2d::LwPolyline { vertices, .. } => {
+                                    vertices.iter().map(|v| Pt2 { x: v.x, y: v.y }).collect()
+                                }
+                                Curve2d::Circle { center, radius } => (0..32)
+                                    .map(|k| {
+                                        let a = (k as f64) * std::f64::consts::TAU / 32.0;
+                                        Pt2 {
+                                            x: center.x + radius * a.cos(),
+                                            y: center.y + radius * a.sin(),
+                                        }
+                                    })
+                                    .collect(),
+                                _ => vec![centroid],
+                            };
+                            let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+                                f64::INFINITY,
+                                f64::INFINITY,
+                                f64::NEG_INFINITY,
+                                f64::NEG_INFINITY,
+                            );
+                            for s in &samples {
+                                min_x = min_x.min(s.x);
+                                min_y = min_y.min(s.y);
+                                max_x = max_x.max(s.x);
+                                max_y = max_y.max(s.y);
+                            }
+                            closed_loops.push(ClosedLoopGeom {
+                                handle,
+                                curve,
+                                area_m2: area,
+                                centroid,
+                                samples,
+                                bbox_wh: ((max_x - min_x).abs(), (max_y - min_y).abs()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut total_checked = 0usize;
+    let mut skipped_non_quantity = 0usize;
+    let mut verified_matches = Vec::new();
+    let mut discrepancies = Vec::new();
+    let mut unbound = Vec::new();
+
+    for ann in annots {
+        let parsed = parse_engineering_callout_text(&ann.raw_text);
+        let parsed = match parsed {
+            Some(p) => p,
+            None => {
+                // If overridden dimension has numeric value without suffix, treat as length in meters
+                if ann.dim_actual_m.is_some() {
+                    if let Some((num, _)) =
+                        read_leading_number(&normalize_decimal_commas(&ann.raw_text))
+                    {
+                        ParsedCalloutQuantity::Length { length_m: num }
+                    } else if looks_like_malformed_quantity_callout(&ann.raw_text) {
+                        total_checked += 1;
+                        unbound.push(DxfUnboundAnnotation {
+                            annotation_handle: ann.handle,
+                            annotation_layer: ann.layer,
+                            raw_text: ann.raw_text,
+                            location_m: [ann.location.x, ann.location.y],
+                            reason:
+                                "Overridden DIMENSION text cannot be parsed as a numeric quantity"
+                                    .into(),
+                        });
+                        continue;
+                    } else {
+                        skipped_non_quantity += 1;
+                        continue;
+                    }
+                } else if looks_like_malformed_quantity_callout(&ann.raw_text) {
+                    total_checked += 1;
+                    unbound.push(DxfUnboundAnnotation {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        location_m: [ann.location.x, ann.location.y],
+                        reason:
+                            "Malformed engineering quantity callout with no valid numeric magnitude"
+                                .into(),
+                    });
+                    continue;
+                } else {
+                    skipped_non_quantity += 1;
+                    continue;
+                }
+            }
+        };
+
+        total_checked += 1;
+
+        match parsed {
+            ParsedCalloutQuantity::Area { area_m2 } => {
+                let mut containing: Vec<&ClosedLoopGeom> = closed_loops
+                    .iter()
+                    .filter(|l| {
+                        l.samples.len() >= 3 && point_in_polygon_2d(ann.location, &l.samples, 1e-6)
+                    })
+                    .collect();
+                containing.sort_by(|a, b| a.area_m2.total_cmp(&b.area_m2));
+
+                let matched_loop = if let Some(inner_most) = containing.first() {
+                    Some(*inner_most)
+                } else {
+                    closed_loops
+                        .iter()
+                        .filter_map(|l| {
+                            let d = closest_point_on_curve_2d(&l.curve, ann.location)
+                                .map(|cp| ann.location.dist(cp))
+                                .unwrap_or_else(|_| ann.location.dist(l.centroid));
+                            (d <= max_search_radius_m).then_some((d, l))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, l)| l)
+                };
+
+                let Some(geom) = matched_loop else {
+                    unbound.push(DxfUnboundAnnotation {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        location_m: [ann.location.x, ann.location.y],
+                        reason: format!(
+                            "No enclosing or nearby closed polygon within {max_search_radius_m} m for area callout"
+                        ),
+                    });
+                    continue;
+                };
+
+                let delta = (area_m2 - geom.area_m2).abs();
+                let rel = delta / geom.area_m2.abs().max(1e-9);
+                if rel <= area_rel_tolerance {
+                    verified_matches.push(DxfAnnotationCrosscheckMatch {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        callout_kind: "enclosed_area".into(),
+                        parsed_value: area_m2,
+                        measured_value: geom.area_m2,
+                        unit: "m2".into(),
+                        geometry_handle: geom.handle.clone(),
+                        delta,
+                        rel_error: rel,
+                    });
+                } else {
+                    discrepancies.push(DxfAnnotationCrosscheckDiscrepancy {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        callout_kind: "enclosed_area".into(),
+                        parsed_value: area_m2,
+                        measured_value: geom.area_m2,
+                        unit: "m2".into(),
+                        geometry_handle: geom.handle.clone(),
+                        delta,
+                        rel_error: rel,
+                        reason: format!(
+                            "Callout area {:.4} m2 differs from measured polygon area {:.4} m2 (rel={:.2}% > {:.2}%)",
+                            area_m2,
+                            geom.area_m2,
+                            rel * 100.0,
+                            area_rel_tolerance * 100.0
+                        ),
+                    });
+                }
+            }
+            ParsedCalloutQuantity::RectangularSection {
+                width_m,
+                height_m,
+                expected_area_m2,
+            } => {
+                let mut containing: Vec<&ClosedLoopGeom> = closed_loops
+                    .iter()
+                    .filter(|l| {
+                        l.samples.len() >= 3 && point_in_polygon_2d(ann.location, &l.samples, 1e-6)
+                    })
+                    .collect();
+                containing.sort_by(|a, b| a.area_m2.total_cmp(&b.area_m2));
+
+                let matched_loop = if let Some(inner_most) = containing.first() {
+                    Some(*inner_most)
+                } else {
+                    closed_loops
+                        .iter()
+                        .filter_map(|l| {
+                            let d = closest_point_on_curve_2d(&l.curve, ann.location)
+                                .map(|cp| ann.location.dist(cp))
+                                .unwrap_or_else(|_| ann.location.dist(l.centroid));
+                            (d <= max_search_radius_m).then_some((d, l))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, l)| l)
+                };
+
+                let Some(geom) = matched_loop else {
+                    unbound.push(DxfUnboundAnnotation {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        location_m: [ann.location.x, ann.location.y],
+                        reason: format!(
+                            "No enclosing or nearby rectangular section boundary within {max_search_radius_m} m"
+                        ),
+                    });
+                    continue;
+                };
+
+                let delta = (expected_area_m2 - geom.area_m2).abs();
+                let rel = delta / geom.area_m2.abs().max(1e-9);
+                let (e_min, e_max) = (width_m.min(height_m), width_m.max(height_m));
+                let (g_min, g_max) = (
+                    geom.bbox_wh.0.min(geom.bbox_wh.1),
+                    geom.bbox_wh.0.max(geom.bbox_wh.1),
+                );
+                let dims_match = (e_min - g_min).abs() <= length_abs_tolerance_m
+                    && (e_max - g_max).abs() <= length_abs_tolerance_m;
+                if rel <= area_rel_tolerance && dims_match {
+                    verified_matches.push(DxfAnnotationCrosscheckMatch {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        callout_kind: "rectangular_section".into(),
+                        parsed_value: expected_area_m2,
+                        measured_value: geom.area_m2,
+                        unit: "m2".into(),
+                        geometry_handle: geom.handle.clone(),
+                        delta,
+                        rel_error: rel,
+                    });
+                } else {
+                    discrepancies.push(DxfAnnotationCrosscheckDiscrepancy {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        callout_kind: "rectangular_section".into(),
+                        parsed_value: expected_area_m2,
+                        measured_value: geom.area_m2,
+                        unit: "m2".into(),
+                        geometry_handle: geom.handle.clone(),
+                        delta,
+                        rel_error: rel,
+                        reason: format!(
+                            "Section callout {:.3}x{:.3} m (A={:.4} m2) disagrees with geometry bbox {:.3}x{:.3} m (A={:.4} m2)",
+                            width_m, height_m, expected_area_m2, geom.bbox_wh.0, geom.bbox_wh.1, geom.area_m2
+                        ),
+                    });
+                }
+            }
+            ParsedCalloutQuantity::Length { length_m } => {
+                if let Some(dim_actual) = ann.dim_actual_m {
+                    let delta = (length_m - dim_actual).abs();
+                    let rel = delta / dim_actual.abs().max(1e-9);
+                    if delta <= length_abs_tolerance_m {
+                        verified_matches.push(DxfAnnotationCrosscheckMatch {
+                            annotation_handle: ann.handle.clone(),
+                            annotation_layer: ann.layer,
+                            raw_text: ann.raw_text,
+                            callout_kind: "dimension_override".into(),
+                            parsed_value: length_m,
+                            measured_value: dim_actual,
+                            unit: "m".into(),
+                            geometry_handle: ann.handle,
+                            delta,
+                            rel_error: rel,
+                        });
+                    } else {
+                        discrepancies.push(DxfAnnotationCrosscheckDiscrepancy {
+                            annotation_handle: ann.handle.clone(),
+                            annotation_layer: ann.layer,
+                            raw_text: ann.raw_text,
+                            callout_kind: "dimension_override".into(),
+                            parsed_value: length_m,
+                            measured_value: dim_actual,
+                            unit: "m".into(),
+                            geometry_handle: ann.handle,
+                            delta,
+                            rel_error: rel,
+                            reason: format!(
+                                "Overridden DIMENSION text {:.4} m disagrees with actual associated dimension {:.4} m (delta={:.4} m > {:.4} m)",
+                                length_m, dim_actual, delta, length_abs_tolerance_m
+                            ),
+                        });
+                    }
+                    continue;
+                }
+
+                let nearest = open_curves
+                    .iter()
+                    .filter_map(|c| {
+                        closest_point_on_curve_2d(&c.curve, ann.location)
+                            .ok()
+                            .and_then(|cp| {
+                                let d = ann.location.dist(cp);
+                                (d <= max_search_radius_m).then_some((d, c))
+                            })
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+
+                let Some((_, geom)) = nearest else {
+                    unbound.push(DxfUnboundAnnotation {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        location_m: [ann.location.x, ann.location.y],
+                        reason: format!(
+                            "No nearby curve within {max_search_radius_m} m for length callout"
+                        ),
+                    });
+                    continue;
+                };
+
+                let delta = (length_m - geom.length_m).abs();
+                let rel = delta / geom.length_m.abs().max(1e-9);
+                if delta <= length_abs_tolerance_m {
+                    verified_matches.push(DxfAnnotationCrosscheckMatch {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        callout_kind: "length".into(),
+                        parsed_value: length_m,
+                        measured_value: geom.length_m,
+                        unit: "m".into(),
+                        geometry_handle: geom.handle.clone(),
+                        delta,
+                        rel_error: rel,
+                    });
+                } else {
+                    discrepancies.push(DxfAnnotationCrosscheckDiscrepancy {
+                        annotation_handle: ann.handle,
+                        annotation_layer: ann.layer,
+                        raw_text: ann.raw_text,
+                        callout_kind: "length".into(),
+                        parsed_value: length_m,
+                        measured_value: geom.length_m,
+                        unit: "m".into(),
+                        geometry_handle: geom.handle.clone(),
+                        delta,
+                        rel_error: rel,
+                        reason: format!(
+                            "Callout length {:.4} m differs from nearest curve length {:.4} m (delta={:.4} m > {:.4} m)",
+                            length_m, geom.length_m, delta, length_abs_tolerance_m
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    let verified_matches_count = verified_matches.len();
+    let is_clean = discrepancies.is_empty() && unbound.is_empty();
+
+    Ok(DxfAnnotationCrosscheckReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        total_checked_annotations: total_checked,
+        verified_matches_count,
+        skipped_non_quantity_texts_count: skipped_non_quantity,
+        verified_matches,
+        discrepancies,
+        unbound_annotations: unbound,
         is_clean,
     })
 }

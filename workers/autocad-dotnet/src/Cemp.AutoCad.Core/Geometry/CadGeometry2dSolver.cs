@@ -77,7 +77,7 @@ public sealed class TopologyAuditResult
     public List<AutoCadTopologyCollisionDto> AnnotationCollisions { get; } = [];
 }
 
-public static class CadGeometry2dSolver
+public static partial class CadGeometry2dSolver
 {
     private const double Tau = 2.0 * Math.PI;
 

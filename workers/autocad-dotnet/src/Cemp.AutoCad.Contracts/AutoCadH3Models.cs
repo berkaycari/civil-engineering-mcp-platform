@@ -2469,14 +2469,121 @@ public sealed class AutoCadMeasureAndAnalyzeRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? ColumnUnitOverrides { get; set; }
 
+    // CAD-X5 (#71-#75, #77, #78) engineering measurement, takeoff & crosscheck fields
+    [JsonPropertyName("include_segment_breakdown")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeSegmentBreakdown { get; set; }
+
+    [JsonPropertyName("outer_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OuterHandles { get; set; }
+
+    [JsonPropertyName("inner_hole_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InnerHoleHandles { get; set; }
+
+    [JsonPropertyName("ad_hoc_polygon")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? AdHocPolygon { get; set; }
+
+    [JsonPropertyName("thickness_m_for_volume")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ThicknessMForVolume { get; set; }
+
+    [JsonPropertyName("point_1")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? Point1 { get; set; }
+
+    [JsonPropertyName("point_2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? Point2 { get; set; }
+
+    [JsonPropertyName("handle_a")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HandleA { get; set; }
+
+    [JsonPropertyName("handle_b")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HandleB { get; set; }
+
+    [JsonPropertyName("segment_index_a")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SegmentIndexA { get; set; }
+
+    [JsonPropertyName("segment_index_b")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SegmentIndexB { get; set; }
+
+    [JsonPropertyName("angular_tol_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? AngularTolDeg { get; set; }
+
+    [JsonPropertyName("outer_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OuterHandle { get; set; }
+
+    [JsonPropertyName("inner_void_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InnerVoidHandles { get; set; }
+
+    [JsonPropertyName("bbox_min")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? BboxMin { get; set; }
+
+    [JsonPropertyName("bbox_max")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? BboxMax { get; set; }
+
+    [JsonPropertyName("include_hatches_in_area")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeHatchesInArea { get; set; }
+
+    [JsonPropertyName("annotation_layer_filter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AnnotationLayerFilter { get; set; }
+
+    [JsonPropertyName("geometry_layer_filter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? GeometryLayerFilter { get; set; }
+
+    [JsonPropertyName("area_rel_tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? AreaRelTolerance { get; set; }
+
+    [JsonPropertyName("length_abs_tolerance_m")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? LengthAbsToleranceM { get; set; }
+
+    [JsonPropertyName("max_search_radius_m")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MaxSearchRadiusM { get; set; }
+
+    public static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
+    {
+        "compute_intersections_and_osnaps",
+        "block_attribute_extract_bom",
+        "table_extract_to_engineering_table",
+        "measure_curves",
+        "measure_area_and_perimeter",
+        "measure_distance",
+        "measure_angle_and_curvature",
+        "measure_section_properties_2d",
+        "layer_and_entity_quantity_summary",
+        "dimension_and_text_quantity_crosscheck"
+    };
+
     public void Validate()
     {
-        if (Action is not ("compute_intersections_and_osnaps" or "block_attribute_extract_bom" or "table_extract_to_engineering_table"))
+        if (!AllowedActions.Contains(Action))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_MEASURE_ACTION", $"Unsupported measure action '{Action}'.");
         }
         CadX2ValidationHelper.ValidateFiniteArray(GridWindowMin, "grid_window_min");
         CadX2ValidationHelper.ValidateFiniteArray(GridWindowMax, "grid_window_max");
+        CadX5ValidationHelper.ValidateFinite2dPoint(Point1, "point_1");
+        CadX5ValidationHelper.ValidateFinite2dPoint(Point2, "point_2");
+        CadX5ValidationHelper.ValidateFinite2dPoint(BboxMin, "bbox_min");
+        CadX5ValidationHelper.ValidateFinite2dPoint(BboxMax, "bbox_max");
         if (Action == "table_extract_to_engineering_table")
         {
             if (string.IsNullOrWhiteSpace(TableHandle) && (GridWindowMin is null || GridWindowMax is null))
@@ -2491,6 +2598,69 @@ public sealed class AutoCadMeasureAndAnalyzeRequest
             {
                 throw new ProtocolValidationException("ERR_INVALID_TABLE_EXTRACT", "header_row_index cannot be negative.");
             }
+        }
+        if (Action == "measure_curves")
+        {
+            if (Handles is null || Handles.Count == 0 || Handles.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_HANDLE", "measure_curves requires a non-empty list of entity handles.");
+            }
+        }
+        if (Action == "measure_area_and_perimeter")
+        {
+            bool hasOuter = OuterHandles is { Count: > 0 } && OuterHandles.All(h => !string.IsNullOrWhiteSpace(h));
+            bool hasPoly = AdHocPolygon is { Count: >= 3 };
+            if (!hasOuter && !hasPoly)
+            {
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "measure_area_and_perimeter requires outer_handles or ad_hoc_polygon (>= 3 points).");
+            }
+            if (AdHocPolygon is not null && AdHocPolygon.Any(p => p.Length < 2 || p.Any(v => !double.IsFinite(v))))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_COORDINATE", "ad_hoc_polygon points must contain finite XY coordinates.");
+            }
+            if (ThicknessMForVolume.HasValue && (!double.IsFinite(ThicknessMForVolume.Value) || ThicknessMForVolume.Value <= 0.0))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "thickness_m_for_volume must be finite and > 0.");
+            }
+        }
+        if (Action == "measure_distance")
+        {
+            int operands = (Point1 is not null ? 1 : 0) + (Point2 is not null ? 1 : 0) + (!string.IsNullOrWhiteSpace(HandleA) ? 1 : 0) + (!string.IsNullOrWhiteSpace(HandleB) ? 1 : 0);
+            if (operands != 2)
+            {
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "measure_distance requires exactly two operands among point_1, point_2, handle_a, and handle_b.");
+            }
+        }
+        if (Action == "measure_angle_and_curvature")
+        {
+            if (string.IsNullOrWhiteSpace(HandleA))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_HANDLE", "measure_angle_and_curvature requires handle_a.");
+            }
+            if (AngularTolDeg.HasValue && (!double.IsFinite(AngularTolDeg.Value) || AngularTolDeg.Value <= 0.0))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "angular_tol_deg must be finite and > 0.");
+            }
+        }
+        if (Action == "measure_section_properties_2d")
+        {
+            if (string.IsNullOrWhiteSpace(OuterHandle))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_HANDLE", "measure_section_properties_2d requires outer_handle.");
+            }
+        }
+        if (Action == "layer_and_entity_quantity_summary" && BboxMin is not null && BboxMax is not null && (BboxMin[0] > BboxMax[0] || BboxMin[1] > BboxMax[1]))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "bbox_min cannot exceed bbox_max.");
+        }
+        if (Action == "dimension_and_text_quantity_crosscheck")
+        {
+            if (AreaRelTolerance.HasValue && (!double.IsFinite(AreaRelTolerance.Value) || AreaRelTolerance.Value <= 0.0))
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "area_rel_tolerance must be finite and > 0.");
+            if (LengthAbsToleranceM.HasValue && (!double.IsFinite(LengthAbsToleranceM.Value) || LengthAbsToleranceM.Value <= 0.0))
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "length_abs_tolerance_m must be finite and > 0.");
+            if (MaxSearchRadiusM.HasValue && (!double.IsFinite(MaxSearchRadiusM.Value) || MaxSearchRadiusM.Value <= 0.0))
+                throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "max_search_radius_m must be finite and > 0.");
         }
         if (Handles is not null && Handles.Any(string.IsNullOrWhiteSpace))
         {
@@ -2638,6 +2808,43 @@ public sealed class AutoCadMeasureAndAnalyzeResponse
     [JsonPropertyName("engineering_table")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? EngineeringTable { get; set; }
+
+    // CAD-X5 (#71-#75, #77, #78) outputs
+    [JsonPropertyName("curve_measurements")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadCurveMeasurementDto>? CurveMeasurements { get; set; }
+
+    [JsonPropertyName("total_length_m")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? TotalLengthM { get; set; }
+
+    [JsonPropertyName("display_unit_totals")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, double>? DisplayUnitTotals { get; set; }
+
+    [JsonPropertyName("area_and_perimeter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadAreaAndPerimeterReportDto? AreaAndPerimeter { get; set; }
+
+    [JsonPropertyName("distance_measurement")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadDistanceMeasurementDto? DistanceMeasurement { get; set; }
+
+    [JsonPropertyName("angle_and_curvature")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadAngleAndCurvatureReportDto? AngleAndCurvature { get; set; }
+
+    [JsonPropertyName("section_properties_2d")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadSectionProperties2dDto? SectionProperties2d { get; set; }
+
+    [JsonPropertyName("layer_quantity_summary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadLayerQuantitySummaryDto? LayerQuantitySummary { get; set; }
+
+    [JsonPropertyName("annotation_crosscheck")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadAnnotationCrosscheckReportDto? AnnotationCrosscheck { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

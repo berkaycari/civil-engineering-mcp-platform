@@ -2647,3 +2647,284 @@ fn cad_x4_dxf_layout_viewport_named_view_chspace_and_live_guards() {
         .is_err());
     }
 }
+
+#[test]
+fn cad_x5_dxf_measurements_section_properties_quantity_summary_and_crosscheck() {
+    use cemp_dxf::{
+        crosscheck_dxf_annotations_and_quantities, measure_dxf_angle_and_curvature,
+        measure_dxf_area_and_perimeter, measure_dxf_curves, measure_dxf_distance,
+        measure_dxf_section_properties_2d, summarize_dxf_layer_and_entity_quantities,
+    };
+
+    ensure_test_key();
+    let tmp = tempdir().unwrap();
+    let ws = tmp.path();
+    let dxf_path = write_base_dxf(ws);
+
+    let ops = vec![
+        DxfMutationOp::CreateLayer {
+            name: "ROOMS".into(),
+            color_index: Some(3),
+            linetype: None,
+            lineweight: None,
+            is_frozen: false,
+            is_locked: false,
+            is_on: true,
+        },
+        DxfMutationOp::CreateLayer {
+            name: "STRUCT".into(),
+            color_index: Some(1),
+            linetype: None,
+            lineweight: None,
+            is_frozen: false,
+            is_locked: false,
+            is_on: true,
+        },
+        DxfMutationOp::CreateLayer {
+            name: "TEXT_ANNO".into(),
+            color_index: Some(2),
+            linetype: None,
+            lineweight: None,
+            is_frozen: false,
+            is_locked: false,
+            is_on: true,
+        },
+        // Closed room rectangle: 5.0m x 4.0m = 20.0 m2 (perimeter = 18.0 m)
+        DxfMutationOp::CreateLwPolyline {
+            layer: "ROOMS".into(),
+            vertices: vec![
+                DxfVertex2D {
+                    x_m: 0.0,
+                    y_m: 0.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 5.0,
+                    y_m: 0.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 5.0,
+                    y_m: 4.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 0.0,
+                    y_m: 4.0,
+                    bulge: 0.0,
+                },
+            ],
+            is_closed: true,
+            elevation_m: 0.0,
+            color_index: None,
+        },
+        // Inner circular shaft opening (R = 0.5m, area = pi*0.25)
+        DxfMutationOp::CreateCircle {
+            layer: "ROOMS".into(),
+            center_m: [2.5, 2.0, 0.0],
+            radius_m: 0.5,
+            color_index: None,
+        },
+        // Structural column 0.30m x 0.60m centered at [10.15, 2.30]
+        DxfMutationOp::CreateLwPolyline {
+            layer: "STRUCT".into(),
+            vertices: vec![
+                DxfVertex2D {
+                    x_m: 10.0,
+                    y_m: 2.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 10.3,
+                    y_m: 2.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 10.3,
+                    y_m: 2.6,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 10.0,
+                    y_m: 2.6,
+                    bulge: 0.0,
+                },
+            ],
+            is_closed: true,
+            elevation_m: 0.0,
+            color_index: None,
+        },
+        // Perpendicular lines & open rebar line of length 3.25m
+        DxfMutationOp::CreateLine {
+            layer: "STRUCT".into(),
+            start_m: [20.0, 0.0, 0.0],
+            end_m: [23.25, 0.0, 0.0],
+            color_index: None,
+        },
+        DxfMutationOp::CreateLine {
+            layer: "STRUCT".into(),
+            start_m: [20.0, 0.0, 0.0],
+            end_m: [20.0, 2.0, 0.0],
+            color_index: None,
+        },
+        // Annotations: matching room area, falsified room area, matching 300x600 column, matching L=3.25m, unbound L=9.99m, non-quantity text
+        DxfMutationOp::CreateText {
+            layer: "TEXT_ANNO".into(),
+            location_m: [1.0, 1.0, 0.0],
+            height_m: 0.2,
+            rotation_deg: 0.0,
+            value: "20.00 m2".into(),
+            style: None,
+            color_index: None,
+        },
+        DxfMutationOp::CreateText {
+            layer: "TEXT_ANNO".into(),
+            location_m: [4.0, 3.0, 0.0],
+            height_m: 0.2,
+            rotation_deg: 0.0,
+            value: "28.00 m²".into(),
+            style: None,
+            color_index: None,
+        },
+        DxfMutationOp::CreateText {
+            layer: "TEXT_ANNO".into(),
+            location_m: [10.15, 2.3, 0.0],
+            height_m: 0.15,
+            rotation_deg: 0.0,
+            value: "300x600 mm".into(),
+            style: None,
+            color_index: None,
+        },
+        DxfMutationOp::CreateText {
+            layer: "TEXT_ANNO".into(),
+            location_m: [21.5, 0.3, 0.0],
+            height_m: 0.2,
+            rotation_deg: 0.0,
+            value: "O12/150 L=3.25m".into(),
+            style: None,
+            color_index: None,
+        },
+        DxfMutationOp::CreateText {
+            layer: "TEXT_ANNO".into(),
+            location_m: [80.0, 80.0, 0.0],
+            height_m: 0.2,
+            rotation_deg: 0.0,
+            value: "L=9.99m".into(),
+            style: None,
+            color_index: None,
+        },
+        DxfMutationOp::CreateText {
+            layer: "TEXT_ANNO".into(),
+            location_m: [1.0, 3.5, 0.0],
+            height_m: 0.2,
+            rotation_deg: 0.0,
+            value: "LIVING ROOM".into(),
+            style: None,
+            color_index: None,
+        },
+    ];
+    let prev = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops.clone(),
+        },
+    )
+    .unwrap();
+    let applied = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: prev.source_fingerprint,
+            preview_token: prev.preview_token,
+            approved: true,
+            approval_reference: "CAD-X5-DXF".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops,
+        },
+    )
+    .unwrap();
+    assert_eq!(applied.created_handles.len(), 11);
+    let h_room = applied.created_handles[0].clone();
+    let h_hole = applied.created_handles[1].clone();
+    let h_col = applied.created_handles[2].clone();
+    let h_l1 = applied.created_handles[3].clone();
+    let h_l2 = applied.created_handles[4].clone();
+
+    // #71 measure_dxf_curves
+    let cur = measure_dxf_curves(&dxf_path, None, &[h_room.clone(), h_l1.clone()], true).unwrap();
+    assert!((cur.total_length_m - 21.25).abs() < 1e-9);
+    assert_eq!(cur.entities[0].segments.len(), 4);
+    assert!((cur.display_unit_totals["mm"] - 21_250.0).abs() < 1e-6);
+
+    // #72 measure_dxf_area_and_perimeter (with circular island & volume)
+    let area = measure_dxf_area_and_perimeter(
+        &dxf_path,
+        None,
+        std::slice::from_ref(&h_room),
+        std::slice::from_ref(&h_hole),
+        None,
+        Some(0.20),
+    )
+    .unwrap();
+    let expected_net = 20.0 - std::f64::consts::PI * 0.25;
+    assert!((area.gross_area_m2 - 20.0).abs() < 1e-9);
+    assert!((area.net_area_m2 - expected_net).abs() < 1e-9);
+    assert!((area.computed_volume_m3.unwrap() - expected_net * 0.20).abs() < 1e-9);
+
+    // #73 measure_dxf_distance (curve to curve: room [x<=5] vs col [x>=10] => 5.0m)
+    let dist =
+        measure_dxf_distance(&dxf_path, None, None, None, Some(&h_room), Some(&h_col)).unwrap();
+    assert!((dist.distance_2d_m - 5.0).abs() < 1e-9);
+    assert!(!dist.entities_intersect);
+
+    // #74 measure_dxf_angle_and_curvature (perpendicular lines & circle radius)
+    let ang =
+        measure_dxf_angle_and_curvature(&dxf_path, None, &h_l1, None, Some(&h_l2), None, 0.01)
+            .unwrap();
+    assert_eq!(ang.is_perpendicular, Some(true));
+    assert!((ang.acute_angle_deg.unwrap() - 90.0).abs() < 1e-9);
+    let curv =
+        measure_dxf_angle_and_curvature(&dxf_path, None, &h_hole, None, None, None, 0.01).unwrap();
+    assert!((curv.radius_m.unwrap() - 0.5).abs() < 1e-9);
+
+    // #75 measure_dxf_section_properties_2d (0.30 x 0.60 column)
+    let sp = measure_dxf_section_properties_2d(&dxf_path, None, &h_col, &[]).unwrap();
+    assert!((sp.properties.area_m2 - 0.18).abs() < 1e-9);
+    assert!((sp.properties.ixx_centroid_m4 - 0.30 * 0.60_f64.powi(3) / 12.0).abs() < 1e-9);
+    assert!((sp.properties.iyy_centroid_m4 - 0.60 * 0.30_f64.powi(3) / 12.0).abs() < 1e-9);
+
+    // #77 summarize_dxf_layer_and_entity_quantities
+    let qsum =
+        summarize_dxf_layer_and_entity_quantities(&dxf_path, None, &[], None, false).unwrap();
+    let rooms_row = qsum.layers.iter().find(|r| r.layer == "ROOMS").unwrap();
+    assert!((rooms_row.total_closed_area_m2 - (20.0 + std::f64::consts::PI * 0.25)).abs() < 1e-6);
+    assert!(qsum.engineering_table.validate().is_empty());
+
+    // #78 crosscheck_dxf_annotations_and_quantities
+    let xc = crosscheck_dxf_annotations_and_quantities(
+        &dxf_path,
+        None,
+        &["TEXT_ANNO".into()],
+        &["ROOMS".into(), "STRUCT".into()],
+        0.01,
+        0.005,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(xc.total_checked_annotations, 5);
+    assert_eq!(xc.verified_matches_count, 3);
+    assert_eq!(xc.discrepancies.len(), 1);
+    assert_eq!(xc.unbound_annotations.len(), 1);
+    assert_eq!(xc.skipped_non_quantity_texts_count, 1);
+    assert!(!xc.is_clean);
+    let _ = query_dxf_entities(&dxf_path, &DxfQueryRequest::default()).unwrap();
+}

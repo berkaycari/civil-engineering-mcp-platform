@@ -3688,4 +3688,525 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
             .await;
         let _ = acad_child.wait();
     }
+
+    #[tokio::test]
+    #[ignore = "Requires live D:\\Autocad\\AutoCAD 2027\\accoreconsole.exe"]
+    async fn cad_x5_live_autocad2027_measurements_section_properties_quantity_and_crosscheck_smoke()
+    {
+        let accore = PathBuf::from(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(plugin_dll.is_file());
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx5.done");
+        let scr_file = scratch.path().join("run_cad_x5_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx5_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "60000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X5 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut registry = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(512),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        registry.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx5-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx5-docs-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.documents[0].document_id.clone();
+
+        async fn x5_doc_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            req_body: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx5-dp-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload: req_body.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let eff_doc_id = p_data["document_id"].as_str().unwrap_or(doc_id).to_string();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx5-da-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX5-{tag}")),
+                    },
+                    timeout_ms: 30_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": eff_doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX5-{tag}"),
+                        "request": req_body
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn x5_edit_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx5-ep-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx5-ea-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX5-{tag}")),
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX5-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn x5_measure(
+            runtime: &mut WorkerRuntime,
+            tag: &str,
+            payload: serde_json::Value,
+        ) -> serde_json::Value {
+            let res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx5-m-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::ReadOnly,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                res.error
+            );
+            res.data.unwrap()
+        }
+
+        // Set drawing INSUNITS = Meters (6)
+        let _ = x5_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "units",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "units_and_limits_configure",
+                "insunits": "Meters",
+                "measurement_system": "Metric"
+            }),
+        )
+        .await;
+
+        let seeded = x5_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "seed",
+            json!([
+                { "op": "create_layer", "name": "ROOMS", "color_index": 3 },
+                { "op": "create_layer", "name": "STRUCT", "color_index": 1 },
+                { "op": "create_layer", "name": "ANNO", "color_index": 2 },
+                { "op": "create_lwpolyline", "layer": "ROOMS", "is_closed": true, "vertices": [
+                    {"x": 0.0, "y": 0.0}, {"x": 5.0, "y": 0.0}, {"x": 5.0, "y": 4.0}, {"x": 0.0, "y": 4.0}
+                ]},
+                { "op": "create_circle", "layer": "ROOMS", "center": [2.5, 2.0, 0.0], "radius": 0.5 },
+                { "op": "create_lwpolyline", "layer": "STRUCT", "is_closed": true, "vertices": [
+                    {"x": 10.0, "y": 2.0}, {"x": 10.3, "y": 2.0}, {"x": 10.3, "y": 2.6}, {"x": 10.0, "y": 2.6}
+                ]},
+                { "op": "create_line", "layer": "STRUCT", "start": [20.0, 0.0, 0.0], "end": [23.25, 0.0, 0.0] },
+                { "op": "create_line", "layer": "STRUCT", "start": [20.0, 0.0, 0.0], "end": [20.0, 2.0, 0.0] },
+                { "op": "create_text", "layer": "ANNO", "center": [1.0, 1.0, 0.0], "text_height": 0.2, "rotation_deg": 0.0, "text_value": "20.00 m2" },
+                { "op": "create_text", "layer": "ANNO", "center": [4.0, 3.0, 0.0], "text_height": 0.2, "rotation_deg": 0.0, "text_value": "27.50 m²" },
+                { "op": "create_text", "layer": "ANNO", "center": [10.15, 2.3, 0.0], "text_height": 0.15, "rotation_deg": 0.0, "text_value": "300x600 mm" },
+                { "op": "create_text", "layer": "ANNO", "center": [21.5, 0.2, 0.0], "text_height": 0.2, "rotation_deg": 0.0, "text_value": "L=3.25m" },
+                { "op": "create_text", "layer": "ANNO", "center": [90.0, 90.0, 0.0], "text_height": 0.2, "rotation_deg": 0.0, "text_value": "L=9.99m" },
+                { "op": "create_text", "layer": "ANNO", "center": [1.0, 3.5, 0.0], "text_height": 0.2, "rotation_deg": 0.0, "text_value": "KITCHEN" }
+            ]),
+        )
+        .await;
+        assert_eq!(seeded["readback_verified"], true);
+        let hs = seeded["created_handles"].as_array().unwrap();
+        let h_room = hs[0].as_str().unwrap().to_string();
+        let h_hole = hs[1].as_str().unwrap().to_string();
+        let h_col = hs[2].as_str().unwrap().to_string();
+        let h_l1 = hs[3].as_str().unwrap().to_string();
+        let h_l2 = hs[4].as_str().unwrap().to_string();
+
+        // 1. #71 measure_curves & cross-check with AutoCAD Curve.GetDistanceAtParameter
+        let r_cur = x5_measure(
+            &mut runtime,
+            "curves",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "measure_curves",
+                "handles": [h_room, h_l1],
+                "include_segment_breakdown": true
+            }),
+        )
+        .await;
+        assert!((r_cur["total_length_m"].as_f64().unwrap() - 21.25).abs() < 1e-6);
+        let native0 = r_cur["curve_measurements"][0]["native_acad_length_m"]
+            .as_f64()
+            .unwrap();
+        let anal0 = r_cur["curve_measurements"][0]["length_m"].as_f64().unwrap();
+        assert!(
+            (native0 - anal0).abs() < 1e-6,
+            "native={native0} anal={anal0}"
+        );
+
+        // 2. #72 measure_area_and_perimeter (with hole & native_acad_area_m2 check)
+        let r_area = x5_measure(
+            &mut runtime,
+            "area",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "measure_area_and_perimeter",
+                "outer_handles": [h_room],
+                "inner_hole_handles": [h_hole],
+                "thickness_m_for_volume": 0.20
+            }),
+        )
+        .await;
+        let expected_net = 20.0 - std::f64::consts::PI * 0.25;
+        let area_rep = &r_area["area_and_perimeter"];
+        assert!((area_rep["net_area_m2"].as_f64().unwrap() - expected_net).abs() < 1e-6);
+        assert!(
+            (area_rep["computed_volume_m3"].as_f64().unwrap() - expected_net * 0.20).abs() < 1e-6
+        );
+        let nat_area0 = area_rep["per_entity_breakdown"][0]["native_acad_area_m2"]
+            .as_f64()
+            .unwrap();
+        assert!((nat_area0 - 20.0).abs() < 1e-6);
+
+        // 3. #73 measure_distance
+        let r_dist = x5_measure(
+            &mut runtime,
+            "dist",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "measure_distance",
+                "handle_a": h_room,
+                "handle_b": h_col
+            }),
+        )
+        .await;
+        assert!(
+            (r_dist["distance_measurement"]["distance_2d_m"]
+                .as_f64()
+                .unwrap()
+                - 5.0)
+                .abs()
+                < 1e-6
+        );
+
+        // 4. #74 measure_angle_and_curvature
+        let r_ang = x5_measure(
+            &mut runtime,
+            "angle",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "measure_angle_and_curvature",
+                "handle_a": h_l1,
+                "handle_b": h_l2,
+                "angular_tol_deg": 0.01
+            }),
+        )
+        .await;
+        assert_eq!(r_ang["angle_and_curvature"]["is_perpendicular"], true);
+
+        // 5. #75 measure_section_properties_2d
+        let r_sp = x5_measure(
+            &mut runtime,
+            "secprops",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "measure_section_properties_2d",
+                "outer_handle": h_col
+            }),
+        )
+        .await;
+        let sp = &r_sp["section_properties_2d"];
+        assert!((sp["area_m2"].as_f64().unwrap() - 0.18).abs() < 1e-6);
+        assert!(
+            (sp["ixx_centroid_m4"].as_f64().unwrap() - 0.30 * 0.60_f64.powi(3) / 12.0).abs() < 1e-6
+        );
+
+        // 6. #77 layer_and_entity_quantity_summary
+        let r_qty = x5_measure(
+            &mut runtime,
+            "takeoff",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "layer_and_entity_quantity_summary",
+                "include_hatches_in_area": false
+            }),
+        )
+        .await;
+        let rooms = r_qty["layer_quantity_summary"]["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["layer"] == "ROOMS")
+            .unwrap();
+        assert!(
+            (rooms["total_closed_area_m2"].as_f64().unwrap()
+                - (20.0 + std::f64::consts::PI * 0.25))
+                .abs()
+                < 1e-5
+        );
+
+        // 7. #78 dimension_and_text_quantity_crosscheck
+        let r_xc = x5_measure(
+            &mut runtime,
+            "crosscheck",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "dimension_and_text_quantity_crosscheck",
+                "annotation_layer_filter": ["ANNO"],
+                "geometry_layer_filter": ["ROOMS", "STRUCT"],
+                "area_rel_tolerance": 0.01,
+                "length_abs_tolerance_m": 0.005,
+                "max_search_radius_m": 2.0
+            }),
+        )
+        .await;
+        let xc = &r_xc["annotation_crosscheck"];
+        assert_eq!(xc["total_checked_annotations"], 5);
+        assert_eq!(xc["verified_matches_count"], 3);
+        assert_eq!(xc["discrepancies"].as_array().unwrap().len(), 1);
+        assert_eq!(xc["unbound_annotations"].as_array().unwrap().len(), 1);
+        assert_eq!(xc["skipped_non_quantity_texts_count"], 1);
+        assert_eq!(xc["is_clean"], false);
+
+        println!(
+            "[LIVE CAD-X5] All 7 logical CAD-X5 ops (#71-#75, #77, #78) verified in live AutoCAD 2027 (native_length={native0}, native_area={nat_area0}, Ixx={}, discrepancies={}, unbound={})!",
+            sp["ixx_centroid_m4"],
+            xc["discrepancies"].as_array().unwrap().len(),
+            xc["unbound_annotations"].as_array().unwrap().len()
+        );
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x5 live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
 }

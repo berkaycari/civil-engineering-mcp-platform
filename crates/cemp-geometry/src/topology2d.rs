@@ -1054,6 +1054,33 @@ pub fn curve_length_2d(curve: &Curve2d) -> f64 {
             .iter()
             .map(curve_length_2d)
             .sum(),
+        Curve2d::Ellipse {
+            center: _,
+            major_axis,
+            radius_ratio,
+            start_angle_rad,
+            end_angle_rad,
+        } => ellipse_arc_length_2d(*major_axis, *radius_ratio, *start_angle_rad, *end_angle_rad),
+        Curve2d::Spline {
+            fit_points,
+            control_points,
+            closed,
+        } => {
+            let pts = if !fit_points.is_empty() {
+                fit_points
+            } else {
+                control_points
+            };
+            if pts.len() < 2 {
+                0.0
+            } else {
+                let mut sum: f64 = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+                if *closed && pts.len() >= 3 {
+                    sum += pts.last().unwrap().dist(pts[0]);
+                }
+                sum
+            }
+        }
         _ => 0.0,
     }
 }
@@ -4394,4 +4421,1725 @@ mod tests {
         assert!(!bad_rep.all_boundaries_valid);
         assert_eq!(bad_rep.open_gap_diagnostics.len(), 1);
     }
+
+    #[test]
+    fn cad_x5_curve_area_distance_angle_and_section_properties_benchmarks() {
+        // 1. #71 Bulged semicircle D-shape: width 4m, top semicircle R=2m -> perimeter = 4 + 2*pi
+        let d_poly = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 0.0,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 4.0,
+                    y: 0.0,
+                    bulge: 1.0,
+                },
+            ],
+            closed: true,
+        };
+        let cm = measure_curve_metrics_2d(&d_poly, true).unwrap();
+        assert!((cm.length_m - (4.0 + TAU)).abs() < 1e-9);
+        assert_eq!(cm.segments.len(), 2);
+        assert_eq!(cm.segments[1].kind, "arc");
+        assert!((cm.segments[1].radius_m.unwrap() - 2.0).abs() < 1e-9);
+        assert!((cm.segments[1].sagitta_m.unwrap() - 2.0).abs() < 1e-9);
+
+        // 2. #72 Closed area & perimeter with island subtraction
+        let outer = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 100.0,
+                    y: 200.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 110.0,
+                    y: 200.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 110.0,
+                    y: 206.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 100.0,
+                    y: 206.0,
+                    bulge: 0.0,
+                },
+            ],
+            closed: true,
+        };
+        let hole = Curve2d::Circle {
+            center: Pt2 { x: 105.0, y: 203.0 },
+            radius: 1.0,
+        };
+        let area_rep = measure_closed_area_and_perimeter_2d(
+            &[("SLAB".into(), outer.clone())],
+            &[("OPEN".into(), hole.clone())],
+            Some(0.25),
+        )
+        .unwrap();
+        let expected_net = 60.0 - PI;
+        assert!((area_rep.gross_area_m2 - 60.0).abs() < 1e-9);
+        assert!((area_rep.holes_area_m2 - PI).abs() < 1e-9);
+        assert!((area_rep.net_area_m2 - expected_net).abs() < 1e-9);
+        assert!((area_rep.computed_volume_m3.unwrap() - expected_net * 0.25).abs() < 1e-9);
+        assert!((area_rep.centroid_m.x - 105.0).abs() < 1e-9);
+        assert!((area_rep.centroid_m.y - 203.0).abs() < 1e-9);
+
+        // 3. #75 Exact Section Properties: Rectangle, Hollow Circle, Asymmetric L-Section (shifted at UTM scale)
+        let rect_utm = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 500_000.0,
+                    y: 4_500_000.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 500_000.4,
+                    y: 4_500_000.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 500_000.4,
+                    y: 4_500_000.8,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 500_000.0,
+                    y: 4_500_000.8,
+                    bulge: 0.0,
+                },
+            ],
+            closed: true,
+        };
+        let sp_rect = compute_section_properties_2d(&rect_utm, &[]).unwrap();
+        let b = 500_000.4_f64 - 500_000.0_f64;
+        let h = 4_500_000.8_f64 - 4_500_000.0_f64;
+        assert!((sp_rect.area_m2 - 0.32).abs() < 1e-8);
+        assert!((sp_rect.area_m2 - b * h).abs() < 1e-12);
+        assert!((sp_rect.ixx_centroid_m4 - b * h.powi(3) / 12.0).abs() < 1e-12);
+        assert!((sp_rect.iyy_centroid_m4 - h * b.powi(3) / 12.0).abs() < 1e-12);
+        assert!(sp_rect.ixy_centroid_m4.abs() < 1e-12);
+        assert!((sp_rect.wx_min_m3 - (b * h.powi(2) / 6.0)).abs() < 1e-9);
+
+        let outer_c = Curve2d::Circle {
+            center: Pt2 { x: 2.0, y: 3.0 },
+            radius: 0.5,
+        };
+        let inner_c = Curve2d::Circle {
+            center: Pt2 { x: 2.0, y: 3.0 },
+            radius: 0.3,
+        };
+        let sp_ring = compute_section_properties_2d(&outer_c, &[inner_c]).unwrap();
+        let exact_ring_i = PI * (0.5_f64.powi(4) - 0.3_f64.powi(4)) / 4.0;
+        assert!((sp_ring.area_m2 - PI * (0.25 - 0.09)).abs() < 1e-10);
+        assert!((sp_ring.ixx_centroid_m4 - exact_ring_i).abs() < 1e-10);
+        assert!((sp_ring.iyy_centroid_m4 - exact_ring_i).abs() < 1e-10);
+
+        // L-section: 0.6x0.2 bottom flange + 0.2x0.8 left web (combined [0,0]->[0.6,0]->[0.6,0.2]->[0.2,0.2]->[0.2,1.0]->[0,1.0])
+        let l_sec = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 0.0,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 0.6,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 0.6,
+                    y: 0.2,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 0.2,
+                    y: 0.2,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 0.2,
+                    y: 1.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 0.0,
+                    y: 1.0,
+                    bulge: 0.0,
+                },
+            ],
+            closed: true,
+        };
+        let sp_l = compute_section_properties_2d(&l_sec, &[]).unwrap();
+        // Part1: [0,0.6]x[0,0.2] A1=0.12 cx1=0.3 cy1=0.1; Part2: [0,0.2]x[0.2,1.0] A2=0.16 cx2=0.1 cy2=0.6
+        let a_exp = 0.28_f64;
+        let cx_exp = (0.12 * 0.3 + 0.16 * 0.1) / a_exp;
+        let cy_exp = (0.12 * 0.1 + 0.16 * 0.6) / a_exp;
+        let ixx_exp = (0.6 * 0.2_f64.powi(3) / 12.0 + 0.12 * (0.1 - cy_exp).powi(2))
+            + (0.2 * 0.8_f64.powi(3) / 12.0 + 0.16 * (0.6 - cy_exp).powi(2));
+        let iyy_exp = (0.2 * 0.6_f64.powi(3) / 12.0 + 0.12 * (0.3 - cx_exp).powi(2))
+            + (0.8 * 0.2_f64.powi(3) / 12.0 + 0.16 * (0.1 - cx_exp).powi(2));
+        let ixy_exp =
+            0.12 * (0.3 - cx_exp) * (0.1 - cy_exp) + 0.16 * (0.1 - cx_exp) * (0.6 - cy_exp);
+        assert!((sp_l.area_m2 - a_exp).abs() < 1e-12);
+        assert!((sp_l.centroid_x_m - cx_exp).abs() < 1e-12);
+        assert!((sp_l.centroid_y_m - cy_exp).abs() < 1e-12);
+        assert!((sp_l.ixx_centroid_m4 - ixx_exp).abs() < 1e-12);
+        assert!((sp_l.iyy_centroid_m4 - iyy_exp).abs() < 1e-12);
+        assert!((sp_l.ixy_centroid_m4 - ixy_exp).abs() < 1e-12);
+        assert!(
+            (sp_l.i_principal_max_m4 + sp_l.i_principal_min_m4 - (ixx_exp + iyy_exp)).abs() < 1e-12
+        );
+
+        // 4. #73 Distance & #74 Angle/Curvature
+        let c1 = Curve2d::Circle {
+            center: Pt2 { x: 0.0, y: 0.0 },
+            radius: 1.0,
+        };
+        let c2 = Curve2d::Circle {
+            center: Pt2 { x: 5.0, y: 0.0 },
+            radius: 1.5,
+        };
+        let dm = measure_distance_2d(None, None, Some(&c1), Some(&c2)).unwrap();
+        assert!((dm.distance_2d_m - 2.5).abs() < 1e-9);
+        assert!(!dm.entities_intersect);
+        assert!((dm.witness_point_a_m.x - 1.0).abs() < 1e-9);
+        assert!((dm.witness_point_b_m.x - 3.5).abs() < 1e-9);
+
+        let l_hor = Curve2d::Line {
+            start: Pt2 { x: 0.0, y: 0.0 },
+            end: Pt2 { x: 4.0, y: 0.0 },
+        };
+        let l_ver = Curve2d::Line {
+            start: Pt2 { x: 2.0, y: -1.0 },
+            end: Pt2 { x: 2.0, y: 3.0 },
+        };
+        let ang = measure_angle_and_curvature_2d(&l_hor, None, Some(&l_ver), None, 1e-4).unwrap();
+        assert!(ang.is_perpendicular.unwrap());
+        assert!(!ang.is_parallel.unwrap());
+        assert!((ang.acute_angle_deg.unwrap() - 90.0).abs() < 1e-9);
+        assert!((ang.intersection_point_m.unwrap().x - 2.0).abs() < 1e-9);
+    }
+}
+
+// =============================================================================
+// CAD-X5 (#71-#75) Curve Metrics, Closed Area, Clearance Distance, Angle & 2D Section Properties
+// =============================================================================
+
+// 16-point Gauss-Legendre nodes and weights on [-1, 1]
+const GL16_NODES: [f64; 16] = [
+    -0.989_400_934_991_649_9,
+    -0.944_575_023_073_232_6,
+    -0.865_631_202_387_831_8,
+    -0.755_404_408_355_003,
+    -0.617_876_244_402_643_8,
+    -0.458_016_777_657_227_4,
+    -0.281_603_550_779_258_9,
+    -0.095_012_509_837_637_44,
+    0.095_012_509_837_637_44,
+    0.281_603_550_779_258_9,
+    0.458_016_777_657_227_4,
+    0.617_876_244_402_643_8,
+    0.755_404_408_355_003,
+    0.865_631_202_387_831_8,
+    0.944_575_023_073_232_6,
+    0.989_400_934_991_649_9,
+];
+
+const GL16_WEIGHTS: [f64; 16] = [
+    0.027_152_459_411_754_096,
+    0.062_253_523_938_647_89,
+    0.095_158_511_682_492_79,
+    0.124_628_971_255_533_88,
+    0.149_595_988_816_576_73,
+    0.169_156_519_395_002_54,
+    0.182_603_415_044_923_59,
+    0.189_450_610_455_068_5,
+    0.189_450_610_455_068_5,
+    0.182_603_415_044_923_59,
+    0.169_156_519_395_002_54,
+    0.149_595_988_816_576_73,
+    0.124_628_971_255_533_88,
+    0.095_158_511_682_492_79,
+    0.062_253_523_938_647_89,
+    0.027_152_459_411_754_096,
+];
+
+fn ellipse_arc_length_2d(
+    major_axis: Pt2,
+    radius_ratio: f64,
+    start_angle_rad: f64,
+    end_angle_rad: f64,
+) -> f64 {
+    let a = major_axis.norm();
+    let b = a * radius_ratio.abs();
+    if !a.is_finite() || !b.is_finite() || a <= 1e-12 {
+        return 0.0;
+    }
+    let sweep = arc_sweep_ccw(start_angle_rad, end_angle_rad);
+    let sub_steps = 4usize;
+    let dt_sub = sweep / (sub_steps as f64);
+    let mut total = 0.0;
+    for k in 0..sub_steps {
+        let t0 = start_angle_rad + (k as f64) * dt_sub;
+        let t1 = t0 + dt_sub;
+        let mid = 0.5 * (t0 + t1);
+        let half = 0.5 * (t1 - t0);
+        for (&xi, &wi) in GL16_NODES.iter().zip(GL16_WEIGHTS.iter()) {
+            let t = mid + half * xi;
+            let ds = ((-a * t.sin()).powi(2) + (b * t.cos()).powi(2)).sqrt();
+            total += wi * ds * half;
+        }
+    }
+    total
+}
+
+fn ellipse_point_at_param_2d(center: Pt2, major_axis: Pt2, radius_ratio: f64, t: f64) -> Pt2 {
+    let a = major_axis.norm();
+    if a <= 1e-15 {
+        return center;
+    }
+    let ux = major_axis.x / a;
+    let uy = major_axis.y / a;
+    let vx = -uy;
+    let vy = ux;
+    let b = a * radius_ratio;
+    let lx = a * t.cos();
+    let ly = b * t.sin();
+    Pt2 {
+        x: center.x + ux * lx + vx * ly,
+        y: center.y + uy * lx + vy * ly,
+    }
+}
+
+fn ellipse_derivative_at_param_2d(major_axis: Pt2, radius_ratio: f64, t: f64) -> Pt2 {
+    let a = major_axis.norm();
+    if a <= 1e-15 {
+        return Pt2 { x: 0.0, y: 0.0 };
+    }
+    let ux = major_axis.x / a;
+    let uy = major_axis.y / a;
+    let vx = -uy;
+    let vy = ux;
+    let b = a * radius_ratio;
+    let dlx = -a * t.sin();
+    let dly = b * t.cos();
+    Pt2 {
+        x: ux * dlx + vx * dly,
+        y: uy * dlx + vy * dly,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CurveSegmentMetric2d {
+    pub index: usize,
+    pub kind: String,
+    pub start: Pt2,
+    pub end: Pt2,
+    pub length_m: f64,
+    pub chord_length_m: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sagitta_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<Pt2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CurveMeasurement2d {
+    pub length_m: f64,
+    pub chord_length_m: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sagitta_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_angle_deg: Option<f64>,
+    pub is_closed: bool,
+    pub segments: Vec<CurveSegmentMetric2d>,
+}
+
+/// Computes exact SI curve length and segment breakdown (`#71`) for a 2D curve.
+pub fn measure_curve_metrics_2d(
+    curve: &Curve2d,
+    include_segments: bool,
+) -> Result<CurveMeasurement2d, GeometryError> {
+    match curve {
+        Curve2d::Line { start, end } => {
+            let len = start.dist(*end);
+            let segs = if include_segments {
+                vec![CurveSegmentMetric2d {
+                    index: 0,
+                    kind: "line".into(),
+                    start: *start,
+                    end: *end,
+                    length_m: len,
+                    chord_length_m: len,
+                    radius_m: None,
+                    sagitta_m: None,
+                    sweep_angle_deg: None,
+                    center: None,
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(CurveMeasurement2d {
+                length_m: len,
+                chord_length_m: len,
+                sagitta_m: None,
+                radius_m: None,
+                sweep_angle_deg: None,
+                is_closed: false,
+                segments: segs,
+            })
+        }
+        Curve2d::Circle { center, radius } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "circle radius must be finite and > 0".into(),
+                ));
+            }
+            let len = TAU * radius;
+            let start = Pt2 {
+                x: center.x + radius,
+                y: center.y,
+            };
+            let segs = if include_segments {
+                vec![CurveSegmentMetric2d {
+                    index: 0,
+                    kind: "circle".into(),
+                    start,
+                    end: start,
+                    length_m: len,
+                    chord_length_m: 0.0,
+                    radius_m: Some(*radius),
+                    sagitta_m: Some(2.0 * radius),
+                    sweep_angle_deg: Some(360.0),
+                    center: Some(*center),
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(CurveMeasurement2d {
+                length_m: len,
+                chord_length_m: 0.0,
+                sagitta_m: Some(2.0 * radius),
+                radius_m: Some(*radius),
+                sweep_angle_deg: Some(360.0),
+                is_closed: true,
+                segments: segs,
+            })
+        }
+        Curve2d::Arc {
+            center,
+            radius,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "arc radius must be finite and > 0".into(),
+                ));
+            }
+            let sweep = arc_sweep_ccw(*start_angle_rad, *end_angle_rad);
+            let len = radius * sweep;
+            let p0 = Pt2 {
+                x: center.x + radius * start_angle_rad.cos(),
+                y: center.y + radius * start_angle_rad.sin(),
+            };
+            let p1 = Pt2 {
+                x: center.x + radius * end_angle_rad.cos(),
+                y: center.y + radius * end_angle_rad.sin(),
+            };
+            let chord = p0.dist(p1);
+            let sagitta = radius * (1.0 - (0.5 * sweep).cos());
+            let sweep_deg = sweep.to_degrees();
+            let segs = if include_segments {
+                vec![CurveSegmentMetric2d {
+                    index: 0,
+                    kind: "arc".into(),
+                    start: p0,
+                    end: p1,
+                    length_m: len,
+                    chord_length_m: chord,
+                    radius_m: Some(*radius),
+                    sagitta_m: Some(sagitta),
+                    sweep_angle_deg: Some(sweep_deg),
+                    center: Some(*center),
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(CurveMeasurement2d {
+                length_m: len,
+                chord_length_m: chord,
+                sagitta_m: Some(sagitta),
+                radius_m: Some(*radius),
+                sweep_angle_deg: Some(sweep_deg),
+                is_closed: false,
+                segments: segs,
+            })
+        }
+        Curve2d::LwPolyline { vertices, closed } => {
+            if vertices.is_empty() {
+                return Err(GeometryError::InvalidMeasurement(
+                    "empty polyline cannot be measured".into(),
+                ));
+            }
+            let n = vertices.len();
+            let seg_count = if *closed { n } else { n.saturating_sub(1) };
+            let mut total_len = 0.0;
+            let mut segs = Vec::with_capacity(if include_segments { seg_count } else { 0 });
+            for i in 0..seg_count {
+                let v0 = vertices[i];
+                let v1 = vertices[(i + 1) % n];
+                let p0 = Pt2 { x: v0.x, y: v0.y };
+                let p1 = Pt2 { x: v1.x, y: v1.y };
+                let chord = p0.dist(p1);
+                if let Some((center, radius, sa, ea)) = bulge_segment_to_arc(v0, v1) {
+                    let sweep = arc_sweep_ccw(sa, ea);
+                    let len = radius * sweep;
+                    let sagitta = radius * (1.0 - (0.5 * sweep).cos());
+                    total_len += len;
+                    if include_segments {
+                        segs.push(CurveSegmentMetric2d {
+                            index: i,
+                            kind: "arc".into(),
+                            start: p0,
+                            end: p1,
+                            length_m: len,
+                            chord_length_m: chord,
+                            radius_m: Some(radius),
+                            sagitta_m: Some(sagitta),
+                            sweep_angle_deg: Some(sweep.to_degrees()),
+                            center: Some(center),
+                        });
+                    }
+                } else {
+                    total_len += chord;
+                    if include_segments {
+                        segs.push(CurveSegmentMetric2d {
+                            index: i,
+                            kind: "line".into(),
+                            start: p0,
+                            end: p1,
+                            length_m: chord,
+                            chord_length_m: chord,
+                            radius_m: None,
+                            sagitta_m: None,
+                            sweep_angle_deg: None,
+                            center: None,
+                        });
+                    }
+                }
+            }
+            let first = Pt2 {
+                x: vertices[0].x,
+                y: vertices[0].y,
+            };
+            let last = Pt2 {
+                x: vertices[n - 1].x,
+                y: vertices[n - 1].y,
+            };
+            let eff_closed = *closed || (n >= 2 && first.dist(last) <= 1e-6);
+            let chord_overall = if eff_closed { 0.0 } else { first.dist(last) };
+            Ok(CurveMeasurement2d {
+                length_m: total_len,
+                chord_length_m: chord_overall,
+                sagitta_m: None,
+                radius_m: None,
+                sweep_angle_deg: None,
+                is_closed: eff_closed,
+                segments: segs,
+            })
+        }
+        Curve2d::Ellipse {
+            center,
+            major_axis,
+            radius_ratio,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            let sweep = arc_sweep_ccw(*start_angle_rad, *end_angle_rad);
+            let len =
+                ellipse_arc_length_2d(*major_axis, *radius_ratio, *start_angle_rad, *end_angle_rad);
+            let p0 =
+                ellipse_point_at_param_2d(*center, *major_axis, *radius_ratio, *start_angle_rad);
+            let p1 = ellipse_point_at_param_2d(*center, *major_axis, *radius_ratio, *end_angle_rad);
+            let closed = (sweep - TAU).abs() <= 1e-4;
+            let chord = if closed { 0.0 } else { p0.dist(p1) };
+            let segs = if include_segments {
+                vec![CurveSegmentMetric2d {
+                    index: 0,
+                    kind: "ellipse".into(),
+                    start: p0,
+                    end: p1,
+                    length_m: len,
+                    chord_length_m: chord,
+                    radius_m: Some(major_axis.norm()),
+                    sagitta_m: None,
+                    sweep_angle_deg: Some(sweep.to_degrees()),
+                    center: Some(*center),
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(CurveMeasurement2d {
+                length_m: len,
+                chord_length_m: chord,
+                sagitta_m: None,
+                radius_m: Some(major_axis.norm()),
+                sweep_angle_deg: Some(sweep.to_degrees()),
+                is_closed: closed,
+                segments: segs,
+            })
+        }
+        Curve2d::Spline {
+            fit_points,
+            control_points,
+            closed,
+        } => {
+            let pts = if !fit_points.is_empty() {
+                fit_points
+            } else {
+                control_points
+            };
+            if pts.len() < 2 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "spline requires at least 2 points".into(),
+                ));
+            }
+            let len = curve_length_2d(curve);
+            let mut segs = Vec::new();
+            if include_segments {
+                for (i, w) in pts.windows(2).enumerate() {
+                    let sl = w[0].dist(w[1]);
+                    segs.push(CurveSegmentMetric2d {
+                        index: i,
+                        kind: "spline_segment".into(),
+                        start: w[0],
+                        end: w[1],
+                        length_m: sl,
+                        chord_length_m: sl,
+                        radius_m: None,
+                        sagitta_m: None,
+                        sweep_angle_deg: None,
+                        center: None,
+                    });
+                }
+                if *closed && pts.len() >= 3 {
+                    let sl = pts.last().unwrap().dist(pts[0]);
+                    segs.push(CurveSegmentMetric2d {
+                        index: pts.len() - 1,
+                        kind: "spline_segment".into(),
+                        start: *pts.last().unwrap(),
+                        end: pts[0],
+                        length_m: sl,
+                        chord_length_m: sl,
+                        radius_m: None,
+                        sagitta_m: None,
+                        sweep_angle_deg: None,
+                        center: None,
+                    });
+                }
+            }
+            let chord = if *closed {
+                0.0
+            } else {
+                pts[0].dist(*pts.last().unwrap())
+            };
+            Ok(CurveMeasurement2d {
+                length_m: len,
+                chord_length_m: chord,
+                sagitta_m: None,
+                radius_m: None,
+                sweep_angle_deg: None,
+                is_closed: *closed,
+                segments: segs,
+            })
+        }
+        Curve2d::Ray { .. } | Curve2d::XLine { .. } => Err(GeometryError::InvalidMeasurement(
+            "infinite RAY/XLINE has unbounded length".into(),
+        )),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RawLoopMoments {
+    area_signed: f64,
+    perimeter: f64,
+    mx_raw: f64, // \iint (y - y0) dA
+    my_raw: f64, // \iint (x - x0) dA
+    ixx_raw: f64,
+    iyy_raw: f64,
+    ixy_raw: f64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    poly_samples: Vec<Pt2>,
+}
+
+fn accumulate_parametric_segment(
+    acc: &mut RawLoopMoments,
+    origin: Pt2,
+    t_start: f64,
+    t_end: f64,
+    sub_steps: usize,
+    eval: impl Fn(f64) -> (Pt2, Pt2),
+) {
+    let dt = (t_end - t_start) / (sub_steps as f64);
+    for k in 0..sub_steps {
+        let a = t_start + (k as f64) * dt;
+        let b = a + dt;
+        let (pa, _) = eval(a);
+        let (pb, _) = eval(b);
+        for ep in [pa, pb] {
+            acc.min_x = acc.min_x.min(ep.x);
+            acc.min_y = acc.min_y.min(ep.y);
+            acc.max_x = acc.max_x.max(ep.x);
+            acc.max_y = acc.max_y.max(ep.y);
+        }
+        let mid = 0.5 * (a + b);
+        let half = 0.5 * (b - a);
+        for (&xi, &wi) in GL16_NODES.iter().zip(GL16_WEIGHTS.iter()) {
+            let t = mid + half * xi;
+            let (pt, dpt) = eval(t);
+            let dx = dpt.x * half;
+            let dy = dpt.y * half;
+            let x = pt.x - origin.x;
+            let y = pt.y - origin.y;
+
+            acc.perimeter += wi * (dpt.x.hypot(dpt.y) * half.abs());
+            acc.area_signed += wi * 0.5 * (x * dy - y * dx);
+            acc.my_raw += wi * 0.5 * x * x * dy;
+            acc.mx_raw += wi * (-0.5) * y * y * dx;
+            acc.iyy_raw += wi * (1.0 / 3.0) * x * x * x * dy;
+            acc.ixx_raw += wi * (-1.0 / 3.0) * y * y * y * dx;
+            acc.ixy_raw += wi * 0.25 * (x * x * y * dy - x * y * y * dx);
+
+            acc.min_x = acc.min_x.min(pt.x);
+            acc.min_y = acc.min_y.min(pt.y);
+            acc.max_x = acc.max_x.max(pt.x);
+            acc.max_y = acc.max_y.max(pt.y);
+        }
+    }
+}
+
+fn integrate_closed_curve_moments(
+    curve: &Curve2d,
+    origin: Pt2,
+) -> Result<RawLoopMoments, GeometryError> {
+    let mut acc = RawLoopMoments {
+        area_signed: 0.0,
+        perimeter: 0.0,
+        mx_raw: 0.0,
+        my_raw: 0.0,
+        ixx_raw: 0.0,
+        iyy_raw: 0.0,
+        ixy_raw: 0.0,
+        min_x: f64::INFINITY,
+        min_y: f64::INFINITY,
+        max_x: f64::NEG_INFINITY,
+        max_y: f64::NEG_INFINITY,
+        poly_samples: Vec::new(),
+    };
+
+    match curve {
+        Curve2d::Circle { center, radius } => {
+            if !radius.is_finite() || *radius <= 1e-9 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "circle radius must be finite and positive".into(),
+                ));
+            }
+            accumulate_parametric_segment(&mut acc, origin, 0.0, TAU, 4, |t| {
+                (
+                    Pt2 {
+                        x: center.x + radius * t.cos(),
+                        y: center.y + radius * t.sin(),
+                    },
+                    Pt2 {
+                        x: -radius * t.sin(),
+                        y: radius * t.cos(),
+                    },
+                )
+            });
+            acc.min_x = center.x - radius;
+            acc.min_y = center.y - radius;
+            acc.max_x = center.x + radius;
+            acc.max_y = center.y + radius;
+            for k in 0..32 {
+                let a = (k as f64) * TAU / 32.0;
+                acc.poly_samples.push(Pt2 {
+                    x: center.x + radius * a.cos(),
+                    y: center.y + radius * a.sin(),
+                });
+            }
+        }
+        Curve2d::Ellipse {
+            center,
+            major_axis,
+            radius_ratio,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            let sweep = (*end_angle_rad - *start_angle_rad).abs();
+            if (sweep - TAU).abs() > 1e-4 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "ellipse must be closed for area or section properties".into(),
+                ));
+            }
+            accumulate_parametric_segment(&mut acc, origin, 0.0, TAU, 4, |t| {
+                (
+                    ellipse_point_at_param_2d(*center, *major_axis, *radius_ratio, t),
+                    ellipse_derivative_at_param_2d(*major_axis, *radius_ratio, t),
+                )
+            });
+            let half_w = major_axis.x.hypot(radius_ratio * major_axis.y);
+            let half_h = major_axis.y.hypot(radius_ratio * major_axis.x);
+            acc.min_x = center.x - half_w;
+            acc.max_x = center.x + half_w;
+            acc.min_y = center.y - half_h;
+            acc.max_y = center.y + half_h;
+            acc.poly_samples =
+                sample_ellipse_points(*center, *major_axis, *radius_ratio, 0.0, TAU, 32);
+        }
+        Curve2d::LwPolyline { vertices, closed } => {
+            if vertices.len() < 2 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "closed polyline requires at least 2 vertices".into(),
+                ));
+            }
+            let first = Pt2 {
+                x: vertices[0].x,
+                y: vertices[0].y,
+            };
+            let last_pt = Pt2 {
+                x: vertices.last().unwrap().x,
+                y: vertices.last().unwrap().y,
+            };
+            let gap = first.dist(last_pt);
+            if !*closed && gap > 1e-6 {
+                return Err(GeometryError::InvalidMeasurement(format!(
+                    "polyline is open (end-to-start gap={gap:.6} m)"
+                )));
+            }
+            let eff: &[Vertex2d] = if !*closed && gap <= 1e-6 && vertices.len() >= 3 {
+                &vertices[..vertices.len() - 1]
+            } else {
+                vertices
+            };
+            if eff.len() < 2 || (eff.len() == 2 && eff.iter().all(|v| v.bulge.abs() <= 1e-9)) {
+                return Err(GeometryError::InvalidMeasurement(
+                    "degenerate closed polyline with zero enclosed area".into(),
+                ));
+            }
+            for i in 0..eff.len() {
+                let v0 = eff[i];
+                let v1 = eff[(i + 1) % eff.len()];
+                let p0 = Pt2 { x: v0.x, y: v0.y };
+                let p1 = Pt2 { x: v1.x, y: v1.y };
+                if let Some((center, radius, sa, ea)) = bulge_segment_to_arc(v0, v1) {
+                    let sweep = arc_sweep_ccw(sa, ea);
+                    let (t0, t1) = if v0.bulge >= 0.0 {
+                        (sa, sa + sweep)
+                    } else {
+                        (ea, ea - sweep)
+                    };
+                    let sub = ((sweep / (PI * 0.5)).ceil() as usize).clamp(1, 4);
+                    accumulate_parametric_segment(&mut acc, origin, t0, t1, sub, |t| {
+                        (
+                            Pt2 {
+                                x: center.x + radius * t.cos(),
+                                y: center.y + radius * t.sin(),
+                            },
+                            Pt2 {
+                                x: -radius * t.sin(),
+                                y: radius * t.cos(),
+                            },
+                        )
+                    });
+                    // Check cardinal extrema inside swept arc
+                    let lo = t0.min(t1);
+                    let hi = t0.max(t1);
+                    for cardinal_k in -4..=8 {
+                        let c_ang = (cardinal_k as f64) * (PI * 0.5);
+                        if c_ang >= lo - 1e-9 && c_ang <= hi + 1e-9 {
+                            let cp = Pt2 {
+                                x: center.x + radius * c_ang.cos(),
+                                y: center.y + radius * c_ang.sin(),
+                            };
+                            acc.min_x = acc.min_x.min(cp.x);
+                            acc.min_y = acc.min_y.min(cp.y);
+                            acc.max_x = acc.max_x.max(cp.x);
+                            acc.max_y = acc.max_y.max(cp.y);
+                        }
+                    }
+                } else {
+                    accumulate_parametric_segment(&mut acc, origin, 0.0, 1.0, 1, |t| {
+                        (
+                            Pt2 {
+                                x: p0.x + (p1.x - p0.x) * t,
+                                y: p0.y + (p1.y - p0.y) * t,
+                            },
+                            Pt2 {
+                                x: p1.x - p0.x,
+                                y: p1.y - p0.y,
+                            },
+                        )
+                    });
+                }
+            }
+            acc.poly_samples = vertices_to_polygon_samples(eff);
+        }
+        Curve2d::Spline {
+            fit_points,
+            control_points,
+            closed,
+        } => {
+            let pts = if !fit_points.is_empty() {
+                fit_points
+            } else {
+                control_points
+            };
+            if pts.len() < 3 || (!*closed && pts[0].dist(*pts.last().unwrap()) > 1e-6) {
+                return Err(GeometryError::InvalidMeasurement(
+                    "spline must be closed with >= 3 points".into(),
+                ));
+            }
+            for i in 0..pts.len() {
+                let p0 = pts[i];
+                let p1 = pts[(i + 1) % pts.len()];
+                accumulate_parametric_segment(&mut acc, origin, 0.0, 1.0, 1, |t| {
+                    (
+                        Pt2 {
+                            x: p0.x + (p1.x - p0.x) * t,
+                            y: p0.y + (p1.y - p0.y) * t,
+                        },
+                        Pt2 {
+                            x: p1.x - p0.x,
+                            y: p1.y - p0.y,
+                        },
+                    )
+                });
+            }
+            acc.poly_samples = pts.clone();
+        }
+        _ => {
+            return Err(GeometryError::InvalidMeasurement(
+                "entity type cannot define a closed planar region".into(),
+            ))
+        }
+    }
+
+    if acc.area_signed.abs() <= 1e-12 || !acc.area_signed.is_finite() {
+        return Err(GeometryError::InvalidMeasurement(
+            "closed loop has zero or non-finite area".into(),
+        ));
+    }
+
+    // Normalize orientation sign (+1 if CCW, -1 if CW)
+    let sign = if acc.area_signed >= 0.0 { 1.0 } else { -1.0 };
+    acc.area_signed *= sign;
+    acc.mx_raw *= sign;
+    acc.my_raw *= sign;
+    acc.ixx_raw *= sign;
+    acc.iyy_raw *= sign;
+    acc.ixy_raw *= sign;
+    Ok(acc)
+}
+
+fn pick_curve_origin(curve: &Curve2d) -> Pt2 {
+    match curve {
+        Curve2d::Circle { center, .. } | Curve2d::Ellipse { center, .. } => *center,
+        Curve2d::LwPolyline { vertices, .. } => vertices
+            .first()
+            .map(|v| Pt2 { x: v.x, y: v.y })
+            .unwrap_or(Pt2 { x: 0.0, y: 0.0 }),
+        Curve2d::Spline {
+            fit_points,
+            control_points,
+            ..
+        } => fit_points
+            .first()
+            .or_else(|| control_points.first())
+            .copied()
+            .unwrap_or(Pt2 { x: 0.0, y: 0.0 }),
+        Curve2d::Line { start, .. } => *start,
+        Curve2d::Arc { center, .. }
+        | Curve2d::Ray { base: center, .. }
+        | Curve2d::XLine { base: center, .. } => *center,
+    }
+}
+
+/// Computes positive area, perimeter, and exact 2D centroid for one closed loop (`#72`).
+pub fn measure_single_closed_loop_2d(curve: &Curve2d) -> Result<(f64, f64, Pt2), GeometryError> {
+    let origin = pick_curve_origin(curve);
+    let m = integrate_closed_curve_moments(curve, origin)?;
+    let cx = origin.x + m.my_raw / m.area_signed;
+    let cy = origin.y + m.mx_raw / m.area_signed;
+    Ok((m.area_signed, m.perimeter, Pt2 { x: cx, y: cy }))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoopAreaBreakdown2d {
+    pub handle: String,
+    pub role: String,
+    pub area_m2: f64,
+    pub perimeter_m: f64,
+    pub centroid_m: Pt2,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosedAreaAndPerimeterReport2d {
+    pub gross_area_m2: f64,
+    pub holes_area_m2: f64,
+    pub net_area_m2: f64,
+    pub outer_perimeter_m: f64,
+    pub total_perimeter_with_holes_m: f64,
+    pub centroid_m: Pt2,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_volume_m3: Option<f64>,
+    pub per_entity_breakdown: Vec<LoopAreaBreakdown2d>,
+}
+
+/// Computes net enclosed area, island subtractions, perimeters, centroid, and optional volume (`#72`).
+pub fn measure_closed_area_and_perimeter_2d(
+    outer: &[(String, Curve2d)],
+    holes: &[(String, Curve2d)],
+    thickness_m: Option<f64>,
+) -> Result<ClosedAreaAndPerimeterReport2d, GeometryError> {
+    if outer.is_empty() {
+        return Err(GeometryError::InvalidMeasurement(
+            "outer loop list cannot be empty".into(),
+        ));
+    }
+    if let Some(t) = thickness_m {
+        if !t.is_finite() || t <= 0.0 {
+            return Err(GeometryError::InvalidMeasurement(
+                "thickness_m_for_volume must be finite and > 0".into(),
+            ));
+        }
+    }
+
+    let origin = pick_curve_origin(&outer[0].1);
+    let mut gross_area = 0.0;
+    let mut outer_perim = 0.0;
+    let mut mx_sum = 0.0;
+    let mut my_sum = 0.0;
+    let mut breakdown = Vec::with_capacity(outer.len() + holes.len());
+    let mut outer_samples = Vec::with_capacity(outer.len());
+
+    for (h, c) in outer {
+        let m = integrate_closed_curve_moments(c, origin)?;
+        let cen = Pt2 {
+            x: origin.x + m.my_raw / m.area_signed,
+            y: origin.y + m.mx_raw / m.area_signed,
+        };
+        gross_area += m.area_signed;
+        outer_perim += m.perimeter;
+        mx_sum += m.mx_raw;
+        my_sum += m.my_raw;
+        outer_samples.push(m.poly_samples);
+        breakdown.push(LoopAreaBreakdown2d {
+            handle: h.clone(),
+            role: "outer".into(),
+            area_m2: m.area_signed,
+            perimeter_m: m.perimeter,
+            centroid_m: cen,
+        });
+    }
+
+    let mut holes_area = 0.0;
+    let mut holes_perim = 0.0;
+    for (h, c) in holes {
+        let m = integrate_closed_curve_moments(c, origin)?;
+        let cen = Pt2 {
+            x: origin.x + m.my_raw / m.area_signed,
+            y: origin.y + m.mx_raw / m.area_signed,
+        };
+        if !outer_samples
+            .iter()
+            .any(|poly| point_in_polygon_2d(cen, poly, 1e-6))
+        {
+            return Err(GeometryError::InvalidMeasurement(format!(
+                "inner hole '{h}' centroid lies outside outer loop(s)"
+            )));
+        }
+        holes_area += m.area_signed;
+        holes_perim += m.perimeter;
+        mx_sum -= m.mx_raw;
+        my_sum -= m.my_raw;
+        breakdown.push(LoopAreaBreakdown2d {
+            handle: h.clone(),
+            role: "hole".into(),
+            area_m2: m.area_signed,
+            perimeter_m: m.perimeter,
+            centroid_m: cen,
+        });
+    }
+
+    let net_area = gross_area - holes_area;
+    if net_area <= 1e-12 {
+        return Err(GeometryError::InvalidMeasurement(
+            "holes area meets or exceeds outer gross area".into(),
+        ));
+    }
+
+    let centroid = Pt2 {
+        x: origin.x + my_sum / net_area,
+        y: origin.y + mx_sum / net_area,
+    };
+
+    Ok(ClosedAreaAndPerimeterReport2d {
+        gross_area_m2: gross_area,
+        holes_area_m2: holes_area,
+        net_area_m2: net_area,
+        outer_perimeter_m: outer_perim,
+        total_perimeter_with_holes_m: outer_perim + holes_perim,
+        centroid_m: centroid,
+        computed_volume_m3: thickness_m.map(|t| net_area * t),
+        per_entity_breakdown: breakdown,
+    })
+}
+
+fn closest_point_on_atomic(seg: &AtomicSeg, p: Pt2) -> Pt2 {
+    match seg {
+        AtomicSeg::Line {
+            p0,
+            p1,
+            extend_start,
+            extend_end,
+        } => {
+            let abx = p1.x - p0.x;
+            let aby = p1.y - p0.y;
+            let len2 = abx * abx + aby * aby;
+            if len2 <= 1e-18 {
+                return *p0;
+            }
+            let mut t = ((p.x - p0.x) * abx + (p.y - p0.y) * aby) / len2;
+            if !*extend_start && t < 0.0 {
+                t = 0.0;
+            }
+            if !*extend_end && t > 1.0 {
+                t = 1.0;
+            }
+            Pt2 {
+                x: p0.x + t * abx,
+                y: p0.y + t * aby,
+            }
+        }
+        AtomicSeg::Circle {
+            center,
+            radius,
+            start_rad,
+            end_rad,
+            is_full,
+        } => {
+            let dx = p.x - center.x;
+            let dy = p.y - center.y;
+            let ang = dy.atan2(dx);
+            if *is_full {
+                let d = dx.hypot(dy);
+                if d <= 1e-15 {
+                    return Pt2 {
+                        x: center.x + radius,
+                        y: center.y,
+                    };
+                }
+                return Pt2 {
+                    x: center.x + radius * (dx / d),
+                    y: center.y + radius * (dy / d),
+                };
+            }
+            if dx.hypot(dy) > 1e-15 && angle_in_ccw_arc(ang, *start_rad, *end_rad, 1e-9) {
+                return Pt2 {
+                    x: center.x + radius * ang.cos(),
+                    y: center.y + radius * ang.sin(),
+                };
+            }
+            let p0 = Pt2 {
+                x: center.x + radius * start_rad.cos(),
+                y: center.y + radius * start_rad.sin(),
+            };
+            let p1 = Pt2 {
+                x: center.x + radius * end_rad.cos(),
+                y: center.y + radius * end_rad.sin(),
+            };
+            if p.dist(p0) <= p.dist(p1) {
+                p0
+            } else {
+                p1
+            }
+        }
+    }
+}
+
+/// Computes the nearest point on any 2D curve from point `p` (`#73`).
+pub fn closest_point_on_curve_2d(curve: &Curve2d, p: Pt2) -> Result<Pt2, GeometryError> {
+    let segs = decompose_curve_for_intersection(curve, false);
+    if segs.is_empty() {
+        return Err(GeometryError::InvalidMeasurement(
+            "curve contains no measurable segments".into(),
+        ));
+    }
+    let mut best = closest_point_on_atomic(&segs[0], p);
+    let mut best_d = p.dist(best);
+    for seg in segs.iter().skip(1) {
+        let cand = closest_point_on_atomic(seg, p);
+        let d = p.dist(cand);
+        if d < best_d {
+            best_d = d;
+            best = cand;
+        }
+    }
+    Ok(best)
+}
+
+fn seg_candidate_points(seg: &AtomicSeg) -> Vec<Pt2> {
+    match seg {
+        AtomicSeg::Line { p0, p1, .. } => vec![*p0, *p1],
+        AtomicSeg::Circle {
+            center,
+            radius,
+            start_rad,
+            end_rad,
+            is_full,
+        } => {
+            if *is_full {
+                vec![Pt2 {
+                    x: center.x + radius,
+                    y: center.y,
+                }]
+            } else {
+                let sweep = arc_sweep_ccw(*start_rad, *end_rad);
+                let mid = *start_rad + 0.5 * sweep;
+                vec![
+                    Pt2 {
+                        x: center.x + radius * start_rad.cos(),
+                        y: center.y + radius * start_rad.sin(),
+                    },
+                    Pt2 {
+                        x: center.x + radius * mid.cos(),
+                        y: center.y + radius * mid.sin(),
+                    },
+                    Pt2 {
+                        x: center.x + radius * end_rad.cos(),
+                        y: center.y + radius * end_rad.sin(),
+                    },
+                ]
+            }
+        }
+    }
+}
+
+fn closest_pair_atomic_segs(sa: &AtomicSeg, sb: &AtomicSeg) -> (Pt2, Pt2) {
+    let mut best_a = seg_candidate_points(sa)[0];
+    let mut best_b = closest_point_on_atomic(sb, best_a);
+    let mut best_d = best_a.dist(best_b);
+
+    let mut consider = |pa: Pt2, pb: Pt2| {
+        let d = pa.dist(pb);
+        if d < best_d {
+            best_d = d;
+            best_a = pa;
+            best_b = pb;
+        }
+    };
+
+    for pt in seg_candidate_points(sa) {
+        consider(pt, closest_point_on_atomic(sb, pt));
+    }
+    for pt in seg_candidate_points(sb) {
+        consider(closest_point_on_atomic(sa, pt), pt);
+    }
+
+    match (sa, sb) {
+        (AtomicSeg::Line { .. }, AtomicSeg::Circle { center, .. }) => {
+            let pa = closest_point_on_atomic(sa, *center);
+            let pb = closest_point_on_atomic(sb, pa);
+            consider(pa, pb);
+        }
+        (AtomicSeg::Circle { center, .. }, AtomicSeg::Line { .. }) => {
+            let pb = closest_point_on_atomic(sb, *center);
+            let pa = closest_point_on_atomic(sa, pb);
+            consider(pa, pb);
+        }
+        (
+            AtomicSeg::Circle {
+                center: ca,
+                radius: ra,
+                start_rad: saa,
+                end_rad: eaa,
+                is_full: fa,
+            },
+            AtomicSeg::Circle {
+                center: cb,
+                radius: rb,
+                start_rad: sab,
+                end_rad: eab,
+                is_full: fb,
+            },
+        ) => {
+            let dx = cb.x - ca.x;
+            let dy = cb.y - ca.y;
+            let d = dx.hypot(dy);
+            if d > 1e-12 {
+                let ang_ab = dy.atan2(dx);
+                let ang_ba = (-dy).atan2(-dx);
+                // Check all 4 radial line-of-centers candidates (exterior & nested configurations)
+                for (aa, ab) in [
+                    (ang_ab, ang_ba),
+                    (ang_ab, ang_ab),
+                    (ang_ba, ang_ba),
+                    (ang_ba, ang_ab),
+                ] {
+                    let ok_a = *fa || angle_in_ccw_arc(aa, *saa, *eaa, 1e-9);
+                    let ok_b = *fb || angle_in_ccw_arc(ab, *sab, *eab, 1e-9);
+                    if ok_a && ok_b {
+                        let pa = Pt2 {
+                            x: ca.x + ra * aa.cos(),
+                            y: ca.y + ra * aa.sin(),
+                        };
+                        let pb = Pt2 {
+                            x: cb.x + rb * ab.cos(),
+                            y: cb.y + rb * ab.sin(),
+                        };
+                        consider(pa, pb);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    (best_a, best_b)
+}
+
+/// Computes witness points `(witness_a, witness_b, entities_intersect)` for minimum 2D curve clearance (`#73`).
+pub fn closest_points_between_curves_2d(
+    a: &Curve2d,
+    b: &Curve2d,
+) -> Result<(Pt2, Pt2, bool), GeometryError> {
+    let hits = compute_curve_intersections_2d(a, b, ExtendMode::None, 1e-9)?;
+    if let Some(first) = hits.first() {
+        return Ok((first.point, first.point, true));
+    }
+    let segs_a = decompose_curve_for_intersection(a, false);
+    let segs_b = decompose_curve_for_intersection(b, false);
+    if segs_a.is_empty() || segs_b.is_empty() {
+        return Err(GeometryError::InvalidMeasurement(
+            "curve contains no measurable segments".into(),
+        ));
+    }
+    let mut best = closest_pair_atomic_segs(&segs_a[0], &segs_b[0]);
+    let mut best_d = best.0.dist(best.1);
+    for sa in &segs_a {
+        for sb in &segs_b {
+            let cand = closest_pair_atomic_segs(sa, sb);
+            let d = cand.0.dist(cand.1);
+            if d < best_d {
+                best_d = d;
+                best = cand;
+            }
+        }
+    }
+    Ok((best.0, best.1, best_d <= 1e-9))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DistanceMeasurement2d {
+    pub distance_2d_m: f64,
+    pub delta_x_m: f64,
+    pub delta_y_m: f64,
+    pub angle_in_xy_deg: f64,
+    pub witness_point_a_m: Pt2,
+    pub witness_point_b_m: Pt2,
+    pub entities_intersect: bool,
+}
+
+/// Computes point-to-point, point-to-curve, or curve-to-curve distance metrics (`#73`).
+pub fn measure_distance_2d(
+    p1: Option<Pt2>,
+    p2: Option<Pt2>,
+    curve_a: Option<&Curve2d>,
+    curve_b: Option<&Curve2d>,
+) -> Result<DistanceMeasurement2d, GeometryError> {
+    let (wa, wb, intersects) = match (p1, p2, curve_a, curve_b) {
+        (Some(a), Some(b), None, None) => (a, b, a.dist(b) <= 1e-9),
+        (Some(a), None, Some(ca), None) => {
+            let proj = closest_point_on_curve_2d(ca, a)?;
+            (a, proj, a.dist(proj) <= 1e-9)
+        }
+        (None, None, Some(ca), Some(cb)) => closest_points_between_curves_2d(ca, cb)?,
+        _ => {
+            return Err(GeometryError::InvalidMeasurement(
+                "measure_distance requires (p1, p2), (p1, handle_a), or (handle_a, handle_b)"
+                    .into(),
+            ))
+        }
+    };
+    let dx = wb.x - wa.x;
+    let dy = wb.y - wa.y;
+    let dist = dx.hypot(dy);
+    let ang = if dist <= 1e-12 {
+        0.0
+    } else {
+        dy.atan2(dx).to_degrees().rem_euclid(360.0)
+    };
+    Ok(DistanceMeasurement2d {
+        distance_2d_m: dist,
+        delta_x_m: dx,
+        delta_y_m: dy,
+        angle_in_xy_deg: ang,
+        witness_point_a_m: wa,
+        witness_point_b_m: wb,
+        entities_intersect: intersects,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AngleAndCurvatureReport2d {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acute_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obtuse_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccw_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_parallel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_perpendicular: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intersection_point_m: Option<Pt2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_m: Option<Pt2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chord_length_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc_length_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sagitta_m: Option<f64>,
+}
+
+fn extract_segment_or_curve(
+    curve: &Curve2d,
+    seg_idx: Option<usize>,
+) -> Result<Curve2d, GeometryError> {
+    if let Curve2d::LwPolyline { vertices, closed } = curve {
+        if let Some(idx) = seg_idx {
+            let n = vertices.len();
+            let count = if *closed { n } else { n.saturating_sub(1) };
+            if idx >= count {
+                return Err(GeometryError::InvalidMeasurement(format!(
+                    "polyline segment index {idx} out of range (count={count})"
+                )));
+            }
+            let v0 = vertices[idx];
+            let v1 = vertices[(idx + 1) % n];
+            let p0 = Pt2 { x: v0.x, y: v0.y };
+            let p1 = Pt2 { x: v1.x, y: v1.y };
+            if let Some((center, radius, sa, ea)) = bulge_segment_to_arc(v0, v1) {
+                return Ok(Curve2d::Arc {
+                    center,
+                    radius,
+                    start_angle_rad: sa,
+                    end_angle_rad: ea,
+                });
+            }
+            return Ok(Curve2d::Line { start: p0, end: p1 });
+        }
+        if vertices.len() >= 2 {
+            let v0 = vertices[0];
+            let v1 = vertices[1];
+            if let Some((center, radius, sa, ea)) = bulge_segment_to_arc(v0, v1) {
+                return Ok(Curve2d::Arc {
+                    center,
+                    radius,
+                    start_angle_rad: sa,
+                    end_angle_rad: ea,
+                });
+            }
+            return Ok(Curve2d::Line {
+                start: Pt2 { x: v0.x, y: v0.y },
+                end: Pt2 { x: v1.x, y: v1.y },
+            });
+        }
+    }
+    Ok(curve.clone())
+}
+
+fn extract_line_ray(curve: &Curve2d) -> Result<(Pt2, Pt2), GeometryError> {
+    match curve {
+        Curve2d::Line { start, end } => {
+            let d = Pt2 {
+                x: end.x - start.x,
+                y: end.y - start.y,
+            };
+            let len = d.norm();
+            if len <= 1e-12 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "zero-length line has undefined direction".into(),
+                ));
+            }
+            Ok((
+                *start,
+                Pt2 {
+                    x: d.x / len,
+                    y: d.y / len,
+                },
+            ))
+        }
+        Curve2d::Ray { base, dir } | Curve2d::XLine { base, dir } => {
+            let len = dir.norm();
+            if len <= 1e-12 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "zero direction vector".into(),
+                ));
+            }
+            Ok((
+                *base,
+                Pt2 {
+                    x: dir.x / len,
+                    y: dir.y / len,
+                },
+            ))
+        }
+        _ => Err(GeometryError::InvalidMeasurement(
+            "expected LINE, RAY, XLINE, or polyline segment for angle calculation".into(),
+        )),
+    }
+}
+
+/// Measures angle/parallelism/perpendicularity between two lines/segments and arc/circle curvature (`#74`).
+pub fn measure_angle_and_curvature_2d(
+    curve_a: &Curve2d,
+    seg_a: Option<usize>,
+    curve_b: Option<&Curve2d>,
+    seg_b: Option<usize>,
+    angular_tol_deg: f64,
+) -> Result<AngleAndCurvatureReport2d, GeometryError> {
+    if !angular_tol_deg.is_finite() || angular_tol_deg <= 0.0 {
+        return Err(GeometryError::InvalidMeasurement(
+            "angular_tol_deg must be finite and > 0".into(),
+        ));
+    }
+    let ca = extract_segment_or_curve(curve_a, seg_a)?;
+    let mut rep = AngleAndCurvatureReport2d {
+        acute_angle_deg: None,
+        obtuse_angle_deg: None,
+        ccw_angle_deg: None,
+        is_parallel: None,
+        is_perpendicular: None,
+        intersection_point_m: None,
+        radius_m: None,
+        diameter_m: None,
+        center_m: None,
+        sweep_angle_deg: None,
+        chord_length_m: None,
+        arc_length_m: None,
+        sagitta_m: None,
+    };
+
+    match &ca {
+        Curve2d::Circle { center, radius } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "invalid circle radius".into(),
+                ));
+            }
+            rep.radius_m = Some(*radius);
+            rep.diameter_m = Some(2.0 * radius);
+            rep.center_m = Some(*center);
+            rep.sweep_angle_deg = Some(360.0);
+            rep.chord_length_m = Some(0.0);
+            rep.arc_length_m = Some(TAU * radius);
+            rep.sagitta_m = Some(2.0 * radius);
+        }
+        Curve2d::Arc {
+            center,
+            radius,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return Err(GeometryError::InvalidMeasurement(
+                    "invalid arc radius".into(),
+                ));
+            }
+            let sweep = arc_sweep_ccw(*start_angle_rad, *end_angle_rad);
+            let p0 = Pt2 {
+                x: center.x + radius * start_angle_rad.cos(),
+                y: center.y + radius * start_angle_rad.sin(),
+            };
+            let p1 = Pt2 {
+                x: center.x + radius * end_angle_rad.cos(),
+                y: center.y + radius * end_angle_rad.sin(),
+            };
+            rep.radius_m = Some(*radius);
+            rep.diameter_m = Some(2.0 * radius);
+            rep.center_m = Some(*center);
+            rep.sweep_angle_deg = Some(sweep.to_degrees());
+            rep.chord_length_m = Some(p0.dist(p1));
+            rep.arc_length_m = Some(radius * sweep);
+            rep.sagitta_m = Some(radius * (1.0 - (0.5 * sweep).cos()));
+        }
+        _ => {}
+    }
+
+    if let Some(cb_raw) = curve_b {
+        let cb = extract_segment_or_curve(cb_raw, seg_b)?;
+        let (pa, da) = extract_line_ray(&ca)?;
+        let (pb, db) = extract_line_ray(&cb)?;
+        let dot = da.dot(db).clamp(-1.0, 1.0);
+        let acute = dot.abs().acos().to_degrees();
+        let obtuse = 180.0 - acute;
+        let ang_a = da.y.atan2(da.x);
+        let ang_b = db.y.atan2(db.x);
+        let ccw = (ang_b - ang_a).to_degrees().rem_euclid(360.0);
+        let denom = da.cross(db);
+        let is_par = acute <= angular_tol_deg;
+        let is_perp = (90.0 - acute).abs() <= angular_tol_deg;
+        let inter = if denom.abs() > 1e-12 && !is_par {
+            let diff = pb.sub(pa);
+            let t = diff.cross(db) / denom;
+            Some(Pt2 {
+                x: pa.x + t * da.x,
+                y: pa.y + t * da.y,
+            })
+        } else {
+            None
+        };
+        rep.acute_angle_deg = Some(acute);
+        rep.obtuse_angle_deg = Some(obtuse);
+        rep.ccw_angle_deg = Some(ccw);
+        rep.is_parallel = Some(is_par);
+        rep.is_perpendicular = Some(is_perp);
+        rep.intersection_point_m = inter;
+    }
+
+    Ok(rep)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectionProperties2d {
+    pub area_m2: f64,
+    pub perimeter_m: f64,
+    pub centroid_x_m: f64,
+    pub centroid_y_m: f64,
+    pub ixx_centroid_m4: f64,
+    pub iyy_centroid_m4: f64,
+    pub ixy_centroid_m4: f64,
+    pub polar_jz_m4: f64,
+    pub i_principal_max_m4: f64,
+    pub i_principal_min_m4: f64,
+    pub principal_angle_deg: f64,
+    pub rx_m: f64,
+    pub ry_m: f64,
+    pub wx_min_m3: f64,
+    pub wy_min_m3: f64,
+}
+
+/// Computes exact 2D cross-section properties ($A, P, \bar{x}, \bar{y}, I_{xx}, I_{yy}, I_{xy}, I_1, I_2, r_x, r_y, W_{el}, \alpha_p$) (`#75`).
+pub fn compute_section_properties_2d(
+    outer: &Curve2d,
+    voids: &[Curve2d],
+) -> Result<SectionProperties2d, GeometryError> {
+    let origin = pick_curve_origin(outer);
+    let outer_m = integrate_closed_curve_moments(outer, origin)?;
+
+    let mut area = outer_m.area_signed;
+    let mut perim = outer_m.perimeter;
+    let mut mx = outer_m.mx_raw;
+    let mut my = outer_m.my_raw;
+    let mut ixx0 = outer_m.ixx_raw;
+    let mut iyy0 = outer_m.iyy_raw;
+    let mut ixy0 = outer_m.ixy_raw;
+
+    for (idx, v) in voids.iter().enumerate() {
+        let vm = integrate_closed_curve_moments(v, origin)?;
+        let vc = Pt2 {
+            x: origin.x + vm.my_raw / vm.area_signed,
+            y: origin.y + vm.mx_raw / vm.area_signed,
+        };
+        if !point_in_polygon_2d(vc, &outer_m.poly_samples, 1e-6) {
+            return Err(GeometryError::InvalidMeasurement(format!(
+                "inner void index {idx} lies outside the outer section boundary"
+            )));
+        }
+        area -= vm.area_signed;
+        perim += vm.perimeter;
+        mx -= vm.mx_raw;
+        my -= vm.my_raw;
+        ixx0 -= vm.ixx_raw;
+        iyy0 -= vm.iyy_raw;
+        ixy0 -= vm.ixy_raw;
+    }
+
+    if area <= 1e-12 {
+        return Err(GeometryError::InvalidMeasurement(
+            "net cross-section area must be positive".into(),
+        ));
+    }
+
+    let dx_c = my / area;
+    let dy_c = mx / area;
+    let cx = origin.x + dx_c;
+    let cy = origin.y + dy_c;
+
+    let ixx = (ixx0 - area * dy_c * dy_c).max(0.0);
+    let iyy = (iyy0 - area * dx_c * dx_c).max(0.0);
+    let ixy = ixy0 - area * dx_c * dy_c;
+    let jz = ixx + iyy;
+
+    let i_avg = 0.5 * (ixx + iyy);
+    let delta = ((0.5 * (ixx - iyy)).powi(2) + ixy * ixy).sqrt();
+    let i1 = i_avg + delta;
+    let i2 = (i_avg - delta).max(0.0);
+    let principal_deg = if delta <= 1e-14 {
+        0.0
+    } else {
+        (0.5 * (-2.0 * ixy).atan2(ixx - iyy)).to_degrees()
+    };
+
+    let rx = (ixx / area).sqrt();
+    let ry = (iyy / area).sqrt();
+    let y_ext = (outer_m.max_y - cy).abs().max((outer_m.min_y - cy).abs());
+    let x_ext = (outer_m.max_x - cx).abs().max((outer_m.min_x - cx).abs());
+    let wx_min = if y_ext > 1e-12 { ixx / y_ext } else { 0.0 };
+    let wy_min = if x_ext > 1e-12 { iyy / x_ext } else { 0.0 };
+
+    Ok(SectionProperties2d {
+        area_m2: area,
+        perimeter_m: perim,
+        centroid_x_m: cx,
+        centroid_y_m: cy,
+        ixx_centroid_m4: ixx,
+        iyy_centroid_m4: iyy,
+        ixy_centroid_m4: ixy,
+        polar_jz_m4: jz,
+        i_principal_max_m4: i1,
+        i_principal_min_m4: i2,
+        principal_angle_deg: principal_deg,
+        rx_m: rx,
+        ry_m: ry,
+        wx_min_m3: wx_min,
+        wy_min_m3: wy_min,
+    })
 }

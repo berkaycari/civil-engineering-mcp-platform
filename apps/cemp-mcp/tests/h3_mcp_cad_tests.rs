@@ -1205,3 +1205,240 @@ async fn cad_x4_catalog_discovery_layout_viewport_named_view_chspace_and_guards(
     .unwrap_err();
     assert!(live_err.contains("LIVE_AUTOCAD_DOTNET"), "{live_err}");
 }
+
+#[tokio::test]
+async fn cad_x5_catalog_discovery_measurements_section_properties_quantity_and_crosscheck() {
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    let server = CempServer::new(ws.to_path_buf());
+    assert_eq!(server.catalog().len(), 76);
+    let meas_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_measure_and_analyze")
+        .expect("catalog must expose cemp_autocad_measure_and_analyze");
+    assert_eq!(meas_meta.operations.len(), 10);
+    for op_suffix in [
+        "measure_curves",
+        "measure_area_and_perimeter",
+        "measure_distance",
+        "measure_angle_and_curvature",
+        "measure_section_properties_2d",
+        "layer_and_entity_quantity_summary",
+        "dimension_and_text_quantity_crosscheck",
+    ] {
+        assert!(
+            meas_meta
+                .operations
+                .iter()
+                .any(|o| o.operation_id.ends_with(op_suffix)),
+            "missing CAD-X5 catalog operation '{op_suffix}'"
+        );
+    }
+
+    let dxf_path = ws.join("cadx5_mcp.dxf");
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLWPOLYLINE\n5\n201\n8\nROOMS\n90\n4\n70\n1\n\
+         10\n0.0\n20\n0.0\n10\n5.0\n20\n0.0\n10\n5.0\n20\n4.0\n10\n0.0\n20\n4.0\n\
+         0\nCIRCLE\n5\n202\n8\nROOMS\n10\n2.5\n20\n2.0\n30\n0.0\n40\n0.5\n\
+         0\nLWPOLYLINE\n5\n203\n8\nSTRUCT\n90\n4\n70\n1\n\
+         10\n10.0\n20\n2.0\n10\n10.3\n20\n2.0\n10\n10.3\n20\n2.6\n10\n10.0\n20\n2.6\n\
+         0\nLINE\n5\n204\n8\nSTRUCT\n10\n20.0\n20\n0.0\n30\n0.0\n11\n23.25\n21\n0.0\n31\n0.0\n\
+         0\nLINE\n5\n205\n8\nSTRUCT\n10\n20.0\n20\n0.0\n30\n0.0\n11\n20.0\n21\n2.0\n31\n0.0\n\
+         0\nTEXT\n5\n301\n8\nANNO\n10\n1.0\n20\n1.0\n30\n0.0\n40\n0.2\n1\n20.00 m2\n\
+         0\nTEXT\n5\n302\n8\nANNO\n10\n4.0\n20\n3.0\n30\n0.0\n40\n0.2\n1\n27.50 m²\n\
+         0\nTEXT\n5\n303\n8\nANNO\n10\n10.15\n20\n2.3\n30\n0.0\n40\n0.15\n1\n300x600 mm\n\
+         0\nTEXT\n5\n304\n8\nANNO\n10\n21.5\n20\n0.2\n30\n0.0\n40\n0.2\n1\nL=3.25m\n\
+         0\nTEXT\n5\n305\n8\nANNO\n10\n90.0\n20\n90.0\n30\n0.0\n40\n0.2\n1\nL=9.99m\n\
+         0\nTEXT\n5\n306\n8\nANNO\n10\n1.0\n20\n3.5\n30\n0.0\n40\n0.2\n1\nKITCHEN\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+    let slot = server.autocad_runtime.clone();
+
+    // 1. #71 measure_curves
+    let r_cur = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "measure_curves".into(),
+            handles: Some(vec!["201".into(), "204".into()]),
+            include_segment_breakdown: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!((r_cur["total_length_m"].as_f64().unwrap() - 21.25).abs() < 1e-6);
+    assert!((r_cur["display_unit_totals"]["mm"].as_f64().unwrap() - 21_250.0).abs() < 1e-3);
+
+    // 2. #72 measure_area_and_perimeter (with hole & volume)
+    let r_area = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "measure_area_and_perimeter".into(),
+            outer_handles: Some(vec!["201".into()]),
+            inner_hole_handles: Some(vec!["202".into()]),
+            thickness_m_for_volume: Some(0.25),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let expected_net = 20.0 - std::f64::consts::PI * 0.25;
+    assert!(
+        (r_area["area_and_perimeter"]["net_area_m2"]
+            .as_f64()
+            .unwrap()
+            - expected_net)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (r_area["area_and_perimeter"]["computed_volume_m3"]
+            .as_f64()
+            .unwrap()
+            - expected_net * 0.25)
+            .abs()
+            < 1e-6
+    );
+
+    // 3. #73 measure_distance
+    let r_dist = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "measure_distance".into(),
+            handle_a: Some("201".into()),
+            handle_b: Some("203".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        (r_dist["distance_measurement"]["distance_2d_m"]
+            .as_f64()
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-6
+    );
+
+    // 4. #74 measure_angle_and_curvature
+    let r_ang = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "measure_angle_and_curvature".into(),
+            handle_a: Some("204".into()),
+            handle_b: Some("205".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_ang["angle_and_curvature"]["is_perpendicular"], true);
+
+    // 5. #75 measure_section_properties_2d
+    let r_sp = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "measure_section_properties_2d".into(),
+            outer_handle: Some("203".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!((r_sp["section_properties_2d"]["area_m2"].as_f64().unwrap() - 0.18).abs() < 1e-6);
+    assert!(
+        (r_sp["section_properties_2d"]["ixx_centroid_m4"]
+            .as_f64()
+            .unwrap()
+            - 0.30 * 0.60_f64.powi(3) / 12.0)
+            .abs()
+            < 1e-6
+    );
+
+    // 6. #77 layer_and_entity_quantity_summary
+    let r_qty = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "layer_and_entity_quantity_summary".into(),
+            include_hatches_in_area: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r_qty["engineering_table"]["rows"].as_array().unwrap().len() >= 3);
+
+    // 7. #78 dimension_and_text_quantity_crosscheck
+    let r_xc = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "dimension_and_text_quantity_crosscheck".into(),
+            annotation_layer_filter: Some(vec!["ANNO".into()]),
+            geometry_layer_filter: Some(vec!["ROOMS".into(), "STRUCT".into()]),
+            area_rel_tolerance: Some(0.01),
+            length_abs_tolerance_m: Some(0.005),
+            max_search_radius_m: Some(2.0),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        r_xc["annotation_crosscheck"]["total_checked_annotations"],
+        5
+    );
+    assert_eq!(r_xc["annotation_crosscheck"]["verified_matches_count"], 3);
+    assert_eq!(
+        r_xc["annotation_crosscheck"]["discrepancies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        r_xc["annotation_crosscheck"]["unbound_annotations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(r_xc["annotation_crosscheck"]["is_clean"], false);
+
+    // 8. Negative guards
+    let bad_thickness = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx5_mcp.dxf".into()),
+            action: "measure_area_and_perimeter".into(),
+            outer_handles: Some(vec!["201".into()]),
+            thickness_m_for_volume: Some(-0.5),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(bad_thickness.contains("thickness"), "{bad_thickness}");
+}
