@@ -28,10 +28,10 @@ internal static class CadX3Tests
 
     public static Task RunAsync()
     {
-        // 1. Validate Worker capability count = 19 & Op count = 50
+        // 1. Validate Worker capability count = 21 & Op count = 50
         var caps = AutoCadWorkerHost.GetAdvertisedCapabilities();
-        Require(caps.Count == 19,
-            $"Expected 19 AutoCAD worker capabilities, got {caps.Count}");
+        Require(caps.Count == 21,
+            $"Expected 21 AutoCAD worker capabilities, got {caps.Count}");
         Require(AutoCadEditOpDto.AllowedOps.Count == 50,
             $"Expected 50 AllowedOps in AutoCadEditOpDto, got {AutoCadEditOpDto.AllowedOps.Count}");
 

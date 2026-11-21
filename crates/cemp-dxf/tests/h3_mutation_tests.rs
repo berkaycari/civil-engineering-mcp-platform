@@ -2373,3 +2373,277 @@ fn cad_x3_dxf_selection_annotations_tables_hatches_boundaries_and_guards() {
         .unwrap_or("")
         .contains("REFUSED_DIMENSION_MEASUREMENT_FORGE"));
 }
+
+#[test]
+fn cad_x4_dxf_layout_viewport_named_view_chspace_and_live_guards() {
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let dxf_path = ws.join("cadx4_base.dxf");
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n101\n8\n0\n10\n5.0\n20\n4.0\n30\n0.0\n11\n7.0\n21\n4.0\n31\n0.0\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+
+    // 1. LayoutLifecycle create + copy + rename, ViewportCreate (1:50 on meters -> 20.0 scale), NamedViewManage
+    let ops1 = vec![
+        DxfMutationOp::LayoutLifecycle {
+            sub_action: "create".into(),
+            layout_name: "S-101".into(),
+            target_layout_name: None,
+            activate_after: Some(true),
+        },
+        DxfMutationOp::LayoutLifecycle {
+            sub_action: "copy".into(),
+            layout_name: "S-101".into(),
+            target_layout_name: Some("S-102-TEMP".into()),
+            activate_after: Some(false),
+        },
+        DxfMutationOp::LayoutLifecycle {
+            sub_action: "rename".into(),
+            layout_name: "S-102-TEMP".into(),
+            target_layout_name: Some("S-102".into()),
+            activate_after: None,
+        },
+        DxfMutationOp::ViewportCreate {
+            layout_name: "S-101".into(),
+            paper_center_mm: [200.0, 150.0],
+            paper_width_mm: 300.0,
+            paper_height_mm: 200.0,
+            model_view_center_m: [5.0, 4.0],
+            standard_scale_ratio: Some("1:50".into()),
+            custom_scale: None,
+            twist_angle_deg: Some(0.0),
+            locked: Some(true),
+            frozen_layers_in_viewport: Some(vec!["NOTES".into()]),
+            layer: Some("DEFPOINTS".into()),
+        },
+        DxfMutationOp::NamedViewManage {
+            view_action: "save".into(),
+            view_name: Some("CORE_ZONE".into()),
+            view_center_m: Some([5.0, 4.0]),
+            view_width_m: Some(15.0),
+            view_height_m: Some(10.0),
+            associated_layer_state: None,
+        },
+    ];
+    let p1 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops1.clone(),
+        },
+    )
+    .unwrap();
+    let r1 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p1.source_fingerprint,
+            preview_token: p1.preview_token,
+            approved: true,
+            approval_reference: "CAD-X4-1".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops1,
+        },
+    )
+    .unwrap();
+    assert!(r1.readback_verified);
+    let vp_handle = r1.created_handles[0].clone();
+
+    let layouts = cemp_dxf::list_dxf_layouts(&dxf_path).unwrap();
+    assert!(layouts.iter().any(|l| l.name == "S-101" && l.is_current));
+    assert!(layouts.iter().any(|l| l.name == "S-102"));
+    let vps = cemp_dxf::list_dxf_viewports(&dxf_path, Some("S-101")).unwrap();
+    assert_eq!(vps.len(), 1);
+    assert!((vps[0].custom_scale - 20.0).abs() < 1e-6);
+    assert!(vps[0].locked);
+    let views = cemp_dxf::list_dxf_named_views(&dxf_path, None).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].name, "CORE_ZONE");
+
+    // 2. ChangeSpace model_to_paper through 1:50 viewport (custom_scale = 20.0 -> line (5,4)-(7,4) becomes (200,150)-(240,150))
+    let ops2 = vec![DxfMutationOp::ChangeSpace {
+        source_handles: vec!["101".into()],
+        direction: "model_to_paper".into(),
+        layout_name: "S-101".into(),
+        viewport_handle: vp_handle.clone(),
+    }];
+    let p2 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops2.clone(),
+        },
+    )
+    .unwrap();
+    let r2 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p2.source_fingerprint,
+            preview_token: p2.preview_token,
+            approved: true,
+            approval_reference: "CAD-X4-CHSP-1".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops2,
+        },
+    )
+    .unwrap();
+    assert!(r2.readback_verified);
+    let paper_sel = cemp_dxf::select_and_filter_dxf_entities(
+        &dxf_path,
+        &cemp_dxf::DxfSelectAndFilterRequest {
+            mode: "by_visual_properties".into(),
+            filter: cemp_dxf::DxfSelectionFilter {
+                space: Some("PaperSpace".into()),
+                ..Default::default()
+            },
+            offset: Some(0),
+            limit: Some(50),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(paper_sel.matched_count, 1);
+    let b = paper_sel.entities[0].bbox.unwrap();
+    let paper_len = (b.max.x.value() - b.min.x.value()).hypot(b.max.y.value() - b.min.y.value());
+    assert!((paper_len - 40.0).abs() < 1e-4);
+
+    // 3. Inverse ChangeSpace paper_to_model restores original 2.0 m length + delete S-102 + viewport scale update
+    let ops3 = vec![
+        DxfMutationOp::ChangeSpace {
+            source_handles: vec!["101".into()],
+            direction: "paper_to_model".into(),
+            layout_name: "S-101".into(),
+            viewport_handle: vp_handle.clone(),
+        },
+        DxfMutationOp::ViewportInspectScaleLock {
+            layout_name: Some("S-101".into()),
+            viewport_handle: Some(vp_handle),
+            inspect_only: Some(false),
+            standard_scale_ratio: Some("1:100".into()),
+            custom_scale: None,
+            model_view_center_m: None,
+            twist_angle_deg: None,
+            locked: Some(false),
+            freeze_layers: Some(vec!["TEMP".into()]),
+            thaw_layers: Some(vec!["NOTES".into()]),
+        },
+        DxfMutationOp::LayoutLifecycle {
+            sub_action: "delete".into(),
+            layout_name: "S-102".into(),
+            target_layout_name: None,
+            activate_after: None,
+        },
+        DxfMutationOp::NamedViewManage {
+            view_action: "delete".into(),
+            view_name: Some("CORE_ZONE".into()),
+            view_center_m: None,
+            view_width_m: None,
+            view_height_m: None,
+            associated_layer_state: None,
+        },
+    ];
+    let p3 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops3.clone(),
+        },
+    )
+    .unwrap();
+    let r3 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p3.source_fingerprint,
+            preview_token: p3.preview_token,
+            approved: true,
+            approval_reference: "CAD-X4-3".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops3,
+        },
+    )
+    .unwrap();
+    assert!(r3.readback_verified);
+    let vps_after = cemp_dxf::list_dxf_viewports(&dxf_path, Some("S-101")).unwrap();
+    assert!((vps_after[0].custom_scale - 10.0).abs() < 1e-6);
+    assert!(!vps_after[0].locked);
+    assert_eq!(
+        cemp_dxf::list_dxf_named_views(&dxf_path, None)
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 4. Negative guards: protected Model layout & LIVE_AUTOCAD_DOTNET fail-closed rejections
+    for bad in [
+        DxfMutationOp::LayoutLifecycle {
+            sub_action: "delete".into(),
+            layout_name: "Model".into(),
+            target_layout_name: None,
+            activate_after: None,
+        },
+        DxfMutationOp::LayoutReorderAndPageSetup {
+            layout_name: "S-101".into(),
+            tab_order: Some(1),
+            plot_device: None,
+            canonical_media_name: None,
+            stylesheet_ctb_or_stb: None,
+            orientation: None,
+            plot_type: None,
+            plot_window_mm: None,
+            scale_to_fit: None,
+            center_plot: None,
+        },
+        DxfMutationOp::BatchPlotMultiLayoutPdf {
+            layout_names: None,
+            output_directory: "out_pdf".into(),
+            filename_pattern: None,
+            merge_into_single_pdf_path: None,
+            stylesheet_ctb: None,
+            overwrite: Some(true),
+        },
+    ] {
+        assert!(preview_dxf_batch(
+            &dxf_path,
+            &DxfBatchPreviewRequest {
+                unit_override: None,
+                project_id: None,
+                project_revision: None,
+                chunk_size: None,
+                operations: vec![bad],
+            }
+        )
+        .is_err());
+    }
+}

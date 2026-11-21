@@ -2041,12 +2041,40 @@ public sealed class AutoCadDocumentLifecycleRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? PurgeUnreferenced { get; set; }
 
+    [JsonPropertyName("view_action")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ViewAction { get; set; }
+
+    [JsonPropertyName("view_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ViewName { get; set; }
+
+    [JsonPropertyName("view_center")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? ViewCenter { get; set; }
+
+    [JsonPropertyName("view_width")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ViewWidth { get; set; }
+
+    [JsonPropertyName("view_height")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ViewHeight { get; set; }
+
+    [JsonPropertyName("view_bbox")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? ViewBbox { get; set; }
+
+    [JsonPropertyName("associated_layer_state")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssociatedLayerState { get; set; }
+
     public static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
     {
         "open", "save", "save_as", "configure_layout", "plot_pdf", "purge", "audit", "inspect_xrefs",
         "summary_info_inspect", "summary_info_set", "units_and_limits_configure",
         "sysvars_inspect_and_set", "extents_and_limits_inspect",
-        "create_from_template", "recover_and_verify"
+        "create_from_template", "recover_and_verify", "named_view_manage"
     };
 
     public void Validate()
@@ -2074,6 +2102,38 @@ public sealed class AutoCadDocumentLifecycleRequest
         if (Action == "configure_layout" && (Layout is null || string.IsNullOrWhiteSpace(Layout.LayoutName)))
         {
             throw new ProtocolValidationException("ERR_MISSING_LAYOUT_CONFIG", "configure_layout requires layout.layout_name.");
+        }
+        if (Action == "named_view_manage")
+        {
+            if (ViewAction is not ("list" or "save" or "restore_to_active_view" or "delete"))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_VIEW_ACTION", $"named_view_manage requires view_action in [list, save, restore_to_active_view, delete], got '{ViewAction}'.");
+            }
+            if (ViewAction != "list")
+            {
+                CadX4ValidationHelper.ValidateSymbolName(ViewName, "view_name");
+            }
+            if (ViewAction == "save")
+            {
+                if (ViewBbox is not null)
+                {
+                    CadX4ValidationHelper.ValidateFiniteArray(ViewBbox, 4, "view_bbox");
+                    if (ViewBbox[2] <= ViewBbox[0] || ViewBbox[3] <= ViewBbox[1])
+                    {
+                        throw new ProtocolValidationException("ERR_INVALID_BBOX", "view_bbox requires maxX > minX and maxY > minY.");
+                    }
+                }
+                else if (ViewCenter is not null || ViewWidth is not null || ViewHeight is not null)
+                {
+                    CadX4ValidationHelper.ValidateFiniteArray(ViewCenter, 2, "view_center");
+                    CadX4ValidationHelper.ValidateFinitePositive(ViewWidth, "view_width");
+                    CadX4ValidationHelper.ValidateFinitePositive(ViewHeight, "view_height");
+                }
+                else
+                {
+                    throw new ProtocolValidationException("ERR_MISSING_VIEW_EXTENTS", "named_view_manage save requires view_bbox or (view_center + view_width + view_height).");
+                }
+            }
         }
         CadX2ValidationHelper.ValidateDocumentLifecycleCadX2(this);
     }
@@ -2126,6 +2186,14 @@ public sealed class AutoCadDocumentPreviewResponse
     [JsonPropertyName("extents_report")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutoCadExtentsReportDto? ExtentsReport { get; set; }
+
+    [JsonPropertyName("named_views")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadNamedView2dDto>? NamedViews { get; set; }
+
+    [JsonPropertyName("target_view_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetViewName { get; set; }
 
     [JsonPropertyName("warnings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2296,6 +2364,14 @@ public sealed class AutoCadDocumentApplyResponse
     [JsonPropertyName("readback_verified")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ReadbackVerified { get; set; }
+
+    [JsonPropertyName("named_views")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadNamedView2dDto>? NamedViews { get; set; }
+
+    [JsonPropertyName("target_view_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetViewName { get; set; }
 
     [JsonPropertyName("warnings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

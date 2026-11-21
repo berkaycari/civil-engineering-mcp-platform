@@ -48,12 +48,13 @@ pub use cad_model::{
 };
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use mutation::{
-    apply_dxf_batch, compute_dxf_plan_sha256, preview_dxf_batch, DxfAttdefSpec,
+    apply_dxf_batch, compute_dxf_plan_sha256, list_dxf_layouts, list_dxf_named_views,
+    list_dxf_viewports, parse_cadx4_scale_ratio, preview_dxf_batch, DxfAttdefSpec,
     DxfBatchApplyReport, DxfBatchApplyRequest, DxfBatchPreviewRequest, DxfBatchPreviewResponse,
-    DxfBlockAttributeUpdate, DxfChunkExecutionRecord, DxfModifyWhereAction, DxfMutationOp,
-    DxfTableCellPatch, DxfTableMergeRange, ALLOWED_DRAFTING_SYSVARS,
-    DEFAULT_DXF_MUTATION_CHUNK_SIZE, DXF_BATCH_APPLY_TOKEN_DOMAIN, MAX_DXF_BATCH_TOTAL_OPERATIONS,
-    MAX_DXF_MUTATION_CHUNK_SIZE,
+    DxfBlockAttributeUpdate, DxfChunkExecutionRecord, DxfLayoutRecord, DxfModifyWhereAction,
+    DxfMutationOp, DxfNamedView2dRecord, DxfTableCellPatch, DxfTableMergeRange, DxfViewportRecord,
+    ALLOWED_DRAFTING_SYSVARS, DEFAULT_DXF_MUTATION_CHUNK_SIZE, DXF_BATCH_APPLY_TOKEN_DOMAIN,
+    MAX_DXF_BATCH_TOTAL_OPERATIONS, MAX_DXF_MUTATION_CHUNK_SIZE,
 };
 pub use query::{
     inspect_dxf_blocks_and_text, load_dxf_document, query_dxf_entities, DxfBboxQuery,

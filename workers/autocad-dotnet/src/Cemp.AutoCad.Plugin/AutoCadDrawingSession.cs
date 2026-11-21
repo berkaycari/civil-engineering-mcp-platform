@@ -202,6 +202,16 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
         return AutoCadInspectorH3.SelectAndFilter(_instanceId, request, _editCounters);
     }
 
+    public AutoCadLayoutViewportPreviewResponse PreviewLayoutViewport(AutoCadLayoutViewportPreviewRequest request)
+    {
+        return Mutation.AutoCadLayoutViewportManager.Preview(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public AutoCadLayoutViewportApplyResponse ApplyLayoutViewport(AutoCadLayoutViewportApplyRequest request)
+    {
+        return Mutation.AutoCadLayoutViewportManager.Apply(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
+    }
+
 #if AUTOCAD_SDK_AVAILABLE
     public static string ComputeDocumentId(Document doc, Database db)
     {

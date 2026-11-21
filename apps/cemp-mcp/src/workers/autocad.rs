@@ -76,6 +76,12 @@ pub const CAP_AUTOCAD_BLOCK_XREF_APPLY: &str = "autocad.block_xref.apply";
 /// CAD-X3 capability: read-only window/polygon/fence, visual, annotation, and deep text search selection.
 pub const CAP_AUTOCAD_SELECT_AND_FILTER: &str = "autocad.drawing.select_and_filter";
 
+/// CAD-X4 capability: preview PaperSpace layout, page setup, viewport, change_space, and multi-layout PDF ops.
+pub const CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW: &str = "autocad.layout_viewport.preview";
+
+/// CAD-X4 capability: apply approved PaperSpace layout, page setup, viewport, change_space, and batch PDF ops.
+pub const CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY: &str = "autocad.layout_viewport.apply";
+
 /// Environment variable overriding the per-user AutoCAD instance discovery directory.
 pub const AUTOCAD_INSTANCE_DIR_ENV: &str = "CEMP_AUTOCAD_INSTANCE_DIR";
 
@@ -1120,6 +1126,24 @@ pub fn autocad_capabilities() -> Vec<CapabilityContract> {
         false,
         IdempotencyClassification::IdempotentReadOnly,
         RetryClassification::SafeReadOnlyRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW,
+        "Preview PaperSpace layout lifecycle, reorder/page setup, viewport creation/inspect/scale/lock, change_space, and multi-layout batch PDF plot.",
+        PermissionScope::MutationPreview,
+        false,
+        false,
+        IdempotencyClassification::IdempotentMutation,
+        RetryClassification::NeverRetryAutomatically,
+    );
+    push_cap(
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY,
+        "Apply approved PaperSpace layout, page setup, viewport, change_space, and multi-layout PDF plotting operations with readback and /MediaBox verification.",
+        PermissionScope::MutationApply,
+        true,
+        true,
+        IdempotencyClassification::NonIdempotentMutation,
+        RetryClassification::ReconciliationRequiredBeforeRetry,
     );
     caps
 }

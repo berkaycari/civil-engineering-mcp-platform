@@ -324,6 +324,36 @@ internal sealed class FakeDrawingSession : IDrawingSession
             CountsByType = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["LINE"] = 1 }
         };
     }
+
+    public AutoCadLayoutViewportPreviewResponse PreviewLayoutViewport(AutoCadLayoutViewportPreviewRequest request)
+    {
+        request.Validate();
+        return new AutoCadLayoutViewportPreviewResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-1",
+            DrawingStateDigest = "testdigest123456",
+            PlanSha256 = "0".PadRight(64, '0'),
+            PreviewToken = "ptok.v1.mock_lv.sig",
+            TokenExpiresUtc = DateTime.UtcNow.AddMinutes(5).ToString("O"),
+            PlannedOperations = request.Operations.Count,
+            DiffSummary = $"Fake preview {request.Operations.Count} layout/viewport op(s)"
+        };
+    }
+
+    public AutoCadLayoutViewportApplyResponse ApplyLayoutViewport(AutoCadLayoutViewportApplyRequest request)
+    {
+        request.Validate();
+        return new AutoCadLayoutViewportApplyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId,
+            TransactionState = "committed",
+            ReadbackVerified = true,
+            UpdatedDrawingStateDigest = "testdigest123456_updated",
+            Results = request.Operations.Select(o => $"fake {o.Op}").ToList()
+        };
+    }
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -385,7 +415,8 @@ public static class Program
             ("H3Cf7EAuditFreshnessAndStaleProtectionSuite", TestH3Cf7EAuditFreshnessAndStaleProtectionAsync),
             ("CadX1GeometrySolverPostconditionAndIpcSuite", CadX1Tests.RunAsync),
             ("CadX2LayerStyleBlockXrefAndDocUtilitiesSuite", CadX2Tests.RunAsync),
-            ("CadX3SelectionAnnotationsTablesHatchesSuite", CadX3Tests.RunAsync)
+            ("CadX3SelectionAnnotationsTablesHatchesSuite", CadX3Tests.RunAsync),
+            ("CadX4LayoutViewportPlotAndNamedViewsSuite", CadX4Tests.RunAsync)
         };
 
         int passed = 0;

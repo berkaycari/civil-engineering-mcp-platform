@@ -16,6 +16,7 @@ mod live_windows {
         CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_INSTANCE_LIST, CAP_AUTOCAD_LAYER_STYLE_APPLY, CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY, CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW,
         CAP_AUTOCAD_SELECT_AND_FILTER,
     };
     use cemp_mcp::workers::{
@@ -1133,7 +1134,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
         let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
         assert_eq!(snapshot.negotiated_version.unwrap().minor, 1);
-        assert_eq!(snapshot.negotiated_capabilities.len(), 19);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
 
         let inst_res = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -1613,7 +1614,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
 
         let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
         let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
-        assert_eq!(snapshot.negotiated_capabilities.len(), 19);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
 
         let inst_res = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -2309,7 +2310,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
 
         let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
         let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
-        assert_eq!(snapshot.negotiated_capabilities.len(), 19);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
 
         let inst_res = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -2889,6 +2890,801 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         std::fs::write(&done_file, "done").unwrap();
         let _ = runtime
             .stop_worker(AUTOCAD_WORKER_ID, "cad-x3 live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires live D:\\Autocad\\AutoCAD 2027\\accoreconsole.exe"]
+    async fn cad_x4_live_autocad2027_layout_viewport_named_view_chspace_and_batch_pdf_smoke() {
+        let accore = PathBuf::from(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(plugin_dll.is_file());
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        let pdf_out_dir = work_dir.join("pdf_out");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&pdf_out_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx4.done");
+        let scr_file = scratch.path().join("run_cad_x4_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx4_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "60000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X4 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut registry = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(512),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        registry.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx4-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx4-docs-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.documents[0].document_id.clone();
+
+        async fn doc_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            req_body: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx4-dp-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload: req_body.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "doc prev {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let eff_doc_id = p_data["document_id"].as_str().unwrap_or(doc_id).to_string();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx4-da-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX4-{tag}")),
+                    },
+                    timeout_ms: 30_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": eff_doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX4-{tag}"),
+                        "request": req_body
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "doc apply {tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn edit_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx4-ep-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "edit prev {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx4-ea-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX4-{tag}")),
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX4-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "edit apply {tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn lv_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx4-lvp-{tag}"),
+                    capability_id: CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 30_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "lv prev {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx4-lva-{tag}"),
+                    capability_id: CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX4-{tag}")),
+                    },
+                    timeout_ms: 90_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX4-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "lv apply {tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        // 1. Configure drawing units = meters (INSUNITS=6), create layers & geometry
+        let _ = doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "units",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "units_and_limits_configure",
+                "insunits": "Meters",
+                "measurement_system": "Metric"
+            }),
+        )
+        .await;
+
+        let edit_seed = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "seed",
+            json!([
+                { "op": "create_layer", "name": "S-VIEWPORT", "color_index": 8 },
+                { "op": "create_layer", "name": "NOTES", "color_index": 3 },
+                { "op": "create_line", "layer": "0", "start": [5.0, 4.0, 0.0], "end": [7.0, 4.0, 0.0] },
+                { "op": "create_circle", "layer": "0", "center": [6.0, 4.0, 0.0], "radius": 1.0 }
+            ]),
+        )
+        .await;
+        assert_eq!(edit_seed["readback_verified"], true);
+        let line_handle = edit_seed["created_handles"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. #68 named_view_manage: save, list, restore_to_active_view, delete
+        let nv_save = doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "nv_save",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "named_view_manage",
+                "view_action": "save",
+                "view_name": "CORE_ZONE",
+                "view_bbox": [0.0, 0.0, 12.0, 8.0]
+            }),
+        )
+        .await;
+        assert_eq!(nv_save["readback_verified"], true);
+        assert!(nv_save["named_views"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "CORE_ZONE"));
+
+        let nv_restore = doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "nv_restore",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "named_view_manage",
+                "view_action": "restore_to_active_view",
+                "view_name": "CORE_ZONE"
+            }),
+        )
+        .await;
+        assert_eq!(nv_restore["readback_verified"], true);
+
+        let nv_del = doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "nv_del",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "named_view_manage",
+                "view_action": "delete",
+                "view_name": "CORE_ZONE"
+            }),
+        )
+        .await;
+        assert_eq!(nv_del["readback_verified"], true);
+
+        // 3. #64 layout_lifecycle create S-101, copy -> S-102, rename -> S-103 + protected Model negative guard
+        let ll = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "layout_life",
+            json!([
+                { "op": "layout_lifecycle", "sub_action": "create", "layout_name": "S-101", "activate_after": true },
+                { "op": "layout_lifecycle", "sub_action": "copy", "layout_name": "S-101", "target_layout_name": "S-102" },
+                { "op": "layout_lifecycle", "sub_action": "rename", "layout_name": "S-102", "target_layout_name": "S-103" }
+            ]),
+        )
+        .await;
+        assert_eq!(ll["readback_verified"], true);
+        let lay_names: Vec<&str> = ll["layouts_after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l["name"].as_str())
+            .collect();
+        assert!(lay_names.contains(&"S-101") && lay_names.contains(&"S-103"));
+
+        // Negative guard: deleting protected "Model" fails
+        let bad_model = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx4-bad-model".into(),
+                capability_id: CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationPreview,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 10_000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "operations": [{ "op": "layout_lifecycle", "sub_action": "delete", "layout_name": "Model" }]
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(bad_model.state, OperationState::Failed);
+
+        // 4. #65 layout_reorder_and_page_setup: S-101 (A3 landscape, tab 1) and S-103 (A4 landscape, tab 2)
+        // Plus verify invalid canonical media fails with closest suggestions
+        let ps = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "page_setup",
+            json!([
+                {
+                    "op": "layout_reorder_and_page_setup",
+                    "layout_name": "S-101",
+                    "tab_order": 1,
+                    "plot_device": "DWG To PDF.pc3",
+                    "canonical_media_name": "ISO_full_bleed_A3_(420.00_x_297.00_MM)",
+                    "stylesheet_ctb_or_stb": "monochrome.ctb",
+                    "orientation": "landscape",
+                    "plot_type": "layout",
+                    "scale_to_fit": false
+                },
+                {
+                    "op": "layout_reorder_and_page_setup",
+                    "layout_name": "S-103",
+                    "tab_order": 2,
+                    "plot_device": "DWG To PDF.pc3",
+                    "canonical_media_name": "ISO_full_bleed_A4_(297.00_x_210.00_MM)",
+                    "stylesheet_ctb_or_stb": "monochrome.ctb",
+                    "orientation": "landscape",
+                    "plot_type": "layout",
+                    "scale_to_fit": false
+                }
+            ]),
+        )
+        .await;
+        assert_eq!(ps["readback_verified"], true);
+
+        // Negative guard on invalid canonical media returns closest 3 suggestions
+        let bad_media_prev = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx4-bad-media-p".into(),
+                capability_id: CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationPreview,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 10_000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "operations": [{
+                        "op": "layout_reorder_and_page_setup",
+                        "layout_name": "S-101",
+                        "plot_device": "DWG To PDF.pc3",
+                        "canonical_media_name": "ISO_A3_NONEXISTENT_999"
+                    }]
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        let bad_media_apply = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx4-bad-media-a".into(),
+                capability_id: CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationApply,
+                    approved: true,
+                    approval_reference: Some("APR-BAD-MEDIA".into()),
+                },
+                timeout_ms: 10_000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "expected_drawing_state_digest": bad_media_prev["drawing_state_digest"],
+                    "preview_token": bad_media_prev["preview_token"],
+                    "approved": true,
+                    "approval_reference": "APR-BAD-MEDIA",
+                    "operations": [{
+                        "op": "layout_reorder_and_page_setup",
+                        "layout_name": "S-101",
+                        "plot_device": "DWG To PDF.pc3",
+                        "canonical_media_name": "ISO_A3_NONEXISTENT_999"
+                    }]
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(bad_media_apply.state, OperationState::Failed);
+        assert!(
+            bad_media_apply
+                .error
+                .unwrap()
+                .message
+                .contains("Closest suggestions"),
+            "invalid media must return closest suggestions"
+        );
+
+        // 5. #66 viewport_create (1:50 -> custom_scale=20.0, locked) & #67 viewport_inspect_scale_lock
+        let vpc = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "vp_create",
+            json!([
+                {
+                    "op": "viewport_create",
+                    "layout_name": "S-101",
+                    "paper_center_mm": [210.0, 148.5],
+                    "paper_width_mm": 300.0,
+                    "paper_height_mm": 200.0,
+                    "model_view_center": [5.0, 4.0],
+                    "standard_scale_ratio": "1:50",
+                    "twist_angle_deg": 0.0,
+                    "locked": true,
+                    "frozen_layers_in_viewport": ["NOTES"],
+                    "layer": "S-VIEWPORT"
+                },
+                {
+                    "op": "viewport_create",
+                    "layout_name": "S-103",
+                    "paper_center_mm": [148.5, 105.0],
+                    "paper_width_mm": 220.0,
+                    "paper_height_mm": 140.0,
+                    "model_view_center": [6.0, 4.0],
+                    "standard_scale_ratio": "1:100",
+                    "twist_angle_deg": 0.0,
+                    "locked": true,
+                    "layer": "S-VIEWPORT"
+                }
+            ]),
+        )
+        .await;
+        assert_eq!(vpc["readback_verified"], true);
+        let created_vp_handle = vpc["created_handles"][0].as_str().unwrap().to_string();
+        let vp_s101 = vpc["viewports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["handle"] == created_vp_handle.as_str())
+            .expect("S-101 created viewport present in readback")
+            .clone();
+        let vp_handle = vp_s101["handle"].as_str().unwrap().to_string();
+        assert!(
+            (vp_s101["custom_scale"].as_f64().unwrap() - 20.0).abs() < 1e-4,
+            "unexpected vp_s101={vp_s101}"
+        );
+        assert_eq!(vp_s101["locked"], true);
+
+        // Inspect + update locked viewport to 1:100 and back to 1:50 cleanly
+        let vpi = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "vp_upd",
+            json!([
+                {
+                    "op": "viewport_inspect_scale_lock",
+                    "layout_name": "S-101",
+                    "inspect_only": true
+                },
+                {
+                    "op": "viewport_inspect_scale_lock",
+                    "layout_name": "S-101",
+                    "viewport_handle": vp_handle,
+                    "standard_scale_ratio": "1:100",
+                    "thaw_layers": ["NOTES"]
+                }
+            ]),
+        )
+        .await;
+        let vp_after_100 = vpi["viewports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["handle"] == vp_handle)
+            .unwrap();
+        assert!((vp_after_100["custom_scale"].as_f64().unwrap() - 10.0).abs() < 1e-4);
+        assert_eq!(vp_after_100["locked"], true);
+
+        let _ = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "vp_restore_50",
+            json!([{
+                "op": "viewport_inspect_scale_lock",
+                "layout_name": "S-101",
+                "viewport_handle": vp_handle,
+                "standard_scale_ratio": "1:50"
+            }]),
+        )
+        .await;
+
+        // 6. #69 change_space: Model -> Paper (1:50 -> 40.0 mm line length) and back Paper -> Model (2.0 m)
+        let ch_m2p = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "ch_m2p",
+            json!([{
+                "op": "change_space",
+                "source_handles": [line_handle],
+                "direction": "model_to_paper",
+                "layout_name": "S-101",
+                "viewport_handle": vp_handle
+            }]),
+        )
+        .await;
+        let paper_line_handle = ch_m2p["created_handles"][0].as_str().unwrap().to_string();
+
+        let ch_p2m = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "ch_p2m",
+            json!([{
+                "op": "change_space",
+                "source_handles": [paper_line_handle],
+                "direction": "paper_to_model",
+                "layout_name": "S-101",
+                "viewport_handle": vp_handle
+            }]),
+        )
+        .await;
+        let restored_handle = ch_p2m["created_handles"][0].as_str().unwrap().to_string();
+
+        // Query returned handle in ModelSpace and verify 2.0 m length preserved across round-trip
+        let q_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx4-q-rt".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QUERY_ENTITIES.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "handles": [restored_handle],
+                    "offset": 0,
+                    "limit": 10
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        let ent = &q_res["entities"][0];
+        let dx =
+            ent["line"]["end"][0].as_f64().unwrap() - ent["line"]["start"][0].as_f64().unwrap();
+        let dy =
+            ent["line"]["end"][1].as_f64().unwrap() - ent["line"]["start"][1].as_f64().unwrap();
+        assert!(
+            (dx.hypot(dy) - 2.0).abs() < 1e-4,
+            "round-trip CHSPACE length={}",
+            dx.hypot(dy)
+        );
+
+        // 7. #70 batch_plot_multi_layout_pdf for S-101 (A3) & S-103 (A4) + merged multi-page PDF
+        let merged_pdf_path = pdf_out_dir.join("combined_sheets.pdf");
+        let plot_res = lv_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "batch_plot",
+            json!([{
+                "op": "batch_plot_multi_layout_pdf",
+                "layout_names": ["S-101", "S-103"],
+                "output_directory": pdf_out_dir.to_string_lossy(),
+                "filename_pattern": "sheet_{layout}.pdf",
+                "merge_into_single_pdf_path": merged_pdf_path.to_string_lossy(),
+                "stylesheet_ctb": "monochrome.ctb",
+                "overwrite": true
+            }]),
+        )
+        .await;
+        assert_eq!(plot_res["readback_verified"], true);
+        let sheets = plot_res["plotted_sheets"].as_array().unwrap();
+        assert_eq!(sheets.len(), 2);
+        let s101_pdf = sheets.iter().find(|s| s["layout_name"] == "S-101").unwrap();
+        let s103_pdf = sheets.iter().find(|s| s["layout_name"] == "S-103").unwrap();
+        assert!(Path::new(s101_pdf["pdf_path"].as_str().unwrap()).is_file());
+        assert!(Path::new(s103_pdf["pdf_path"].as_str().unwrap()).is_file());
+        assert!((s101_pdf["media_box_width_mm"].as_f64().unwrap() - 420.0).abs() < 2.0);
+        assert!((s101_pdf["media_box_height_mm"].as_f64().unwrap() - 297.0).abs() < 2.0);
+        assert!((s103_pdf["media_box_width_mm"].as_f64().unwrap() - 297.0).abs() < 2.0);
+        assert!((s103_pdf["media_box_height_mm"].as_f64().unwrap() - 210.0).abs() < 2.0);
+
+        let merged = &plot_res["merged_pdf"];
+        assert!(merged_pdf_path.is_file());
+        assert_eq!(merged["page_count"], 2);
+        let merged_bytes = std::fs::read(&merged_pdf_path).unwrap();
+        assert!(merged_bytes.starts_with(b"%PDF-"));
+
+        println!(
+            "[LIVE CAD-X4] All 7 logical CAD-X4 ops (#64-#70) verified in live AutoCAD 2027 (readback_verified=true, A3={}x{}mm, A4={}x{}mm, merged pages={})!",
+            s101_pdf["media_box_width_mm"],
+            s101_pdf["media_box_height_mm"],
+            s103_pdf["media_box_width_mm"],
+            s103_pdf["media_box_height_mm"],
+            merged["page_count"]
+        );
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x4 live smoke finished")
             .await;
         let _ = acad_child.wait();
     }

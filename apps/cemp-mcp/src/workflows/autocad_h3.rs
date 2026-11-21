@@ -8,7 +8,8 @@ use crate::workers::autocad::{
     CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY, CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
     CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE, CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
     CAP_AUTOCAD_DRAWING_QUERY_ENTITIES, CAP_AUTOCAD_LAYER_STYLE_APPLY,
-    CAP_AUTOCAD_LAYER_STYLE_PREVIEW, CAP_AUTOCAD_SELECT_AND_FILTER,
+    CAP_AUTOCAD_LAYER_STYLE_PREVIEW, CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY,
+    CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW, CAP_AUTOCAD_SELECT_AND_FILTER,
 };
 use crate::workers::runtime::{PersistentWorkerSlot, WorkerExecutionRequest};
 use crate::workflows::autocad::{acquire_autocad_runtime, AutocadWorkflowError};
@@ -558,6 +559,21 @@ pub struct AutocadDocumentLifecycleParams {
     pub overwrite: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge_unreferenced: Option<bool>,
+    // CAD-X4 (#68) named_view_manage fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_center: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_bbox: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub associated_layer_state: Option<String>,
     /// Optional workspace DXF fallback path (never forwarded to C# worker).
     #[serde(default, skip_serializing)]
     pub dxf_fallback_path: Option<String>,
@@ -830,6 +846,52 @@ pub async fn preview_autocad_document_workflow_with_slot(
         }
     }
 
+    if params.action == "named_view_manage" {
+        if let Some(ref raw_dxf) = params.dxf_fallback_path {
+            let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+                AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(), e)
+            })?;
+            let op = build_dxf_named_view_op(params)?;
+            let preview = cemp_dxf::preview_dxf_batch(
+                &safe_dxf,
+                &cemp_dxf::DxfBatchPreviewRequest {
+                    unit_override,
+                    project_id: params.project_id.clone(),
+                    project_revision: params
+                        .project_revision
+                        .as_deref()
+                        .and_then(|s| s.parse::<u64>().ok()),
+                    chunk_size: None,
+                    operations: vec![op],
+                },
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            let named_views =
+                cemp_dxf::list_dxf_named_views(&safe_dxf, unit_override).map_err(|e| {
+                    AutocadWorkflowError::OperationFailed(
+                        CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                        e.to_string(),
+                    )
+                })?;
+            return Ok(serde_json::json!({
+                "mode": "dxf_fallback",
+                "action": "named_view_manage",
+                "drawing_fingerprint": preview.source_fingerprint,
+                "preview_token": preview.preview_token,
+                "plan_sha256": preview.plan_sha256,
+                "diff_summary": preview.diff_summary,
+                "named_views": named_views,
+            }));
+        }
+    }
+
     let contained = contain_document_lifecycle_path(workspace, params)?;
     execute_autocad_worker_json(
         workspace,
@@ -860,6 +922,60 @@ pub async fn apply_autocad_document_workflow_with_slot(
         return Err(AutocadWorkflowError::ApprovalRequired(
             "approval_reference cannot be empty".into(),
         ));
+    }
+
+    if params.request.action == "named_view_manage" {
+        if let Some(ref raw_dxf) = params.request.dxf_fallback_path {
+            let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            let unit_override =
+                parse_dxf_units(params.request.unit_override.as_deref()).map_err(|e| {
+                    AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DOCUMENT_APPLY.to_string(), e)
+                })?;
+            let op = build_dxf_named_view_op(&params.request)?;
+            let apply_report = cemp_dxf::apply_dxf_batch(
+                &safe_dxf,
+                Some(workspace),
+                &cemp_dxf::DxfBatchApplyRequest {
+                    unit_override,
+                    project_id: params.request.project_id.clone(),
+                    project_revision: params
+                        .request
+                        .project_revision
+                        .as_deref()
+                        .and_then(|s| s.parse::<u64>().ok()),
+                    chunk_size: None,
+                    expected_source_fingerprint: params.expected_drawing_state_digest.clone(),
+                    preview_token: params.preview_token.clone(),
+                    approved: params.approved,
+                    approval_reference: params.approval_reference.clone(),
+                    output_path: None,
+                    fail_on_chunk_index: None,
+                    operations: vec![op],
+                },
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_APPLY.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            let named_views =
+                cemp_dxf::list_dxf_named_views(&safe_dxf, unit_override).map_err(|e| {
+                    AutocadWorkflowError::OperationFailed(
+                        CAP_AUTOCAD_DOCUMENT_APPLY.to_string(),
+                        e.to_string(),
+                    )
+                })?;
+            return Ok(serde_json::json!({
+                "mode": "dxf_fallback",
+                "action": "named_view_manage",
+                "succeeded": true,
+                "readback_verified": apply_report.readback_verified,
+                "updated_drawing_fingerprint": apply_report.final_fingerprint.unwrap_or(apply_report.source_fingerprint),
+                "named_views": named_views,
+            }));
+        }
     }
 
     let mut contained = params.clone();
@@ -2251,4 +2367,577 @@ pub async fn select_and_filter_autocad_workflow_with_slot(
         &worker_payload,
     )
     .await
+}
+
+// =============================================================================
+// CAD-X4 (#64-#70) Named View DXF Helper & Layout/Viewport/Plot Workflows
+// =============================================================================
+
+fn build_dxf_named_view_op(
+    params: &AutocadDocumentLifecycleParams,
+) -> Result<cemp_dxf::DxfMutationOp, AutocadWorkflowError> {
+    let view_action = params.view_action.clone().ok_or_else(|| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+            "ERR_INVALID_VIEW_ACTION: named_view_manage requires view_action".into(),
+        )
+    })?;
+    let (view_center_m, view_width_m, view_height_m) = if let Some(ref bb) = params.view_bbox {
+        if bb.len() != 4 || bb[2] <= bb[0] || bb[3] <= bb[1] {
+            return Err(AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                "ERR_INVALID_BBOX: view_bbox must have [min_x, min_y, max_x, max_y] with max > min"
+                    .into(),
+            ));
+        }
+        (
+            Some([0.5 * (bb[0] + bb[2]), 0.5 * (bb[1] + bb[3])]),
+            Some(bb[2] - bb[0]),
+            Some(bb[3] - bb[1]),
+        )
+    } else if let Some(ref vc) = params.view_center {
+        if vc.len() != 2 {
+            return Err(AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                "ERR_INVALID_POINT: view_center must have length 2".into(),
+            ));
+        }
+        (Some([vc[0], vc[1]]), params.view_width, params.view_height)
+    } else {
+        (None, params.view_width, params.view_height)
+    };
+    Ok(cemp_dxf::DxfMutationOp::NamedViewManage {
+        view_action,
+        view_name: params.view_name.clone(),
+        view_center_m,
+        view_width_m,
+        view_height_m,
+        associated_layer_state: params.associated_layer_state.clone(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadLayoutViewportOpParams {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_layout_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activate_after: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_media_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet_ctb_or_stb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_window_mm: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_to_fit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_plot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_center_mm: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_height_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_view_center: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_scale_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_layers_in_viewport: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thaw_layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename_pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_into_single_pdf_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet_ctb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadLayoutViewportPreviewParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf_fallback_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub operations: Vec<AutocadLayoutViewportOpParams>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadLayoutViewportApplyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf_fallback_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_drawing_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_drawing_state_digest: Option<String>,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub operations: Vec<AutocadLayoutViewportOpParams>,
+}
+
+#[derive(Serialize)]
+struct AutocadLayoutViewportWorkerPreviewRequest<'a> {
+    instance_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_revision: Option<&'a str>,
+    operations: &'a [AutocadLayoutViewportOpParams],
+}
+
+#[derive(Serialize)]
+struct AutocadLayoutViewportWorkerApplyRequest<'a> {
+    instance_id: &'a str,
+    document_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_revision: Option<&'a str>,
+    expected_drawing_state_digest: &'a str,
+    preview_token: &'a str,
+    approved: bool,
+    approval_reference: &'a str,
+    operations: &'a [AutocadLayoutViewportOpParams],
+}
+
+fn contain_layout_viewport_ops(
+    workspace: &Path,
+    ops: &[AutocadLayoutViewportOpParams],
+) -> Result<Vec<AutocadLayoutViewportOpParams>, AutocadWorkflowError> {
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let mut c = op.clone();
+        if c.op == "batch_plot_multi_layout_pdf" {
+            let raw_dir = c.output_directory.as_deref().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.to_string(),
+                    "ERR_MISSING_OUTPUT_DIR: batch_plot_multi_layout_pdf requires output_directory"
+                        .into(),
+                )
+            })?;
+            let safe_dir = resolve_safe_workspace_path(workspace, raw_dir)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            c.output_directory = Some(safe_dir.to_string_lossy().into_owned());
+            if let Some(ref raw_merge) = c.merge_into_single_pdf_path {
+                let safe_merge = resolve_safe_workspace_path(workspace, raw_merge)
+                    .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+                c.merge_into_single_pdf_path = Some(safe_merge.to_string_lossy().into_owned());
+            }
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
+fn layout_viewport_op_to_dxf(
+    op: &AutocadLayoutViewportOpParams,
+) -> Result<cemp_dxf::DxfMutationOp, AutocadWorkflowError> {
+    let err = |msg: String| {
+        AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.to_string(), msg)
+    };
+    let pt2 = |opt: &Option<Vec<f64>>, name: &str| -> Result<[f64; 2], AutocadWorkflowError> {
+        let v = opt
+            .as_ref()
+            .ok_or_else(|| err(format!("Missing required [x, y] field '{name}'")))?;
+        if v.len() != 2 {
+            return Err(err(format!("Field '{name}' must have length 2")));
+        }
+        Ok([v[0], v[1]])
+    };
+    match op.op.as_str() {
+        "layout_lifecycle" => Ok(cemp_dxf::DxfMutationOp::LayoutLifecycle {
+            sub_action: op.sub_action.clone().unwrap_or_default(),
+            layout_name: op.layout_name.clone().unwrap_or_default(),
+            target_layout_name: op.target_layout_name.clone(),
+            activate_after: op.activate_after,
+        }),
+        "layout_reorder_and_page_setup" => {
+            let win = op
+                .plot_window_mm
+                .as_ref()
+                .map(|v| {
+                    if v.len() != 4 {
+                        Err(err("plot_window_mm must have length 4".into()))
+                    } else {
+                        Ok([v[0], v[1], v[2], v[3]])
+                    }
+                })
+                .transpose()?;
+            Ok(cemp_dxf::DxfMutationOp::LayoutReorderAndPageSetup {
+                layout_name: op.layout_name.clone().unwrap_or_default(),
+                tab_order: op.tab_order,
+                plot_device: op.plot_device.clone(),
+                canonical_media_name: op.canonical_media_name.clone(),
+                stylesheet_ctb_or_stb: op.stylesheet_ctb_or_stb.clone(),
+                orientation: op.orientation.clone(),
+                plot_type: op.plot_type.clone(),
+                plot_window_mm: win,
+                scale_to_fit: op.scale_to_fit,
+                center_plot: op.center_plot,
+            })
+        }
+        "viewport_create" => Ok(cemp_dxf::DxfMutationOp::ViewportCreate {
+            layout_name: op.layout_name.clone().unwrap_or_default(),
+            paper_center_mm: pt2(&op.paper_center_mm, "paper_center_mm")?,
+            paper_width_mm: op
+                .paper_width_mm
+                .ok_or_else(|| err("Missing paper_width_mm".into()))?,
+            paper_height_mm: op
+                .paper_height_mm
+                .ok_or_else(|| err("Missing paper_height_mm".into()))?,
+            model_view_center_m: pt2(&op.model_view_center, "model_view_center")?,
+            standard_scale_ratio: op.standard_scale_ratio.clone(),
+            custom_scale: op.custom_scale,
+            twist_angle_deg: op.twist_angle_deg,
+            locked: op.locked,
+            frozen_layers_in_viewport: op.frozen_layers_in_viewport.clone(),
+            layer: op.layer.clone(),
+        }),
+        "viewport_inspect_scale_lock" => Ok(cemp_dxf::DxfMutationOp::ViewportInspectScaleLock {
+            layout_name: op.layout_name.clone(),
+            viewport_handle: op.viewport_handle.clone(),
+            inspect_only: op.inspect_only,
+            standard_scale_ratio: op.standard_scale_ratio.clone(),
+            custom_scale: op.custom_scale,
+            model_view_center_m: op
+                .model_view_center
+                .as_ref()
+                .map(|v| {
+                    if v.len() != 2 {
+                        Err(err("model_view_center must have length 2".into()))
+                    } else {
+                        Ok([v[0], v[1]])
+                    }
+                })
+                .transpose()?,
+            twist_angle_deg: op.twist_angle_deg,
+            locked: op.locked,
+            freeze_layers: op.freeze_layers.clone(),
+            thaw_layers: op.thaw_layers.clone(),
+        }),
+        "change_space" => Ok(cemp_dxf::DxfMutationOp::ChangeSpace {
+            source_handles: op.source_handles.clone().unwrap_or_default(),
+            direction: op.direction.clone().unwrap_or_default(),
+            layout_name: op.layout_name.clone().unwrap_or_default(),
+            viewport_handle: op.viewport_handle.clone().unwrap_or_default(),
+        }),
+        "batch_plot_multi_layout_pdf" => Ok(cemp_dxf::DxfMutationOp::BatchPlotMultiLayoutPdf {
+            layout_names: op.layout_names.clone(),
+            output_directory: op.output_directory.clone().unwrap_or_default(),
+            filename_pattern: op.filename_pattern.clone(),
+            merge_into_single_pdf_path: op.merge_into_single_pdf_path.clone(),
+            stylesheet_ctb: op.stylesheet_ctb.clone(),
+            overwrite: op.overwrite,
+        }),
+        other => Err(err(format!("Unsupported layout/viewport op '{other}'"))),
+    }
+}
+
+pub async fn preview_autocad_layout_viewport_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadLayoutViewportPreviewParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    let contained_ops = contain_layout_viewport_ops(workspace, &params.operations)?;
+
+    if let Some(ref raw_dxf) = params.dxf_fallback_path {
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.to_string(),
+                e,
+            )
+        })?;
+        let dxf_ops = contained_ops
+            .iter()
+            .map(layout_viewport_op_to_dxf)
+            .collect::<Result<Vec<_>, _>>()?;
+        let preview = cemp_dxf::preview_dxf_batch(
+            &safe_dxf,
+            &cemp_dxf::DxfBatchPreviewRequest {
+                unit_override,
+                project_id: params.project_id.clone(),
+                project_revision: params
+                    .project_revision
+                    .as_deref()
+                    .and_then(|s| s.parse::<u64>().ok()),
+                chunk_size: None,
+                operations: dxf_ops,
+            },
+        )
+        .map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.to_string(),
+                e.to_string(),
+            )
+        })?;
+        let layouts_snap = cemp_dxf::list_dxf_layouts(&safe_dxf).ok();
+        let viewports_snap = cemp_dxf::list_dxf_viewports(&safe_dxf, None).ok();
+        return Ok(serde_json::json!({
+            "mode": "dxf_fallback",
+            "drawing_fingerprint": preview.source_fingerprint,
+            "preview_token": preview.preview_token,
+            "plan_sha256": preview.plan_sha256,
+            "planned_operations": preview.total_operations,
+            "diff_summary": preview.diff_summary,
+            "layouts_snapshot": layouts_snap,
+            "viewports_snapshot": viewports_snap,
+        }));
+    }
+
+    let instance_id = params.instance_id.as_deref().ok_or_else(|| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW.to_string(),
+            "instance_id is required when dxf_fallback_path is not supplied".into(),
+        )
+    })?;
+    let worker_req = AutocadLayoutViewportWorkerPreviewRequest {
+        instance_id,
+        document_id: params.document_id.as_deref(),
+        project_id: params.project_id.as_deref(),
+        project_revision: params.project_revision.as_deref(),
+        operations: &contained_ops,
+    };
+    execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW,
+        PermissionContext {
+            granted_scope: PermissionScope::MutationPreview,
+            approved: false,
+            approval_reference: None,
+        },
+        30_000,
+        &worker_req,
+    )
+    .await
+}
+
+pub async fn apply_autocad_layout_viewport_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadLayoutViewportApplyParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approved=true is required for cemp_autocad_layout_viewport_apply".into(),
+        ));
+    }
+    if params.approval_reference.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty".into(),
+        ));
+    }
+
+    let contained_ops = contain_layout_viewport_ops(workspace, &params.operations)?;
+
+    if let Some(ref raw_dxf) = params.dxf_fallback_path {
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.to_string(), e)
+        })?;
+        let dxf_ops = contained_ops
+            .iter()
+            .map(layout_viewport_op_to_dxf)
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected_fp = params
+            .expected_drawing_fingerprint
+            .clone()
+            .or_else(|| params.expected_drawing_state_digest.clone())
+            .ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.to_string(),
+                    "expected_drawing_fingerprint or expected_drawing_state_digest is required"
+                        .into(),
+                )
+            })?;
+        let report = cemp_dxf::apply_dxf_batch(
+            &safe_dxf,
+            Some(workspace),
+            &cemp_dxf::DxfBatchApplyRequest {
+                unit_override,
+                project_id: params.project_id.clone(),
+                project_revision: params
+                    .project_revision
+                    .as_deref()
+                    .and_then(|s| s.parse::<u64>().ok()),
+                chunk_size: None,
+                expected_source_fingerprint: expected_fp,
+                preview_token: params.preview_token.clone(),
+                approved: params.approved,
+                approval_reference: params.approval_reference.clone(),
+                output_path: None,
+                fail_on_chunk_index: None,
+                operations: dxf_ops,
+            },
+        )
+        .map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.to_string(),
+                e.to_string(),
+            )
+        })?;
+        let layouts_after = cemp_dxf::list_dxf_layouts(&safe_dxf).ok();
+        let viewports = cemp_dxf::list_dxf_viewports(&safe_dxf, None).ok();
+        if workspace.join("manifest.json").is_file() {
+            if let Ok(rel) = safe_dxf.strip_prefix(workspace) {
+                let _ = ArtifactManifest::register_artifact_with_lock(
+                    workspace,
+                    &rel.to_string_lossy(),
+                    ArtifactType::DrawingDxf,
+                );
+            }
+        }
+        return Ok(serde_json::json!({
+            "mode": "dxf_fallback",
+            "readback_verified": report.readback_verified,
+            "updated_drawing_fingerprint": report.final_fingerprint.unwrap_or(report.source_fingerprint),
+            "created_handles": report.created_handles,
+            "erased_handles": report.erased_handles,
+            "layouts_after": layouts_after,
+            "viewports": viewports,
+        }));
+    }
+
+    let instance_id = params.instance_id.as_deref().ok_or_else(|| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.to_string(),
+            "instance_id is required".into(),
+        )
+    })?;
+    let document_id = params.document_id.as_deref().ok_or_else(|| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.to_string(),
+            "document_id is required".into(),
+        )
+    })?;
+    let expected_digest = params
+        .expected_drawing_state_digest
+        .as_deref()
+        .ok_or_else(|| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY.to_string(),
+                "expected_drawing_state_digest is required".into(),
+            )
+        })?;
+
+    let worker_req = AutocadLayoutViewportWorkerApplyRequest {
+        instance_id,
+        document_id,
+        project_id: params.project_id.as_deref(),
+        project_revision: params.project_revision.as_deref(),
+        expected_drawing_state_digest: expected_digest,
+        preview_token: &params.preview_token,
+        approved: params.approved,
+        approval_reference: &params.approval_reference,
+        operations: &contained_ops,
+    };
+    let value = execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY,
+        PermissionContext {
+            granted_scope: PermissionScope::MutationApply,
+            approved: true,
+            approval_reference: Some(params.approval_reference.clone()),
+        },
+        120_000,
+        &worker_req,
+    )
+    .await?;
+
+    if workspace.join("manifest.json").is_file() {
+        if let Some(sheets) = value.get("plotted_sheets").and_then(|v| v.as_array()) {
+            for sheet in sheets {
+                if let Some(p_str) = sheet.get("pdf_path").and_then(|v| v.as_str()) {
+                    if let Ok(rel) = Path::new(p_str).strip_prefix(workspace) {
+                        let _ = ArtifactManifest::register_artifact_with_lock(
+                            workspace,
+                            &rel.to_string_lossy(),
+                            ArtifactType::ReportPdf,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(p_str) = value
+            .get("merged_pdf")
+            .and_then(|v| v.get("pdf_path"))
+            .and_then(|v| v.as_str())
+        {
+            if let Ok(rel) = Path::new(p_str).strip_prefix(workspace) {
+                let _ = ArtifactManifest::register_artifact_with_lock(
+                    workspace,
+                    &rel.to_string_lossy(),
+                    ArtifactType::ReportPdf,
+                );
+            }
+        }
+    }
+
+    Ok(value)
 }

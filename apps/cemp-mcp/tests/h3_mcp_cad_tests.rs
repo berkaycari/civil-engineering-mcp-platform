@@ -1,6 +1,8 @@
 use cemp_mcp::tools_cad_h3::{
-    handle_autocad_block_xref_preview_with_slot, handle_autocad_document_preview_with_slot,
-    handle_autocad_layer_style_preview_with_slot, handle_autocad_measure_and_analyze_with_slot,
+    handle_autocad_block_xref_preview_with_slot, handle_autocad_document_apply_with_slot,
+    handle_autocad_document_preview_with_slot, handle_autocad_layer_style_preview_with_slot,
+    handle_autocad_layout_viewport_apply_with_slot,
+    handle_autocad_layout_viewport_preview_with_slot, handle_autocad_measure_and_analyze_with_slot,
     handle_autocad_qa_and_compare_with_slot, handle_autocad_select_and_filter_with_slot,
     handle_dxf_batch_apply, handle_dxf_batch_preview, handle_dxf_blocks_and_text_inspect,
     handle_dxf_query_entities, DxfBatchApplyParams, DxfBatchPreviewParams, DxfBlocksAndTextParams,
@@ -12,12 +14,15 @@ use cemp_mcp::workers::autocad::{
     CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY, CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
     CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE, CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
     CAP_AUTOCAD_DRAWING_QUERY_ENTITIES, CAP_AUTOCAD_LAYER_STYLE_APPLY,
-    CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+    CAP_AUTOCAD_LAYER_STYLE_PREVIEW, CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY,
+    CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW,
 };
 use cemp_mcp::workflows::{
-    AutocadBlockXrefOpParams, AutocadBlockXrefPreviewParams, AutocadDocumentLifecycleParams,
-    AutocadLayerStyleOpParams, AutocadLayerStylePreviewParams, AutocadMeasureAndAnalyzeParams,
-    AutocadQaAndCompareParams, AutocadSelectAndFilterParams,
+    AutocadBlockXrefOpParams, AutocadBlockXrefPreviewParams, AutocadDocumentApplyParams,
+    AutocadDocumentLifecycleParams, AutocadLayerStyleOpParams, AutocadLayerStylePreviewParams,
+    AutocadLayoutViewportApplyParams, AutocadLayoutViewportOpParams,
+    AutocadLayoutViewportPreviewParams, AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams,
+    AutocadSelectAndFilterParams,
 };
 use cemp_mcp::CempServer;
 use serde_json::json;
@@ -79,7 +84,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
 
     assert_eq!(autocad_m5_capabilities().len(), 6);
     let all_caps = autocad_capabilities();
-    assert_eq!(all_caps.len(), 19);
+    assert_eq!(all_caps.len(), 21);
     for cap_id in [
         CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
@@ -287,7 +292,7 @@ async fn cad_x1_catalog_discovery_dxf_fallback_and_region_rejection() {
         .iter()
         .find(|t| t.tool_name == "cemp_dxf_batch_preview")
         .unwrap();
-    assert_eq!(dxf_meta.operations.len(), 63);
+    assert_eq!(dxf_meta.operations.len(), 70);
 
     let dxf_path = ws.join("cadx1_fallback.dxf");
     std::fs::write(
@@ -413,7 +418,7 @@ async fn cad_x1_rust_host_negotiates_18_capabilities_with_real_csharp_worker() {
         .start_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID)
         .await
         .unwrap();
-    assert_eq!(snapshot.negotiated_capabilities.len(), 19);
+    assert_eq!(snapshot.negotiated_capabilities.len(), 21);
     for expected in [
         CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
@@ -421,6 +426,8 @@ async fn cad_x1_rust_host_negotiates_18_capabilities_with_real_csharp_worker() {
         CAP_AUTOCAD_LAYER_STYLE_APPLY,
         CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
         CAP_AUTOCAD_BLOCK_XREF_APPLY,
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_PREVIEW,
+        CAP_AUTOCAD_LAYOUT_VIEWPORT_APPLY,
     ] {
         assert!(
             snapshot
@@ -502,10 +509,10 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
     .unwrap();
     assert!(seed_rep.readback_verified);
 
-    // 1. Catalog indexes all 74 tools and new CAD-X2/CAD-X3 operations
+    // 1. Catalog indexes all 76 tools and new CAD-X2/CAD-X3/CAD-X4 operations
     let server = CempServer::new(ws.to_path_buf());
     let ops_indexed: usize = server.catalog().iter().map(|m| m.operations.len()).sum();
-    assert_eq!(server.catalog().len(), 74);
+    assert_eq!(server.catalog().len(), 76);
     assert!(
         ops_indexed >= 280,
         "expected >= 280 catalog ops, got {ops_indexed}"
@@ -664,7 +671,7 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 74);
+    assert_eq!(server.catalog().len(), 76);
     let sel_meta = server
         .catalog()
         .iter()
@@ -682,7 +689,7 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
         .iter()
         .find(|t| t.tool_name == "cemp_dxf_batch_preview")
         .unwrap();
-    assert_eq!(dxf_meta.operations.len(), 63);
+    assert_eq!(dxf_meta.operations.len(), 70);
 
     // Seed DXF with room boundary, column island, dimension, formatted MText, block+attrib, and spatial table grid
     let dxf_path = ws.join("cadx3_mcp.dxf");
@@ -871,4 +878,330 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
         forge_err.contains("REFUSED_DIMENSION_MEASUREMENT_FORGE"),
         "{forge_err}"
     );
+}
+
+#[tokio::test]
+async fn cad_x4_catalog_discovery_layout_viewport_named_view_chspace_and_guards() {
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    let server = CempServer::new(ws.to_path_buf());
+    assert_eq!(server.catalog().len(), 76);
+    let lv_prev = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_layout_viewport_preview")
+        .expect("catalog must expose cemp_autocad_layout_viewport_preview");
+    assert_eq!(lv_prev.operations.len(), 6);
+    let lv_app = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_layout_viewport_apply")
+        .expect("catalog must expose cemp_autocad_layout_viewport_apply");
+    assert_eq!(lv_app.operations.len(), 6);
+    let doc_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_document_preview")
+        .unwrap();
+    assert_eq!(doc_meta.operations.len(), 16);
+    assert!(doc_meta
+        .operations
+        .iter()
+        .any(|o| o.operation_id.ends_with("named_view_manage")));
+
+    let dxf_path = ws.join("cadx4_mcp.dxf");
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n101\n8\nS-BEAM\n10\n5.0\n20\n4.0\n30\n0.0\n11\n7.0\n21\n4.0\n31\n0.0\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+    let slot = server.autocad_runtime.clone();
+
+    // 1. Layout lifecycle + ViewportCreate via cemp_autocad_layout_viewport_* DXF fallback
+    let ops1 = vec![
+        AutocadLayoutViewportOpParams {
+            op: "layout_lifecycle".into(),
+            sub_action: Some("create".into()),
+            layout_name: Some("S-101".into()),
+            target_layout_name: None,
+            activate_after: Some(true),
+            tab_order: None,
+            plot_device: None,
+            canonical_media_name: None,
+            stylesheet_ctb_or_stb: None,
+            orientation: None,
+            plot_type: None,
+            plot_window_mm: None,
+            scale_to_fit: None,
+            center_plot: None,
+            viewport_handle: None,
+            paper_center_mm: None,
+            paper_width_mm: None,
+            paper_height_mm: None,
+            model_view_center: None,
+            standard_scale_ratio: None,
+            custom_scale: None,
+            twist_angle_deg: None,
+            locked: None,
+            frozen_layers_in_viewport: None,
+            freeze_layers: None,
+            thaw_layers: None,
+            layer: None,
+            inspect_only: None,
+            source_handles: None,
+            direction: None,
+            layout_names: None,
+            output_directory: None,
+            filename_pattern: None,
+            merge_into_single_pdf_path: None,
+            stylesheet_ctb: None,
+            overwrite: None,
+        },
+        AutocadLayoutViewportOpParams {
+            op: "layout_lifecycle".into(),
+            sub_action: Some("copy".into()),
+            layout_name: Some("S-101".into()),
+            target_layout_name: Some("S-102".into()),
+            activate_after: None,
+            tab_order: None,
+            plot_device: None,
+            canonical_media_name: None,
+            stylesheet_ctb_or_stb: None,
+            orientation: None,
+            plot_type: None,
+            plot_window_mm: None,
+            scale_to_fit: None,
+            center_plot: None,
+            viewport_handle: None,
+            paper_center_mm: None,
+            paper_width_mm: None,
+            paper_height_mm: None,
+            model_view_center: None,
+            standard_scale_ratio: None,
+            custom_scale: None,
+            twist_angle_deg: None,
+            locked: None,
+            frozen_layers_in_viewport: None,
+            freeze_layers: None,
+            thaw_layers: None,
+            layer: None,
+            inspect_only: None,
+            source_handles: None,
+            direction: None,
+            layout_names: None,
+            output_directory: None,
+            filename_pattern: None,
+            merge_into_single_pdf_path: None,
+            stylesheet_ctb: None,
+            overwrite: None,
+        },
+        AutocadLayoutViewportOpParams {
+            op: "viewport_create".into(),
+            sub_action: None,
+            layout_name: Some("S-101".into()),
+            target_layout_name: None,
+            activate_after: None,
+            tab_order: None,
+            plot_device: None,
+            canonical_media_name: None,
+            stylesheet_ctb_or_stb: None,
+            orientation: None,
+            plot_type: None,
+            plot_window_mm: None,
+            scale_to_fit: None,
+            center_plot: None,
+            viewport_handle: None,
+            paper_center_mm: Some(vec![200.0, 140.0]),
+            paper_width_mm: Some(300.0),
+            paper_height_mm: Some(200.0),
+            model_view_center: Some(vec![5.0, 4.0]),
+            standard_scale_ratio: Some("1:50".into()),
+            custom_scale: None,
+            twist_angle_deg: Some(0.0),
+            locked: Some(true),
+            frozen_layers_in_viewport: None,
+            freeze_layers: None,
+            thaw_layers: None,
+            layer: Some("0".into()),
+            inspect_only: None,
+            source_handles: None,
+            direction: None,
+            layout_names: None,
+            output_directory: None,
+            filename_pattern: None,
+            merge_into_single_pdf_path: None,
+            stylesheet_ctb: None,
+            overwrite: None,
+        },
+    ];
+    let p1 = handle_autocad_layout_viewport_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadLayoutViewportPreviewParams {
+            instance_id: None,
+            document_id: None,
+            dxf_fallback_path: Some("cadx4_mcp.dxf".into()),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            operations: ops1.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let a1 = handle_autocad_layout_viewport_apply_with_slot(
+        ws,
+        &slot,
+        &AutocadLayoutViewportApplyParams {
+            instance_id: None,
+            document_id: None,
+            dxf_fallback_path: Some("cadx4_mcp.dxf".into()),
+            unit_override: None,
+            expected_drawing_fingerprint: Some(p1["drawing_fingerprint"].as_str().unwrap().into()),
+            expected_drawing_state_digest: None,
+            preview_token: p1["preview_token"].as_str().unwrap().into(),
+            approved: true,
+            approval_reference: "APR-CADX4-1".into(),
+            project_id: None,
+            project_revision: None,
+            operations: ops1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(a1["readback_verified"], true);
+    let vp_handle = a1["viewports"][0]["handle"].as_str().unwrap().to_string();
+    assert!((a1["viewports"][0]["custom_scale"].as_f64().unwrap() - 20.0).abs() < 1e-6);
+
+    // 2. ChangeSpace model_to_paper through cemp_autocad_layout_viewport_*
+    let chg_op: AutocadLayoutViewportOpParams = serde_json::from_value(json!({
+        "op": "change_space",
+        "source_handles": ["101"],
+        "direction": "model_to_paper",
+        "layout_name": "S-101",
+        "viewport_handle": vp_handle,
+    }))
+    .unwrap();
+    let p2 = handle_autocad_layout_viewport_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadLayoutViewportPreviewParams {
+            instance_id: None,
+            document_id: None,
+            dxf_fallback_path: Some("cadx4_mcp.dxf".into()),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            operations: vec![chg_op.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    let a2 = handle_autocad_layout_viewport_apply_with_slot(
+        ws,
+        &slot,
+        &AutocadLayoutViewportApplyParams {
+            instance_id: None,
+            document_id: None,
+            dxf_fallback_path: Some("cadx4_mcp.dxf".into()),
+            unit_override: None,
+            expected_drawing_fingerprint: Some(p2["drawing_fingerprint"].as_str().unwrap().into()),
+            expected_drawing_state_digest: None,
+            preview_token: p2["preview_token"].as_str().unwrap().into(),
+            approved: true,
+            approval_reference: "APR-CADX4-CHSP".into(),
+            project_id: None,
+            project_revision: None,
+            operations: vec![chg_op],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(a2["readback_verified"], true);
+
+    // 3. named_view_manage save & delete via cemp_autocad_document_* DXF fallback
+    let nv_req: AutocadDocumentLifecycleParams = serde_json::from_value(json!({
+        "action": "named_view_manage",
+        "view_action": "save",
+        "view_name": "CORE_SHEAR",
+        "view_bbox": [0.0, 0.0, 12.0, 8.0],
+        "dxf_fallback_path": "cadx4_mcp.dxf"
+    }))
+    .unwrap();
+    let nv_prev = handle_autocad_document_preview_with_slot(ws, &slot, &nv_req)
+        .await
+        .unwrap();
+    let nv_app = handle_autocad_document_apply_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentApplyParams {
+            instance_id: None,
+            document_id: "dxf".into(),
+            expected_drawing_state_digest: nv_prev["drawing_fingerprint"].as_str().unwrap().into(),
+            preview_token: nv_prev["preview_token"].as_str().unwrap().into(),
+            approved: true,
+            approval_reference: "APR-CADX4-NV".into(),
+            request: nv_req,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(nv_app["readback_verified"], true);
+    assert_eq!(nv_app["named_views"][0]["name"], "CORE_SHEAR");
+
+    // 4. Security & fail-closed guards: path traversal & LIVE_AUTOCAD_DOTNET requirement
+    let esc_op: AutocadLayoutViewportOpParams = serde_json::from_value(json!({
+        "op": "batch_plot_multi_layout_pdf",
+        "output_directory": "../outside_ws"
+    }))
+    .unwrap();
+    let esc_err = handle_autocad_layout_viewport_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadLayoutViewportPreviewParams {
+            instance_id: None,
+            document_id: None,
+            dxf_fallback_path: Some("cadx4_mcp.dxf".into()),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            operations: vec![esc_op],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        esc_err.to_lowercase().contains("traversal")
+            || esc_err.to_lowercase().contains("escape")
+            || esc_err.to_lowercase().contains("workspace"),
+        "{esc_err}"
+    );
+
+    let ps_op: AutocadLayoutViewportOpParams = serde_json::from_value(json!({
+        "op": "layout_reorder_and_page_setup",
+        "layout_name": "S-101",
+        "tab_order": 1
+    }))
+    .unwrap();
+    let live_err = handle_autocad_layout_viewport_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadLayoutViewportPreviewParams {
+            instance_id: None,
+            document_id: None,
+            dxf_fallback_path: Some("cadx4_mcp.dxf".into()),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            operations: vec![ps_op],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(live_err.contains("LIVE_AUTOCAD_DOTNET"), "{live_err}");
 }

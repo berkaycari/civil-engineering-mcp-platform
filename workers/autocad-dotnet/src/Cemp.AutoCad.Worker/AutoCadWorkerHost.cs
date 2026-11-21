@@ -263,6 +263,30 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.drawing.select_and_filter.out.v1",
             Idempotency = "idempotent_read_only",
             RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapLayoutViewportPreview,
+            Description = "Preview PaperSpace layout lifecycle, tab order and page setup, viewport creation/inspection/scale/lock, change_space, and multi-layout PDF plotting.",
+            RequiredPermission = "MutationPreview",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.layout_viewport.preview.in.v1",
+            OutputSchemaId = "cemp.autocad.layout_viewport.preview.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapLayoutViewportApply,
+            Description = "Apply approved PaperSpace layout, page setup, viewport, change_space, and multi-layout PDF batch plot operations with readback and PDF /MediaBox verification.",
+            RequiredPermission = "MutationApply",
+            RequiresApproval = true,
+            SupportsPreview = true,
+            InputSchemaId = "cemp.autocad.layout_viewport.apply.in.v1",
+            OutputSchemaId = "cemp.autocad.layout_viewport.apply.out.v1",
+            Idempotency = "non_idempotent_mutation",
+            RetryPolicy = "reconciliation_required_before_retry"
         }
     ];
 
@@ -1183,6 +1207,20 @@ public sealed class AutoCadWorkerHost
                 return await DispatchH3BridgeCapabilityAsync<AutoCadSelectAndFilterRequest>(
                     operationId, correlationId, req, timeoutMs,
                     BridgeProtocolConstants.CmdSelectAndFilter,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapLayoutViewportPreview:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadLayoutViewportPreviewRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdLayoutViewportPreview,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapLayoutViewportApply:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadLayoutViewportApplyRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdLayoutViewportApply,
                     r => { r.Validate(); return r.InstanceId; },
                     cancellationToken).ConfigureAwait(false);
 

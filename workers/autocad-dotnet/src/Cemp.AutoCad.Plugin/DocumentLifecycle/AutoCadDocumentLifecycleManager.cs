@@ -33,6 +33,10 @@ public static partial class AutoCadDocumentLifecycleManager
         {
             return cadX2Preview!;
         }
+        if (TryPreviewCadX4(instanceId, request, editCounters, signingKey, out var cadX4Preview))
+        {
+            return cadX4Preview!;
+        }
         string docId;
         string digest;
         int? purgeCandidates = null;
@@ -187,6 +191,11 @@ public static partial class AutoCadDocumentLifecycleManager
         PreviewTokenHelper.VerifyAndConsumeHashBoundToken(
             signingKey, consumedNonces, request.PreviewToken, instanceId, targetDocId,
             inner.ProjectId, inner.ProjectRevision, applyPlanSha, digest);
+
+        if (inner.Action == "named_view_manage")
+        {
+            return ApplyNamedViewCadX4(instanceId, targetDoc, db, targetDocId, inner, editCounters);
+        }
 
         switch (inner.Action)
         {

@@ -72,4 +72,8 @@ public interface IDrawingSession
     AutoCadBlockXrefApplyResponse ApplyBlockXref(AutoCadBlockXrefApplyRequest request);
 
     AutoCadSelectAndFilterResponse SelectAndFilter(AutoCadSelectAndFilterRequest request);
+
+    AutoCadLayoutViewportPreviewResponse PreviewLayoutViewport(AutoCadLayoutViewportPreviewRequest request);
+
+    AutoCadLayoutViewportApplyResponse ApplyLayoutViewport(AutoCadLayoutViewportApplyRequest request);
 }

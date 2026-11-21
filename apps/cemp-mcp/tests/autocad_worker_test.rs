@@ -64,7 +64,7 @@ fn test_autocad_worker_spec_and_prerequisite_validation() {
         .environment_policy
         .allowlisted_parent_vars
         .contains(&AUTOCAD_INSTANCE_DIR_ENV.to_string()));
-    assert_eq!(spec.allowed_capabilities.len(), 19);
+    assert_eq!(spec.allowed_capabilities.len(), 21);
 
     let checker = AutoCadPrerequisiteChecker::new();
     let win_x64 = PlatformConstraint::new(SupportedOs::Windows, SupportedArch::X86_64);

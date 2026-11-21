@@ -29,6 +29,8 @@ public static class BridgeProtocolConstants
     public const string CmdBlockXrefPreview = "autocad.block_xref.preview";
     public const string CmdBlockXrefApply = "autocad.block_xref.apply";
     public const string CmdSelectAndFilter = "autocad.drawing.select_and_filter";
+    public const string CmdLayoutViewportPreview = "autocad.layout_viewport.preview";
+    public const string CmdLayoutViewportApply = "autocad.layout_viewport.apply";
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -335,7 +337,9 @@ public sealed class BridgeCommandRequest
             or BridgeProtocolConstants.CmdLayerStyleApply
             or BridgeProtocolConstants.CmdBlockXrefPreview
             or BridgeProtocolConstants.CmdBlockXrefApply
-            or BridgeProtocolConstants.CmdSelectAndFilter))
+            or BridgeProtocolConstants.CmdSelectAndFilter
+            or BridgeProtocolConstants.CmdLayoutViewportPreview
+            or BridgeProtocolConstants.CmdLayoutViewportApply))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_BRIDGE_COMMAND", $"Unsupported or forbidden bridge command '{Command}'");
         }

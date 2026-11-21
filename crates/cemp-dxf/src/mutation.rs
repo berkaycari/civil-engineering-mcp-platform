@@ -36,7 +36,7 @@ use dxf::enums::{
     HorizontalTextJustification, UnitFormat, Units, VerticalTextJustification,
 };
 use dxf::objects::{Object, ObjectType, XRecordObject};
-use dxf::tables::{DimStyle, Layer, LineType, Style};
+use dxf::tables::{DimStyle, Layer, LineType, Style, View};
 use dxf::{Block, CodePair, Color, Drawing, LwPolylineVertex, Point, Vector};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -829,6 +829,108 @@ pub enum DxfMutationOp {
         reference_handle: Option<String>,
         #[serde(default)]
         wipeout_frame_mode: Option<i32>,
+    },
+    LayoutLifecycle {
+        sub_action: String,
+        layout_name: String,
+        #[serde(default)]
+        target_layout_name: Option<String>,
+        #[serde(default)]
+        activate_after: Option<bool>,
+    },
+    LayoutReorderAndPageSetup {
+        layout_name: String,
+        #[serde(default)]
+        tab_order: Option<i32>,
+        #[serde(default)]
+        plot_device: Option<String>,
+        #[serde(default)]
+        canonical_media_name: Option<String>,
+        #[serde(default)]
+        stylesheet_ctb_or_stb: Option<String>,
+        #[serde(default)]
+        orientation: Option<String>,
+        #[serde(default)]
+        plot_type: Option<String>,
+        #[serde(default)]
+        plot_window_mm: Option<[f64; 4]>,
+        #[serde(default)]
+        scale_to_fit: Option<bool>,
+        #[serde(default)]
+        center_plot: Option<bool>,
+    },
+    ViewportCreate {
+        layout_name: String,
+        paper_center_mm: [f64; 2],
+        paper_width_mm: f64,
+        paper_height_mm: f64,
+        model_view_center_m: [f64; 2],
+        #[serde(default)]
+        standard_scale_ratio: Option<String>,
+        #[serde(default)]
+        custom_scale: Option<f64>,
+        #[serde(default)]
+        twist_angle_deg: Option<f64>,
+        #[serde(default)]
+        locked: Option<bool>,
+        #[serde(default)]
+        frozen_layers_in_viewport: Option<Vec<String>>,
+        #[serde(default)]
+        layer: Option<String>,
+    },
+    ViewportInspectScaleLock {
+        #[serde(default)]
+        layout_name: Option<String>,
+        #[serde(default)]
+        viewport_handle: Option<String>,
+        #[serde(default)]
+        inspect_only: Option<bool>,
+        #[serde(default)]
+        standard_scale_ratio: Option<String>,
+        #[serde(default)]
+        custom_scale: Option<f64>,
+        #[serde(default)]
+        model_view_center_m: Option<[f64; 2]>,
+        #[serde(default)]
+        twist_angle_deg: Option<f64>,
+        #[serde(default)]
+        locked: Option<bool>,
+        #[serde(default)]
+        freeze_layers: Option<Vec<String>>,
+        #[serde(default)]
+        thaw_layers: Option<Vec<String>>,
+    },
+    NamedViewManage {
+        view_action: String,
+        #[serde(default)]
+        view_name: Option<String>,
+        #[serde(default)]
+        view_center_m: Option<[f64; 2]>,
+        #[serde(default)]
+        view_width_m: Option<f64>,
+        #[serde(default)]
+        view_height_m: Option<f64>,
+        #[serde(default)]
+        associated_layer_state: Option<String>,
+    },
+    ChangeSpace {
+        source_handles: Vec<String>,
+        direction: String,
+        layout_name: String,
+        viewport_handle: String,
+    },
+    BatchPlotMultiLayoutPdf {
+        #[serde(default)]
+        layout_names: Option<Vec<String>>,
+        output_directory: String,
+        #[serde(default)]
+        filename_pattern: Option<String>,
+        #[serde(default)]
+        merge_into_single_pdf_path: Option<String>,
+        #[serde(default)]
+        stylesheet_ctb: Option<String>,
+        #[serde(default)]
+        overwrite: Option<bool>,
     },
 }
 
@@ -2343,12 +2445,197 @@ impl DxfMutationOp {
                     }
                 }
             }
+            Self::LayoutLifecycle {
+                sub_action,
+                layout_name,
+                target_layout_name,
+                ..
+            } => {
+                if !matches!(
+                    sub_action.as_str(),
+                    "create" | "copy" | "rename" | "delete" | "set_current"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "LayoutLifecycle unsupported sub_action '{sub_action}'"
+                    )));
+                }
+                ensure_non_empty(layout_name, "LayoutLifecycle.layout_name")?;
+                if matches!(sub_action.as_str(), "copy" | "rename") {
+                    let tgt = target_layout_name.as_deref().ok_or_else(|| {
+                        DxfError::MutationError(format!(
+                            "LayoutLifecycle {sub_action} requires target_layout_name"
+                        ))
+                    })?;
+                    ensure_non_empty(tgt, "LayoutLifecycle.target_layout_name")?;
+                    if tgt.eq_ignore_ascii_case("Model") {
+                        return Err(DxfError::MutationError(
+                            "ERR_PROTECTED_LAYOUT: cannot target reserved 'Model' layout".into(),
+                        ));
+                    }
+                }
+                if matches!(sub_action.as_str(), "rename" | "delete")
+                    && layout_name.eq_ignore_ascii_case("Model")
+                {
+                    return Err(DxfError::MutationError(
+                        "ERR_PROTECTED_LAYOUT: 'Model' layout cannot be renamed or deleted".into(),
+                    ));
+                }
+            }
+            Self::LayoutReorderAndPageSetup { .. } => {
+                return Err(DxfError::MutationError(
+                    "layout_reorder_and_page_setup requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            Self::ViewportCreate {
+                layout_name,
+                paper_center_mm,
+                paper_width_mm,
+                paper_height_mm,
+                model_view_center_m,
+                standard_scale_ratio,
+                custom_scale,
+                twist_angle_deg,
+                ..
+            } => {
+                ensure_non_empty(layout_name, "ViewportCreate.layout_name")?;
+                if layout_name.eq_ignore_ascii_case("Model") {
+                    return Err(DxfError::MutationError(
+                        "ERR_INVALID_LAYOUT: viewports can only be created in PaperSpace layouts"
+                            .into(),
+                    ));
+                }
+                ensure_finite_pt2(paper_center_mm, "ViewportCreate.paper_center_mm")?;
+                ensure_positive_finite(*paper_width_mm, "ViewportCreate.paper_width_mm")?;
+                ensure_positive_finite(*paper_height_mm, "ViewportCreate.paper_height_mm")?;
+                ensure_finite_pt2(model_view_center_m, "ViewportCreate.model_view_center_m")?;
+                if let Some(a) = twist_angle_deg {
+                    if !a.is_finite() {
+                        return Err(DxfError::MutationError(
+                            "ViewportCreate.twist_angle_deg must be finite".into(),
+                        ));
+                    }
+                }
+                let _ =
+                    parse_cadx4_scale_ratio(standard_scale_ratio.as_deref(), *custom_scale, 1.0)?;
+            }
+            Self::ViewportInspectScaleLock {
+                inspect_only,
+                viewport_handle,
+                standard_scale_ratio,
+                custom_scale,
+                model_view_center_m,
+                twist_angle_deg,
+                ..
+            } => {
+                if !inspect_only.unwrap_or(false) {
+                    if let Some(ref vh) = viewport_handle {
+                        ensure_non_empty(vh, "ViewportInspectScaleLock.viewport_handle")?;
+                    }
+                    if standard_scale_ratio.is_some() || custom_scale.is_some() {
+                        let _ = parse_cadx4_scale_ratio(
+                            standard_scale_ratio.as_deref(),
+                            *custom_scale,
+                            1.0,
+                        )?;
+                    }
+                    if let Some(ref mc) = model_view_center_m {
+                        ensure_finite_pt2(mc, "ViewportInspectScaleLock.model_view_center_m")?;
+                    }
+                    if let Some(a) = twist_angle_deg {
+                        if !a.is_finite() {
+                            return Err(DxfError::MutationError(
+                                "ViewportInspectScaleLock.twist_angle_deg must be finite".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            Self::NamedViewManage {
+                view_action,
+                view_name,
+                view_center_m,
+                view_width_m,
+                view_height_m,
+                ..
+            } => {
+                if !matches!(
+                    view_action.as_str(),
+                    "list" | "save" | "restore_to_active_view" | "delete"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "NamedViewManage unsupported view_action '{view_action}'"
+                    )));
+                }
+                if view_action != "list" {
+                    let vn = view_name.as_deref().ok_or_else(|| {
+                        DxfError::MutationError(format!(
+                            "NamedViewManage {view_action} requires view_name"
+                        ))
+                    })?;
+                    ensure_non_empty(vn, "NamedViewManage.view_name")?;
+                }
+                if view_action == "save" {
+                    let vc = view_center_m.ok_or_else(|| {
+                        DxfError::MutationError(
+                            "NamedViewManage save requires view_center_m".into(),
+                        )
+                    })?;
+                    ensure_finite_pt2(&vc, "NamedViewManage.view_center_m")?;
+                    let vw = view_width_m.ok_or_else(|| {
+                        DxfError::MutationError("NamedViewManage save requires view_width_m".into())
+                    })?;
+                    let vh = view_height_m.ok_or_else(|| {
+                        DxfError::MutationError(
+                            "NamedViewManage save requires view_height_m".into(),
+                        )
+                    })?;
+                    ensure_positive_finite(vw, "NamedViewManage.view_width_m")?;
+                    ensure_positive_finite(vh, "NamedViewManage.view_height_m")?;
+                }
+            }
+            Self::ChangeSpace {
+                source_handles,
+                direction,
+                layout_name,
+                viewport_handle,
+            } => {
+                ensure_handles_non_empty(source_handles, "ChangeSpace.source_handles")?;
+                if !matches!(direction.as_str(), "model_to_paper" | "paper_to_model") {
+                    return Err(DxfError::MutationError(format!(
+                        "ChangeSpace direction must be model_to_paper or paper_to_model; got '{direction}'"
+                    )));
+                }
+                ensure_non_empty(layout_name, "ChangeSpace.layout_name")?;
+                if layout_name.eq_ignore_ascii_case("Model") {
+                    return Err(DxfError::MutationError(
+                        "ERR_INVALID_LAYOUT: ChangeSpace layout_name must be a PaperSpace layout"
+                            .into(),
+                    ));
+                }
+                ensure_non_empty(viewport_handle, "ChangeSpace.viewport_handle")?;
+            }
+            Self::BatchPlotMultiLayoutPdf { .. } => {
+                return Err(DxfError::MutationError(
+                    "batch_plot_multi_layout_pdf requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
         }
         Ok(())
     }
 }
 
 fn ensure_finite_pt3(p: &[f64; 3], field: &str) -> Result<(), DxfError> {
+    if p.iter().any(|v| !v.is_finite()) {
+        return Err(DxfError::MutationError(format!(
+            "{field} contains non-finite coordinate values"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_finite_pt2(p: &[f64; 2], field: &str) -> Result<(), DxfError> {
     if p.iter().any(|v| !v.is_finite()) {
         return Err(DxfError::MutationError(format!(
             "{field} contains non-finite coordinate values"
@@ -3231,6 +3518,34 @@ pub fn preview_dxf_batch(
                     )?;
                 }
             }
+            DxfMutationOp::LayoutLifecycle { .. } => {
+                modified_est += 1;
+            }
+            DxfMutationOp::LayoutReorderAndPageSetup { .. } => {
+                return Err(DxfError::MutationError(
+                    "layout_reorder_and_page_setup requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            DxfMutationOp::ViewportCreate { .. } => {
+                created_est += 1;
+            }
+            DxfMutationOp::ViewportInspectScaleLock { .. } => {
+                modified_est += 1;
+            }
+            DxfMutationOp::NamedViewManage { .. } => {
+                modified_est += 1;
+            }
+            DxfMutationOp::ChangeSpace { source_handles, .. } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, source_handles)?;
+                modified_est += source_handles.len();
+            }
+            DxfMutationOp::BatchPlotMultiLayoutPdf { .. } => {
+                return Err(DxfError::MutationError(
+                    "batch_plot_multi_layout_pdf requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
         }
     }
 
@@ -3594,6 +3909,10 @@ fn verify_dxf_chunk_readback(
         if let Some(ref hh) = u.handle {
             present.insert(normalize_handle(hh));
         }
+    }
+    for (_, _, vp) in read_xrecord_json::<DxfViewportRecord>(&loaded.drawing, CEMP_VIEWPORT_PREFIX)
+    {
+        present.insert(normalize_handle(&vp.handle));
     }
     for c in expected_created {
         if !present.contains(&normalize_handle(c)) {
@@ -5327,6 +5646,127 @@ fn execute_chunk_ops(
                 if let Some(m) = wipeout_frame_mode {
                     modified.push(format!("WIPEOUTFRAME:{m}"));
                 }
+            }
+            DxfMutationOp::LayoutLifecycle {
+                sub_action,
+                layout_name,
+                target_layout_name,
+                activate_after,
+            } => {
+                exec_layout_lifecycle_dxf(
+                    drawing,
+                    sub_action,
+                    layout_name,
+                    target_layout_name.as_deref(),
+                    activate_after.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::LayoutReorderAndPageSetup { .. } => {
+                return Err(DxfError::MutationError(
+                    "layout_reorder_and_page_setup requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            DxfMutationOp::ViewportCreate {
+                layout_name,
+                paper_center_mm,
+                paper_width_mm,
+                paper_height_mm,
+                model_view_center_m,
+                standard_scale_ratio,
+                custom_scale,
+                twist_angle_deg,
+                locked,
+                frozen_layers_in_viewport,
+                layer,
+            } => {
+                exec_viewport_create_dxf(
+                    drawing,
+                    ctx.scale,
+                    layout_name,
+                    *paper_center_mm,
+                    *paper_width_mm,
+                    *paper_height_mm,
+                    *model_view_center_m,
+                    standard_scale_ratio.as_deref(),
+                    *custom_scale,
+                    twist_angle_deg.unwrap_or(0.0),
+                    locked.unwrap_or(true),
+                    frozen_layers_in_viewport.as_deref().unwrap_or(&[]),
+                    layer.as_deref().unwrap_or("0"),
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::ViewportInspectScaleLock {
+                layout_name,
+                viewport_handle,
+                inspect_only,
+                standard_scale_ratio,
+                custom_scale,
+                model_view_center_m,
+                twist_angle_deg,
+                locked,
+                freeze_layers,
+                thaw_layers,
+            } => {
+                exec_viewport_inspect_scale_lock_dxf(
+                    drawing,
+                    ctx.scale,
+                    layout_name.as_deref(),
+                    viewport_handle.as_deref(),
+                    inspect_only.unwrap_or(false),
+                    standard_scale_ratio.as_deref(),
+                    *custom_scale,
+                    *model_view_center_m,
+                    *twist_angle_deg,
+                    *locked,
+                    freeze_layers.as_deref(),
+                    thaw_layers.as_deref(),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::NamedViewManage {
+                view_action,
+                view_name,
+                view_center_m,
+                view_width_m,
+                view_height_m,
+                associated_layer_state,
+            } => {
+                exec_named_view_manage_dxf(
+                    drawing,
+                    inv_scale,
+                    view_action,
+                    view_name.as_deref(),
+                    *view_center_m,
+                    *view_width_m,
+                    *view_height_m,
+                    associated_layer_state.as_deref(),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::ChangeSpace {
+                source_handles,
+                direction,
+                layout_name,
+                viewport_handle,
+            } => {
+                exec_change_space_dxf(
+                    drawing,
+                    inv_scale,
+                    source_handles,
+                    direction,
+                    layout_name,
+                    viewport_handle,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::BatchPlotMultiLayoutPdf { .. } => {
+                return Err(DxfError::MutationError(
+                    "batch_plot_multi_layout_pdf requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
             }
         }
     }
@@ -10786,6 +11226,753 @@ fn exec_boundary_trace_dxf(
         let mut ent = Entity::new(EntityType::LwPolyline(poly));
         ent.common = make_common(target_layer, color_index);
         created.push(ensure_unique_handles_on_add(drawing, ent));
+    }
+    Ok(())
+}
+
+// =============================================================================
+// CAD-X4 Layout, Viewport, Named View & ChangeSpace Helpers (#64-#70)
+// =============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfLayoutRecord {
+    pub name: String,
+    pub tab_order: i32,
+    pub is_model_type: bool,
+    pub is_current: bool,
+    pub plot_device: Option<String>,
+    pub canonical_media_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfViewportRecord {
+    pub handle: String,
+    pub layout_name: String,
+    pub layer: String,
+    pub paper_center_mm: [f64; 2],
+    pub paper_width_mm: f64,
+    pub paper_height_mm: f64,
+    pub model_view_center_m: [f64; 2],
+    pub custom_scale: f64,
+    pub scale_label: String,
+    pub twist_angle_deg: f64,
+    pub locked: bool,
+    pub frozen_layers: Vec<String>,
+    pub model_bbox_m: [f64; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfNamedView2dRecord {
+    pub name: String,
+    pub center_m: [f64; 2],
+    pub width_m: f64,
+    pub height_m: f64,
+    pub bbox_m: [f64; 4],
+    pub layer_state: Option<String>,
+}
+
+const CEMP_LAYOUT_PREFIX: &str = "CEMP_LAYOUT:";
+const CEMP_VIEWPORT_PREFIX: &str = "CEMP_VIEWPORT:";
+const CEMP_NAMEDVIEW_PREFIX: &str = "CEMP_NAMEDVIEW:";
+
+/// Computes effective PaperSpace `Viewport.CustomScale` from an engineering scale ratio string
+/// (e.g. `"1:50"` -> `0.02 * (drawing_unit_scale_m / 0.001)`) or explicit finite `custom_scale`.
+pub fn parse_cadx4_scale_ratio(
+    ratio: Option<&str>,
+    custom_scale: Option<f64>,
+    drawing_unit_scale_m: f64,
+) -> Result<(f64, String), DxfError> {
+    if let Some(cs) = custom_scale {
+        if !cs.is_finite() || cs <= 0.0 {
+            return Err(DxfError::MutationError(format!(
+                "ERR_INVALID_SCALE: custom_scale must be finite and > 0, got {cs}"
+            )));
+        }
+        return Ok((cs, ratio.unwrap_or("custom").to_string()));
+    }
+    let raw = ratio.ok_or_else(|| {
+        DxfError::MutationError(
+            "ERR_MISSING_SCALE: provide custom_scale (> 0) or standard_scale_ratio (e.g. '1:50')"
+                .into(),
+        )
+    })?;
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() != 2 {
+        return Err(DxfError::MutationError(format!(
+            "ERR_INVALID_SCALE: standard_scale_ratio '{raw}' must have 'N:D' format"
+        )));
+    }
+    let num: f64 = parts[0].trim().parse().map_err(|_| {
+        DxfError::MutationError(format!("ERR_INVALID_SCALE: invalid numerator in '{raw}'"))
+    })?;
+    let den: f64 = parts[1].trim().parse().map_err(|_| {
+        DxfError::MutationError(format!("ERR_INVALID_SCALE: invalid denominator in '{raw}'"))
+    })?;
+    if !num.is_finite() || !den.is_finite() || num <= 0.0 || den <= 0.0 {
+        return Err(DxfError::MutationError(format!(
+            "ERR_INVALID_SCALE: scale ratio '{raw}' must have positive numbers"
+        )));
+    }
+    let factor = (drawing_unit_scale_m / 0.001).max(1e-6);
+    Ok(((num / den) * factor, trimmed.to_string()))
+}
+
+fn read_xrecord_json<T: for<'de> Deserialize<'de>>(
+    drawing: &Drawing,
+    prefix: &str,
+) -> Vec<(usize, String, T)> {
+    let mut out = Vec::new();
+    for (idx, obj) in drawing.objects().enumerate() {
+        if let ObjectType::XRecordObject(ref xr) = obj.specific {
+            let key = xr
+                .data_pairs
+                .iter()
+                .find(|p| p.code == 1)
+                .map(|p| p.value.to_string())
+                .unwrap_or_default();
+            if let Some(rest) = key.strip_prefix(prefix) {
+                if let Some(payload) = xr
+                    .data_pairs
+                    .iter()
+                    .find(|p| p.code == 300)
+                    .map(|p| p.value.to_string())
+                {
+                    if let Ok(parsed) = serde_json::from_str::<T>(&payload) {
+                        out.push((idx, rest.to_string(), parsed));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn upsert_xrecord_json<T: Serialize>(drawing: &mut Drawing, key: &str, value: &T) {
+    let existing = drawing.objects().position(|o| {
+        matches!(&o.specific, ObjectType::XRecordObject(xr) if xr.data_pairs.iter().any(|p| p.code == 1 && p.value.to_string().eq_ignore_ascii_case(key)))
+    });
+    if let Some(idx) = existing {
+        let _ = drawing.remove_object(idx);
+    }
+    let payload = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
+    let xr = XRecordObject {
+        data_pairs: vec![CodePair::new_str(1, key), CodePair::new_str(300, &payload)],
+        ..Default::default()
+    };
+    drawing.add_object(Object::new(ObjectType::XRecordObject(xr)));
+}
+
+fn remove_xrecord_key(drawing: &mut Drawing, key: &str) -> bool {
+    let existing = drawing.objects().position(|o| {
+        matches!(&o.specific, ObjectType::XRecordObject(xr) if xr.data_pairs.iter().any(|p| p.code == 1 && p.value.to_string().eq_ignore_ascii_case(key)))
+    });
+    if let Some(idx) = existing {
+        let _ = drawing.remove_object(idx);
+        true
+    } else {
+        false
+    }
+}
+
+fn ensure_default_layouts_seeded(drawing: &mut Drawing) -> Vec<DxfLayoutRecord> {
+    let mut existing: Vec<DxfLayoutRecord> = read_xrecord_json(drawing, CEMP_LAYOUT_PREFIX)
+        .into_iter()
+        .map(|(_, _, r)| r)
+        .collect();
+    if existing.is_empty() {
+        let model = DxfLayoutRecord {
+            name: "Model".into(),
+            tab_order: 0,
+            is_model_type: true,
+            is_current: true,
+            plot_device: None,
+            canonical_media_name: None,
+        };
+        let layout1 = DxfLayoutRecord {
+            name: "Layout1".into(),
+            tab_order: 1,
+            is_model_type: false,
+            is_current: false,
+            plot_device: None,
+            canonical_media_name: None,
+        };
+        upsert_xrecord_json(drawing, &format!("{CEMP_LAYOUT_PREFIX}Model"), &model);
+        upsert_xrecord_json(drawing, &format!("{CEMP_LAYOUT_PREFIX}Layout1"), &layout1);
+        existing = vec![model, layout1];
+    }
+    existing.sort_by_key(|l| l.tab_order);
+    existing
+}
+
+pub fn list_dxf_layouts(input_path: impl AsRef<Path>) -> Result<Vec<DxfLayoutRecord>, DxfError> {
+    let doc = load_dxf_document(input_path)?;
+    let mut existing: Vec<DxfLayoutRecord> = read_xrecord_json(&doc.drawing, CEMP_LAYOUT_PREFIX)
+        .into_iter()
+        .map(|(_, _, r)| r)
+        .collect();
+    if existing.is_empty() {
+        existing.push(DxfLayoutRecord {
+            name: "Model".into(),
+            tab_order: 0,
+            is_model_type: true,
+            is_current: true,
+            plot_device: None,
+            canonical_media_name: None,
+        });
+        existing.push(DxfLayoutRecord {
+            name: "Layout1".into(),
+            tab_order: 1,
+            is_model_type: false,
+            is_current: false,
+            plot_device: None,
+            canonical_media_name: None,
+        });
+    }
+    existing.sort_by_key(|l| l.tab_order);
+    Ok(existing)
+}
+
+pub fn list_dxf_viewports(
+    input_path: impl AsRef<Path>,
+    layout_filter: Option<&str>,
+) -> Result<Vec<DxfViewportRecord>, DxfError> {
+    let doc = load_dxf_document(input_path)?;
+    let mut items: Vec<DxfViewportRecord> = read_xrecord_json(&doc.drawing, CEMP_VIEWPORT_PREFIX)
+        .into_iter()
+        .map(|(_, _, r)| r)
+        .collect();
+    if let Some(lf) = layout_filter {
+        items.retain(|v| v.layout_name.eq_ignore_ascii_case(lf));
+    }
+    items.sort_by(|a, b| a.handle.cmp(&b.handle));
+    Ok(items)
+}
+
+pub fn list_dxf_named_views(
+    input_path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+) -> Result<Vec<DxfNamedView2dRecord>, DxfError> {
+    let doc = load_dxf_document(input_path)?;
+    let (_, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let layer_notes: BTreeMap<String, DxfNamedView2dRecord> =
+        read_xrecord_json(&doc.drawing, CEMP_NAMEDVIEW_PREFIX)
+            .into_iter()
+            .map(|(_, k, v): (_, String, DxfNamedView2dRecord)| (k.to_ascii_uppercase(), v))
+            .collect();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for v in doc.drawing.views() {
+        let up = v.name.to_ascii_uppercase();
+        seen.insert(up.clone());
+        if let Some(rec) = layer_notes.get(&up) {
+            out.push(rec.clone());
+        } else {
+            let cx = v.view_center_point.x * scale;
+            let cy = v.view_center_point.y * scale;
+            let w = (v.view_width * scale).abs().max(1e-3);
+            let h = (v.view_height * scale).abs().max(1e-3);
+            out.push(DxfNamedView2dRecord {
+                name: v.name.clone(),
+                center_m: [cx, cy],
+                width_m: w,
+                height_m: h,
+                bbox_m: [cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5],
+                layer_state: None,
+            });
+        }
+    }
+    for (k, rec) in layer_notes {
+        if !seen.contains(&k) {
+            out.push(rec);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn exec_layout_lifecycle_dxf(
+    drawing: &mut Drawing,
+    sub_action: &str,
+    layout_name: &str,
+    target_layout_name: Option<&str>,
+    activate_after: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let mut layouts = ensure_default_layouts_seeded(drawing);
+    let set_current_flag = |d: &mut Drawing, recs: &mut [DxfLayoutRecord], active: &str| {
+        for r in recs.iter_mut() {
+            r.is_current = r.name.eq_ignore_ascii_case(active);
+            upsert_xrecord_json(d, &format!("{CEMP_LAYOUT_PREFIX}{}", r.name), r);
+        }
+    };
+
+    match sub_action {
+        "create" => {
+            if layouts
+                .iter()
+                .any(|l| l.name.eq_ignore_ascii_case(layout_name))
+            {
+                return Err(DxfError::MutationError(format!(
+                    "LAYOUT_ALREADY_EXISTS: layout '{layout_name}' already exists"
+                )));
+            }
+            let next_tab = layouts.iter().map(|l| l.tab_order).max().unwrap_or(0) + 1;
+            let rec = DxfLayoutRecord {
+                name: layout_name.to_string(),
+                tab_order: next_tab,
+                is_model_type: false,
+                is_current: activate_after,
+                plot_device: None,
+                canonical_media_name: None,
+            };
+            upsert_xrecord_json(drawing, &format!("{CEMP_LAYOUT_PREFIX}{layout_name}"), &rec);
+            layouts.push(rec);
+            if activate_after {
+                set_current_flag(drawing, &mut layouts, layout_name);
+            }
+            modified.push(format!("LAYOUT_CREATE:{layout_name}"));
+        }
+        "copy" => {
+            let src = layouts
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(layout_name))
+                .cloned()
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("LAYOUT_NOT_FOUND: layout '{layout_name}'"))
+                })?;
+            let tgt = target_layout_name.unwrap();
+            if layouts.iter().any(|l| l.name.eq_ignore_ascii_case(tgt)) {
+                return Err(DxfError::MutationError(format!(
+                    "LAYOUT_ALREADY_EXISTS: target layout '{tgt}' already exists"
+                )));
+            }
+            let next_tab = layouts.iter().map(|l| l.tab_order).max().unwrap_or(0) + 1;
+            let cloned = DxfLayoutRecord {
+                name: tgt.to_string(),
+                tab_order: next_tab,
+                is_model_type: false,
+                is_current: activate_after,
+                plot_device: src.plot_device.clone(),
+                canonical_media_name: src.canonical_media_name.clone(),
+            };
+            upsert_xrecord_json(drawing, &format!("{CEMP_LAYOUT_PREFIX}{tgt}"), &cloned);
+            layouts.push(cloned);
+            let src_vps: Vec<DxfViewportRecord> = read_xrecord_json(drawing, CEMP_VIEWPORT_PREFIX)
+                .into_iter()
+                .map(|(_, _, v)| v)
+                .filter(|v: &DxfViewportRecord| v.layout_name.eq_ignore_ascii_case(layout_name))
+                .collect();
+            for mut vp in src_vps {
+                let nh = next_vp_hex_handle(drawing);
+                vp.handle = nh.clone();
+                vp.layout_name = tgt.to_string();
+                upsert_xrecord_json(drawing, &format!("{CEMP_VIEWPORT_PREFIX}{nh}"), &vp);
+            }
+            if activate_after {
+                set_current_flag(drawing, &mut layouts, tgt);
+            }
+            modified.push(format!("LAYOUT_COPY:{tgt}"));
+        }
+        "rename" => {
+            let mut src = layouts
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(layout_name))
+                .cloned()
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("LAYOUT_NOT_FOUND: layout '{layout_name}'"))
+                })?;
+            let tgt = target_layout_name.unwrap();
+            if layouts.iter().any(|l| l.name.eq_ignore_ascii_case(tgt)) {
+                return Err(DxfError::MutationError(format!(
+                    "LAYOUT_ALREADY_EXISTS: target layout '{tgt}' already exists"
+                )));
+            }
+            remove_xrecord_key(drawing, &format!("{CEMP_LAYOUT_PREFIX}{}", src.name));
+            let old_name = src.name.clone();
+            src.name = tgt.to_string();
+            upsert_xrecord_json(drawing, &format!("{CEMP_LAYOUT_PREFIX}{tgt}"), &src);
+            let vps: Vec<DxfViewportRecord> = read_xrecord_json(drawing, CEMP_VIEWPORT_PREFIX)
+                .into_iter()
+                .map(|(_, _, v)| v)
+                .filter(|v: &DxfViewportRecord| v.layout_name.eq_ignore_ascii_case(&old_name))
+                .collect();
+            for mut vp in vps {
+                vp.layout_name = tgt.to_string();
+                upsert_xrecord_json(
+                    drawing,
+                    &format!("{CEMP_VIEWPORT_PREFIX}{}", vp.handle),
+                    &vp,
+                );
+            }
+            modified.push(format!("LAYOUT_RENAME:{tgt}"));
+        }
+        "delete" => {
+            let ps_count = layouts.iter().filter(|l| !l.is_model_type).count();
+            if ps_count <= 1 {
+                return Err(DxfError::MutationError(
+                    "ERR_PROTECTED_LAYOUT: cannot delete the last remaining PaperSpace layout"
+                        .into(),
+                ));
+            }
+            let target = layouts
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(layout_name))
+                .cloned()
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("LAYOUT_NOT_FOUND: layout '{layout_name}'"))
+                })?;
+            remove_xrecord_key(drawing, &format!("{CEMP_LAYOUT_PREFIX}{}", target.name));
+            let vps: Vec<DxfViewportRecord> = read_xrecord_json(drawing, CEMP_VIEWPORT_PREFIX)
+                .into_iter()
+                .map(|(_, _, v)| v)
+                .filter(|v: &DxfViewportRecord| v.layout_name.eq_ignore_ascii_case(&target.name))
+                .collect();
+            for vp in vps {
+                remove_xrecord_key(drawing, &format!("{CEMP_VIEWPORT_PREFIX}{}", vp.handle));
+            }
+            modified.push(format!("LAYOUT_DELETE:{}", target.name));
+        }
+        "set_current" => {
+            let target = layouts
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(layout_name))
+                .map(|l| l.name.clone())
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("LAYOUT_NOT_FOUND: layout '{layout_name}'"))
+                })?;
+            set_current_flag(drawing, &mut layouts, &target);
+            modified.push(format!("LAYOUT_SET_CURRENT:{target}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn next_vp_hex_handle(drawing: &mut Drawing) -> String {
+    let mut base = allocate_next_raw_handle(drawing, &[], &[]);
+    let mut num = u64::from_str_radix(&base, 16).unwrap_or(0x2000);
+    let used: BTreeSet<String> =
+        read_xrecord_json::<DxfViewportRecord>(drawing, CEMP_VIEWPORT_PREFIX)
+            .into_iter()
+            .map(|(_, k, _)| normalize_handle(&k))
+            .collect();
+    while used.contains(&format!("{:X}", num)) {
+        num = num.saturating_add(1);
+    }
+    base = format!("{:X}", num);
+    base
+}
+
+fn compute_viewport_model_footprint(
+    paper_width_mm: f64,
+    paper_height_mm: f64,
+    model_center_m: [f64; 2],
+    custom_scale: f64,
+    drawing_scale_m: f64,
+) -> [f64; 4] {
+    let model_w_m = (paper_width_mm / custom_scale) * drawing_scale_m;
+    let model_h_m = (paper_height_mm / custom_scale) * drawing_scale_m;
+    [
+        model_center_m[0] - model_w_m * 0.5,
+        model_center_m[1] - model_h_m * 0.5,
+        model_center_m[0] + model_w_m * 0.5,
+        model_center_m[1] + model_h_m * 0.5,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_viewport_create_dxf(
+    drawing: &mut Drawing,
+    scale_m: f64,
+    layout_name: &str,
+    paper_center_mm: [f64; 2],
+    paper_width_mm: f64,
+    paper_height_mm: f64,
+    model_view_center_m: [f64; 2],
+    standard_scale_ratio: Option<&str>,
+    custom_scale: Option<f64>,
+    twist_angle_deg: f64,
+    locked: bool,
+    frozen_layers: &[String],
+    layer: &str,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let layouts = ensure_default_layouts_seeded(drawing);
+    let canon_layout = layouts
+        .iter()
+        .find(|l| !l.is_model_type && l.name.eq_ignore_ascii_case(layout_name))
+        .map(|l| l.name.clone())
+        .ok_or_else(|| {
+            DxfError::MutationError(format!(
+                "LAYOUT_NOT_FOUND: PaperSpace layout '{layout_name}' not found"
+            ))
+        })?;
+    let (eff_scale, label) = parse_cadx4_scale_ratio(standard_scale_ratio, custom_scale, scale_m)?;
+    let vp_handle = next_vp_hex_handle(drawing);
+    let rec = DxfViewportRecord {
+        handle: vp_handle.clone(),
+        layout_name: canon_layout,
+        layer: layer.to_string(),
+        paper_center_mm,
+        paper_width_mm,
+        paper_height_mm,
+        model_view_center_m,
+        custom_scale: eff_scale,
+        scale_label: label,
+        twist_angle_deg,
+        locked,
+        frozen_layers: frozen_layers.to_vec(),
+        model_bbox_m: compute_viewport_model_footprint(
+            paper_width_mm,
+            paper_height_mm,
+            model_view_center_m,
+            eff_scale,
+            scale_m,
+        ),
+    };
+    upsert_xrecord_json(drawing, &format!("{CEMP_VIEWPORT_PREFIX}{vp_handle}"), &rec);
+    created.push(vp_handle);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_viewport_inspect_scale_lock_dxf(
+    drawing: &mut Drawing,
+    scale_m: f64,
+    layout_name: Option<&str>,
+    viewport_handle: Option<&str>,
+    inspect_only: bool,
+    standard_scale_ratio: Option<&str>,
+    custom_scale: Option<f64>,
+    model_view_center_m: Option<[f64; 2]>,
+    twist_angle_deg: Option<f64>,
+    locked: Option<bool>,
+    freeze_layers: Option<&[String]>,
+    thaw_layers: Option<&[String]>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let mut vps: Vec<DxfViewportRecord> = read_xrecord_json(drawing, CEMP_VIEWPORT_PREFIX)
+        .into_iter()
+        .map(|(_, _, v)| v)
+        .collect();
+    if inspect_only {
+        for v in vps.iter().filter(|v| {
+            layout_name.is_none_or(|ln| v.layout_name.eq_ignore_ascii_case(ln))
+                && viewport_handle
+                    .is_none_or(|vh| normalize_handle(&v.handle) == normalize_handle(vh))
+        }) {
+            modified.push(format!("VIEWPORT_INSPECT:{}", v.handle));
+        }
+        if modified.is_empty() {
+            modified.push("VIEWPORT_INSPECT:0".into());
+        }
+        return Ok(());
+    }
+    let target = viewport_handle.ok_or_else(|| {
+        DxfError::MutationError(
+            "ERR_MISSING_HANDLE: viewport_inspect_scale_lock edit requires viewport_handle".into(),
+        )
+    })?;
+    let nh = normalize_handle(target);
+    let vp = vps
+        .iter_mut()
+        .find(|v| normalize_handle(&v.handle) == nh)
+        .ok_or_else(|| {
+            DxfError::MutationError(format!("ENTITY_NOT_FOUND: viewport '{target}' not found"))
+        })?;
+    if standard_scale_ratio.is_some() || custom_scale.is_some() {
+        let (eff, lbl) = parse_cadx4_scale_ratio(standard_scale_ratio, custom_scale, scale_m)?;
+        vp.custom_scale = eff;
+        vp.scale_label = lbl;
+    }
+    if let Some(mc) = model_view_center_m {
+        vp.model_view_center_m = mc;
+    }
+    if let Some(tw) = twist_angle_deg {
+        vp.twist_angle_deg = tw;
+    }
+    if let Some(lk) = locked {
+        vp.locked = lk;
+    }
+    if let Some(fl) = freeze_layers {
+        for l in fl {
+            if !vp.frozen_layers.iter().any(|x| x.eq_ignore_ascii_case(l)) {
+                vp.frozen_layers.push(l.clone());
+            }
+        }
+    }
+    if let Some(tl) = thaw_layers {
+        vp.frozen_layers
+            .retain(|x| !tl.iter().any(|t| t.eq_ignore_ascii_case(x)));
+    }
+    vp.model_bbox_m = compute_viewport_model_footprint(
+        vp.paper_width_mm,
+        vp.paper_height_mm,
+        vp.model_view_center_m,
+        vp.custom_scale,
+        scale_m,
+    );
+    let key = format!("{CEMP_VIEWPORT_PREFIX}{}", vp.handle);
+    let vp_clone = vp.clone();
+    upsert_xrecord_json(drawing, &key, &vp_clone);
+    modified.push(vp_clone.handle);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_named_view_manage_dxf(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    view_action: &str,
+    view_name: Option<&str>,
+    view_center_m: Option<[f64; 2]>,
+    view_width_m: Option<f64>,
+    view_height_m: Option<f64>,
+    associated_layer_state: Option<&str>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    match view_action {
+        "list" | "restore_to_active_view" => {
+            if view_action == "restore_to_active_view" {
+                let vn = view_name.unwrap_or_default();
+                let found = drawing.views().any(|v| v.name.eq_ignore_ascii_case(vn))
+                    || read_xrecord_json::<DxfNamedView2dRecord>(drawing, CEMP_NAMEDVIEW_PREFIX)
+                        .iter()
+                        .any(|(_, k, _)| k.eq_ignore_ascii_case(vn));
+                if !found {
+                    return Err(DxfError::MutationError(format!(
+                        "VIEW_NOT_FOUND: named view '{vn}' not found"
+                    )));
+                }
+                modified.push(format!("VIEW_RESTORE:{vn}"));
+            } else {
+                modified.push("VIEW_LIST".into());
+            }
+        }
+        "save" => {
+            let vn = view_name.unwrap();
+            let vc = view_center_m.unwrap();
+            let vw = view_width_m.unwrap();
+            let vh = view_height_m.unwrap();
+            let view_pos = drawing
+                .views()
+                .position(|v| v.name.eq_ignore_ascii_case(vn));
+            if let Some(pos) = view_pos {
+                let _ = drawing.remove_view(pos);
+            }
+            let view = View {
+                name: vn.to_string(),
+                view_center_point: Point::new(vc[0] * inv_scale, vc[1] * inv_scale, 0.0),
+                view_width: vw * inv_scale,
+                view_height: vh * inv_scale,
+                view_direction: Vector::z_axis(),
+                target_point: Point::origin(),
+                ..Default::default()
+            };
+            drawing.add_view(view);
+            let rec = DxfNamedView2dRecord {
+                name: vn.to_string(),
+                center_m: vc,
+                width_m: vw,
+                height_m: vh,
+                bbox_m: [
+                    vc[0] - vw * 0.5,
+                    vc[1] - vh * 0.5,
+                    vc[0] + vw * 0.5,
+                    vc[1] + vh * 0.5,
+                ],
+                layer_state: associated_layer_state.map(str::to_string),
+            };
+            upsert_xrecord_json(drawing, &format!("{CEMP_NAMEDVIEW_PREFIX}{vn}"), &rec);
+            modified.push(format!("VIEW_SAVE:{vn}"));
+        }
+        "delete" => {
+            let vn = view_name.unwrap();
+            let mut removed = false;
+            let view_pos = drawing
+                .views()
+                .position(|v| v.name.eq_ignore_ascii_case(vn));
+            if let Some(pos) = view_pos {
+                let _ = drawing.remove_view(pos);
+                removed = true;
+            }
+            if remove_xrecord_key(drawing, &format!("{CEMP_NAMEDVIEW_PREFIX}{vn}")) {
+                removed = true;
+            }
+            if !removed {
+                return Err(DxfError::MutationError(format!(
+                    "VIEW_NOT_FOUND: named view '{vn}' not found"
+                )));
+            }
+            modified.push(format!("VIEW_DELETE:{vn}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn exec_change_space_dxf(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    source_handles: &[String],
+    direction: &str,
+    layout_name: &str,
+    viewport_handle: &str,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let vp_nh = normalize_handle(viewport_handle);
+    let vp = read_xrecord_json::<DxfViewportRecord>(drawing, CEMP_VIEWPORT_PREFIX)
+        .into_iter()
+        .map(|(_, _, v)| v)
+        .find(|v| normalize_handle(&v.handle) == vp_nh && v.layout_name.eq_ignore_ascii_case(layout_name))
+        .ok_or_else(|| {
+            DxfError::MutationError(format!(
+                "VIEWPORT_NOT_FOUND: viewport '{viewport_handle}' on layout '{layout_name}' not found"
+            ))
+        })?;
+    let to_paper = direction == "model_to_paper";
+    let model_cx = vp.model_view_center_m[0] * inv_scale;
+    let model_cy = vp.model_view_center_m[1] * inv_scale;
+    let paper_cx = vp.paper_center_mm[0];
+    let paper_cy = vp.paper_center_mm[1];
+    let (src_cx, src_cy, dst_cx, dst_cy, s, angle_deg) = if to_paper {
+        (
+            model_cx,
+            model_cy,
+            paper_cx,
+            paper_cy,
+            vp.custom_scale,
+            vp.twist_angle_deg,
+        )
+    } else {
+        (
+            paper_cx,
+            paper_cy,
+            model_cx,
+            model_cy,
+            1.0 / vp.custom_scale,
+            -vp.twist_angle_deg,
+        )
+    };
+    let angle_rad = angle_deg.to_radians();
+
+    for raw_h in source_handles {
+        let nh = normalize_handle(raw_h);
+        let ent = drawing
+            .entities_mut()
+            .find(|e| format!("{:X}", e.common.handle.0) == nh)
+            .ok_or_else(|| DxfError::MutationError(format!("Source handle '{raw_h}' not found")))?;
+        transform_entity_translate(ent, -src_cx, -src_cy, 0.0)?;
+        if angle_deg.abs() > 1e-12 {
+            transform_entity_rotate(ent, 0.0, 0.0, angle_rad, angle_deg)?;
+        }
+        if (s - 1.0).abs() > 1e-12 {
+            transform_entity_scale(ent, 0.0, 0.0, 0.0, s)?;
+        }
+        transform_entity_translate(ent, dst_cx, dst_cy, 0.0)?;
+        ent.common.is_in_paper_space = to_paper;
+        modified.push(nh);
     }
     Ok(())
 }

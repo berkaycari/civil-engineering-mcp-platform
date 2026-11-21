@@ -701,7 +701,7 @@ fn op_list(
         .collect()
 }
 
-const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 63] = [
+const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 70] = [
     (
         "create_layer",
         "op=create_layer",
@@ -1017,6 +1017,41 @@ const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 63] = [
         "op=manage_draw_order_and_frames",
         "Reorder entity draw order (move_to_top/bottom/above/below, standardize hatches/annotations) or set WIPEOUTFRAME",
     ),
+    (
+        "layout_lifecycle",
+        "op=layout_lifecycle",
+        "Create, copy, rename, delete, or activate PaperSpace Layout tabs while protecting Model and the last PaperSpace tab",
+    ),
+    (
+        "layout_reorder_and_page_setup",
+        "op=layout_reorder_and_page_setup",
+        "Reorder PaperSpace TabOrder and configure validated plot device, canonical media, CTB/STB stylesheet, orientation, and plot area (LIVE_AUTOCAD_DOTNET)",
+    ),
+    (
+        "viewport_create",
+        "op=viewport_create",
+        "Create an active PaperSpace Viewport with scaled model center, twist angle, lock flag, and per-viewport layer freezes",
+    ),
+    (
+        "viewport_inspect_scale_lock",
+        "op=viewport_inspect_scale_lock",
+        "Inspect PaperSpace viewports and update standard/custom scale, center, twist, frozen layers, and DisplayLocked state with readback",
+    ),
+    (
+        "named_view_manage",
+        "op=named_view_manage",
+        "List, save, restore, or delete 2D WCS ModelSpace ViewTableRecord named views with optional LayerState",
+    ),
+    (
+        "change_space",
+        "op=change_space",
+        "Transfer entities between ModelSpace and PaperSpace through a calibrated Viewport similarity transform (CHSPACE)",
+    ),
+    (
+        "batch_plot_multi_layout_pdf",
+        "op=batch_plot_multi_layout_pdf",
+        "Plot selected/all PaperSpace layouts in TabOrder to verified workspace PDFs and optional merged multi-page PDF (LIVE_AUTOCAD_DOTNET)",
+    ),
 ];
 
 const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 50] = [
@@ -1268,7 +1303,7 @@ const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 50] = [
     ),
 ];
 
-const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 15] = [
+const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 16] = [
     (
         "open",
         "action=open",
@@ -1344,6 +1379,11 @@ const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 15] = [
         "action=recover_and_verify",
         "Run non-destructive recovery on a separate DWG copy while verifying source SHA-256 remains untouched",
     ),
+    (
+        "named_view_manage",
+        "action=named_view_manage",
+        "List, save, restore to active ModelSpace view, or delete 2D WCS named views in ViewTable with optional LayerState",
+    ),
 ];
 
 const AUTOCAD_LAYER_STYLE_OP_SPECS: [(&str, &str, &str); 7] = [
@@ -1414,6 +1454,39 @@ const AUTOCAD_BLOCK_XREF_OP_SPECS: [(&str, &str, &str); 6] = [
         "xref_reload_unload_repath",
         "op=xref_reload_unload_repath",
         "Reload, unload, repath-and-reload, or bind (Bind/Insert) external XREF definitions",
+    ),
+];
+
+const AUTOCAD_LAYOUT_VIEWPORT_OP_SPECS: [(&str, &str, &str); 6] = [
+    (
+        "layout_lifecycle",
+        "op=layout_lifecycle",
+        "Create, copy, rename, delete, or activate PaperSpace Layout tabs (Model and last PaperSpace tab protected)",
+    ),
+    (
+        "layout_reorder_and_page_setup",
+        "op=layout_reorder_and_page_setup",
+        "Reorder TabOrder and apply PlotSettingsValidator device, canonical media with suggestions, CTB/STB stylesheet, orientation, and plot area",
+    ),
+    (
+        "viewport_create",
+        "op=viewport_create",
+        "Create PaperSpace Viewport on a target layout with standard/custom scale, twist angle, lock flag, and frozen layers",
+    ),
+    (
+        "viewport_inspect_scale_lock",
+        "op=viewport_inspect_scale_lock",
+        "Inspect viewports or safely unlock/edit scale, center, twist, frozen layers, and re-lock with readback",
+    ),
+    (
+        "change_space",
+        "op=change_space",
+        "Transfer entities between ModelSpace and PaperSpace through a calibrated Viewport transform (model_to_paper / paper_to_model)",
+    ),
+    (
+        "batch_plot_multi_layout_pdf",
+        "op=batch_plot_multi_layout_pdf",
+        "Plot selected/all PaperSpace layouts to verified workspace PDFs (checking %PDF- signature and /MediaBox mm) and optional merged PDF",
     ),
 ];
 
@@ -2290,6 +2363,69 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         tags: &["cad", "autocad", "block", "xref", "wblock", "apply", "cad-x2"],
         operations: acad_block_xref_ops(
             "cemp_autocad_block_xref_apply",
+            ToolRiskClass::ApprovedMutation,
+            "apply",
+        ),
+    }));
+
+    let acad_layout_viewport_ops =
+        |tool: &str, risk: ToolRiskClass, prefix: &str| -> Vec<OperationDescriptor> {
+            AUTOCAD_LAYOUT_VIEWPORT_OP_SPECS
+                .iter()
+                .map(|(action, selector, desc)| {
+                    op(
+                        tool,
+                        &format!("autocad.layout_viewport.{prefix}.{action}"),
+                        selector,
+                        desc,
+                        risk,
+                        &[
+                            "autocad", "layout", "viewport", "plot", "pdf", "cad-x4", action,
+                        ],
+                    )
+                })
+                .collect()
+        };
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_layout_viewport_preview",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_layout_viewport_apply"),
+        summary: "Preview PaperSpace layout lifecycle, tab reorder & page setup, viewport creation/inspect/scale/lock, CHSPACE, and multi-layout PDF plotting.",
+        preconditions: &["Plot output paths are workspace-contained; headless DXF fallback rejects device-bound page setup and PDF plot fail-closed."],
+        tags: &["cad", "autocad", "layout", "viewport", "chspace", "plot", "pdf", "cad-x4"],
+        operations: acad_layout_viewport_ops(
+            "cemp_autocad_layout_viewport_preview",
+            ToolRiskClass::PreviewCompute,
+            "preview",
+        ),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_layout_viewport_apply",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_layout_viewport_preview"),
+        summary: "Apply approved PaperSpace layout, page setup, viewport, CHSPACE, and multi-layout PDF batch plotting operations with readback, /MediaBox verification, and manifest registration.",
+        preconditions: &["Requires `approved=true`, `approval_reference`, `expected_drawing_state_digest`, and `preview_token`."],
+        tags: &["cad", "autocad", "layout", "viewport", "chspace", "plot", "pdf", "cad-x4", "apply"],
+        operations: acad_layout_viewport_ops(
+            "cemp_autocad_layout_viewport_apply",
             ToolRiskClass::ApprovedMutation,
             "apply",
         ),
@@ -3448,7 +3584,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 74);
+        assert_eq!(catalog.len(), 76);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,
