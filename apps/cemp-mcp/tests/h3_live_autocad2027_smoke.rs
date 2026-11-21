@@ -16,6 +16,7 @@ mod live_windows {
         CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_INSTANCE_LIST, CAP_AUTOCAD_LAYER_STYLE_APPLY, CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+        CAP_AUTOCAD_SELECT_AND_FILTER,
     };
     use cemp_mcp::workers::{
         DiscoveredInstanceSummary, DocumentListRequest, DocumentListResponse, InstanceListRequest,
@@ -1132,7 +1133,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
         let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
         assert_eq!(snapshot.negotiated_version.unwrap().minor, 1);
-        assert_eq!(snapshot.negotiated_capabilities.len(), 18);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 19);
 
         let inst_res = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -1612,7 +1613,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
 
         let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
         let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
-        assert_eq!(snapshot.negotiated_capabilities.len(), 18);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 19);
 
         let inst_res = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -2214,6 +2215,680 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         std::fs::write(&done_file, "done").unwrap();
         let _ = runtime
             .stop_worker(AUTOCAD_WORKER_ID, "cad-x2 live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires live AutoCAD 2027 accoreconsole.exe and built C# plugin + worker"]
+    async fn cad_x3_live_autocad2027_selection_annotations_tables_hatches_and_boundaries_smoke() {
+        let accore = PathBuf::from(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(plugin_dll.is_file());
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx3.done");
+        let scr_file = scratch.path().join("run_cad_x3_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx3_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "60000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X3 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut registry = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(512),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        registry.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_capabilities.len(), 19);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-docs-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.documents[0].document_id.clone();
+
+        async fn edit_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx3-ep-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 10_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "edit prev {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx3-ea-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("CADX3-{tag}")),
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("CADX3-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "edit apply {tag}: {:?}",
+                a_res.error
+            );
+            let a_data = a_res.data.unwrap();
+            assert_eq!(
+                a_data["readback_verified"], true,
+                "readback for {tag}: {a_data}"
+            );
+            a_data
+        }
+
+        // 1. Seed geometry, text/mtext, dim, and open gap boundary
+        let seed = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "seed",
+            json!([
+                { "op": "create_layer", "name": "WALLS", "color_index": 3 },
+                { "op": "create_layer", "name": "NOTES", "color_index": 7 },
+                { "op": "create_layer", "name": "DIMS", "color_index": 2 },
+                { "op": "create_layer", "name": "HATCH", "color_index": 8 },
+                { "op": "create_lwpolyline", "layer": "WALLS", "color_index": 1, "is_closed": true, "vertices": [
+                    {"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 0.0}, {"x": 10.0, "y": 8.0}, {"x": 0.0, "y": 8.0}
+                ]},
+                { "op": "create_lwpolyline", "layer": "WALLS", "is_closed": true, "vertices": [
+                    {"x": 2.0, "y": 2.0}, {"x": 4.0, "y": 2.0}, {"x": 4.0, "y": 4.0}, {"x": 2.0, "y": 4.0}
+                ]},
+                { "op": "create_line", "layer": "WALLS", "color_index": 1, "start": [0.0, 12.0, 0.0], "end": [10.0, 12.0, 0.0] },
+                { "op": "create_mtext", "layer": "NOTES", "insertion_point": [5.0, 5.0, 0.0], "text_value": "{\\fArial|b1;Slab  S1}", "text_height": 0.35 },
+                { "op": "create_dimension", "layer": "DIMS", "dimension_subtype": "linear_or_aligned", "start": [0.0, 0.0, 0.0], "end": [10.0, 0.0, 0.0], "center": [5.0, -1.5, 0.0] },
+                { "op": "create_lwpolyline", "layer": "WALLS", "is_closed": false, "vertices": [
+                    {"x": 20.0, "y": 0.0}, {"x": 25.0, "y": 0.0}, {"x": 25.0, "y": 4.0}
+                ]}
+            ]),
+        )
+        .await;
+        let ch: Vec<String> = seed["created_handles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        let (h_outer, h_island, h_line, h_mtext, h_dim, h_open) = (
+            ch[0].clone(),
+            ch[1].clone(),
+            ch[2].clone(),
+            ch[3].clone(),
+            ch[4].clone(),
+            ch[5].clone(),
+        );
+
+        // 2. SelectAndFilter (#16-#21, #48) + ModifyWhere (#22)
+        let sel_vis_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-sel-vis".into(),
+                capability_id: CAP_AUTOCAD_SELECT_AND_FILTER.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "mode": "by_visual_properties",
+                    "layer_glob": "WALL*",
+                    "has_any_bylayer_override": true
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sel_vis_res.state,
+            OperationState::Succeeded,
+            "sel_vis failed: {:?}",
+            sel_vis_res.error
+        );
+        let sel_vis = sel_vis_res.data.unwrap();
+        assert_eq!(sel_vis["matched_count"], 2);
+        let ovr_sha = sel_vis["selection_digest"].as_str().unwrap().to_string();
+
+        let sel_find_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-sel-find".into(),
+                capability_id: CAP_AUTOCAD_SELECT_AND_FILTER.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "mode": "text_find",
+                    "pattern": "Slab"
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sel_find_res.state,
+            OperationState::Succeeded,
+            "sel_find failed: {:?}",
+            sel_find_res.error
+        );
+        let sel_find = sel_find_res.data.unwrap();
+        assert_eq!(sel_find["matched_count"], 1);
+
+        let _ = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "mod-where",
+            json!([
+                {
+                    "op": "modify_where",
+                    "where_filter": { "mode": "by_visual_properties", "layer_glob": "WALL*", "has_any_bylayer_override": true },
+                    "expected_match_count": 2,
+                    "expected_resolved_handles_sha256": ovr_sha,
+                    "set_action": { "reset_bylayer": true }
+                }
+            ]),
+        )
+        .await;
+
+        // 3. Wipeout (#29), RevCloud (#30), TextReplace/Edit (#49-#50)
+        let _ = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "wipe-rev-txt",
+            json!([
+                {
+                    "op": "create_wipeout",
+                    "layer": "NOTES",
+                    "boundary_vertices": [[1.0, 10.0], [3.0, 10.0], [3.0, 11.0], [1.0, 11.0]],
+                    "show_frame": true,
+                    "send_behind_target_handles": [h_mtext]
+                },
+                {
+                    "op": "create_revision_cloud",
+                    "layer": "NOTES",
+                    "boundary_vertices": [[11.0, 0.0], [15.0, 0.0], [15.0, 4.0], [11.0, 4.0]],
+                    "arc_chord_length": 1.0,
+                    "revision_tag_text": "R1",
+                    "tag_position": [13.0, 2.0, 0.0]
+                },
+                {
+                    "op": "text_replace_and_normalize",
+                    "handles": [h_mtext],
+                    "strip_mtext_inline_formatting": true,
+                    "trim_whitespace": true
+                },
+                {
+                    "op": "text_edit_and_mask",
+                    "handles": [h_mtext],
+                    "width": 3.0,
+                    "background_mask_enabled": true,
+                    "background_scale_factor": 1.25
+                }
+            ]),
+        )
+        .await;
+
+        // 4. Negative safety guard: dimension measurement forge refused in live AutoCAD 2027
+        let dim_forge_prev_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-dim-forge-prev".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationPreview,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "operations": [
+                        { "op": "text_replace_and_normalize", "handles": [h_dim], "find_pattern": "<>", "replace_with": "999", "scopes": ["dimensions"] }
+                    ]
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            dim_forge_prev_res.state,
+            OperationState::Succeeded,
+            "dim_forge_prev failed: {:?}",
+            dim_forge_prev_res.error
+        );
+        let dim_forge_prev = dim_forge_prev_res.data.unwrap();
+        let dim_forge_app = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-dim-forge-app".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationApply,
+                    approved: true,
+                    approval_reference: Some("CADX3-FORGE".into()),
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "expected_drawing_state_digest": dim_forge_prev["drawing_state_digest"],
+                    "preview_token": dim_forge_prev["preview_token"],
+                    "approved": true,
+                    "approval_reference": "CADX3-FORGE",
+                    "operations": [
+                        { "op": "text_replace_and_normalize", "handles": [h_dim], "find_pattern": "<>", "replace_with": "999", "scopes": ["dimensions"] }
+                    ]
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(dim_forge_app.state, OperationState::Succeeded);
+        let dim_forge_data = dim_forge_app.data.unwrap();
+        assert_eq!(dim_forge_data["transaction_state"], "rolled_back");
+        assert_eq!(dim_forge_data["readback_verified"], false);
+        assert!(
+            dim_forge_data["verification_summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("REFUSED_DIMENSION_MEASUREMENT_FORGE"),
+            "unexpected forge summary: {dim_forge_data}"
+        );
+
+        // 5. Extended dimensions (#51-#52) + Leader/MLeader (#53-#54) + Table (#55-#57)
+        let ann_res = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "dims-ldr-tbl",
+            json!([
+                {
+                    "op": "create_dimension_extended",
+                    "layer": "DIMS",
+                    "dimension_subtype": "angular_3point",
+                    "vertex_or_origin": [0.0, 0.0, 0.0],
+                    "point_1": [4.0, 0.0, 0.0],
+                    "point_2": [0.0, 4.0, 0.0],
+                    "arc_line_point": [2.0, 2.0, 0.0]
+                },
+                {
+                    "op": "create_dimension_extended",
+                    "layer": "DIMS",
+                    "dimension_subtype": "ordinate_x",
+                    "vertex_or_origin": [0.0, 0.0, 0.0],
+                    "point_1": [10.0, 0.0, 0.0],
+                    "arc_line_point": [10.0, -2.0, 0.0]
+                },
+                {
+                    "op": "create_dimension_extended",
+                    "layer": "DIMS",
+                    "dimension_subtype": "arc_length",
+                    "vertex_or_origin": [30.0, 0.0, 0.0],
+                    "point_1": [34.0, 0.0, 0.0],
+                    "point_2": [30.0, 4.0, 0.0],
+                    "arc_line_point": [33.5, 3.5, 0.0]
+                },
+                {
+                    "op": "create_dimension_chain_or_baseline",
+                    "layer": "DIMS",
+                    "dim_chain_mode": "chain_with_overall",
+                    "points": [[0.0, 8.0, 0.0], [4.0, 8.0, 0.0], [10.0, 8.0, 0.0]],
+                    "offset_direction_angle_deg": 0.0,
+                    "first_line_offset": 1.0,
+                    "stack_spacing": 0.8
+                },
+                {
+                    "op": "create_leader_or_mleader",
+                    "sub_kind": "mleader",
+                    "layer": "NOTES",
+                    "arrow_points": [[2.0, 2.0, 0.0]],
+                    "landing_point": [5.0, 6.0, 0.0],
+                    "text_value": "COL C1",
+                    "text_height": 0.3,
+                    "text_frame_box": true
+                },
+                {
+                    "op": "create_table",
+                    "layer": "NOTES",
+                    "insertion_point": [0.0, 25.0, 0.0],
+                    "title": "Schedule",
+                    "headers": ["Mark", "Qty"],
+                    "table_rows": [["B1", "4"], ["B2", "6"]],
+                    "column_widths": [4.0, 2.0],
+                    "row_height": 1.0,
+                    "text_height": 0.3
+                }
+            ]),
+        )
+        .await;
+        let ann_ch: Vec<String> = ann_res["created_handles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        let h_mleader = ann_ch[ann_ch.len() - 2].clone();
+        let h_table = ann_ch[ann_ch.len() - 1].clone();
+
+        let _ = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "edit-ldr-tbl",
+            json!([
+                { "op": "edit_mleader", "handle": h_mleader, "text_value": "COL C1 REV", "add_arrow_points": [[4.0, 4.0, 0.0]] },
+                { "op": "edit_table_cells", "handle": h_table, "cell_patches": [{ "row": 2, "col": 1, "value": "8" }] }
+            ]),
+        )
+        .await;
+
+        let tbl_ext_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-tbl-ext".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "table_extract_to_engineering_table",
+                    "table_handle": h_table,
+                    "header_row_index": 1
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            tbl_ext_res.state,
+            OperationState::Succeeded,
+            "tbl_ext failed: {:?}",
+            tbl_ext_res.error
+        );
+        let tbl_ext = tbl_ext_res.data.unwrap();
+        assert_eq!(tbl_ext["num_rows"], 4);
+        assert_eq!(tbl_ext["raw_cells"][2][1], "8");
+
+        // 6. Hatch (#58-#60), Boundary Trace (#61), Closure QA (#62), DrawOrder (#63)
+        let hatch_res = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "hatch-create",
+            json!([
+                {
+                    "op": "create_hatch",
+                    "layer": "HATCH",
+                    "outer_boundary_handles": [h_outer],
+                    "inner_island_handles": [h_island],
+                    "pattern_name": "ANSI31",
+                    "pattern_scale": 0.5,
+                    "pattern_angle_deg": 45.0,
+                    "associative": true
+                }
+            ]),
+        )
+        .await;
+        let h_hatch = hatch_res["created_handles"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let _ = edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "hatch-edit-trace-order",
+            json!([
+                { "op": "edit_hatch", "handles": [h_hatch], "pattern_scale": 1.0, "pattern_angle_deg": 90.0 },
+                { "op": "hatch_boundary_reconstruct_or_edit", "handle": h_hatch, "sub_action": "reconstruct_boundary_entities", "target_layer": "WALLS" },
+                { "op": "boundary_trace", "seed_points": [[5.0, 5.0, 0.0]], "layer_filter": ["WALLS"], "detect_islands": true, "target_layer": "WALLS" },
+                { "op": "manage_draw_order_and_frames", "sub_action": "standardize_hatches_back_annotations_front" },
+                { "op": "manage_draw_order_and_frames", "sub_action": "set_wipeout_frame", "wipeout_frame_mode": 0 }
+            ]),
+        )
+        .await;
+
+        let qa_ok_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-bqa-ok".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "boundary_validate_closure_and_islands",
+                    "outer_boundary_handles": [h_outer],
+                    "inner_island_handles": [h_island]
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            qa_ok_res.state,
+            OperationState::Succeeded,
+            "qa_ok failed: {:?}",
+            qa_ok_res.error
+        );
+        let qa_ok = qa_ok_res.data.unwrap();
+        assert_eq!(qa_ok["all_boundaries_valid"], true);
+        assert!((qa_ok["net_valid_area"].as_f64().unwrap() - 76.0).abs() < 1e-3);
+
+        let qa_gap_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx3-bqa-gap".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 8000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "boundary_validate_closure_and_islands",
+                    "outer_boundary_handles": [h_open],
+                    "max_gap_search_distance": 10.0
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            qa_gap_res.state,
+            OperationState::Succeeded,
+            "qa_gap failed: {:?}",
+            qa_gap_res.error
+        );
+        let qa_gap = qa_gap_res.data.unwrap();
+        assert_eq!(qa_gap["all_boundaries_valid"], false);
+        assert_eq!(qa_gap["open_gap_diagnostics"].as_array().unwrap().len(), 1);
+
+        let _ = h_line;
+        println!("[LIVE CAD-X3] All 25 logical CAD-X3 ops verified in live AutoCAD 2027 (readback_verified=true)!");
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x3 live smoke finished")
             .await;
         let _ = acad_child.wait();
     }

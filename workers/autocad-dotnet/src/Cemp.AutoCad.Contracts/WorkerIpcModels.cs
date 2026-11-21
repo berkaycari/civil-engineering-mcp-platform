@@ -33,6 +33,7 @@ public static class WorkerProtocolConstants
     public const string CapLayerStyleApply = "autocad.layer_style.apply";
     public const string CapBlockXrefPreview = "autocad.block_xref.preview";
     public const string CapBlockXrefApply = "autocad.block_xref.apply";
+    public const string CapSelectAndFilter = "autocad.drawing.select_and_filter";
 
     public static bool IsValidIdentifier(string? value)
     {

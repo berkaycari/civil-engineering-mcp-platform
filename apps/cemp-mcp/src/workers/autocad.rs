@@ -73,6 +73,9 @@ pub const CAP_AUTOCAD_BLOCK_XREF_PREVIEW: &str = "autocad.block_xref.preview";
 /// CAD-X2 capability: apply approved AutoCAD block, attribute, WBLOCK export, and external XREF operations.
 pub const CAP_AUTOCAD_BLOCK_XREF_APPLY: &str = "autocad.block_xref.apply";
 
+/// CAD-X3 capability: read-only window/polygon/fence, visual, annotation, and deep text search selection.
+pub const CAP_AUTOCAD_SELECT_AND_FILTER: &str = "autocad.drawing.select_and_filter";
+
 /// Environment variable overriding the per-user AutoCAD instance discovery directory.
 pub const AUTOCAD_INSTANCE_DIR_ENV: &str = "CEMP_AUTOCAD_INSTANCE_DIR";
 
@@ -1108,6 +1111,15 @@ pub fn autocad_capabilities() -> Vec<CapabilityContract> {
         true,
         IdempotencyClassification::NonIdempotentMutation,
         RetryClassification::ReconciliationRequiredBeforeRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_SELECT_AND_FILTER,
+        "Read-only geometric window/polygon/fence selection, visual property filter, annotation filter, and deep text search.",
+        PermissionScope::ReadOnly,
+        false,
+        false,
+        IdempotencyClassification::IdempotentReadOnly,
+        RetryClassification::SafeReadOnlyRetry,
     );
     caps
 }

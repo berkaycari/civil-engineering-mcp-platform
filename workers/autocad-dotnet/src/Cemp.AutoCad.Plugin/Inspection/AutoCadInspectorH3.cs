@@ -456,6 +456,7 @@ public static partial class AutoCadInspectorH3
         AttributeDefinition => "ATTDEF",
         DBText => "TEXT",
         MText => "MTEXT",
+        Table => "ACAD_TABLE",
         BlockReference => "INSERT",
         Dimension => "DIMENSION",
         Hatch => "HATCH",
@@ -463,6 +464,9 @@ public static partial class AutoCadInspectorH3
         Ellipse => "ELLIPSE",
         Face => "3DFACE",
         DBPoint => "POINT",
+        Wipeout => "WIPEOUT",
+        MLeader => "MLEADER",
+        Leader => "LEADER",
         _ => ent.GetRXClass()?.DxfName?.ToUpperInvariant() ?? ent.GetType().Name.ToUpperInvariant()
     };
 
@@ -599,6 +603,13 @@ public static partial class AutoCadInspectorH3
                 };
                 break;
 
+            case Table:
+            case Wipeout:
+            case MLeader:
+            case Leader:
+                dto.CoordinateSpace = "WCS";
+                break;
+
             case BlockReference bref:
             {
                 dto.CoordinateSpace = IsWcsNormal(bref.Normal) ? "WCS" : "OCS";
@@ -644,8 +655,10 @@ public static partial class AutoCadInspectorH3
                 {
                     RadialDimension => "radial",
                     DiametricDimension => "diameter",
-                    Point3AngularDimension or LineAngularDimension2 => "angular_3point",
-                    OrdinateDimension => "ordinate",
+                    ArcDimension => "arc_length",
+                    Point3AngularDimension => "angular_3point",
+                    LineAngularDimension2 => "angular_2line",
+                    OrdinateDimension ord => ord.UsingXAxis ? "ordinate_x" : "ordinate_y",
                     _ => "linear_or_aligned"
                 };
                 string? ov = string.IsNullOrWhiteSpace(dim.DimensionText) || dim.DimensionText.Trim() == "<>"
@@ -666,6 +679,36 @@ public static partial class AutoCadInspectorH3
                 {
                     defPts.Add([rd.Center.X, rd.Center.Y, rd.Center.Z]);
                     defPts.Add([rd.ChordPoint.X, rd.ChordPoint.Y, rd.ChordPoint.Z]);
+                }
+                else if (dim is DiametricDimension dd)
+                {
+                    defPts.Add([dd.ChordPoint.X, dd.ChordPoint.Y, dd.ChordPoint.Z]);
+                    defPts.Add([dd.FarChordPoint.X, dd.FarChordPoint.Y, dd.FarChordPoint.Z]);
+                }
+                else if (dim is Point3AngularDimension p3)
+                {
+                    defPts.Add([p3.CenterPoint.X, p3.CenterPoint.Y, p3.CenterPoint.Z]);
+                    defPts.Add([p3.XLine1Point.X, p3.XLine1Point.Y, p3.XLine1Point.Z]);
+                    defPts.Add([p3.XLine2Point.X, p3.XLine2Point.Y, p3.XLine2Point.Z]);
+                }
+                else if (dim is LineAngularDimension2 la)
+                {
+                    defPts.Add([la.XLine1Start.X, la.XLine1Start.Y, la.XLine1Start.Z]);
+                    defPts.Add([la.XLine1End.X, la.XLine1End.Y, la.XLine1End.Z]);
+                    defPts.Add([la.XLine2Start.X, la.XLine2Start.Y, la.XLine2Start.Z]);
+                    defPts.Add([la.XLine2End.X, la.XLine2End.Y, la.XLine2End.Z]);
+                }
+                else if (dim is OrdinateDimension od)
+                {
+                    defPts.Add([od.Origin.X, od.Origin.Y, od.Origin.Z]);
+                    defPts.Add([od.DefiningPoint.X, od.DefiningPoint.Y, od.DefiningPoint.Z]);
+                    defPts.Add([od.LeaderEndPoint.X, od.LeaderEndPoint.Y, od.LeaderEndPoint.Z]);
+                }
+                else if (dim is ArcDimension ad)
+                {
+                    defPts.Add([ad.CenterPoint.X, ad.CenterPoint.Y, ad.CenterPoint.Z]);
+                    defPts.Add([ad.XLine1Point.X, ad.XLine1Point.Y, ad.XLine1Point.Z]);
+                    defPts.Add([ad.XLine2Point.X, ad.XLine2Point.Y, ad.XLine2Point.Z]);
                 }
 
                 dto.Dimension = new RawDimensionEntityDto

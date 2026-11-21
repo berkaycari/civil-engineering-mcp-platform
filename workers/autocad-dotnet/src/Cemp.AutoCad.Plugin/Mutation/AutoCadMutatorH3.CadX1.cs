@@ -161,7 +161,8 @@ public static partial class AutoCadMutatorH3
                 ExecOverkillAndSnap(db, tr, ms, op, created, modified, erased);
                 break;
             default:
-                throw new HostExecutionException("ERR_UNSUPPORTED_EDIT_OP", $"Unsupported edit operation '{op.Op}'.");
+                ExecuteCadX3Op(db, tr, bt, ms, op, layer, created, modified, erased);
+                break;
         }
     }
 

@@ -8,13 +8,15 @@ use crate::error::DxfError;
 use crate::query::load_dxf_document;
 use crate::units::DxfDrawingUnits;
 use cemp_geometry::topology2d::{
-    audit_topology_2d, compute_curve_intersections_2d, extract_osnap_points_2d, Curve2d,
-    ExtendMode, IntersectionKind2d, OsnapKind, Pt2, TopologyAuditEntity, TopologyCollisionFinding,
+    audit_topology_2d, compute_curve_intersections_2d, curve_fence_intersections_2d,
+    curve_in_polygon_2d, curve_in_window_2d, extract_osnap_points_2d,
+    validate_boundaries_and_islands_2d, validate_simple_polygon_2d, Curve2d, ExtendMode,
+    IntersectionKind2d, OsnapKind, Pt2, TopologyAuditEntity, TopologyCollisionFinding,
     TopologyDuplicateFinding, TopologyNearGapFinding, TopologyOvershootFinding, Vertex2d,
 };
 use cemp_units::{
-    EngineeringTable, TableCell, TableCellValue, TableColumn, TableDataType, TableDefinition,
-    TableRow,
+    EngineeringTable, EngineeringUnit, QuantityValue, TableCell, TableCellValue, TableColumn,
+    TableDataType, TableDefinition, TableRow,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1043,5 +1045,1879 @@ pub fn audit_dxf_layer_usage_and_orphans(
         layer_zero_geometry_count,
         is_clean,
         layer_usage: rows,
+    })
+}
+
+// ============================================================================
+// CAD-X3: Advanced Selection (#16-#21, #48), Table Extract (#57), Boundary QA (#62)
+// ============================================================================
+
+/// Case-insensitive ASCII/Unicode wildcard glob matching supporting `*` and `?`.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let t: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[derive(Clone, Debug)]
+enum RegexAtom {
+    AnyChar,
+    Digit,
+    Word,
+    Space,
+    Literal(char),
+    Class {
+        negated: bool,
+        items: Vec<(char, char)>,
+    },
+    Group(Vec<Vec<RegexPiece>>),
+}
+
+#[derive(Clone, Debug)]
+struct RegexPiece {
+    atom: RegexAtom,
+    min: usize,
+    max: Option<usize>,
+}
+
+fn parse_regex_branch(
+    chars: &[char],
+    pos: &mut usize,
+    stop_at_paren: bool,
+) -> Result<Vec<Vec<RegexPiece>>, DxfError> {
+    let mut alts = vec![Vec::new()];
+    while *pos < chars.len() {
+        let ch = chars[*pos];
+        if ch == ')' && stop_at_paren {
+            *pos += 1;
+            return Ok(alts);
+        }
+        if ch == '|' {
+            *pos += 1;
+            alts.push(Vec::new());
+            continue;
+        }
+        let atom = match ch {
+            '^' | '$' => {
+                // Anchors handled at branch top-level wrapper; treat inner unexpected ^/$ cleanly
+                return Err(DxfError::InvalidQuery(
+                    "anchors ^ and $ are supported only at pattern start/end".into(),
+                ));
+            }
+            '.' => {
+                *pos += 1;
+                RegexAtom::AnyChar
+            }
+            '(' => {
+                *pos += 1;
+                let sub = parse_regex_branch(chars, pos, true)?;
+                RegexAtom::Group(sub)
+            }
+            '[' => {
+                *pos += 1;
+                let mut negated = false;
+                if *pos < chars.len() && chars[*pos] == '^' {
+                    negated = true;
+                    *pos += 1;
+                }
+                let mut items = Vec::new();
+                let mut closed = false;
+                while *pos < chars.len() {
+                    if chars[*pos] == ']' {
+                        *pos += 1;
+                        closed = true;
+                        break;
+                    }
+                    let c1 = if chars[*pos] == '\\' && *pos + 1 < chars.len() {
+                        *pos += 1;
+                        let ec = chars[*pos];
+                        *pos += 1;
+                        ec
+                    } else {
+                        let c = chars[*pos];
+                        *pos += 1;
+                        c
+                    };
+                    if *pos + 1 < chars.len() && chars[*pos] == '-' && chars[*pos + 1] != ']' {
+                        *pos += 1;
+                        let c2 = chars[*pos];
+                        *pos += 1;
+                        items.push((c1.min(c2), c1.max(c2)));
+                    } else {
+                        items.push((c1, c1));
+                    }
+                }
+                if !closed {
+                    return Err(DxfError::InvalidQuery(
+                        "unterminated character class [...] in regex".into(),
+                    ));
+                }
+                RegexAtom::Class { negated, items }
+            }
+            '\\' => {
+                *pos += 1;
+                if *pos >= chars.len() {
+                    return Err(DxfError::InvalidQuery("trailing backslash in regex".into()));
+                }
+                let esc = chars[*pos];
+                *pos += 1;
+                match esc {
+                    'd' => RegexAtom::Digit,
+                    'w' => RegexAtom::Word,
+                    's' => RegexAtom::Space,
+                    other => RegexAtom::Literal(other),
+                }
+            }
+            ')' => {
+                return Err(DxfError::InvalidQuery("unmatched ')' in regex".into()));
+            }
+            other => {
+                *pos += 1;
+                RegexAtom::Literal(other)
+            }
+        };
+
+        let (min, max) = if *pos < chars.len() {
+            match chars[*pos] {
+                '*' => {
+                    *pos += 1;
+                    (0, None)
+                }
+                '+' => {
+                    *pos += 1;
+                    (1, None)
+                }
+                '?' => {
+                    *pos += 1;
+                    (0, Some(1))
+                }
+                '{' => {
+                    let save = *pos;
+                    *pos += 1;
+                    let mut num1 = String::new();
+                    while *pos < chars.len() && chars[*pos].is_ascii_digit() {
+                        num1.push(chars[*pos]);
+                        *pos += 1;
+                    }
+                    if let Ok(m) = num1.parse::<usize>() {
+                        if *pos < chars.len() && chars[*pos] == '}' {
+                            *pos += 1;
+                            (m, Some(m))
+                        } else if *pos < chars.len() && chars[*pos] == ',' {
+                            *pos += 1;
+                            let mut num2 = String::new();
+                            while *pos < chars.len() && chars[*pos].is_ascii_digit() {
+                                num2.push(chars[*pos]);
+                                *pos += 1;
+                            }
+                            if *pos < chars.len() && chars[*pos] == '}' {
+                                *pos += 1;
+                                if num2.is_empty() {
+                                    (m, None)
+                                } else if let Ok(n) = num2.parse::<usize>() {
+                                    (m, Some(n.max(m)))
+                                } else {
+                                    *pos = save;
+                                    (1, Some(1))
+                                }
+                            } else {
+                                *pos = save;
+                                (1, Some(1))
+                            }
+                        } else {
+                            *pos = save;
+                            (1, Some(1))
+                        }
+                    } else {
+                        *pos = save;
+                        (1, Some(1))
+                    }
+                }
+                _ => (1, Some(1)),
+            }
+        } else {
+            (1, Some(1))
+        };
+        alts.last_mut().unwrap().push(RegexPiece { atom, min, max });
+    }
+    if stop_at_paren {
+        return Err(DxfError::InvalidQuery("unclosed '(' in regex".into()));
+    }
+    Ok(alts)
+}
+
+fn match_char_atom(atom: &RegexAtom, ch: char, case_sensitive: bool) -> bool {
+    let fold = |c: char| {
+        if case_sensitive {
+            c
+        } else {
+            c.to_ascii_lowercase()
+        }
+    };
+    match atom {
+        RegexAtom::AnyChar => ch != '\n',
+        RegexAtom::Digit => ch.is_ascii_digit(),
+        RegexAtom::Word => ch.is_ascii_alphanumeric() || ch == '_',
+        RegexAtom::Space => ch.is_whitespace(),
+        RegexAtom::Literal(lit) => fold(ch) == fold(*lit),
+        RegexAtom::Class { negated, items } => {
+            let fc = fold(ch);
+            let hit = items
+                .iter()
+                .any(|(lo, hi)| fc >= fold(*lo) && fc <= fold(*hi));
+            if *negated {
+                !hit
+            } else {
+                hit
+            }
+        }
+        RegexAtom::Group(_) => false,
+    }
+}
+
+fn eval_regex_seq(
+    seq: &[RegexPiece],
+    pi: usize,
+    text: &[char],
+    ti: usize,
+    case_sensitive: bool,
+    budget: &mut usize,
+) -> Result<Vec<usize>, DxfError> {
+    if *budget == 0 {
+        return Err(DxfError::InvalidQuery(
+            "regex evaluation step budget exceeded (ReDoS protection)".into(),
+        ));
+    }
+    *budget -= 1;
+    if pi == seq.len() {
+        return Ok(vec![ti]);
+    }
+    let piece = &seq[pi];
+    let max_rep = piece.max.unwrap_or(text.len().saturating_sub(ti));
+    let mut stages = vec![vec![ti]];
+    for _ in 0..max_rep {
+        let mut next_stage = Vec::new();
+        for &cur_ti in stages.last().unwrap() {
+            match &piece.atom {
+                RegexAtom::Group(alts) => {
+                    for alt in alts {
+                        for e in eval_regex_seq(alt, 0, text, cur_ti, case_sensitive, budget)? {
+                            if (e > cur_ti || (e == cur_ti && piece.min == 0))
+                                && !next_stage.contains(&e)
+                            {
+                                next_stage.push(e);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if cur_ti < text.len()
+                        && match_char_atom(&piece.atom, text[cur_ti], case_sensitive)
+                        && !next_stage.contains(&(cur_ti + 1))
+                    {
+                        next_stage.push(cur_ti + 1);
+                    }
+                }
+            }
+        }
+        if next_stage.is_empty() {
+            break;
+        }
+        stages.push(next_stage);
+    }
+
+    let mut out = Vec::new();
+    for cnt in (piece.min..stages.len()).rev() {
+        for &mid_ti in &stages[cnt] {
+            for end_ti in eval_regex_seq(seq, pi + 1, text, mid_ti, case_sensitive, budget)? {
+                if !out.contains(&end_ti) {
+                    out.push(end_ti);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_word_boundary_at(text: &[char], idx: usize) -> bool {
+    let prev_word = idx > 0 && (text[idx - 1].is_ascii_alphanumeric() || text[idx - 1] == '_');
+    let next_word = idx < text.len() && (text[idx].is_ascii_alphanumeric() || text[idx] == '_');
+    prev_word ^ next_word
+}
+
+/// Finds non-overlapping `[start_char_idx, end_char_idx)` spans matching `pattern` in `text`.
+pub fn find_text_pattern_spans(
+    text: &str,
+    pattern: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<Vec<(usize, usize)>, DxfError> {
+    if pattern.is_empty() || pattern.len() > 512 {
+        return Err(DxfError::InvalidQuery(
+            "text pattern must be 1..=512 characters".into(),
+        ));
+    }
+    let text_chars: Vec<char> = text.chars().collect();
+    if !is_regex {
+        let pat_chars: Vec<char> = pattern.chars().collect();
+        let mut spans = Vec::new();
+        let mut i = 0usize;
+        while i + pat_chars.len() <= text_chars.len() {
+            let matched = text_chars[i..i + pat_chars.len()]
+                .iter()
+                .zip(pat_chars.iter())
+                .all(|(&a, &b)| {
+                    if case_sensitive {
+                        a == b
+                    } else {
+                        a.eq_ignore_ascii_case(&b)
+                    }
+                });
+            if matched
+                && (!whole_word
+                    || (is_word_boundary_at(&text_chars, i)
+                        && is_word_boundary_at(&text_chars, i + pat_chars.len())))
+            {
+                spans.push((i, i + pat_chars.len()));
+                i += pat_chars.len().max(1);
+            } else {
+                i += 1;
+            }
+        }
+        return Ok(spans);
+    }
+
+    let mut pat_str = pattern.trim();
+    let anchor_start = if let Some(rest) = pat_str.strip_prefix('^') {
+        pat_str = rest;
+        true
+    } else {
+        false
+    };
+    let anchor_end = if let Some(rest) = pat_str.strip_suffix('$') {
+        pat_str = rest;
+        true
+    } else {
+        false
+    };
+    let pat_chars: Vec<char> = pat_str.chars().collect();
+    let mut pos = 0usize;
+    let alts = parse_regex_branch(&pat_chars, &mut pos, false)?;
+
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i <= text_chars.len() {
+        if anchor_start && i != 0 {
+            break;
+        }
+        let mut best_end: Option<usize> = None;
+        for alt in &alts {
+            let mut budget = 4096usize;
+            for end in eval_regex_seq(alt, 0, &text_chars, i, case_sensitive, &mut budget)? {
+                if anchor_end && end != text_chars.len() {
+                    continue;
+                }
+                if whole_word
+                    && (!is_word_boundary_at(&text_chars, i)
+                        || !is_word_boundary_at(&text_chars, end))
+                {
+                    continue;
+                }
+                if best_end.is_none_or(|b| end > b) {
+                    best_end = Some(end);
+                }
+            }
+        }
+        if let Some(end) = best_end {
+            spans.push((i, end));
+            i = if end > i { end } else { i + 1 };
+        } else {
+            i += 1;
+        }
+    }
+    Ok(spans)
+}
+
+/// Replaces all non-overlapping matches of `pattern` in `text`, returning `(new_text, replacement_count)`.
+pub fn replace_text_pattern(
+    text: &str,
+    pattern: &str,
+    replace_with: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<(String, usize), DxfError> {
+    let spans = find_text_pattern_spans(text, pattern, is_regex, case_sensitive, whole_word)?;
+    if spans.is_empty() {
+        return Ok((text.to_string(), 0));
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (s, e) in &spans {
+        for &c in &chars[cursor..*s] {
+            out.push(c);
+        }
+        out.push_str(replace_with);
+        cursor = *e;
+    }
+    for &c in &chars[cursor..] {
+        out.push(c);
+    }
+    Ok((out, spans.len()))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DxfSelectionFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_pt: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_pt: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon_vertices: Option<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_fence: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_locked_layers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_index: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_color_bylayer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_linetype_bylayer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineweight: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_lineweight_bylayer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_any_bylayer_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_closed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_text_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_text_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension_subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_dimension_measurement: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dimension_measurement: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_dimension_overridden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute_predicates: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DxfSelectAndFilterRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<DxfDrawingUnits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_drawing_fingerprint: Option<String>,
+    pub mode: String,
+    #[serde(flatten)]
+    pub filter: DxfSelectionFilter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_regex: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_sensitive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_word: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spaces: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfFenceHit {
+    pub handle: String,
+    pub distance_along_fence_m: f64,
+    pub intersection_point: [f64; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfTextMatchRecord {
+    pub handle: String,
+    pub entity_type: String,
+    pub space: String,
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute_tag_or_cell: Option<String>,
+    pub matched_text: String,
+    pub full_text: String,
+    pub location: [f64; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfSelectAndFilterReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub mode: String,
+    pub matched_count: usize,
+    pub matched_handles: Vec<String>,
+    pub selection_digest: String,
+    pub counts_by_type: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosed_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossing_boundary_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon_area_m2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence_intersections: Option<Vec<DxfFenceHit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_summary_by_layer: Option<BTreeMap<String, usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_matches: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches: Option<Vec<DxfTextMatchRecord>>,
+    pub entities: Vec<DxfCadEntity>,
+}
+
+fn canonical_curve_or_bbox(cad: &DxfCadEntity) -> Option<Curve2d> {
+    if let Some(c) = cad_entity_to_curve2d(cad) {
+        return Some(c);
+    }
+    let b = cad.bbox?;
+    let x0 = b.min.x.value();
+    let y0 = b.min.y.value();
+    let x1 = b.max.x.value();
+    let y1 = b.max.y.value();
+    if (x1 - x0).abs() <= 1e-9 && (y1 - y0).abs() <= 1e-9 {
+        // Point-like TEXT/INSERT/POINT represented cleanly as tiny closed square or point segment
+        Some(Curve2d::Line {
+            start: Pt2 { x: x0, y: y0 },
+            end: Pt2 { x: x0, y: y0 },
+        })
+    } else {
+        Some(Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: x0,
+                    y: y0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: x1,
+                    y: y0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: x1,
+                    y: y1,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: x0,
+                    y: y1,
+                    bulge: 0.0,
+                },
+            ],
+            closed: true,
+        })
+    }
+}
+
+pub(crate) fn selection_handles_sha256(handles: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted = handles.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut hasher = Sha256::new();
+    for h in &sorted {
+        hasher.update(h.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+pub(crate) type SelectionEvalOutput = (
+    Vec<(String, DxfCadEntity, bool, bool)>,
+    Option<f64>,
+    Vec<DxfFenceHit>,
+    BTreeMap<String, usize>,
+);
+
+pub(crate) fn evaluate_selection_filter_on_drawing(
+    drawing: &dxf::Drawing,
+    layer_flags: &BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    scale: f64,
+    mode: &str,
+    filter: &DxfSelectionFilter,
+) -> Result<SelectionEvalOutput, DxfError> {
+    let tol = cemp_geometry::GeometricTolerance::default();
+    let locked_layers: BTreeSet<String> = layer_flags
+        .iter()
+        .filter(|(_, m)| m.is_locked)
+        .map(|(k, _)| k.to_ascii_uppercase())
+        .collect();
+
+    let space_filter = filter.space.as_deref();
+    let type_set: Option<BTreeSet<String>> = filter.entity_types.as_ref().map(|ts| {
+        ts.iter()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    let layer_list_set: Option<BTreeSet<String>> = filter.layer_filter.as_ref().map(|ls| {
+        ls.iter()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+
+    let mut window_bounds: Option<(Pt2, Pt2)> = None;
+    let mut polygon_pts: Option<Vec<Pt2>> = None;
+    let mut poly_area: Option<f64> = None;
+
+    match mode {
+        "window" | "crossing_window" => {
+            let (Some(min_a), Some(max_a)) = (filter.min_pt, filter.max_pt) else {
+                return Err(DxfError::InvalidQuery(format!(
+                    "mode '{mode}' requires min_pt and max_pt"
+                )));
+            };
+            if !min_a[0].is_finite()
+                || !min_a[1].is_finite()
+                || !max_a[0].is_finite()
+                || !max_a[1].is_finite()
+                || min_a[0] >= max_a[0]
+                || min_a[1] >= max_a[1]
+            {
+                return Err(DxfError::InvalidQuery(
+                    "window requires min_pt < max_pt in both X and Y".into(),
+                ));
+            }
+            window_bounds = Some((
+                Pt2 {
+                    x: min_a[0],
+                    y: min_a[1],
+                },
+                Pt2 {
+                    x: max_a[0],
+                    y: max_a[1],
+                },
+            ));
+        }
+        "window_polygon" => {
+            let raw = filter.polygon_vertices.as_ref().ok_or_else(|| {
+                DxfError::InvalidQuery("window_polygon requires polygon_vertices".into())
+            })?;
+            let pts: Vec<Pt2> = raw
+                .iter()
+                .map(|p| Pt2::new(p[0], p[1]))
+                .collect::<Result<_, _>>()?;
+            poly_area = Some(validate_simple_polygon_2d(&pts, 1e-6)?);
+            polygon_pts = Some(pts);
+        }
+        "crossing_polygon" => {
+            let raw = filter.polygon_vertices.as_ref().ok_or_else(|| {
+                DxfError::InvalidQuery("crossing_polygon requires polygon_vertices".into())
+            })?;
+            let pts: Vec<Pt2> = raw
+                .iter()
+                .map(|p| Pt2::new(p[0], p[1]))
+                .collect::<Result<_, _>>()?;
+            let is_fence = filter.is_fence.unwrap_or(false);
+            if is_fence {
+                if pts.len() < 2 {
+                    return Err(DxfError::InvalidQuery(
+                        "fence mode requires at least 2 polygon_vertices".into(),
+                    ));
+                }
+            } else {
+                poly_area = Some(validate_simple_polygon_2d(&pts, 1e-6)?);
+            }
+            polygon_pts = Some(pts);
+        }
+        "by_visual_properties" | "by_annotation_predicates" => {}
+        other => {
+            return Err(DxfError::InvalidQuery(format!(
+                "unsupported selection filter mode '{other}'"
+            )));
+        }
+    }
+
+    if let Some(ref re) = filter.text_regex {
+        let _ = find_text_pattern_spans("probe", re, true, true, false)?;
+    }
+
+    let mut matched_entities = Vec::new();
+    let mut fence_hits = Vec::new();
+    let mut override_summary_by_layer: BTreeMap<String, usize> = BTreeMap::new();
+
+    for ent in drawing.entities() {
+        let ent_space = if ent.common.is_in_paper_space {
+            "PaperSpace"
+        } else {
+            "Model"
+        };
+        if let Some(sf) = space_filter {
+            if !sf.eq_ignore_ascii_case("All")
+                && !sf.eq_ignore_ascii_case("AllLayouts")
+                && !sf.eq_ignore_ascii_case(ent_space)
+            {
+                continue;
+            }
+        }
+        if filter.exclude_locked_layers.unwrap_or(false)
+            && locked_layers.contains(&ent.common.layer.to_ascii_uppercase())
+        {
+            continue;
+        }
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        let Some(ref handle) = cad.handle else {
+            continue;
+        };
+        if let Some(ref lg) = filter.layer_glob {
+            if !glob_match(lg, &cad.layer) {
+                continue;
+            }
+        }
+        if let Some(ref lset) = layer_list_set {
+            if !lset.contains(&cad.layer.to_ascii_uppercase()) {
+                continue;
+            }
+        }
+        if let Some(ref tset) = type_set {
+            if !tset.contains(&cad.entity_type.to_ascii_uppercase()) {
+                continue;
+            }
+        }
+
+        // Visual property checks (#20 or combined filter)
+        let color_bylayer = ent.common.color.is_by_layer();
+        let lt_name = if ent.common.line_type_name.trim().is_empty() {
+            "BYLAYER"
+        } else {
+            ent.common.line_type_name.trim()
+        };
+        let lt_bylayer = lt_name.eq_ignore_ascii_case("BYLAYER");
+        let lw_val = ent.common.lineweight_enum_value;
+        let lw_bylayer = lw_val == -1 || lw_val == 0;
+        let has_override =
+            !color_bylayer || !lt_bylayer || lw_val > 0 || lw_val == -2 || lw_val == -3;
+
+        if let Some(c) = filter.color_index {
+            if cad.color_index != Some(c) {
+                continue;
+            }
+        }
+        if let Some(req) = filter.is_color_bylayer {
+            if color_bylayer != req {
+                continue;
+            }
+        }
+        if let Some(ref lt_req) = filter.linetype {
+            if !glob_match(lt_req, lt_name) {
+                continue;
+            }
+        }
+        if let Some(req) = filter.is_linetype_bylayer {
+            if lt_bylayer != req {
+                continue;
+            }
+        }
+        if let Some(lw_req) = filter.lineweight {
+            if i32::from(lw_val) != lw_req {
+                continue;
+            }
+        }
+        if let Some(req) = filter.is_lineweight_bylayer {
+            if lw_bylayer != req {
+                continue;
+            }
+        }
+        if let Some(req) = filter.has_any_bylayer_override {
+            if has_override != req {
+                continue;
+            }
+        }
+        if let Some(req_closed) = filter.is_closed {
+            let is_cl = match &cad.kind {
+                DxfCadEntityKind::LwPolyline { is_closed, .. }
+                | DxfCadEntityKind::Polyline { is_closed, .. }
+                | DxfCadEntityKind::Spline { is_closed, .. } => *is_closed,
+                DxfCadEntityKind::Circle { .. } => true,
+                _ => false,
+            };
+            if is_cl != req_closed {
+                continue;
+            }
+        }
+        if let Some(vis) = filter.visible {
+            if ent.common.is_visible != vis {
+                continue;
+            }
+        }
+
+        // Annotation predicate checks (#21 or combined filter)
+        if filter.text_regex.is_some()
+            || filter.text_style.is_some()
+            || filter.min_text_height.is_some()
+            || filter.max_text_height.is_some()
+        {
+            let (txt_opt, style_opt, h_opt) = match &cad.kind {
+                DxfCadEntityKind::Text {
+                    value,
+                    style,
+                    height_m,
+                    ..
+                } => (Some(value.as_str()), Some(style.as_str()), Some(*height_m)),
+                DxfCadEntityKind::MText {
+                    plain_text,
+                    style,
+                    height_m,
+                    ..
+                } => (
+                    Some(plain_text.as_str()),
+                    Some(style.as_str()),
+                    Some(*height_m),
+                ),
+                DxfCadEntityKind::Attribute {
+                    value, height_m, ..
+                } => (Some(value.as_str()), None, Some(*height_m)),
+                DxfCadEntityKind::Dimension { override_text, .. } => {
+                    (Some(override_text.as_deref().unwrap_or("<>")), None, None)
+                }
+                _ => (None, None, None),
+            };
+            if let Some(ref re) = filter.text_regex {
+                let Some(txt) = txt_opt else { continue };
+                if find_text_pattern_spans(txt, re, true, true, false)?.is_empty() {
+                    continue;
+                }
+            }
+            if let Some(ref req_st) = filter.text_style {
+                if style_opt.is_none_or(|s| !s.eq_ignore_ascii_case(req_st)) {
+                    continue;
+                }
+            }
+            if let Some(min_h) = filter.min_text_height {
+                if h_opt.is_none_or(|h| h < min_h - 1e-9) {
+                    continue;
+                }
+            }
+            if let Some(max_h) = filter.max_text_height {
+                if h_opt.is_none_or(|h| h > max_h + 1e-9) {
+                    continue;
+                }
+            }
+        }
+
+        if filter.dimension_subtype.is_some()
+            || filter.min_dimension_measurement.is_some()
+            || filter.max_dimension_measurement.is_some()
+            || filter.is_dimension_overridden.is_some()
+        {
+            let DxfCadEntityKind::Dimension {
+                subtype,
+                actual_measurement,
+                is_text_overridden,
+                ..
+            } = &cad.kind
+            else {
+                continue;
+            };
+            if let Some(ref sub_req) = filter.dimension_subtype {
+                let st_name = match subtype {
+                    crate::cad_model::DxfDimensionSubtype::LinearOrAligned => "linear_or_aligned",
+                    crate::cad_model::DxfDimensionSubtype::Radial => "radial",
+                    crate::cad_model::DxfDimensionSubtype::Diameter => "diameter",
+                    crate::cad_model::DxfDimensionSubtype::Angular3Point => "angular_3point",
+                    crate::cad_model::DxfDimensionSubtype::Ordinate => "ordinate",
+                };
+                if !st_name.eq_ignore_ascii_case(sub_req) {
+                    continue;
+                }
+            }
+            if let Some(min_m) = filter.min_dimension_measurement {
+                if *actual_measurement < min_m - 1e-9 {
+                    continue;
+                }
+            }
+            if let Some(max_m) = filter.max_dimension_measurement {
+                if *actual_measurement > max_m + 1e-9 {
+                    continue;
+                }
+            }
+            if let Some(ovr) = filter.is_dimension_overridden {
+                if *is_text_overridden != ovr {
+                    continue;
+                }
+            }
+        }
+
+        if filter.block_name_glob.is_some() || filter.attribute_predicates.is_some() {
+            let DxfCadEntityKind::Insert {
+                block_name,
+                attributes,
+                ..
+            } = &cad.kind
+            else {
+                continue;
+            };
+            if let Some(ref bg) = filter.block_name_glob {
+                if !glob_match(bg, block_name) {
+                    continue;
+                }
+            }
+            if let Some(ref apreds) = filter.attribute_predicates {
+                let all_att_ok = apreds.iter().all(|(tag, pat)| {
+                    attributes
+                        .iter()
+                        .find(|a| a.tag.eq_ignore_ascii_case(tag))
+                        .is_some_and(|a| {
+                            if let Some(regex_body) = pat.strip_prefix("=~") {
+                                find_text_pattern_spans(&a.value, regex_body, true, true, false)
+                                    .is_ok_and(|s| !s.is_empty())
+                            } else {
+                                a.value == *pat || glob_match(pat, &a.value)
+                            }
+                        })
+                });
+                if !all_att_ok {
+                    continue;
+                }
+            }
+        }
+
+        // Spatial window / polygon / fence evaluation (#16-#19)
+        let mut is_enclosed = false;
+        let mut is_crossing_boundary = false;
+        if let Some((wmin, wmax)) = window_bounds {
+            let Some(curve) = canonical_curve_or_bbox(&cad) else {
+                continue;
+            };
+            let inside_only = curve_in_window_2d(&curve, wmin, wmax, false, 1e-6);
+            if mode == "window" {
+                if !inside_only {
+                    continue;
+                }
+                is_enclosed = true;
+            } else {
+                let crosses = curve_in_window_2d(&curve, wmin, wmax, true, 1e-6);
+                if !crosses {
+                    continue;
+                }
+                is_enclosed = inside_only;
+                is_crossing_boundary = !inside_only;
+            }
+        } else if let Some(ref poly) = polygon_pts {
+            let Some(curve) = canonical_curve_or_bbox(&cad) else {
+                continue;
+            };
+            if mode == "crossing_polygon" && filter.is_fence.unwrap_or(false) {
+                let hits = curve_fence_intersections_2d(&curve, poly, 1e-6);
+                if hits.is_empty() {
+                    continue;
+                }
+                for (dist, pt) in hits {
+                    fence_hits.push(DxfFenceHit {
+                        handle: handle.clone(),
+                        distance_along_fence_m: dist,
+                        intersection_point: [pt.x, pt.y, 0.0],
+                    });
+                }
+                is_crossing_boundary = true;
+            } else {
+                let inside_only = curve_in_polygon_2d(&curve, poly, false, 1e-6);
+                if mode == "window_polygon" {
+                    if !inside_only {
+                        continue;
+                    }
+                    is_enclosed = true;
+                } else {
+                    let crosses = curve_in_polygon_2d(&curve, poly, true, 1e-6);
+                    if !crosses {
+                        continue;
+                    }
+                    is_enclosed = inside_only;
+                    is_crossing_boundary = !inside_only;
+                }
+            }
+        }
+
+        if has_override {
+            *override_summary_by_layer
+                .entry(cad.layer.clone())
+                .or_insert(0) += 1;
+        }
+        matched_entities.push((handle.clone(), cad, is_enclosed, is_crossing_boundary));
+    }
+
+    fence_hits.sort_by(|a, b| {
+        a.distance_along_fence_m
+            .total_cmp(&b.distance_along_fence_m)
+    });
+    Ok((
+        matched_entities,
+        poly_area,
+        fence_hits,
+        override_summary_by_layer,
+    ))
+}
+
+/// Advanced spatial, visual-property, annotation-predicate, and deep text selection on DXF (`#16`–`#21`, `#48`).
+pub fn select_and_filter_dxf_entities(
+    path: impl AsRef<Path>,
+    request: &DxfSelectAndFilterRequest,
+) -> Result<DxfSelectAndFilterReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    if let Some(ref exp) = request.expected_drawing_fingerprint {
+        if !exp.eq_ignore_ascii_case(&doc.fingerprint) {
+            return Err(DxfError::StaleDrawingRevision {
+                expected: exp.clone(),
+                actual: doc.fingerprint,
+            });
+        }
+    }
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, request.unit_override)?;
+    let offset = request.offset.unwrap_or(0);
+    let limit = request.limit.unwrap_or(200).clamp(1, 2000);
+
+    if request.mode == "text_find" {
+        let pattern = request
+            .pattern
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| DxfError::InvalidQuery("text_find requires non-empty pattern".into()))?;
+        let is_regex = request.is_regex.unwrap_or(false);
+        let case_sensitive = request.case_sensitive.unwrap_or(false);
+        let whole_word = request.whole_word.unwrap_or(false);
+        let scopes: BTreeSet<String> = request
+            .scopes
+            .as_ref()
+            .map(|s| s.iter().map(|v| v.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        let want_scope = |name: &str| scopes.is_empty() || scopes.contains(name);
+        let spaces_filter: BTreeSet<String> = request
+            .spaces
+            .as_ref()
+            .map(|s| s.iter().map(|v| v.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        let want_space =
+            |sp: &str| spaces_filter.is_empty() || spaces_filter.contains(&sp.to_ascii_lowercase());
+        let layer_set: BTreeSet<String> = request
+            .filter
+            .layer_filter
+            .as_ref()
+            .map(|ls| ls.iter().map(|l| l.to_ascii_uppercase()).collect())
+            .unwrap_or_default();
+        let tol = cemp_geometry::GeometricTolerance::default();
+
+        let mut matches = Vec::new();
+        let mut matched_handles_set = BTreeSet::new();
+        let mut matched_entities = Vec::new();
+        let mut counts_by_type: BTreeMap<String, usize> = BTreeMap::new();
+
+        for ent in doc.drawing.entities() {
+            let space = if ent.common.is_in_paper_space {
+                "PaperSpace"
+            } else {
+                "Model"
+            };
+            if !want_space(space) {
+                continue;
+            }
+            let cad = convert_dxf_entity(ent, scale, &tol)?;
+            if !layer_set.is_empty() && !layer_set.contains(&cad.layer.to_ascii_uppercase()) {
+                continue;
+            }
+            if let Some(ref lg) = request.filter.layer_glob {
+                if !glob_match(lg, &cad.layer) {
+                    continue;
+                }
+            }
+            let Some(ref handle) = cad.handle else {
+                continue;
+            };
+            let mut entity_hit = false;
+            match &cad.kind {
+                DxfCadEntityKind::Text {
+                    value, location, ..
+                } if want_scope("text") => {
+                    let spans = find_text_pattern_spans(
+                        value,
+                        pattern,
+                        is_regex,
+                        case_sensitive,
+                        whole_word,
+                    )?;
+                    if !spans.is_empty() {
+                        let chars: Vec<char> = value.chars().collect();
+                        let snippet: String = chars[spans[0].0..spans[0].1].iter().collect();
+                        matches.push(DxfTextMatchRecord {
+                            handle: handle.clone(),
+                            entity_type: "TEXT".into(),
+                            space: space.into(),
+                            layer: cad.layer.clone(),
+                            attribute_tag_or_cell: None,
+                            matched_text: snippet,
+                            full_text: value.clone(),
+                            location: [location.x.value(), location.y.value(), location.z.value()],
+                        });
+                        entity_hit = true;
+                    }
+                }
+                DxfCadEntityKind::MText {
+                    plain_text,
+                    insertion_point,
+                    ..
+                } if want_scope("mtext") => {
+                    let spans = find_text_pattern_spans(
+                        plain_text,
+                        pattern,
+                        is_regex,
+                        case_sensitive,
+                        whole_word,
+                    )?;
+                    if !spans.is_empty() {
+                        let chars: Vec<char> = plain_text.chars().collect();
+                        let snippet: String = chars[spans[0].0..spans[0].1].iter().collect();
+                        matches.push(DxfTextMatchRecord {
+                            handle: handle.clone(),
+                            entity_type: "MTEXT".into(),
+                            space: space.into(),
+                            layer: cad.layer.clone(),
+                            attribute_tag_or_cell: None,
+                            matched_text: snippet,
+                            full_text: plain_text.clone(),
+                            location: [
+                                insertion_point.x.value(),
+                                insertion_point.y.value(),
+                                insertion_point.z.value(),
+                            ],
+                        });
+                        entity_hit = true;
+                    }
+                }
+                DxfCadEntityKind::Insert { attributes, .. } if want_scope("attributes") => {
+                    for att in attributes {
+                        let spans = find_text_pattern_spans(
+                            &att.value,
+                            pattern,
+                            is_regex,
+                            case_sensitive,
+                            whole_word,
+                        )?;
+                        if !spans.is_empty() {
+                            let chars: Vec<char> = att.value.chars().collect();
+                            let snippet: String = chars[spans[0].0..spans[0].1].iter().collect();
+                            matches.push(DxfTextMatchRecord {
+                                handle: handle.clone(),
+                                entity_type: "ATTRIB".into(),
+                                space: space.into(),
+                                layer: cad.layer.clone(),
+                                attribute_tag_or_cell: Some(att.tag.clone()),
+                                matched_text: snippet,
+                                full_text: att.value.clone(),
+                                location: [
+                                    att.location.x.value(),
+                                    att.location.y.value(),
+                                    att.location.z.value(),
+                                ],
+                            });
+                            entity_hit = true;
+                        }
+                    }
+                }
+                DxfCadEntityKind::Dimension {
+                    override_text: Some(ovr),
+                    text_mid_point,
+                    ..
+                } if want_scope("dimensions") => {
+                    let spans = find_text_pattern_spans(
+                        ovr,
+                        pattern,
+                        is_regex,
+                        case_sensitive,
+                        whole_word,
+                    )?;
+                    if !spans.is_empty() {
+                        let chars: Vec<char> = ovr.chars().collect();
+                        let snippet: String = chars[spans[0].0..spans[0].1].iter().collect();
+                        matches.push(DxfTextMatchRecord {
+                            handle: handle.clone(),
+                            entity_type: "DIMENSION".into(),
+                            space: space.into(),
+                            layer: cad.layer.clone(),
+                            attribute_tag_or_cell: None,
+                            matched_text: snippet,
+                            full_text: ovr.clone(),
+                            location: [
+                                text_mid_point.x.value(),
+                                text_mid_point.y.value(),
+                                text_mid_point.z.value(),
+                            ],
+                        });
+                        entity_hit = true;
+                    }
+                }
+                _ => {}
+            }
+            if entity_hit && matched_handles_set.insert(handle.clone()) {
+                *counts_by_type.entry(cad.entity_type.clone()).or_insert(0) += 1;
+                matched_entities.push(cad);
+            }
+        }
+
+        // Also scan raw MULTILEADER entities if present in headless DXF
+        if want_scope("mleaders") && want_space("Model") {
+            for u in &doc.raw_scan.model_unsupported {
+                if !u.entity_type.eq_ignore_ascii_case("MULTILEADER") {
+                    continue;
+                }
+                let Some(ref handle) = u.handle else {
+                    continue;
+                };
+                if !layer_set.is_empty() && !layer_set.contains(&u.layer.to_ascii_uppercase()) {
+                    continue;
+                }
+                for p in &u.raw_pairs {
+                    if p.code == 304 && !p.value.is_empty() {
+                        let spans = find_text_pattern_spans(
+                            &p.value,
+                            pattern,
+                            is_regex,
+                            case_sensitive,
+                            whole_word,
+                        )?;
+                        if !spans.is_empty() {
+                            let chars: Vec<char> = p.value.chars().collect();
+                            let snippet: String = chars[spans[0].0..spans[0].1].iter().collect();
+                            matches.push(DxfTextMatchRecord {
+                                handle: handle.clone(),
+                                entity_type: "MULTILEADER".into(),
+                                space: "Model".into(),
+                                layer: u.layer.clone(),
+                                attribute_tag_or_cell: None,
+                                matched_text: snippet,
+                                full_text: p.value.clone(),
+                                location: [0.0, 0.0, 0.0],
+                            });
+                            if matched_handles_set.insert(handle.clone()) {
+                                *counts_by_type.entry("MULTILEADER".into()).or_insert(0) += 1;
+                                matched_entities.push(crate::query::convert_raw_preserved(u));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let matched_handles: Vec<String> = matched_handles_set.into_iter().collect();
+        let selection_digest = selection_handles_sha256(&matched_handles);
+        let page: Vec<DxfCadEntity> = matched_entities
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        return Ok(DxfSelectAndFilterReport {
+            drawing_fingerprint: doc.fingerprint,
+            source_units,
+            mode: "text_find".into(),
+            matched_count: matched_handles.len(),
+            matched_handles,
+            selection_digest,
+            counts_by_type,
+            enclosed_handles: None,
+            crossing_boundary_handles: None,
+            polygon_area_m2: None,
+            fence_intersections: None,
+            override_summary_by_layer: None,
+            total_matches: Some(matches.len()),
+            matches: Some(matches),
+            entities: page,
+        });
+    }
+
+    let (items, poly_area, fence_hits, override_summary) = evaluate_selection_filter_on_drawing(
+        &doc.drawing,
+        &doc.raw_scan.layer_flags,
+        scale,
+        &request.mode,
+        &request.filter,
+    )?;
+
+    let mut matched_handles = Vec::with_capacity(items.len());
+    let mut enclosed_handles = Vec::new();
+    let mut crossing_boundary_handles = Vec::new();
+    let mut counts_by_type: BTreeMap<String, usize> = BTreeMap::new();
+    let mut page_entities = Vec::new();
+
+    for (idx, (h, cad, enc, cross)) in items.into_iter().enumerate() {
+        matched_handles.push(h.clone());
+        if enc {
+            enclosed_handles.push(h.clone());
+        }
+        if cross {
+            crossing_boundary_handles.push(h);
+        }
+        *counts_by_type.entry(cad.entity_type.clone()).or_insert(0) += 1;
+        if idx >= offset && page_entities.len() < limit {
+            page_entities.push(cad);
+        }
+    }
+
+    let selection_digest = selection_handles_sha256(&matched_handles);
+    Ok(DxfSelectAndFilterReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        mode: request.mode.clone(),
+        matched_count: matched_handles.len(),
+        matched_handles,
+        selection_digest,
+        counts_by_type,
+        enclosed_handles: (request.mode == "crossing_window").then_some(enclosed_handles),
+        crossing_boundary_handles: (request.mode == "crossing_window")
+            .then_some(crossing_boundary_handles),
+        polygon_area_m2: poly_area,
+        fence_intersections: (!fence_hits.is_empty()
+            || (request.mode == "crossing_polygon" && request.filter.is_fence.unwrap_or(false)))
+        .then_some(fence_hits),
+        override_summary_by_layer: (request.mode == "by_visual_properties")
+            .then_some(override_summary),
+        total_matches: None,
+        matches: None,
+        entities: page_entities,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfTableExtractReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub extraction_mode: String,
+    pub num_rows: usize,
+    pub num_columns: usize,
+    pub raw_cells: Vec<Vec<String>>,
+    pub engineering_table: EngineeringTable,
+    pub unassigned_texts: Vec<String>,
+}
+
+fn infer_column_unit_and_type(
+    header: &str,
+    col_vals: &[&str],
+    override_unit: Option<&str>,
+) -> TableDataType {
+    let hdr_low = header.to_ascii_lowercase();
+    if let Some(u) = override_unit {
+        return match u.to_ascii_lowercase().as_str() {
+            "m" => TableDataType::Quantity(EngineeringUnit::M),
+            "mm" => TableDataType::Quantity(EngineeringUnit::Mm),
+            "cm" => TableDataType::Quantity(EngineeringUnit::Cm),
+            "m2" | "m^2" => TableDataType::Quantity(EngineeringUnit::M2),
+            "m3" | "m^3" => TableDataType::Quantity(EngineeringUnit::M3),
+            "kg" => TableDataType::Quantity(EngineeringUnit::Kg),
+            "kn" => TableDataType::Quantity(EngineeringUnit::KN),
+            _ => TableDataType::Number,
+        };
+    }
+    let all_int = !col_vals.is_empty() && col_vals.iter().all(|v| v.trim().parse::<i64>().is_ok());
+    let all_float =
+        !col_vals.is_empty() && col_vals.iter().all(|v| v.trim().parse::<f64>().is_ok());
+    if all_float || all_int {
+        if hdr_low.contains("(m2)") || hdr_low.contains("[m2]") {
+            return TableDataType::Quantity(EngineeringUnit::M2);
+        }
+        if hdr_low.contains("(m3)") || hdr_low.contains("[m3]") {
+            return TableDataType::Quantity(EngineeringUnit::M3);
+        }
+        if hdr_low.contains("(kg)") || hdr_low.contains("[kg]") {
+            return TableDataType::Quantity(EngineeringUnit::Kg);
+        }
+        if hdr_low.contains("(kn)") || hdr_low.contains("[kn]") {
+            return TableDataType::Quantity(EngineeringUnit::KN);
+        }
+        if hdr_low.contains("(m)") || hdr_low.contains("[m]") {
+            return TableDataType::Quantity(EngineeringUnit::M);
+        }
+        if hdr_low.contains("(mm)") || hdr_low.contains("[mm]") {
+            return TableDataType::Quantity(EngineeringUnit::Mm);
+        }
+        return if all_int {
+            TableDataType::Integer
+        } else {
+            TableDataType::Number
+        };
+    }
+    TableDataType::Text
+}
+
+/// Converts raw string table rows into a validated `cemp_units::EngineeringTable` (`#57`).
+pub fn build_extracted_engineering_table(
+    doc_label: &str,
+    raw_cells: &[Vec<String>],
+    header_row_index: usize,
+    column_unit_overrides: &BTreeMap<String, String>,
+) -> Result<EngineeringTable, DxfError> {
+    if raw_cells.is_empty() || raw_cells[0].is_empty() {
+        return Err(DxfError::MutationError(
+            "cannot build EngineeringTable from empty extracted cells".into(),
+        ));
+    }
+    let header_idx = header_row_index.min(raw_cells.len().saturating_sub(1));
+    let num_cols = raw_cells.iter().map(Vec::len).max().unwrap_or(0);
+    let headers: Vec<String> = (0..num_cols)
+        .map(|c| {
+            raw_cells[header_idx]
+                .get(c)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("col_{}", c + 1))
+        })
+        .collect();
+    let data_rows: Vec<&Vec<String>> = raw_cells.iter().skip(header_idx + 1).collect();
+
+    let mut seen_ids = BTreeSet::new();
+    let mut columns = Vec::with_capacity(num_cols);
+    for (c, h_name) in headers.iter().enumerate() {
+        let mut col_id: String = h_name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+            .collect();
+        col_id = col_id.trim_matches('_').to_string();
+        if col_id.is_empty() {
+            col_id = format!("col_{}", c + 1);
+        }
+        if !seen_ids.insert(col_id.clone()) {
+            col_id = format!("{col_id}_{}", c + 1);
+            seen_ids.insert(col_id.clone());
+        }
+        let col_vals: Vec<&str> = data_rows
+            .iter()
+            .filter_map(|r| r.get(c).map(String::as_str))
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        let override_u = column_unit_overrides.get(h_name).map(String::as_str);
+        let dtype = infer_column_unit_and_type(h_name, &col_vals, override_u);
+        columns.push(TableColumn {
+            id: col_id,
+            name: h_name.clone(),
+            data_type: dtype,
+            required: false,
+        });
+    }
+
+    let mut table = EngineeringTable::new(TableDefinition {
+        id: format!(
+            "cad_table_{}",
+            doc_label.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        ),
+        name: "Extracted CAD Schedule Table".to_string(),
+        worksheet: "CAD_TABLE".to_string(),
+        columns: columns.clone(),
+        provenance: None,
+    });
+
+    for (r_idx, row) in data_rows.iter().enumerate() {
+        let mut cells = Vec::with_capacity(num_cols);
+        for (c, col) in columns.iter().enumerate() {
+            let raw = row.get(c).map(|s| s.trim()).unwrap_or("");
+            let val = if raw.is_empty() {
+                TableCellValue::Empty
+            } else {
+                match col.data_type {
+                    TableDataType::Integer => raw
+                        .parse::<i64>()
+                        .map(TableCellValue::Integer)
+                        .unwrap_or_else(|_| TableCellValue::Text(raw.to_string())),
+                    TableDataType::Number => raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .map(TableCellValue::Number)
+                        .unwrap_or_else(|| TableCellValue::Text(raw.to_string())),
+                    TableDataType::Quantity(unit) => raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .and_then(|v| QuantityValue::new(v, unit).ok())
+                        .map(TableCellValue::Quantity)
+                        .unwrap_or_else(|| TableCellValue::Text(raw.to_string())),
+                    _ => TableCellValue::Text(raw.to_string()),
+                }
+            };
+            cells.push(TableCell {
+                value: val,
+                source: None,
+            });
+        }
+        table.add_row(TableRow {
+            id: format!("row_{}", r_idx + 1),
+            cells,
+        });
+    }
+
+    let diags = table.validate();
+    if let Some(first) = diags.first() {
+        return Err(DxfError::MutationError(format!(
+            "extracted CAD EngineeringTable failed validation: {}",
+            first.message
+        )));
+    }
+    Ok(table)
+}
+
+/// Extracts a spatially reconstructed DXF line+text table inside `grid_window_m` into a typed `EngineeringTable` (`#57`).
+pub fn extract_dxf_table_to_engineering_table(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    table_handle: Option<&str>,
+    grid_window_m: Option<DxfBbox2>,
+    header_row_index: usize,
+    column_unit_overrides: &BTreeMap<String, String>,
+) -> Result<DxfTableExtractReport, DxfError> {
+    if let Some(th) = table_handle {
+        if grid_window_m.is_none() {
+            return Err(DxfError::MutationError(format!(
+                "Extracting native ACAD_TABLE by table_handle '{th}' requires LIVE_AUTOCAD_DOTNET or provide grid_window for spatial DXF grid reconstruction"
+            )));
+        }
+    }
+    let bbox = grid_window_m.ok_or_else(|| {
+        DxfError::InvalidQuery(
+            "table_extract_to_engineering_table requires grid_window or table_handle".into(),
+        )
+    })?;
+    if !bbox.min_x.is_finite()
+        || !bbox.min_y.is_finite()
+        || !bbox.max_x.is_finite()
+        || !bbox.max_y.is_finite()
+        || bbox.min_x >= bbox.max_x
+        || bbox.min_y >= bbox.max_y
+    {
+        return Err(DxfError::InvalidQuery(
+            "grid_window must have finite min < max".into(),
+        ));
+    }
+
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut xs_raw: Vec<f64> = Vec::new();
+    let mut ys_raw: Vec<f64> = Vec::new();
+    let mut texts: Vec<(f64, f64, String)> = Vec::new();
+
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        let seg_box = |p0: (f64, f64), p1: (f64, f64), xs: &mut Vec<f64>, ys: &mut Vec<f64>| {
+            let in_win = p0.0.max(p1.0) >= bbox.min_x - 1e-4
+                && p0.0.min(p1.0) <= bbox.max_x + 1e-4
+                && p0.1.max(p1.1) >= bbox.min_y - 1e-4
+                && p0.1.min(p1.1) <= bbox.max_y + 1e-4;
+            if !in_win {
+                return;
+            }
+            if (p0.0 - p1.0).abs() <= 1e-4 && (p0.1 - p1.1).abs() > 1e-3 {
+                xs.push(0.5 * (p0.0 + p1.0));
+                ys.push(p0.1);
+                ys.push(p1.1);
+            } else if (p0.1 - p1.1).abs() <= 1e-4 && (p0.0 - p1.0).abs() > 1e-3 {
+                ys.push(0.5 * (p0.1 + p1.1));
+                xs.push(p0.0);
+                xs.push(p1.0);
+            }
+        };
+
+        match &cad.kind {
+            DxfCadEntityKind::Line { start, end, .. } => {
+                seg_box(
+                    (start.x.value(), start.y.value()),
+                    (end.x.value(), end.y.value()),
+                    &mut xs_raw,
+                    &mut ys_raw,
+                );
+            }
+            DxfCadEntityKind::LwPolyline {
+                vertices,
+                is_closed,
+                ..
+            } if vertices.len() >= 2 => {
+                let n = vertices.len();
+                let sc = if *is_closed { n } else { n - 1 };
+                for i in 0..sc {
+                    let a = &vertices[i];
+                    let b = &vertices[(i + 1) % n];
+                    seg_box((a.x_m, a.y_m), (b.x_m, b.y_m), &mut xs_raw, &mut ys_raw);
+                }
+            }
+            DxfCadEntityKind::Text {
+                value, location, ..
+            } => {
+                let x = location.x.value();
+                let y = location.y.value();
+                if x >= bbox.min_x - 1e-4
+                    && x <= bbox.max_x + 1e-4
+                    && y >= bbox.min_y - 1e-4
+                    && y <= bbox.max_y + 1e-4
+                {
+                    texts.push((x, y, value.clone()));
+                }
+            }
+            DxfCadEntityKind::MText {
+                plain_text,
+                insertion_point,
+                ..
+            } => {
+                let x = insertion_point.x.value();
+                let y = insertion_point.y.value();
+                if x >= bbox.min_x - 1e-4
+                    && x <= bbox.max_x + 1e-4
+                    && y >= bbox.min_y - 1e-4
+                    && y <= bbox.max_y + 1e-4
+                {
+                    texts.push((x, y, plain_text.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let cluster_coords = |mut vals: Vec<f64>| -> Vec<f64> {
+        vals.sort_by(|a, b| a.total_cmp(b));
+        let mut out: Vec<f64> = Vec::new();
+        for v in vals {
+            if let Some(last) = out.last_mut() {
+                if (v - *last).abs() <= 1e-3 {
+                    *last = 0.5 * (*last + v);
+                    continue;
+                }
+            }
+            out.push(v);
+        }
+        out
+    };
+
+    let col_lines = cluster_coords(xs_raw);
+    let mut row_lines = cluster_coords(ys_raw);
+    // Top-to-bottom order in Y descending for table rows
+    row_lines.sort_by(|a, b| b.total_cmp(a));
+
+    if col_lines.len() < 2 || row_lines.len() < 2 {
+        return Err(DxfError::MutationError(
+            "spatial grid reconstruction requires at least 2 column lines and 2 row lines inside grid_window".into(),
+        ));
+    }
+
+    let num_cols = col_lines.len() - 1;
+    let num_rows = row_lines.len() - 1;
+    let mut raw_cells = vec![vec![String::new(); num_cols]; num_rows];
+    let mut unassigned_texts = Vec::new();
+
+    for (tx, ty, txt) in texts {
+        let col_idx =
+            (0..num_cols).find(|&c| tx >= col_lines[c] - 1e-3 && tx <= col_lines[c + 1] + 1e-3);
+        let row_idx =
+            (0..num_rows).find(|&r| ty <= row_lines[r] + 1e-3 && ty >= row_lines[r + 1] - 1e-3);
+        if let (Some(r), Some(c)) = (row_idx, col_idx) {
+            if !raw_cells[r][c].is_empty() {
+                raw_cells[r][c].push(' ');
+            }
+            raw_cells[r][c].push_str(txt.trim());
+        } else {
+            unassigned_texts.push(txt);
+        }
+    }
+
+    let engineering_table = build_extracted_engineering_table(
+        &doc.fingerprint[..8.min(doc.fingerprint.len())],
+        &raw_cells,
+        header_row_index,
+        column_unit_overrides,
+    )?;
+
+    Ok(DxfTableExtractReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        extraction_mode: "spatial_grid_reconstruction".to_string(),
+        num_rows,
+        num_columns: num_cols,
+        raw_cells,
+        engineering_table,
+        unassigned_texts,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfBoundaryGapDiagnostic {
+    pub handle: String,
+    pub gap_start_m: [f64; 3],
+    pub gap_end_m: [f64; 3],
+    pub gap_distance_m: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfSelfIntersectionDiagnostic {
+    pub handle: String,
+    pub point_m: [f64; 3],
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfBoundaryClosureReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub evaluated_entities: usize,
+    pub all_boundaries_valid: bool,
+    pub valid_closed_loops_count: usize,
+    pub open_gap_diagnostics: Vec<DxfBoundaryGapDiagnostic>,
+    pub self_intersections: Vec<DxfSelfIntersectionDiagnostic>,
+    pub island_containment_errors: Vec<String>,
+    pub net_valid_area_m2: f64,
+    pub total_findings: usize,
+    pub is_clean: bool,
+}
+
+/// Validates closed boundary watertightness, self-intersections, and island containment (`#62`).
+pub fn validate_dxf_boundary_closure_and_islands(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    outer_handles: &[String],
+    island_handles: &[String],
+    layer_filter: &[String],
+    max_gap_search_m: f64,
+) -> Result<DxfBoundaryClosureReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let norm = |s: &str| {
+        s.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X")
+            .to_ascii_uppercase()
+    };
+    let outer_set: BTreeSet<String> = outer_handles.iter().map(|s| norm(s)).collect();
+    let island_set: BTreeSet<String> = island_handles.iter().map(|s| norm(s)).collect();
+    let layer_set: BTreeSet<String> = layer_filter
+        .iter()
+        .map(|l| l.trim().to_ascii_uppercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let mut outer_curves = Vec::new();
+    let mut island_curves = Vec::new();
+    let mut evaluated = 0usize;
+
+    for ent in doc.drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        let Some(ref handle) = cad.handle else {
+            continue;
+        };
+        let hn = norm(handle);
+        if !outer_set.is_empty() || !island_set.is_empty() {
+            if outer_set.contains(&hn) {
+                if let Some(c) = cad_entity_to_curve2d(&cad) {
+                    outer_curves.push((handle.clone(), c));
+                    evaluated += 1;
+                }
+            } else if island_set.contains(&hn) {
+                if let Some(c) = cad_entity_to_curve2d(&cad) {
+                    island_curves.push((handle.clone(), c));
+                    evaluated += 1;
+                }
+            }
+            continue;
+        }
+        if !layer_set.is_empty() && !layer_set.contains(&cad.layer.to_ascii_uppercase()) {
+            continue;
+        }
+        if let Some(c) = cad_entity_to_curve2d(&cad) {
+            outer_curves.push((handle.clone(), c));
+            evaluated += 1;
+        }
+    }
+
+    let rep = validate_boundaries_and_islands_2d(&outer_curves, &island_curves, max_gap_search_m);
+    let open_gap_diagnostics: Vec<DxfBoundaryGapDiagnostic> = rep
+        .open_gap_diagnostics
+        .into_iter()
+        .map(|g| DxfBoundaryGapDiagnostic {
+            handle: g.handle,
+            gap_start_m: [g.gap_start.x, g.gap_start.y, 0.0],
+            gap_end_m: [g.gap_end.x, g.gap_end.y, 0.0],
+            gap_distance_m: g.gap_distance_m,
+        })
+        .collect();
+    let self_intersections: Vec<DxfSelfIntersectionDiagnostic> = rep
+        .self_intersections
+        .into_iter()
+        .map(|s| DxfSelfIntersectionDiagnostic {
+            handle: s.handle,
+            point_m: [s.point.x, s.point.y, 0.0],
+            detail: s.detail,
+        })
+        .collect();
+    let total_findings =
+        open_gap_diagnostics.len() + self_intersections.len() + rep.island_containment_errors.len();
+    let is_clean = rep.all_boundaries_valid && total_findings == 0;
+
+    Ok(DxfBoundaryClosureReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        evaluated_entities: evaluated,
+        all_boundaries_valid: rep.all_boundaries_valid,
+        valid_closed_loops_count: rep.valid_closed_loops_count,
+        open_gap_diagnostics,
+        self_intersections,
+        island_containment_errors: rep.island_containment_errors,
+        net_valid_area_m2: rep.net_valid_area_m2,
+        total_findings,
+        is_clean,
     })
 }

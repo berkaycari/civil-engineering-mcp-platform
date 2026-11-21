@@ -307,6 +307,23 @@ internal sealed class FakeDrawingSession : IDrawingSession
             Results = request.Operations.Select(o => $"fake {o.Op}").ToList()
         };
     }
+
+    public AutoCadSelectAndFilterResponse SelectAndFilter(AutoCadSelectAndFilterRequest request)
+    {
+        request.Validate();
+        return new AutoCadSelectAndFilterResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-1",
+            DrawingStateDigest = "testdigest123456",
+            InsunitsCode = 6,
+            Mode = request.Mode,
+            MatchedCount = 1,
+            MatchedHandles = ["A1"],
+            SelectionDigest = AutoCadPostconditionVerifier.ComputeSelectionHandlesSha256(["A1"]),
+            CountsByType = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["LINE"] = 1 }
+        };
+    }
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -367,7 +384,8 @@ public static class Program
             ("H3Cf7CStrictMissingFieldReadbackSuite", TestH3Cf7CStrictMissingFieldReadbackAsync),
             ("H3Cf7EAuditFreshnessAndStaleProtectionSuite", TestH3Cf7EAuditFreshnessAndStaleProtectionAsync),
             ("CadX1GeometrySolverPostconditionAndIpcSuite", CadX1Tests.RunAsync),
-            ("CadX2LayerStyleBlockXrefAndDocUtilitiesSuite", CadX2Tests.RunAsync)
+            ("CadX2LayerStyleBlockXrefAndDocUtilitiesSuite", CadX2Tests.RunAsync),
+            ("CadX3SelectionAnnotationsTablesHatchesSuite", CadX3Tests.RunAsync)
         };
 
         int passed = 0;

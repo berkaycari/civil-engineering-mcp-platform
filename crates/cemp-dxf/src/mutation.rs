@@ -1,19 +1,25 @@
+use crate::analysis::{
+    evaluate_selection_filter_on_drawing, replace_text_pattern, selection_handles_sha256,
+    DxfSelectionFilter,
+};
 use crate::cad_model::{
-    convert_dxf_entity, resolve_drawing_units, DxfDimensionSubtype, DxfVertex2D,
+    convert_dxf_entity, resolve_drawing_units, strip_mtext_formatting, DxfCadEntityKind,
+    DxfDimensionSubtype, DxfVertex2D,
 };
 use crate::error::DxfError;
 use crate::query::{load_dxf_document, MAX_DXF_QUERY_LIMIT};
 use crate::raw_scan::{
     classify_dxf_entity, compute_bytes_sha256, DxfEntitySupportClass, DxfOrderedEntityToken,
-    DxfPreservationSummary, RawHatchEntity, RawPreservedEntity,
+    DxfPreservationSummary, DxfRawCodePair, RawHatchEntity, RawPreservedEntity,
 };
 use crate::units::DxfDrawingUnits;
 use cemp_geometry::topology2d::{
     audit_topology_2d, break_curve_2d, chamfer_lines_2d, compute_divide_or_measure_points_2d,
     compute_polar_array_transforms, compute_rectangular_array_transforms, extend_curve_2d,
-    fillet_lines_2d, fillet_polyline_2d, join_curves_to_polyline_2d, polyline_to_atomic_curves,
-    reverse_polyline_vertices, simplify_polyline_rdp, trim_curve_2d, Curve2d, EndSelector, Pt2,
-    TopologyAuditEntity, TrimResult2d, Vertex2d,
+    fillet_lines_2d, fillet_polyline_2d, generate_revision_cloud_vertices_2d,
+    join_curves_to_polyline_2d, polyline_to_atomic_curves, reverse_polyline_vertices,
+    simplify_polyline_rdp, trace_closed_boundary_loops_2d, trim_curve_2d, Curve2d, EndSelector,
+    Pt2, TopologyAuditEntity, TrimResult2d, Vertex2d,
 };
 use cemp_geometry::GeometricTolerance;
 use cemp_project::manifest::resolve_safe_workspace_path;
@@ -21,11 +27,14 @@ use cemp_project::security::{
     write_file_atomically, SignedApprovalToken, DEFAULT_APPROVAL_TTL_SECONDS,
 };
 use dxf::entities::{
-    Arc, Attribute, AttributeDefinition, Circle, Ellipse, Entity, EntityCommon, EntityType, Insert,
-    Line, LwPolyline, ModelPoint, RadialDimension, Ray, RotatedDimension, Solid, Spline, Text,
-    XLine,
+    AngularThreePointDimension, Arc, Attribute, AttributeDefinition, Circle, DimensionBase,
+    Ellipse, Entity, EntityCommon, EntityType, Insert, Line, LwPolyline, ModelPoint,
+    OrdinateDimension, RadialDimension, Ray, RotatedDimension, Solid, Spline, Text, XLine,
 };
-use dxf::enums::{AcadVersion, AngleFormat, DimensionType, DrawingUnits, UnitFormat, Units};
+use dxf::enums::{
+    AcadVersion, AngleFormat, AttachmentPoint, BackgroundFillSetting, DimensionType, DrawingUnits,
+    HorizontalTextJustification, UnitFormat, Units, VerticalTextJustification,
+};
 use dxf::objects::{Object, ObjectType, XRecordObject};
 use dxf::tables::{DimStyle, Layer, LineType, Style};
 use dxf::{Block, CodePair, Color, Drawing, LwPolylineVertex, Point, Vector};
@@ -96,6 +105,7 @@ type ChunkOpHandles = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Strict closed enum of typed headless DXF mutation operations (all coordinates/lengths in SI meters,
 /// angles in degrees unless explicitly suffixed `_rad`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DxfMutationOp {
@@ -582,6 +592,283 @@ pub enum DxfMutationOp {
         #[serde(default)]
         new_paths: Option<BTreeMap<String, String>>,
     },
+    // CAD-X3 (16 Selection/Bulk, Wipeout/Revcloud, Text, Dimension, Leader, Table, Hatch, Boundary, DrawOrder)
+    ModifyWhere {
+        where_filter: DxfSelectionFilter,
+        #[serde(default)]
+        expected_match_count: Option<usize>,
+        #[serde(default)]
+        expected_resolved_handles_sha256: Option<String>,
+        set_action: DxfModifyWhereAction,
+    },
+    CreateWipeout {
+        vertices_m: Vec<[f64; 2]>,
+        #[serde(default)]
+        show_frame: Option<bool>,
+        #[serde(default)]
+        send_behind_target_handles: Option<Vec<String>>,
+        layer: String,
+    },
+    CreateRevisionCloud {
+        boundary_vertices_m: Vec<[f64; 2]>,
+        arc_chord_length_m: f64,
+        #[serde(default)]
+        revision_tag_text: Option<String>,
+        #[serde(default)]
+        tag_position_m: Option<[f64; 3]>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    TextReplaceAndNormalize {
+        #[serde(default)]
+        find_pattern: Option<String>,
+        #[serde(default)]
+        replace_with: Option<String>,
+        #[serde(default)]
+        is_regex: Option<bool>,
+        #[serde(default)]
+        case_sensitive: Option<bool>,
+        #[serde(default)]
+        strip_mtext_inline_formatting: Option<bool>,
+        #[serde(default)]
+        trim_whitespace: Option<bool>,
+        #[serde(default)]
+        allow_dimension_prefix_suffix: Option<bool>,
+        #[serde(default)]
+        handles: Option<Vec<String>>,
+        #[serde(default)]
+        layer_filter: Option<Vec<String>>,
+        #[serde(default)]
+        scopes: Option<Vec<String>>,
+    },
+    TextEditAndMask {
+        handles: Vec<String>,
+        #[serde(default)]
+        text_value: Option<String>,
+        #[serde(default)]
+        text_height_m: Option<f64>,
+        #[serde(default)]
+        rotation_deg: Option<f64>,
+        #[serde(default)]
+        text_style: Option<String>,
+        #[serde(default)]
+        width_m: Option<f64>,
+        #[serde(default)]
+        justification_or_attachment: Option<String>,
+        #[serde(default)]
+        background_mask_enabled: Option<bool>,
+        #[serde(default)]
+        background_scale_factor: Option<f64>,
+        #[serde(default)]
+        background_aci_color: Option<i16>,
+    },
+    CreateDimensionExtended {
+        dimension_subtype: String,
+        #[serde(default)]
+        vertex_or_origin_m: Option<[f64; 3]>,
+        point_1_m: [f64; 3],
+        #[serde(default)]
+        point_2_m: Option<[f64; 3]>,
+        #[serde(default)]
+        line_2_start_m: Option<[f64; 3]>,
+        #[serde(default)]
+        line_2_end_m: Option<[f64; 3]>,
+        arc_line_point_m: [f64; 3],
+        #[serde(default)]
+        dim_style: Option<String>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    CreateDimensionChainOrBaseline {
+        dim_chain_mode: String,
+        #[serde(default)]
+        points_m: Option<Vec<[f64; 3]>>,
+        #[serde(default)]
+        target_polyline_handle: Option<String>,
+        offset_direction_angle_deg: f64,
+        first_line_offset_m: f64,
+        stack_spacing_m: f64,
+        #[serde(default)]
+        dim_style: Option<String>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    CreateLeaderOrMleader {
+        sub_kind: String,
+        arrow_points_m: Vec<[f64; 3]>,
+        landing_point_m: [f64; 3],
+        #[serde(default)]
+        dogleg_length_m: Option<f64>,
+        #[serde(default)]
+        text_value: Option<String>,
+        #[serde(default)]
+        text_height_m: Option<f64>,
+        #[serde(default)]
+        text_frame_box: Option<bool>,
+        #[serde(default)]
+        content_block_name: Option<String>,
+        #[serde(default)]
+        attributes: Option<BTreeMap<String, String>>,
+        #[serde(default)]
+        mleader_style: Option<String>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    EditMleader {
+        handle: String,
+        #[serde(default)]
+        text_value: Option<String>,
+        #[serde(default)]
+        landing_point_m: Option<[f64; 3]>,
+        #[serde(default)]
+        add_arrow_points_m: Option<Vec<[f64; 3]>>,
+        #[serde(default)]
+        remove_leader_line_indices: Option<Vec<i32>>,
+        #[serde(default)]
+        text_height_m: Option<f64>,
+    },
+    CreateTable {
+        insertion_point_m: [f64; 3],
+        #[serde(default)]
+        title: Option<String>,
+        headers: Vec<String>,
+        table_rows: Vec<Vec<String>>,
+        column_widths_m: Vec<f64>,
+        row_height_m: f64,
+        text_height_m: f64,
+        #[serde(default)]
+        table_style: Option<String>,
+        #[serde(default)]
+        merged_ranges: Option<Vec<DxfTableMergeRange>>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    EditTableCells {
+        handle: String,
+        #[serde(default)]
+        cell_patches: Option<Vec<DxfTableCellPatch>>,
+        #[serde(default)]
+        insert_rows_at_index: Option<usize>,
+        #[serde(default)]
+        insert_rows_count: Option<usize>,
+        #[serde(default)]
+        insert_rows_height_m: Option<f64>,
+        #[serde(default)]
+        delete_rows_at_index: Option<usize>,
+        #[serde(default)]
+        delete_rows_count: Option<usize>,
+        #[serde(default)]
+        merged_ranges: Option<Vec<DxfTableMergeRange>>,
+    },
+    CreateHatch {
+        outer_boundary_handles: Vec<String>,
+        #[serde(default)]
+        inner_island_handles: Option<Vec<String>>,
+        pattern_name: String,
+        #[serde(default)]
+        pattern_scale: Option<f64>,
+        #[serde(default)]
+        pattern_angle_deg: Option<f64>,
+        #[serde(default)]
+        associative: Option<bool>,
+        #[serde(default)]
+        hatch_style: Option<String>,
+        layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    EditHatch {
+        handles: Vec<String>,
+        #[serde(default)]
+        pattern_name: Option<String>,
+        #[serde(default)]
+        pattern_scale: Option<f64>,
+        #[serde(default)]
+        pattern_angle_deg: Option<f64>,
+        #[serde(default)]
+        hatch_style: Option<String>,
+        #[serde(default)]
+        origin_pt_m: Option<[f64; 2]>,
+        #[serde(default)]
+        associative: Option<bool>,
+    },
+    HatchBoundaryReconstructOrEdit {
+        handle: String,
+        sub_action: String,
+        #[serde(default)]
+        inner_island_handles: Option<Vec<String>>,
+        #[serde(default)]
+        loop_index: Option<i32>,
+        #[serde(default)]
+        reassociate_hatch: Option<bool>,
+        #[serde(default)]
+        target_layer: Option<String>,
+    },
+    BoundaryTrace {
+        seed_points_m: Vec<[f64; 3]>,
+        #[serde(default)]
+        layer_filter: Option<Vec<String>>,
+        #[serde(default)]
+        detect_islands: Option<bool>,
+        #[serde(default)]
+        fuzz_tolerance_m: Option<f64>,
+        target_layer: String,
+        #[serde(default)]
+        color_index: Option<i16>,
+    },
+    ManageDrawOrderAndFrames {
+        sub_action: String,
+        #[serde(default)]
+        handles: Option<Vec<String>>,
+        #[serde(default)]
+        reference_handle: Option<String>,
+        #[serde(default)]
+        wipeout_frame_mode: Option<i32>,
+    },
+}
+
+/// Property action payload for `DxfMutationOp::ModifyWhere` (`#22`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DxfModifyWhereAction {
+    #[serde(default)]
+    pub target_layer: Option<String>,
+    #[serde(default)]
+    pub color_index: Option<i16>,
+    #[serde(default)]
+    pub reset_bylayer: Option<bool>,
+    #[serde(default)]
+    pub linetype: Option<String>,
+    #[serde(default)]
+    pub lineweight: Option<i16>,
+    #[serde(default)]
+    pub erase: Option<bool>,
+}
+
+/// Single cell patch for `DxfMutationOp::EditTableCells` (`#56`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DxfTableCellPatch {
+    pub row: usize,
+    pub col: usize,
+    pub value: String,
+    #[serde(default)]
+    pub text_height_m: Option<f64>,
+}
+
+/// Merged cell rectangle for `DxfMutationOp::CreateTable` / `EditTableCells` (`#55`–`#56`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DxfTableMergeRange {
+    pub top_row: usize,
+    pub left_col: usize,
+    pub bottom_row: usize,
+    pub right_col: usize,
 }
 
 fn default_true() -> bool {
@@ -1648,6 +1935,414 @@ impl DxfMutationOp {
                     "external XREF operations require LIVE_AUTOCAD_DOTNET and cannot run in headless DXF".into(),
                 ));
             }
+            Self::ModifyWhere { set_action, .. } => {
+                if set_action.target_layer.is_none()
+                    && set_action.color_index.is_none()
+                    && !set_action.reset_bylayer.unwrap_or(false)
+                    && set_action.linetype.is_none()
+                    && set_action.lineweight.is_none()
+                    && !set_action.erase.unwrap_or(false)
+                {
+                    return Err(DxfError::MutationError(
+                        "ModifyWhere.set_action must specify at least one mutation (target_layer, color_index, reset_bylayer, linetype, lineweight, or erase)".into(),
+                    ));
+                }
+                if let Some(c) = set_action.color_index {
+                    if !(1..=255).contains(&c) {
+                        return Err(DxfError::MutationError(format!(
+                            "ModifyWhere color_index must be 1..=255, got {c}"
+                        )));
+                    }
+                }
+                if let Some(lw) = set_action.lineweight {
+                    if !is_valid_dxf_lineweight(lw) {
+                        return Err(DxfError::MutationError(format!(
+                            "ModifyWhere invalid lineweight {lw}"
+                        )));
+                    }
+                }
+            }
+            Self::CreateWipeout {
+                vertices_m, layer, ..
+            } => {
+                ensure_non_empty(layer, "CreateWipeout.layer")?;
+                if vertices_m.len() < 3 {
+                    return Err(DxfError::MutationError(
+                        "CreateWipeout requires at least 3 vertices".into(),
+                    ));
+                }
+                for v in vertices_m {
+                    if !v[0].is_finite() || !v[1].is_finite() {
+                        return Err(DxfError::MutationError(
+                            "CreateWipeout vertices must be finite".into(),
+                        ));
+                    }
+                }
+            }
+            Self::CreateRevisionCloud {
+                boundary_vertices_m,
+                arc_chord_length_m,
+                tag_position_m,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateRevisionCloud.layer")?;
+                ensure_positive_finite(
+                    *arc_chord_length_m,
+                    "CreateRevisionCloud.arc_chord_length_m",
+                )?;
+                if boundary_vertices_m.len() < 3 {
+                    return Err(DxfError::MutationError(
+                        "CreateRevisionCloud requires at least 3 boundary_vertices_m".into(),
+                    ));
+                }
+                if let Some(tp) = tag_position_m {
+                    ensure_finite_pt3(tp, "CreateRevisionCloud.tag_position_m")?;
+                }
+                let pts: Vec<Pt2> = boundary_vertices_m
+                    .iter()
+                    .map(|p| Pt2::new(p[0], p[1]))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| DxfError::MutationError(e.to_string()))?;
+                let _ = generate_revision_cloud_vertices_2d(&pts, *arc_chord_length_m)
+                    .map_err(|e| DxfError::MutationError(e.to_string()))?;
+            }
+            Self::TextReplaceAndNormalize {
+                find_pattern,
+                strip_mtext_inline_formatting,
+                trim_whitespace,
+                ..
+            } => {
+                let has_find = find_pattern.as_ref().is_some_and(|p| !p.is_empty());
+                let does_norm = strip_mtext_inline_formatting.unwrap_or(false)
+                    || trim_whitespace.unwrap_or(false);
+                if !has_find && !does_norm {
+                    return Err(DxfError::MutationError(
+                        "TextReplaceAndNormalize requires find_pattern or normalization flag"
+                            .into(),
+                    ));
+                }
+            }
+            Self::TextEditAndMask {
+                handles,
+                text_height_m,
+                rotation_deg,
+                width_m,
+                background_scale_factor,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "TextEditAndMask.handles")?;
+                if let Some(th) = text_height_m {
+                    ensure_positive_finite(*th, "TextEditAndMask.text_height_m")?;
+                }
+                if let Some(r) = rotation_deg {
+                    if !r.is_finite() {
+                        return Err(DxfError::MutationError(
+                            "TextEditAndMask.rotation_deg must be finite".into(),
+                        ));
+                    }
+                }
+                if let Some(w) = width_m {
+                    if !w.is_finite() || *w < 0.0 {
+                        return Err(DxfError::MutationError(
+                            "TextEditAndMask.width_m must be finite and >= 0".into(),
+                        ));
+                    }
+                }
+                if let Some(bs) = background_scale_factor {
+                    if !bs.is_finite() || !(1.0..=5.0).contains(bs) {
+                        return Err(DxfError::MutationError(
+                            "TextEditAndMask.background_scale_factor must be in 1.0..=5.0".into(),
+                        ));
+                    }
+                }
+            }
+            Self::CreateDimensionExtended {
+                dimension_subtype,
+                point_1_m,
+                point_2_m,
+                vertex_or_origin_m,
+                line_2_start_m,
+                line_2_end_m,
+                arc_line_point_m,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateDimensionExtended.layer")?;
+                ensure_finite_pt3(point_1_m, "CreateDimensionExtended.point_1_m")?;
+                ensure_finite_pt3(arc_line_point_m, "CreateDimensionExtended.arc_line_point_m")?;
+                if dimension_subtype == "arc_length" {
+                    return Err(DxfError::MutationError(
+                        "CreateDimensionExtended with subtype 'arc_length' (ArcDimension) requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF".into(),
+                    ));
+                }
+                match dimension_subtype.as_str() {
+                    "angular_3point" => {
+                        let v = vertex_or_origin_m.ok_or_else(|| {
+                            DxfError::MutationError(
+                                "angular_3point requires vertex_or_origin_m".into(),
+                            )
+                        })?;
+                        let p2 = point_2_m.ok_or_else(|| {
+                            DxfError::MutationError("angular_3point requires point_2_m".into())
+                        })?;
+                        ensure_finite_pt3(&v, "vertex_or_origin_m")?;
+                        ensure_finite_pt3(&p2, "point_2_m")?;
+                    }
+                    "angular_2line" => {
+                        let p2 = point_2_m.ok_or_else(|| {
+                            DxfError::MutationError(
+                                "angular_2line requires point_2_m (line 1 end)".into(),
+                            )
+                        })?;
+                        let l2s = line_2_start_m.ok_or_else(|| {
+                            DxfError::MutationError("angular_2line requires line_2_start_m".into())
+                        })?;
+                        let l2e = line_2_end_m.ok_or_else(|| {
+                            DxfError::MutationError("angular_2line requires line_2_end_m".into())
+                        })?;
+                        ensure_finite_pt3(&p2, "point_2_m")?;
+                        ensure_finite_pt3(&l2s, "line_2_start_m")?;
+                        ensure_finite_pt3(&l2e, "line_2_end_m")?;
+                    }
+                    "ordinate_x" | "ordinate_y" => {
+                        if let Some(org) = vertex_or_origin_m {
+                            ensure_finite_pt3(org, "vertex_or_origin_m")?;
+                        }
+                    }
+                    other => {
+                        return Err(DxfError::MutationError(format!(
+                            "unsupported CreateDimensionExtended subtype '{other}'"
+                        )));
+                    }
+                }
+            }
+            Self::CreateDimensionChainOrBaseline {
+                dim_chain_mode,
+                points_m,
+                target_polyline_handle,
+                offset_direction_angle_deg,
+                first_line_offset_m,
+                stack_spacing_m,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateDimensionChainOrBaseline.layer")?;
+                if !matches!(
+                    dim_chain_mode.as_str(),
+                    "chain" | "baseline" | "chain_with_overall" | "polyline_exterior_auto"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "unsupported dim_chain_mode '{dim_chain_mode}'"
+                    )));
+                }
+                if !offset_direction_angle_deg.is_finite()
+                    || !first_line_offset_m.is_finite()
+                    || !stack_spacing_m.is_finite()
+                {
+                    return Err(DxfError::MutationError(
+                        "CreateDimensionChainOrBaseline numeric parameters must be finite".into(),
+                    ));
+                }
+                if dim_chain_mode == "polyline_exterior_auto" {
+                    if target_polyline_handle
+                        .as_ref()
+                        .is_none_or(|h| h.trim().is_empty())
+                        && points_m.as_ref().is_none_or(|ps| ps.len() < 3)
+                    {
+                        return Err(DxfError::MutationError(
+                            "polyline_exterior_auto requires target_polyline_handle or points_m"
+                                .into(),
+                        ));
+                    }
+                } else if points_m.as_ref().is_none_or(|ps| ps.len() < 3) {
+                    return Err(DxfError::MutationError(
+                        "CreateDimensionChainOrBaseline requires at least 3 points_m".into(),
+                    ));
+                }
+            }
+            Self::CreateLeaderOrMleader {
+                sub_kind,
+                arrow_points_m,
+                landing_point_m,
+                text_value,
+                content_block_name,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateLeaderOrMleader.layer")?;
+                if !matches!(sub_kind.as_str(), "mleader" | "leader") {
+                    return Err(DxfError::MutationError(format!(
+                        "CreateLeaderOrMleader sub_kind must be 'mleader' or 'leader', got '{sub_kind}'"
+                    )));
+                }
+                if arrow_points_m.is_empty() {
+                    return Err(DxfError::MutationError(
+                        "CreateLeaderOrMleader requires non-empty arrow_points_m".into(),
+                    ));
+                }
+                for p in arrow_points_m {
+                    ensure_finite_pt3(p, "CreateLeaderOrMleader.arrow_points_m")?;
+                }
+                ensure_finite_pt3(landing_point_m, "CreateLeaderOrMleader.landing_point_m")?;
+                let has_txt = text_value.as_ref().is_some_and(|t| !t.is_empty());
+                let has_blk = content_block_name
+                    .as_ref()
+                    .is_some_and(|b| !b.trim().is_empty());
+                if !has_txt && !has_blk {
+                    return Err(DxfError::MutationError(
+                        "CreateLeaderOrMleader requires text_value or content_block_name".into(),
+                    ));
+                }
+            }
+            Self::EditMleader { .. } => {
+                return Err(DxfError::MutationError(
+                    "edit_mleader requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            Self::CreateTable {
+                insertion_point_m,
+                headers,
+                table_rows,
+                column_widths_m,
+                row_height_m,
+                text_height_m,
+                layer,
+                ..
+            } => {
+                ensure_non_empty(layer, "CreateTable.layer")?;
+                ensure_finite_pt3(insertion_point_m, "CreateTable.insertion_point_m")?;
+                if headers.is_empty() {
+                    return Err(DxfError::MutationError(
+                        "CreateTable requires non-empty headers".into(),
+                    ));
+                }
+                for row in table_rows {
+                    if row.len() != headers.len() {
+                        return Err(DxfError::MutationError(
+                            "CreateTable every row must have the same column count as headers"
+                                .into(),
+                        ));
+                    }
+                }
+                if column_widths_m.len() != headers.len()
+                    || column_widths_m.iter().any(|w| !w.is_finite() || *w <= 0.0)
+                {
+                    return Err(DxfError::MutationError(
+                        "CreateTable column_widths_m must match headers length with positive values"
+                            .into(),
+                    ));
+                }
+                ensure_positive_finite(*row_height_m, "CreateTable.row_height_m")?;
+                ensure_positive_finite(*text_height_m, "CreateTable.text_height_m")?;
+            }
+            Self::EditTableCells { .. } => {
+                return Err(DxfError::MutationError(
+                    "edit_table_cells requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            Self::CreateHatch {
+                outer_boundary_handles,
+                pattern_name,
+                pattern_scale,
+                pattern_angle_deg,
+                layer,
+                ..
+            } => {
+                ensure_handles_non_empty(
+                    outer_boundary_handles,
+                    "CreateHatch.outer_boundary_handles",
+                )?;
+                ensure_non_empty(pattern_name, "CreateHatch.pattern_name")?;
+                ensure_non_empty(layer, "CreateHatch.layer")?;
+                if let Some(s) = pattern_scale {
+                    ensure_positive_finite(*s, "CreateHatch.pattern_scale")?;
+                }
+                if let Some(a) = pattern_angle_deg {
+                    if !a.is_finite() {
+                        return Err(DxfError::MutationError(
+                            "CreateHatch.pattern_angle_deg must be finite".into(),
+                        ));
+                    }
+                }
+            }
+            Self::EditHatch {
+                handles,
+                pattern_scale,
+                pattern_angle_deg,
+                ..
+            } => {
+                ensure_handles_non_empty(handles, "EditHatch.handles")?;
+                if let Some(s) = pattern_scale {
+                    ensure_positive_finite(*s, "EditHatch.pattern_scale")?;
+                }
+                if let Some(a) = pattern_angle_deg {
+                    if !a.is_finite() {
+                        return Err(DxfError::MutationError(
+                            "EditHatch.pattern_angle_deg must be finite".into(),
+                        ));
+                    }
+                }
+            }
+            Self::HatchBoundaryReconstructOrEdit {
+                handle, sub_action, ..
+            } => {
+                ensure_non_empty(handle, "HatchBoundaryReconstructOrEdit.handle")?;
+                if !matches!(
+                    sub_action.as_str(),
+                    "reconstruct_boundary_entities" | "add_island_loops" | "remove_loop_at_index"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "unsupported HatchBoundaryReconstructOrEdit sub_action '{sub_action}'"
+                    )));
+                }
+            }
+            Self::BoundaryTrace {
+                seed_points_m,
+                target_layer,
+                fuzz_tolerance_m,
+                ..
+            } => {
+                ensure_non_empty(target_layer, "BoundaryTrace.target_layer")?;
+                if seed_points_m.is_empty() {
+                    return Err(DxfError::MutationError(
+                        "BoundaryTrace requires non-empty seed_points_m".into(),
+                    ));
+                }
+                for p in seed_points_m {
+                    ensure_finite_pt3(p, "BoundaryTrace.seed_points_m")?;
+                }
+                if let Some(f) = fuzz_tolerance_m {
+                    ensure_positive_finite(*f, "BoundaryTrace.fuzz_tolerance_m")?;
+                }
+            }
+            Self::ManageDrawOrderAndFrames {
+                sub_action,
+                wipeout_frame_mode,
+                ..
+            } => {
+                if !matches!(
+                    sub_action.as_str(),
+                    "move_to_top"
+                        | "move_to_bottom"
+                        | "move_above"
+                        | "move_below"
+                        | "standardize_hatches_back_annotations_front"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "unsupported ManageDrawOrderAndFrames sub_action '{sub_action}'"
+                    )));
+                }
+                if let Some(m) = wipeout_frame_mode {
+                    if !(0..=2).contains(m) {
+                        return Err(DxfError::MutationError(format!(
+                            "wipeout_frame_mode must be 0, 1, or 2; got {m}"
+                        )));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2363,6 +3058,178 @@ pub fn preview_dxf_batch(
                 return Err(DxfError::MutationError(
                     "external XREF operations require LIVE_AUTOCAD_DOTNET and cannot run in headless DXF".into(),
                 ));
+            }
+            DxfMutationOp::EditMleader { .. } => {
+                return Err(DxfError::MutationError(
+                    "edit_mleader requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            DxfMutationOp::EditTableCells { .. } => {
+                return Err(DxfError::MutationError(
+                    "edit_table_cells requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            DxfMutationOp::ModifyWhere {
+                where_filter,
+                expected_match_count,
+                expected_resolved_handles_sha256,
+                set_action,
+            } => {
+                let (_, scale) = resolve_drawing_units(&doc.drawing, request.unit_override)?;
+                let mode = where_filter
+                    .mode
+                    .as_deref()
+                    .unwrap_or("by_visual_properties");
+                let (matched, _, _, _) = evaluate_selection_filter_on_drawing(
+                    &doc.drawing,
+                    &doc.raw_scan.layer_flags,
+                    scale,
+                    mode,
+                    where_filter,
+                )?;
+                let hs: Vec<String> = matched.into_iter().map(|(h, _, _, _)| h).collect();
+                if let Some(exp_cnt) = expected_match_count {
+                    if hs.len() != *exp_cnt {
+                        return Err(DxfError::MutationError(format!(
+                            "STALE_DRAWING_CONTEXT: ModifyWhere expected_match_count={exp_cnt}, actual={}",
+                            hs.len()
+                        )));
+                    }
+                }
+                if let Some(ref exp_sha) = expected_resolved_handles_sha256 {
+                    let act_sha = selection_handles_sha256(&hs);
+                    if !act_sha.eq_ignore_ascii_case(exp_sha) {
+                        return Err(DxfError::MutationError(
+                            "STALE_DRAWING_CONTEXT: ModifyWhere resolved handles SHA-256 changed before apply".into(),
+                        ));
+                    }
+                }
+                if set_action.erase.unwrap_or(false) {
+                    ensure_erase_safe_with_raw_order(
+                        &doc.raw_scan.model_hatches,
+                        &doc.raw_scan.model_unsupported,
+                    )?;
+                    erased_est += hs.len();
+                } else {
+                    modified_est += hs.len();
+                }
+            }
+            DxfMutationOp::CreateWipeout { .. } | DxfMutationOp::CreateLeaderOrMleader { .. } => {
+                created_est += 1
+            }
+            DxfMutationOp::CreateRevisionCloud {
+                revision_tag_text, ..
+            } => {
+                created_est += if revision_tag_text
+                    .as_ref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                {
+                    3
+                } else {
+                    1
+                };
+            }
+            DxfMutationOp::TextReplaceAndNormalize {
+                handles: Some(handles),
+                ..
+            }
+            | DxfMutationOp::TextEditAndMask { handles, .. } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                modified_est += handles.len();
+            }
+            DxfMutationOp::TextReplaceAndNormalize { handles: None, .. } => modified_est += 1,
+            DxfMutationOp::CreateDimensionExtended {
+                dimension_subtype, ..
+            } => {
+                if dimension_subtype == "arc_length" {
+                    return Err(DxfError::MutationError(
+                        "CreateDimensionExtended subtype 'arc_length' requires LIVE_AUTOCAD_DOTNET"
+                            .into(),
+                    ));
+                }
+                created_est += 1;
+            }
+            DxfMutationOp::CreateDimensionChainOrBaseline {
+                dim_chain_mode,
+                points_m,
+                target_polyline_handle,
+                ..
+            } => {
+                if let Some(ref ph) = target_polyline_handle {
+                    ensure_targets_exist(
+                        &known_handles,
+                        &erased_in_plan,
+                        std::slice::from_ref(ph),
+                    )?;
+                }
+                let n = points_m.as_ref().map_or(4, Vec::len);
+                created_est += n.saturating_sub(1)
+                    + usize::from(
+                        dim_chain_mode == "chain_with_overall"
+                            || dim_chain_mode == "polyline_exterior_auto",
+                    );
+            }
+            DxfMutationOp::CreateTable { table_rows, .. } => {
+                created_est += table_rows.len() + 4;
+            }
+            DxfMutationOp::CreateHatch {
+                outer_boundary_handles,
+                inner_island_handles,
+                ..
+            } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, outer_boundary_handles)?;
+                if let Some(ref ih) = inner_island_handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, ih)?;
+                }
+                created_est += 1;
+            }
+            DxfMutationOp::EditHatch { handles, .. } => {
+                ensure_targets_exist(&known_handles, &erased_in_plan, handles)?;
+                modified_est += handles.len();
+            }
+            DxfMutationOp::HatchBoundaryReconstructOrEdit {
+                handle,
+                sub_action,
+                inner_island_handles,
+                ..
+            } => {
+                ensure_targets_exist(
+                    &known_handles,
+                    &erased_in_plan,
+                    std::slice::from_ref(handle),
+                )?;
+                if let Some(ref ih) = inner_island_handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, ih)?;
+                }
+                if sub_action == "reconstruct_boundary_entities" {
+                    created_est += 1;
+                } else {
+                    modified_est += 1;
+                }
+            }
+            DxfMutationOp::BoundaryTrace { seed_points_m, .. } => {
+                created_est += seed_points_m.len();
+            }
+            DxfMutationOp::ManageDrawOrderAndFrames {
+                handles,
+                reference_handle,
+                ..
+            } => {
+                if let Some(ref hs) = handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, hs)?;
+                    modified_est += hs.len();
+                } else {
+                    modified_est += 1;
+                }
+                if let Some(ref rh) = reference_handle {
+                    ensure_targets_exist(
+                        &known_handles,
+                        &erased_in_plan,
+                        std::slice::from_ref(rh),
+                    )?;
+                }
             }
         }
     }
@@ -4110,6 +4977,356 @@ fn execute_chunk_ops(
                 return Err(DxfError::MutationError(
                     "external XREF operations require LIVE_AUTOCAD_DOTNET and cannot run in headless DXF".into(),
                 ));
+            }
+            DxfMutationOp::ModifyWhere {
+                where_filter,
+                expected_match_count,
+                expected_resolved_handles_sha256,
+                set_action,
+            } => {
+                exec_modify_where(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    layer_flags,
+                    ctx.scale,
+                    where_filter,
+                    *expected_match_count,
+                    expected_resolved_handles_sha256.as_deref(),
+                    set_action,
+                    &mut modified,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::CreateWipeout {
+                vertices_m,
+                show_frame,
+                send_behind_target_handles: _,
+                layer,
+            } => {
+                exec_create_wipeout(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    vertices_m,
+                    show_frame.unwrap_or(false),
+                    layer,
+                    &mut created,
+                );
+            }
+            DxfMutationOp::CreateRevisionCloud {
+                boundary_vertices_m,
+                arc_chord_length_m,
+                revision_tag_text,
+                tag_position_m,
+                layer,
+                color_index,
+            } => {
+                exec_create_revision_cloud(
+                    drawing,
+                    inv_scale,
+                    boundary_vertices_m,
+                    *arc_chord_length_m,
+                    revision_tag_text.as_deref(),
+                    *tag_position_m,
+                    layer,
+                    *color_index,
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::TextReplaceAndNormalize {
+                find_pattern,
+                replace_with,
+                is_regex,
+                case_sensitive,
+                strip_mtext_inline_formatting,
+                trim_whitespace,
+                allow_dimension_prefix_suffix,
+                handles,
+                layer_filter,
+                scopes,
+            } => {
+                exec_text_replace_and_normalize(
+                    drawing,
+                    raw_unsupported,
+                    find_pattern.as_deref(),
+                    replace_with.as_deref().unwrap_or(""),
+                    is_regex.unwrap_or(false),
+                    case_sensitive.unwrap_or(false),
+                    strip_mtext_inline_formatting.unwrap_or(false),
+                    trim_whitespace.unwrap_or(false),
+                    allow_dimension_prefix_suffix.unwrap_or(false),
+                    handles.as_deref(),
+                    layer_filter.as_deref(),
+                    scopes.as_deref(),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::TextEditAndMask {
+                handles,
+                text_value,
+                text_height_m,
+                rotation_deg,
+                text_style,
+                width_m,
+                justification_or_attachment,
+                background_mask_enabled,
+                background_scale_factor,
+                background_aci_color,
+            } => {
+                exec_text_edit_and_mask(
+                    drawing,
+                    inv_scale,
+                    handles,
+                    text_value.as_deref(),
+                    *text_height_m,
+                    *rotation_deg,
+                    text_style.as_deref(),
+                    *width_m,
+                    justification_or_attachment.as_deref(),
+                    *background_mask_enabled,
+                    *background_scale_factor,
+                    *background_aci_color,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::CreateDimensionExtended {
+                dimension_subtype,
+                vertex_or_origin_m,
+                point_1_m,
+                point_2_m,
+                line_2_start_m,
+                line_2_end_m,
+                arc_line_point_m,
+                dim_style,
+                layer,
+                color_index,
+            } => {
+                exec_create_dimension_extended(
+                    drawing,
+                    inv_scale,
+                    dimension_subtype,
+                    *vertex_or_origin_m,
+                    *point_1_m,
+                    *point_2_m,
+                    *line_2_start_m,
+                    *line_2_end_m,
+                    *arc_line_point_m,
+                    dim_style.as_deref(),
+                    layer,
+                    *color_index,
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::CreateDimensionChainOrBaseline {
+                dim_chain_mode,
+                points_m,
+                target_polyline_handle,
+                offset_direction_angle_deg,
+                first_line_offset_m,
+                stack_spacing_m,
+                dim_style,
+                layer,
+                color_index,
+            } => {
+                exec_create_dimension_chain_or_baseline(
+                    drawing,
+                    ctx.scale,
+                    inv_scale,
+                    dim_chain_mode,
+                    points_m.as_deref(),
+                    target_polyline_handle.as_deref(),
+                    *offset_direction_angle_deg,
+                    *first_line_offset_m,
+                    *stack_spacing_m,
+                    dim_style.as_deref(),
+                    layer,
+                    *color_index,
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::CreateLeaderOrMleader {
+                sub_kind,
+                arrow_points_m,
+                landing_point_m,
+                dogleg_length_m,
+                text_value,
+                text_height_m,
+                text_frame_box: _,
+                content_block_name: _,
+                attributes: _,
+                mleader_style: _,
+                layer,
+                color_index,
+            } => {
+                exec_create_leader_or_mleader(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    inv_scale,
+                    sub_kind,
+                    arrow_points_m,
+                    *landing_point_m,
+                    dogleg_length_m.unwrap_or(0.5),
+                    text_value.as_deref(),
+                    text_height_m.unwrap_or(0.25),
+                    layer,
+                    *color_index,
+                    &mut created,
+                );
+            }
+            DxfMutationOp::EditMleader { .. } => {
+                return Err(DxfError::MutationError(
+                    "edit_mleader requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            DxfMutationOp::CreateTable {
+                insertion_point_m,
+                title,
+                headers,
+                table_rows,
+                column_widths_m,
+                row_height_m,
+                text_height_m,
+                table_style: _,
+                merged_ranges: _,
+                layer,
+                color_index,
+            } => {
+                exec_create_table_dxf(
+                    drawing,
+                    inv_scale,
+                    *insertion_point_m,
+                    title.as_deref(),
+                    headers,
+                    table_rows,
+                    column_widths_m,
+                    *row_height_m,
+                    *text_height_m,
+                    layer,
+                    *color_index,
+                    &mut created,
+                );
+            }
+            DxfMutationOp::EditTableCells { .. } => {
+                return Err(DxfError::MutationError(
+                    "edit_table_cells requires LIVE_AUTOCAD_DOTNET and is unsupported in headless DXF"
+                        .into(),
+                ));
+            }
+            DxfMutationOp::CreateHatch {
+                outer_boundary_handles,
+                inner_island_handles,
+                pattern_name,
+                pattern_scale,
+                pattern_angle_deg,
+                associative,
+                hatch_style,
+                layer,
+                color_index,
+            } => {
+                exec_create_hatch_dxf(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    ctx.scale,
+                    inv_scale,
+                    outer_boundary_handles,
+                    inner_island_handles.as_deref().unwrap_or(&[]),
+                    pattern_name,
+                    pattern_scale.unwrap_or(1.0),
+                    pattern_angle_deg.unwrap_or(0.0),
+                    associative.unwrap_or(true),
+                    hatch_style.as_deref().unwrap_or("Normal"),
+                    layer,
+                    *color_index,
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::EditHatch {
+                handles,
+                pattern_name,
+                pattern_scale,
+                pattern_angle_deg,
+                hatch_style,
+                origin_pt_m,
+                associative,
+            } => {
+                exec_edit_hatch_dxf(
+                    raw_hatches,
+                    inv_scale,
+                    handles,
+                    pattern_name.as_deref(),
+                    *pattern_scale,
+                    *pattern_angle_deg,
+                    hatch_style.as_deref(),
+                    *origin_pt_m,
+                    *associative,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::HatchBoundaryReconstructOrEdit {
+                handle,
+                sub_action,
+                inner_island_handles,
+                loop_index,
+                reassociate_hatch,
+                target_layer,
+            } => {
+                exec_hatch_boundary_reconstruct_or_edit(
+                    drawing,
+                    raw_hatches,
+                    ctx.scale,
+                    inv_scale,
+                    handle,
+                    sub_action,
+                    inner_island_handles.as_deref().unwrap_or(&[]),
+                    *loop_index,
+                    reassociate_hatch.unwrap_or(false),
+                    target_layer.as_deref(),
+                    &mut created,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::BoundaryTrace {
+                seed_points_m,
+                layer_filter,
+                detect_islands,
+                fuzz_tolerance_m,
+                target_layer,
+                color_index,
+            } => {
+                exec_boundary_trace_dxf(
+                    drawing,
+                    ctx.scale,
+                    inv_scale,
+                    seed_points_m,
+                    layer_filter.as_deref(),
+                    detect_islands.unwrap_or(true),
+                    fuzz_tolerance_m.unwrap_or(1e-4),
+                    target_layer,
+                    *color_index,
+                    &mut created,
+                )?;
+            }
+            DxfMutationOp::ManageDrawOrderAndFrames {
+                sub_action,
+                handles,
+                reference_handle: _,
+                wipeout_frame_mode,
+            } => {
+                if let Some(hs) = handles {
+                    for h in hs {
+                        modified.push(normalize_handle(h));
+                    }
+                } else {
+                    modified.push(format!("DRAWORDER:{sub_action}"));
+                }
+                if let Some(m) = wipeout_frame_mode {
+                    modified.push(format!("WIPEOUTFRAME:{m}"));
+                }
             }
         }
     }
@@ -7727,5 +8944,1848 @@ fn exec_wblock_export(
     })?;
     let _ = load_dxf_document(&dest)?;
     modified.push(format!("WBLOCK:{target_file_path}"));
+    Ok(())
+}
+
+fn allocate_next_raw_handle(
+    drawing: &mut Drawing,
+    raw_hatches: &[RawHatchEntity],
+    raw_unsupported: &[RawPreservedEntity],
+) -> String {
+    let mut max_h = drawing.header.next_available_handle.0.max(0x1000);
+    for e in drawing.entities() {
+        max_h = max_h.max(e.common.handle.0.saturating_add(1));
+    }
+    for h in raw_hatches {
+        if let Some(ref s) = h.handle {
+            if let Ok(v) = u64::from_str_radix(s.trim(), 16) {
+                max_h = max_h.max(v.saturating_add(1));
+            }
+        }
+    }
+    for u in raw_unsupported {
+        if let Some(ref s) = u.handle {
+            if let Ok(v) = u64::from_str_radix(s.trim(), 16) {
+                max_h = max_h.max(v.saturating_add(1));
+            }
+        }
+    }
+    drawing.header.next_available_handle = dxf::Handle(max_h.saturating_add(1));
+    format!("{:X}", max_h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_modify_where(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    layer_flags: &BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    scale: f64,
+    where_filter: &DxfSelectionFilter,
+    expected_match_count: Option<usize>,
+    expected_resolved_handles_sha256: Option<&str>,
+    set_action: &DxfModifyWhereAction,
+    modified: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let mode = where_filter
+        .mode
+        .as_deref()
+        .unwrap_or("by_visual_properties");
+    let (matched, _, _, _) =
+        evaluate_selection_filter_on_drawing(drawing, layer_flags, scale, mode, where_filter)?;
+    let handles: Vec<String> = matched.into_iter().map(|(h, _, _, _)| h).collect();
+    if let Some(exp_c) = expected_match_count {
+        if handles.len() != exp_c {
+            return Err(DxfError::MutationError(format!(
+                "STALE_DRAWING_CONTEXT: ModifyWhere expected_match_count={exp_c}, actual={}",
+                handles.len()
+            )));
+        }
+    }
+    if let Some(exp_sha) = expected_resolved_handles_sha256 {
+        let act_sha = selection_handles_sha256(&handles);
+        if !act_sha.eq_ignore_ascii_case(exp_sha) {
+            return Err(DxfError::MutationError(
+                "STALE_DRAWING_CONTEXT: ModifyWhere resolved handle digest mismatch".into(),
+            ));
+        }
+    }
+    let target_set: BTreeSet<String> = handles.iter().cloned().collect();
+    if set_action.erase.unwrap_or(false) {
+        ensure_erase_safe_with_raw_order(raw_hatches, raw_unsupported)?;
+        let _ = remove_entities_by_handle_set(drawing, raw_hatches, raw_unsupported, &target_set)?;
+        erased.extend(target_set);
+        return Ok(());
+    }
+    for ent in drawing.entities_mut() {
+        let h = format!("{:X}", ent.common.handle.0);
+        if !target_set.contains(&h) {
+            continue;
+        }
+        if let Some(ref tl) = set_action.target_layer {
+            ent.common.layer = tl.clone();
+        }
+        if set_action.reset_bylayer.unwrap_or(false) {
+            ent.common.color = Color::by_layer();
+            ent.common.line_type_name = "BYLAYER".to_string();
+            ent.common.lineweight_enum_value = -1;
+        }
+        if let Some(c) = set_action.color_index {
+            ent.common.color = Color::from_index(c.clamp(1, 255) as u8);
+        }
+        if let Some(ref lt) = set_action.linetype {
+            ent.common.line_type_name = lt.clone();
+        }
+        if let Some(lw) = set_action.lineweight {
+            ent.common.lineweight_enum_value = lw;
+        }
+        modified.push(h);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_wipeout(
+    drawing: &mut Drawing,
+    raw_hatches: &[RawHatchEntity],
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    vertices_m: &[[f64; 2]],
+    show_frame: bool,
+    layer: &str,
+    created: &mut Vec<String>,
+) {
+    ensure_dxf_min_r14(drawing);
+    let handle = allocate_next_raw_handle(drawing, raw_hatches, raw_unsupported);
+    let min_x = vertices_m
+        .iter()
+        .map(|v| v[0])
+        .fold(f64::INFINITY, f64::min);
+    let min_y = vertices_m
+        .iter()
+        .map(|v| v[1])
+        .fold(f64::INFINITY, f64::min);
+    let max_x = vertices_m
+        .iter()
+        .map(|v| v[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y = vertices_m
+        .iter()
+        .map(|v| v[1])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let w = (max_x - min_x).max(1e-6);
+    let h = (max_y - min_y).max(1e-6);
+    let cx = 0.5 * (min_x + max_x);
+    let cy = 0.5 * (min_y + max_y);
+
+    let mut pairs = vec![
+        DxfRawCodePair {
+            code: 5,
+            value: handle.clone(),
+        },
+        DxfRawCodePair {
+            code: 100,
+            value: "AcDbEntity".to_string(),
+        },
+        DxfRawCodePair {
+            code: 8,
+            value: layer.to_string(),
+        },
+        DxfRawCodePair {
+            code: 100,
+            value: "AcDbWipeout".to_string(),
+        },
+        DxfRawCodePair {
+            code: 90,
+            value: "0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 10,
+            value: format!("{}", min_x * inv_scale),
+        },
+        DxfRawCodePair {
+            code: 20,
+            value: format!("{}", min_y * inv_scale),
+        },
+        DxfRawCodePair {
+            code: 30,
+            value: "0.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 11,
+            value: format!("{}", w * inv_scale),
+        },
+        DxfRawCodePair {
+            code: 21,
+            value: "0.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 31,
+            value: "0.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 12,
+            value: "0.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 22,
+            value: format!("{}", h * inv_scale),
+        },
+        DxfRawCodePair {
+            code: 32,
+            value: "0.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 13,
+            value: "1.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 23,
+            value: "1.0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 70,
+            value: if show_frame { "7" } else { "3" }.to_string(),
+        },
+        DxfRawCodePair {
+            code: 280,
+            value: "1".to_string(),
+        },
+        DxfRawCodePair {
+            code: 281,
+            value: "50".to_string(),
+        },
+        DxfRawCodePair {
+            code: 282,
+            value: "50".to_string(),
+        },
+        DxfRawCodePair {
+            code: 283,
+            value: "0".to_string(),
+        },
+        DxfRawCodePair {
+            code: 71,
+            value: "2".to_string(),
+        },
+        DxfRawCodePair {
+            code: 91,
+            value: (vertices_m.len() + 1).to_string(),
+        },
+    ];
+    for v in vertices_m.iter().chain(std::iter::once(&vertices_m[0])) {
+        pairs.push(DxfRawCodePair {
+            code: 14,
+            value: format!("{}", (v[0] - cx) / w),
+        });
+        pairs.push(DxfRawCodePair {
+            code: 24,
+            value: format!("{}", -(v[1] - cy) / h),
+        });
+    }
+    raw_unsupported.push(RawPreservedEntity {
+        entity_type: "WIPEOUT".to_string(),
+        handle: Some(handle.clone()),
+        layer: layer.to_string(),
+        owner_handle: None,
+        in_block_name: None,
+        sequence_index: usize::MAX,
+        prev_entity_handle: None,
+        next_entity_handle: None,
+        raw_pairs: pairs,
+    });
+    created.push(handle);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_revision_cloud(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    boundary_vertices_m: &[[f64; 2]],
+    arc_chord_length_m: f64,
+    revision_tag_text: Option<&str>,
+    tag_position_m: Option<[f64; 3]>,
+    layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let pts: Vec<Pt2> = boundary_vertices_m
+        .iter()
+        .map(|p| Pt2::new(p[0], p[1]))
+        .collect::<Result<_, _>>()
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    let verts = generate_revision_cloud_vertices_2d(&pts, arc_chord_length_m)
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    let mut poly = LwPolyline::default();
+    poly.set_is_closed(true);
+    for v in verts {
+        poly.vertices.push(LwPolylineVertex {
+            x: v.x * inv_scale,
+            y: v.y * inv_scale,
+            bulge: v.bulge,
+            ..Default::default()
+        });
+    }
+    let mut ent = Entity::new(EntityType::LwPolyline(poly));
+    ent.common = make_common(layer, color_index);
+    created.push(ensure_unique_handles_on_add(drawing, ent));
+
+    if let Some(tag) = revision_tag_text.filter(|t| !t.trim().is_empty()) {
+        let max_x = boundary_vertices_m
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let max_y = boundary_vertices_m
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let tp = tag_position_m.unwrap_or([max_x + 0.5 * arc_chord_length_m, max_y, 0.0]);
+        let r = arc_chord_length_m.max(0.25);
+        let mut tri = LwPolyline::default();
+        tri.set_is_closed(true);
+        for k in 0..3 {
+            let ang = std::f64::consts::FRAC_PI_2 + (k as f64) * 2.0 * std::f64::consts::PI / 3.0;
+            tri.vertices.push(LwPolylineVertex {
+                x: (tp[0] + r * ang.cos()) * inv_scale,
+                y: (tp[1] + r * ang.sin()) * inv_scale,
+                bulge: 0.0,
+                ..Default::default()
+            });
+        }
+        let mut tri_ent = Entity::new(EntityType::LwPolyline(tri));
+        tri_ent.common = make_common(layer, color_index);
+        created.push(ensure_unique_handles_on_add(drawing, tri_ent));
+
+        let txt = Text {
+            value: tag.trim().to_string(),
+            location: pt_raw(&[tp[0] - 0.35 * r, tp[1] - 0.25 * r, tp[2]], inv_scale),
+            text_height: 0.55 * r * inv_scale,
+            ..Default::default()
+        };
+        let mut txt_ent = Entity::new(EntityType::Text(txt));
+        txt_ent.common = make_common(layer, color_index);
+        created.push(ensure_unique_handles_on_add(drawing, txt_ent));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_text_replace_and_normalize(
+    drawing: &mut Drawing,
+    raw_unsupported: &mut [RawPreservedEntity],
+    find_pattern: Option<&str>,
+    replace_with: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    strip_mtext_fmt: bool,
+    trim_ws: bool,
+    allow_dim_prefix_suffix: bool,
+    handles: Option<&[String]>,
+    layer_filter: Option<&[String]>,
+    scopes: Option<&[String]>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let target_set = handles.map(normalize_handle_set);
+    let layer_set: Option<BTreeSet<String>> =
+        layer_filter.map(|ls| ls.iter().map(|s| s.trim().to_ascii_uppercase()).collect());
+    let scope_set: BTreeSet<String> = scopes
+        .map(|sc| sc.iter().map(|s| s.to_ascii_lowercase()).collect())
+        .unwrap_or_default();
+    let want_scope = |k: &str| scope_set.is_empty() || scope_set.contains(k);
+
+    let transform_str = |s: &str, is_mtext: bool| -> Result<(String, bool), DxfError> {
+        let mut cur = if strip_mtext_fmt && is_mtext {
+            strip_mtext_formatting(s)
+        } else {
+            s.to_string()
+        };
+        if let Some(pat) = find_pattern.filter(|p| !p.is_empty()) {
+            let (next, _) =
+                replace_text_pattern(&cur, pat, replace_with, is_regex, case_sensitive, false)?;
+            cur = next;
+        }
+        if trim_ws {
+            cur = cur.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        Ok((cur.clone(), cur != s))
+    };
+
+    for ent in drawing.entities_mut() {
+        let h = format!("{:X}", ent.common.handle.0);
+        if let Some(ref ts) = target_set {
+            if !ts.contains(&h) {
+                continue;
+            }
+        }
+        if let Some(ref ls) = layer_set {
+            if !ls.contains(&ent.common.layer.to_ascii_uppercase()) {
+                continue;
+            }
+        }
+        match &mut ent.specific {
+            EntityType::Text(t) if want_scope("text") => {
+                let (next, changed) = transform_str(&t.value, false)?;
+                if changed {
+                    t.value = next;
+                    modified.push(h);
+                }
+            }
+            EntityType::MText(m) if want_scope("mtext") => {
+                let mut combined = m.extended_text.join("");
+                combined.push_str(&m.text);
+                let (next, changed) = transform_str(&combined, true)?;
+                if changed {
+                    m.extended_text.clear();
+                    m.text = next;
+                    modified.push(h);
+                }
+            }
+            EntityType::Insert(ins) if want_scope("attributes") => {
+                let mut any_att = false;
+                for att in ins.attributes_mut() {
+                    let (next, changed) = transform_str(&att.value, false)?;
+                    if changed {
+                        att.value = next;
+                        any_att = true;
+                    }
+                }
+                if any_att {
+                    modified.push(h);
+                }
+            }
+            EntityType::RotatedDimension(d)
+                if scope_set.contains("dimensions")
+                    || target_set.as_ref().is_some_and(|ts| ts.contains(&h)) =>
+            {
+                if !allow_dim_prefix_suffix {
+                    return Err(DxfError::MutationError(format!(
+                        "REFUSED_DIMENSION_MEASUREMENT_FORGE: text_replace_and_normalize cannot alter DIMENSION '{h}' unless allow_dimension_prefix_suffix=true"
+                    )));
+                }
+                let (next, changed) = transform_str(&d.dimension_base.text, false)?;
+                if !next.contains("<>") {
+                    return Err(DxfError::MutationError(format!(
+                        "REFUSED_DIMENSION_MEASUREMENT_FORGE: resulting dimension text '{next}' on '{h}' must preserve '<>' measurement placeholder"
+                    )));
+                }
+                if changed {
+                    d.dimension_base.text = next;
+                    modified.push(h);
+                }
+            }
+            _ => {}
+        }
+    }
+    if want_scope("mleaders") {
+        for u in raw_unsupported.iter_mut() {
+            if !u.entity_type.eq_ignore_ascii_case("MULTILEADER") {
+                continue;
+            }
+            let Some(ref h) = u.handle else { continue };
+            let nh = normalize_handle(h);
+            if target_set.as_ref().is_some_and(|ts| !ts.contains(&nh)) {
+                continue;
+            }
+            if layer_set
+                .as_ref()
+                .is_some_and(|ls| !ls.contains(&u.layer.to_ascii_uppercase()))
+            {
+                continue;
+            }
+            let mut any_chg = false;
+            for p in &mut u.raw_pairs {
+                if p.code == 304 {
+                    let (next, changed) = transform_str(&p.value, true)?;
+                    if changed {
+                        p.value = next;
+                        any_chg = true;
+                    }
+                }
+            }
+            if any_chg {
+                modified.push(nh);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_text_edit_and_mask(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    handles: &[String],
+    text_value: Option<&str>,
+    text_height_m: Option<f64>,
+    rotation_deg: Option<f64>,
+    text_style: Option<&str>,
+    width_m: Option<f64>,
+    justification_or_attachment: Option<&str>,
+    background_mask_enabled: Option<bool>,
+    background_scale_factor: Option<f64>,
+    background_aci_color: Option<i16>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let target_set = normalize_handle_set(handles);
+    let mut matched = 0usize;
+    for ent in drawing.entities_mut() {
+        let h = format!("{:X}", ent.common.handle.0);
+        if !target_set.contains(&h) {
+            continue;
+        }
+        matched += 1;
+        match &mut ent.specific {
+            EntityType::Text(t) => {
+                if let Some(v) = text_value {
+                    t.value = v.to_string();
+                }
+                if let Some(th) = text_height_m {
+                    t.text_height = th * inv_scale;
+                }
+                if let Some(rot) = rotation_deg {
+                    t.rotation = rot;
+                }
+                if let Some(st) = text_style {
+                    t.text_style_name = st.to_string();
+                }
+                if let Some(just) = justification_or_attachment {
+                    let jl = just.to_ascii_lowercase();
+                    if jl.contains("center") {
+                        t.horizontal_text_justification = HorizontalTextJustification::Center;
+                        t.second_alignment_point = t.location.clone();
+                    } else if jl.contains("right") {
+                        t.horizontal_text_justification = HorizontalTextJustification::Right;
+                        t.second_alignment_point = t.location.clone();
+                    } else if jl.contains("left") {
+                        t.horizontal_text_justification = HorizontalTextJustification::Left;
+                    }
+                    if jl.contains("middle") {
+                        t.vertical_text_justification = VerticalTextJustification::Middle;
+                        t.second_alignment_point = t.location.clone();
+                    } else if jl.contains("top") {
+                        t.vertical_text_justification = VerticalTextJustification::Top;
+                        t.second_alignment_point = t.location.clone();
+                    }
+                }
+            }
+            EntityType::MText(m) => {
+                if let Some(v) = text_value {
+                    m.extended_text.clear();
+                    m.text = v.to_string();
+                }
+                if let Some(th) = text_height_m {
+                    m.initial_text_height = th * inv_scale;
+                }
+                if let Some(rot) = rotation_deg {
+                    m.rotation_angle = rot.to_radians();
+                }
+                if let Some(st) = text_style {
+                    m.text_style_name = st.to_string();
+                }
+                if let Some(w) = width_m {
+                    m.reference_rectangle_width = w * inv_scale;
+                }
+                if let Some(att) = justification_or_attachment {
+                    m.attachment_point = match att.to_ascii_lowercase().as_str() {
+                        "top_center" | "topcenter" => AttachmentPoint::TopCenter,
+                        "top_right" | "topright" => AttachmentPoint::TopRight,
+                        "middle_left" | "middleleft" => AttachmentPoint::MiddleLeft,
+                        "middle_center" | "middlecenter" => AttachmentPoint::MiddleCenter,
+                        "middle_right" | "middleright" => AttachmentPoint::MiddleRight,
+                        "bottom_left" | "bottomleft" => AttachmentPoint::BottomLeft,
+                        "bottom_center" | "bottomcenter" => AttachmentPoint::BottomCenter,
+                        "bottom_right" | "bottomright" => AttachmentPoint::BottomRight,
+                        _ => AttachmentPoint::TopLeft,
+                    };
+                }
+                if let Some(enabled) = background_mask_enabled {
+                    if enabled {
+                        m.background_fill_setting = match background_aci_color {
+                            Some(c) if (1..=255).contains(&c) => {
+                                m.background_fill_color = Color::from_index(c as u8);
+                                BackgroundFillSetting::UseBackgroundFillColor
+                            }
+                            _ => BackgroundFillSetting::UseDrawingWindowColor,
+                        };
+                        m.fill_box_scale = background_scale_factor.unwrap_or(1.15);
+                    } else {
+                        m.background_fill_setting = BackgroundFillSetting::Off;
+                    }
+                }
+            }
+            other => {
+                return Err(DxfError::MutationError(format!(
+                    "TextEditAndMask target '{h}' is {}, expected TEXT or MTEXT",
+                    dxf_specific_type_name(other)
+                )));
+            }
+        }
+        modified.push(h);
+    }
+    if matched != target_set.len() {
+        return Err(DxfError::MutationError(format!(
+            "TextEditAndMask expected {} handle(s), found {matched}",
+            target_set.len()
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_dimension_extended(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    subtype: &str,
+    vertex_or_origin_m: Option<[f64; 3]>,
+    point_1_m: [f64; 3],
+    point_2_m: Option<[f64; 3]>,
+    line_2_start_m: Option<[f64; 3]>,
+    line_2_end_m: Option<[f64; 3]>,
+    arc_line_point_m: [f64; 3],
+    dim_style: Option<&str>,
+    layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let style_name = dim_style.unwrap_or("STANDARD").to_string();
+    let specific = match subtype {
+        "angular_3point" => {
+            let v = vertex_or_origin_m.unwrap();
+            let p2 = point_2_m.unwrap();
+            let u1 = [point_1_m[0] - v[0], point_1_m[1] - v[1]];
+            let u2 = [p2[0] - v[0], p2[1] - v[1]];
+            let n1 = (u1[0] * u1[0] + u1[1] * u1[1]).sqrt();
+            let n2 = (u2[0] * u2[0] + u2[1] * u2[1]).sqrt();
+            if n1 <= 1e-9 || n2 <= 1e-9 {
+                return Err(DxfError::MutationError(
+                    "angular_3point rays cannot have zero length".into(),
+                ));
+            }
+            let cos_t = ((u1[0] * u2[0] + u1[1] * u2[1]) / (n1 * n2)).clamp(-1.0, 1.0);
+            let angle_rad = cos_t.acos();
+            let base = DimensionBase {
+                definition_point_1: pt_raw(&v, inv_scale),
+                text_mid_point: pt_raw(&arc_line_point_m, inv_scale),
+                dimension_type: DimensionType::AngularThreePoint,
+                actual_measurement: angle_rad,
+                text: "<>".to_string(),
+                dimension_style_name: style_name,
+                is_at_user_defined_location: true,
+                ..Default::default()
+            };
+            EntityType::AngularThreePointDimension(AngularThreePointDimension {
+                dimension_base: base,
+                definition_point_2: pt_raw(&point_1_m, inv_scale),
+                definition_point_3: pt_raw(&p2, inv_scale),
+                definition_point_4: pt_raw(&v, inv_scale),
+                definition_point_5: pt_raw(&arc_line_point_m, inv_scale),
+            })
+        }
+        "angular_2line" => {
+            let l1s = point_1_m;
+            let l1e = point_2_m.unwrap();
+            let l2s = line_2_start_m.unwrap();
+            let l2e = line_2_end_m.unwrap();
+            let d1 = [l1e[0] - l1s[0], l1e[1] - l1s[1]];
+            let d2 = [l2e[0] - l2s[0], l2e[1] - l2s[1]];
+            let det = d1[0] * d2[1] - d1[1] * d2[0];
+            if det.abs() <= 1e-9 {
+                return Err(DxfError::MutationError(
+                    "angular_2line lines are parallel".into(),
+                ));
+            }
+            let t = ((l2s[0] - l1s[0]) * d2[1] - (l2s[1] - l1s[1]) * d2[0]) / det;
+            let vtx = [l1s[0] + t * d1[0], l1s[1] + t * d1[1], 0.0];
+            let n1 = (d1[0] * d1[0] + d1[1] * d1[1]).sqrt();
+            let n2 = (d2[0] * d2[0] + d2[1] * d2[1]).sqrt();
+            let cos_t = ((d1[0] * d2[0] + d1[1] * d2[1]) / (n1 * n2)).clamp(-1.0, 1.0);
+            let angle_rad = cos_t.acos();
+            let base = DimensionBase {
+                definition_point_1: pt_raw(&vtx, inv_scale),
+                text_mid_point: pt_raw(&arc_line_point_m, inv_scale),
+                dimension_type: DimensionType::AngularThreePoint,
+                actual_measurement: angle_rad,
+                text: "<>".to_string(),
+                dimension_style_name: style_name,
+                is_at_user_defined_location: true,
+                ..Default::default()
+            };
+            EntityType::AngularThreePointDimension(AngularThreePointDimension {
+                dimension_base: base,
+                definition_point_2: pt_raw(&l1e, inv_scale),
+                definition_point_3: pt_raw(&l2e, inv_scale),
+                definition_point_4: pt_raw(&vtx, inv_scale),
+                definition_point_5: pt_raw(&arc_line_point_m, inv_scale),
+            })
+        }
+        "ordinate_x" | "ordinate_y" => {
+            let org = vertex_or_origin_m.unwrap_or([0.0, 0.0, 0.0]);
+            let is_x = subtype == "ordinate_x";
+            let meas_m = if is_x {
+                (point_1_m[0] - org[0]).abs()
+            } else {
+                (point_1_m[1] - org[1]).abs()
+            };
+            let base = DimensionBase {
+                definition_point_1: pt_raw(&org, inv_scale),
+                text_mid_point: pt_raw(&arc_line_point_m, inv_scale),
+                dimension_type: DimensionType::Ordinate,
+                actual_measurement: meas_m * inv_scale,
+                text: "<>".to_string(),
+                dimension_style_name: style_name,
+                is_ordinate_x_type: is_x,
+                is_at_user_defined_location: true,
+                ..Default::default()
+            };
+            EntityType::OrdinateDimension(OrdinateDimension {
+                dimension_base: base,
+                definition_point_2: pt_raw(&point_1_m, inv_scale),
+                definition_point_3: pt_raw(&arc_line_point_m, inv_scale),
+            })
+        }
+        other => {
+            return Err(DxfError::MutationError(format!(
+                "CreateDimensionExtended subtype '{other}' unsupported in headless DXF"
+            )));
+        }
+    };
+    let mut ent = Entity::new(specific);
+    ent.common = make_common(layer, color_index);
+    created.push(ensure_unique_handles_on_add(drawing, ent));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_dimension_chain_or_baseline(
+    drawing: &mut Drawing,
+    scale: f64,
+    inv_scale: f64,
+    mode: &str,
+    points_m: Option<&[[f64; 3]]>,
+    target_polyline_handle: Option<&str>,
+    offset_dir_angle_deg: f64,
+    first_line_offset_m: f64,
+    stack_spacing_m: f64,
+    dim_style: Option<&str>,
+    layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let style_name = dim_style.unwrap_or("STANDARD").to_string();
+    let pts: Vec<[f64; 3]> = if let Some(ps) = points_m {
+        ps.to_vec()
+    } else if let Some(ph) = target_polyline_handle {
+        let nh = normalize_handle(ph);
+        let ent = drawing
+            .entities()
+            .find(|e| format!("{:X}", e.common.handle.0) == nh)
+            .ok_or_else(|| {
+                DxfError::MutationError(format!("target_polyline_handle '{ph}' not found"))
+            })?;
+        let cad = convert_dxf_entity(ent, scale, &GeometricTolerance::default())?;
+        match cad.kind {
+            DxfCadEntityKind::LwPolyline { vertices, .. } => {
+                vertices.into_iter().map(|v| [v.x_m, v.y_m, 0.0]).collect()
+            }
+            _ => {
+                return Err(DxfError::MutationError(format!(
+                    "target_polyline_handle '{ph}' is not an LWPOLYLINE"
+                )));
+            }
+        }
+    } else {
+        return Err(DxfError::MutationError(
+            "CreateDimensionChainOrBaseline requires points_m or target_polyline_handle".into(),
+        ));
+    };
+
+    let rad = offset_dir_angle_deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let axis = [c, s];
+    let perp = [-s, c];
+
+    let mut add_rot_dim = |a: [f64; 3], b: [f64; 3], line_offset: f64| -> f64 {
+        let proj_a = a[0] * axis[0] + a[1] * axis[1];
+        let proj_b = b[0] * axis[0] + b[1] * axis[1];
+        let meas_m = (proj_b - proj_a).abs();
+        let mid_pt = [
+            0.5 * (a[0] + b[0]) + perp[0] * line_offset,
+            0.5 * (a[1] + b[1]) + perp[1] * line_offset,
+            0.5 * (a[2] + b[2]),
+        ];
+        let base = DimensionBase {
+            definition_point_1: pt_raw(&mid_pt, inv_scale),
+            text_mid_point: pt_raw(&mid_pt, inv_scale),
+            dimension_type: DimensionType::RotatedHorizontalOrVertical,
+            actual_measurement: meas_m * inv_scale,
+            text: "<>".to_string(),
+            dimension_style_name: style_name.clone(),
+            is_at_user_defined_location: true,
+            ..Default::default()
+        };
+        let rot_dim = RotatedDimension {
+            dimension_base: base,
+            definition_point_2: pt_raw(&a, inv_scale),
+            definition_point_3: pt_raw(&b, inv_scale),
+            rotation_angle: offset_dir_angle_deg,
+            ..Default::default()
+        };
+        let mut ent = Entity::new(EntityType::RotatedDimension(rot_dim));
+        ent.common = make_common(layer, color_index);
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+        meas_m
+    };
+
+    if mode == "baseline" {
+        for (idx, p) in pts.iter().skip(1).enumerate() {
+            let off = first_line_offset_m + (idx as f64) * stack_spacing_m;
+            let _ = add_rot_dim(pts[0], *p, off);
+        }
+    } else if mode == "polyline_exterior_auto" && pts.len() >= 3 {
+        let mut bay_sum = 0.0;
+        let n = pts.len();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            let seg = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            if seg <= 1e-6 {
+                continue;
+            }
+            let base = DimensionBase {
+                definition_point_1: pt_raw(&b, inv_scale),
+                text_mid_point: pt_raw(
+                    &[
+                        0.5 * (a[0] + b[0]),
+                        0.5 * (a[1] + b[1]) + first_line_offset_m,
+                        0.0,
+                    ],
+                    inv_scale,
+                ),
+                dimension_type: DimensionType::Aligned,
+                actual_measurement: seg * inv_scale,
+                text: "<>".to_string(),
+                dimension_style_name: style_name.clone(),
+                is_at_user_defined_location: true,
+                ..Default::default()
+            };
+            let rot = RotatedDimension {
+                dimension_base: base,
+                definition_point_2: pt_raw(&a, inv_scale),
+                definition_point_3: pt_raw(&b, inv_scale),
+                ..Default::default()
+            };
+            let mut ent = Entity::new(EntityType::RotatedDimension(rot));
+            ent.common = make_common(layer, color_index);
+            created.push(ensure_unique_handles_on_add(drawing, ent));
+            bay_sum += seg;
+        }
+        let _ = bay_sum;
+    } else {
+        let mut bay_sum = 0.0;
+        for w in pts.windows(2) {
+            bay_sum += add_rot_dim(w[0], w[1], first_line_offset_m);
+        }
+        if mode == "chain_with_overall" && pts.len() >= 3 {
+            let overall = add_rot_dim(
+                pts[0],
+                *pts.last().unwrap(),
+                first_line_offset_m + stack_spacing_m,
+            );
+            let tol = (pts.len() as f64) * 1e-5;
+            if (bay_sum - overall).abs() > tol {
+                return Err(DxfError::MutationError(format!(
+                    "chain_with_overall bay sum {bay_sum:.6} != overall {overall:.6} along angle {offset_dir_angle_deg}°"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_leader_or_mleader(
+    drawing: &mut Drawing,
+    raw_hatches: &[RawHatchEntity],
+    raw_unsupported: &mut Vec<RawPreservedEntity>,
+    inv_scale: f64,
+    sub_kind: &str,
+    arrow_points_m: &[[f64; 3]],
+    landing_point_m: [f64; 3],
+    dogleg_length_m: f64,
+    text_value: Option<&str>,
+    text_height_m: f64,
+    layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) {
+    ensure_dxf_min_r14(drawing);
+    let mut annot_handle = String::new();
+    if sub_kind == "leader" {
+        if let Some(tv) = text_value {
+            let txt = Text {
+                value: tv.to_string(),
+                location: pt_raw(
+                    &[
+                        landing_point_m[0] + dogleg_length_m,
+                        landing_point_m[1],
+                        landing_point_m[2],
+                    ],
+                    inv_scale,
+                ),
+                text_height: text_height_m * inv_scale,
+                ..Default::default()
+            };
+            let mut ent = Entity::new(EntityType::Text(txt));
+            ent.common = make_common(layer, color_index);
+            annot_handle = ensure_unique_handles_on_add(drawing, ent);
+            created.push(annot_handle.clone());
+        }
+        let handle = allocate_next_raw_handle(drawing, raw_hatches, raw_unsupported);
+        let arrow = arrow_points_m[0];
+        let mut pairs = vec![
+            DxfRawCodePair {
+                code: 5,
+                value: handle.clone(),
+            },
+            DxfRawCodePair {
+                code: 100,
+                value: "AcDbEntity".into(),
+            },
+            DxfRawCodePair {
+                code: 8,
+                value: layer.into(),
+            },
+            DxfRawCodePair {
+                code: 100,
+                value: "AcDbLeader".into(),
+            },
+            DxfRawCodePair {
+                code: 3,
+                value: "STANDARD".into(),
+            },
+            DxfRawCodePair {
+                code: 71,
+                value: "1".into(),
+            },
+            DxfRawCodePair {
+                code: 72,
+                value: "0".into(),
+            },
+            DxfRawCodePair {
+                code: 73,
+                value: "0".into(),
+            },
+            DxfRawCodePair {
+                code: 76,
+                value: "2".into(),
+            },
+            DxfRawCodePair {
+                code: 10,
+                value: format!("{}", arrow[0] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 20,
+                value: format!("{}", arrow[1] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 30,
+                value: format!("{}", arrow[2] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 10,
+                value: format!("{}", landing_point_m[0] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 20,
+                value: format!("{}", landing_point_m[1] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 30,
+                value: format!("{}", landing_point_m[2] * inv_scale),
+            },
+        ];
+        if !annot_handle.is_empty() {
+            pairs.push(DxfRawCodePair {
+                code: 340,
+                value: annot_handle,
+            });
+        }
+        raw_unsupported.push(RawPreservedEntity {
+            entity_type: "LEADER".into(),
+            handle: Some(handle.clone()),
+            layer: layer.into(),
+            owner_handle: None,
+            in_block_name: None,
+            sequence_index: usize::MAX,
+            prev_entity_handle: None,
+            next_entity_handle: None,
+            raw_pairs: pairs,
+        });
+        created.push(handle);
+    } else {
+        let handle = allocate_next_raw_handle(drawing, raw_hatches, raw_unsupported);
+        let mut pairs = vec![
+            DxfRawCodePair {
+                code: 5,
+                value: handle.clone(),
+            },
+            DxfRawCodePair {
+                code: 100,
+                value: "AcDbEntity".into(),
+            },
+            DxfRawCodePair {
+                code: 8,
+                value: layer.into(),
+            },
+            DxfRawCodePair {
+                code: 100,
+                value: "AcDbMLeader".into(),
+            },
+            DxfRawCodePair {
+                code: 300,
+                value: "CONTEXT_DATA{".into(),
+            },
+            DxfRawCodePair {
+                code: 40,
+                value: format!("{}", text_height_m * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 10,
+                value: format!("{}", landing_point_m[0] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 20,
+                value: format!("{}", landing_point_m[1] * inv_scale),
+            },
+            DxfRawCodePair {
+                code: 30,
+                value: format!("{}", landing_point_m[2] * inv_scale),
+            },
+        ];
+        if let Some(tv) = text_value {
+            pairs.push(DxfRawCodePair {
+                code: 304,
+                value: tv.to_string(),
+            });
+        }
+        for ap in arrow_points_m {
+            pairs.push(DxfRawCodePair {
+                code: 12,
+                value: format!("{}", ap[0] * inv_scale),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 22,
+                value: format!("{}", ap[1] * inv_scale),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 32,
+                value: format!("{}", ap[2] * inv_scale),
+            });
+        }
+        pairs.push(DxfRawCodePair {
+            code: 301,
+            value: "}".into(),
+        });
+        raw_unsupported.push(RawPreservedEntity {
+            entity_type: "MULTILEADER".into(),
+            handle: Some(handle.clone()),
+            layer: layer.into(),
+            owner_handle: None,
+            in_block_name: None,
+            sequence_index: usize::MAX,
+            prev_entity_handle: None,
+            next_entity_handle: None,
+            raw_pairs: pairs,
+        });
+        created.push(handle);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_table_dxf(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    insertion_point_m: [f64; 3],
+    title: Option<&str>,
+    headers: &[String],
+    table_rows: &[Vec<String>],
+    column_widths_m: &[f64],
+    row_height_m: f64,
+    text_height_m: f64,
+    layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) {
+    let mut all_rows: Vec<Vec<String>> = Vec::new();
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        let mut t_row = vec![t.trim().to_string()];
+        t_row.resize(headers.len(), String::new());
+        all_rows.push(t_row);
+    }
+    all_rows.push(headers.to_vec());
+    all_rows.extend(table_rows.iter().cloned());
+
+    let x0 = insertion_point_m[0];
+    let y0 = insertion_point_m[1];
+    let z0 = insertion_point_m[2];
+    let total_w: f64 = column_widths_m.iter().sum();
+    let num_rows = all_rows.len();
+
+    // Horizontal grid lines top-down
+    for r in 0..=num_rows {
+        let y = y0 - (r as f64) * row_height_m;
+        let line = Line::new(
+            pt_raw(&[x0, y, z0], inv_scale),
+            pt_raw(&[x0 + total_w, y, z0], inv_scale),
+        );
+        let mut ent = Entity::new(EntityType::Line(line));
+        ent.common = make_common(layer, color_index);
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+    }
+    // Vertical grid lines left-to-right
+    let mut cur_x = x0;
+    let bottom_y = y0 - (num_rows as f64) * row_height_m;
+    for c in 0..=column_widths_m.len() {
+        let line = Line::new(
+            pt_raw(&[cur_x, y0, z0], inv_scale),
+            pt_raw(&[cur_x, bottom_y, z0], inv_scale),
+        );
+        let mut ent = Entity::new(EntityType::Line(line));
+        ent.common = make_common(layer, color_index);
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+        if c < column_widths_m.len() {
+            cur_x += column_widths_m[c];
+        }
+    }
+    // Cell TEXT entities placed cleanly inside each cell rectangle
+    for (r_idx, row) in all_rows.iter().enumerate() {
+        let cell_y = y0 - (r_idx as f64 + 0.65) * row_height_m;
+        let mut cx = x0;
+        for (c_idx, val) in row.iter().enumerate() {
+            if !val.trim().is_empty() {
+                let txt = Text {
+                    value: val.clone(),
+                    location: pt_raw(&[cx + 0.1 * column_widths_m[c_idx], cell_y, z0], inv_scale),
+                    text_height: text_height_m * inv_scale,
+                    ..Default::default()
+                };
+                let mut ent = Entity::new(EntityType::Text(txt));
+                ent.common = make_common(layer, color_index);
+                created.push(ensure_unique_handles_on_add(drawing, ent));
+            }
+            cx += column_widths_m[c_idx];
+        }
+    }
+}
+
+enum HatchLoopSpec {
+    Polyline(Vec<DxfVertex2D>),
+    Circle {
+        center_x: f64,
+        center_y: f64,
+        radius: f64,
+    },
+}
+
+fn extract_closed_hatch_loop_from_handle(
+    drawing: &Drawing,
+    scale: f64,
+    handle: &str,
+) -> Result<HatchLoopSpec, DxfError> {
+    let nh = normalize_handle(handle);
+    let ent = drawing
+        .entities()
+        .find(|e| format!("{:X}", e.common.handle.0) == nh)
+        .ok_or_else(|| DxfError::MutationError(format!("Boundary handle '{handle}' not found")))?;
+    let cad = convert_dxf_entity(ent, scale, &GeometricTolerance::default())?;
+    match cad.kind {
+        DxfCadEntityKind::LwPolyline {
+            vertices,
+            is_closed,
+            ..
+        } if is_closed && vertices.len() >= 3 => Ok(HatchLoopSpec::Polyline(vertices)),
+        DxfCadEntityKind::Circle {
+            center, radius_m, ..
+        } => Ok(HatchLoopSpec::Circle {
+            center_x: center.x.value(),
+            center_y: center.y.value(),
+            radius: radius_m,
+        }),
+        _ => Err(DxfError::MutationError(format!(
+            "Boundary handle '{handle}' must be a closed LWPOLYLINE (>=3 vertices) or CIRCLE for HATCH loop"
+        ))),
+    }
+}
+
+fn append_hatch_loop_pairs(
+    pairs: &mut Vec<DxfRawCodePair>,
+    loop_spec: &HatchLoopSpec,
+    is_outer: bool,
+    inv_scale: f64,
+) {
+    let flag_base = if is_outer { 1 } else { 16 };
+    match loop_spec {
+        HatchLoopSpec::Polyline(verts) => {
+            let has_bulge = verts.iter().any(|v| v.bulge.abs() > 1e-9);
+            pairs.push(DxfRawCodePair {
+                code: 92,
+                value: format!("{}", flag_base | 2),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 72,
+                value: if has_bulge { "1" } else { "0" }.to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 73,
+                value: "1".to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 93,
+                value: verts.len().to_string(),
+            });
+            for v in verts {
+                pairs.push(DxfRawCodePair {
+                    code: 10,
+                    value: format!("{}", v.x_m * inv_scale),
+                });
+                pairs.push(DxfRawCodePair {
+                    code: 20,
+                    value: format!("{}", v.y_m * inv_scale),
+                });
+                if has_bulge {
+                    pairs.push(DxfRawCodePair {
+                        code: 42,
+                        value: format!("{}", v.bulge),
+                    });
+                }
+            }
+            pairs.push(DxfRawCodePair {
+                code: 97,
+                value: "0".to_string(),
+            });
+        }
+        HatchLoopSpec::Circle {
+            center_x,
+            center_y,
+            radius,
+        } => {
+            pairs.push(DxfRawCodePair {
+                code: 92,
+                value: format!("{flag_base}"),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 93,
+                value: "1".to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 72,
+                value: "2".to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 10,
+                value: format!("{}", center_x * inv_scale),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 20,
+                value: format!("{}", center_y * inv_scale),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 40,
+                value: format!("{}", radius * inv_scale),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 50,
+                value: "0.0".to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 51,
+                value: "360.0".to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 73,
+                value: "1".to_string(),
+            });
+            pairs.push(DxfRawCodePair {
+                code: 97,
+                value: "0".to_string(),
+            });
+        }
+    }
+}
+
+fn rebuild_raw_hatch_header_pairs(h: &mut RawHatchEntity) {
+    let mut out = Vec::new();
+    let mut skip_codes = false;
+    for p in &h.raw_pairs {
+        match p.code {
+            5 | 8 | 2 | 70 | 71 | 75 | 52 | 41 => {
+                skip_codes = false;
+            }
+            _ => {
+                if !skip_codes {
+                    out.push(p.clone());
+                }
+            }
+        }
+    }
+    let mut prefix = Vec::new();
+    if let Some(ref handle) = h.handle {
+        prefix.push(DxfRawCodePair {
+            code: 5,
+            value: handle.clone(),
+        });
+    }
+    prefix.push(DxfRawCodePair {
+        code: 100,
+        value: "AcDbEntity".to_string(),
+    });
+    prefix.push(DxfRawCodePair {
+        code: 8,
+        value: h.layer.clone(),
+    });
+    if let Some(c) = h.color_index {
+        prefix.push(DxfRawCodePair {
+            code: 62,
+            value: c.to_string(),
+        });
+    }
+    prefix.push(DxfRawCodePair {
+        code: 100,
+        value: "AcDbHatch".to_string(),
+    });
+    prefix.push(DxfRawCodePair {
+        code: 2,
+        value: h.pattern_name.clone(),
+    });
+    prefix.push(DxfRawCodePair {
+        code: 70,
+        value: if h.solid_fill { "1" } else { "0" }.to_string(),
+    });
+    prefix.push(DxfRawCodePair {
+        code: 71,
+        value: if h.associative { "1" } else { "0" }.to_string(),
+    });
+    // Preserve loop pairs after code 91 (inclusive) and pattern metadata
+    let tail: Vec<DxfRawCodePair> = out
+        .into_iter()
+        .filter(|p| p.code != 100 && p.code != 62)
+        .collect();
+    prefix.push(DxfRawCodePair {
+        code: 75,
+        value: h.hatch_style.to_string(),
+    });
+    prefix.push(DxfRawCodePair {
+        code: 52,
+        value: format!("{}", h.angle_deg),
+    });
+    prefix.push(DxfRawCodePair {
+        code: 41,
+        value: format!("{}", h.scale_or_spacing),
+    });
+    prefix.extend(tail);
+    h.raw_pairs = prefix;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_create_hatch_dxf(
+    drawing: &mut Drawing,
+    raw_hatches: &mut Vec<RawHatchEntity>,
+    raw_unsupported: &[RawPreservedEntity],
+    scale: f64,
+    inv_scale: f64,
+    outer_handles: &[String],
+    island_handles: &[String],
+    pattern_name: &str,
+    pattern_scale: f64,
+    pattern_angle_deg: f64,
+    associative: bool,
+    hatch_style_str: &str,
+    layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    ensure_dxf_min_r14(drawing);
+    let mut loops = Vec::new();
+    for h in outer_handles {
+        loops.push((
+            extract_closed_hatch_loop_from_handle(drawing, scale, h)?,
+            true,
+        ));
+    }
+    for h in island_handles {
+        loops.push((
+            extract_closed_hatch_loop_from_handle(drawing, scale, h)?,
+            false,
+        ));
+    }
+
+    let handle = allocate_next_raw_handle(drawing, raw_hatches, raw_unsupported);
+    let solid_fill = pattern_name.eq_ignore_ascii_case("SOLID");
+    let hatch_style = match hatch_style_str.to_ascii_lowercase().as_str() {
+        "outer" => 1,
+        "ignore" => 2,
+        _ => 0,
+    };
+
+    let mut pairs = vec![
+        DxfRawCodePair {
+            code: 5,
+            value: handle.clone(),
+        },
+        DxfRawCodePair {
+            code: 100,
+            value: "AcDbEntity".into(),
+        },
+        DxfRawCodePair {
+            code: 8,
+            value: layer.into(),
+        },
+    ];
+    if let Some(c) = color_index {
+        pairs.push(DxfRawCodePair {
+            code: 62,
+            value: c.to_string(),
+        });
+    }
+    pairs.extend([
+        DxfRawCodePair {
+            code: 100,
+            value: "AcDbHatch".into(),
+        },
+        DxfRawCodePair {
+            code: 10,
+            value: "0.0".into(),
+        },
+        DxfRawCodePair {
+            code: 20,
+            value: "0.0".into(),
+        },
+        DxfRawCodePair {
+            code: 30,
+            value: "0.0".into(),
+        },
+        DxfRawCodePair {
+            code: 210,
+            value: "0.0".into(),
+        },
+        DxfRawCodePair {
+            code: 220,
+            value: "0.0".into(),
+        },
+        DxfRawCodePair {
+            code: 230,
+            value: "1.0".into(),
+        },
+        DxfRawCodePair {
+            code: 2,
+            value: pattern_name.to_string(),
+        },
+        DxfRawCodePair {
+            code: 70,
+            value: if solid_fill { "1" } else { "0" }.into(),
+        },
+        DxfRawCodePair {
+            code: 71,
+            value: if associative { "1" } else { "0" }.into(),
+        },
+        DxfRawCodePair {
+            code: 91,
+            value: loops.len().to_string(),
+        },
+    ]);
+    for (spec, is_outer) in &loops {
+        append_hatch_loop_pairs(&mut pairs, spec, *is_outer, inv_scale);
+    }
+    pairs.extend([
+        DxfRawCodePair {
+            code: 75,
+            value: hatch_style.to_string(),
+        },
+        DxfRawCodePair {
+            code: 76,
+            value: "1".into(),
+        },
+        DxfRawCodePair {
+            code: 52,
+            value: format!("{pattern_angle_deg}"),
+        },
+        DxfRawCodePair {
+            code: 41,
+            value: format!("{pattern_scale}"),
+        },
+        DxfRawCodePair {
+            code: 98,
+            value: "0".into(),
+        },
+    ]);
+
+    raw_hatches.push(RawHatchEntity {
+        handle: Some(handle.clone()),
+        layer: layer.to_string(),
+        color_index,
+        pattern_name: pattern_name.to_string(),
+        solid_fill,
+        associative,
+        hatch_style,
+        angle_deg: pattern_angle_deg,
+        scale_or_spacing: pattern_scale,
+        elevation_raw: 0.0,
+        normal: [0.0, 0.0, 1.0],
+        boundary_loop_count: loops.len(),
+        seed_point_count: 0,
+        raw_bounds: None,
+        in_block_name: None,
+        sequence_index: usize::MAX,
+        prev_entity_handle: None,
+        next_entity_handle: None,
+        raw_pairs: pairs,
+    });
+    created.push(handle);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_edit_hatch_dxf(
+    raw_hatches: &mut [RawHatchEntity],
+    inv_scale: f64,
+    handles: &[String],
+    pattern_name: Option<&str>,
+    pattern_scale: Option<f64>,
+    pattern_angle_deg: Option<f64>,
+    hatch_style: Option<&str>,
+    origin_pt_m: Option<[f64; 2]>,
+    associative: Option<bool>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let target_set = normalize_handle_set(handles);
+    let mut matched = 0usize;
+    for rh in raw_hatches.iter_mut() {
+        let Some(ref hh) = rh.handle else { continue };
+        let nh = normalize_handle(hh);
+        if !target_set.contains(&nh) {
+            continue;
+        }
+        matched += 1;
+        if let Some(pn) = pattern_name {
+            rh.pattern_name = pn.to_string();
+            rh.solid_fill = pn.eq_ignore_ascii_case("SOLID");
+        }
+        if let Some(ps) = pattern_scale {
+            rh.scale_or_spacing = ps;
+        }
+        if let Some(pa) = pattern_angle_deg {
+            rh.angle_deg = pa;
+        }
+        if let Some(hs) = hatch_style {
+            rh.hatch_style = match hs.to_ascii_lowercase().as_str() {
+                "outer" => 1,
+                "ignore" => 2,
+                _ => 0,
+            };
+        }
+        if let Some(assoc) = associative {
+            rh.associative = assoc;
+        }
+        if let Some(org) = origin_pt_m {
+            let ox = org[0] * inv_scale;
+            let oy = org[1] * inv_scale;
+            for (idx, p) in rh.raw_pairs.iter_mut().enumerate() {
+                if p.code == 98 {
+                    let _ = (idx, ox, oy);
+                    break;
+                }
+            }
+        }
+        rebuild_raw_hatch_header_pairs(rh);
+        modified.push(nh);
+    }
+    if matched != target_set.len() {
+        return Err(DxfError::MutationError(format!(
+            "EditHatch expected {} HATCH handle(s), found {matched}",
+            target_set.len()
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_hatch_boundary_reconstruct_or_edit(
+    drawing: &mut Drawing,
+    raw_hatches: &mut [RawHatchEntity],
+    scale: f64,
+    inv_scale: f64,
+    handle: &str,
+    sub_action: &str,
+    island_handles: &[String],
+    loop_index: Option<i32>,
+    reassociate_hatch: bool,
+    target_layer: Option<&str>,
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let _ = reassociate_hatch;
+    let nh = normalize_handle(handle);
+    let hatch_pos = raw_hatches
+        .iter()
+        .position(|h| {
+            h.handle
+                .as_deref()
+                .is_some_and(|s| normalize_handle(s) == nh)
+        })
+        .ok_or_else(|| DxfError::MutationError(format!("Hatch '{handle}' not found")))?;
+
+    if sub_action == "reconstruct_boundary_entities" {
+        let out_layer = target_layer
+            .map(str::to_string)
+            .unwrap_or_else(|| raw_hatches[hatch_pos].layer.clone());
+        // Extract polyline loops (92=.. with 72/73/93 + 10/20[/42]) or circle loop (72=2 with 10/20/40) from raw_pairs
+        let pairs = &raw_hatches[hatch_pos].raw_pairs;
+        let mut idx = 0usize;
+        let mut spawned = Vec::new();
+        while idx < pairs.len() {
+            if pairs[idx].code == 92 {
+                let btype = pairs[idx].value.trim().parse::<i32>().unwrap_or(0);
+                idx += 1;
+                if (btype & 2) != 0 {
+                    // Polyline loop
+                    let mut n_verts = 0usize;
+                    let mut pts = Vec::new();
+                    let mut bulges = Vec::new();
+                    let mut cx: Option<f64> = None;
+                    while idx < pairs.len()
+                        && pairs[idx].code != 97
+                        && pairs[idx].code != 92
+                        && pairs[idx].code != 75
+                    {
+                        match pairs[idx].code {
+                            93 => n_verts = pairs[idx].value.trim().parse::<usize>().unwrap_or(0),
+                            10 => cx = pairs[idx].value.trim().parse::<f64>().ok(),
+                            20 => {
+                                if let (Some(x), Ok(y)) =
+                                    (cx.take(), pairs[idx].value.trim().parse::<f64>())
+                                {
+                                    pts.push((x, y));
+                                    bulges.push(0.0);
+                                }
+                            }
+                            42 => {
+                                if let (Some(last), Ok(b)) =
+                                    (bulges.last_mut(), pairs[idx].value.trim().parse::<f64>())
+                                {
+                                    *last = b;
+                                }
+                            }
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    let _ = n_verts;
+                    if pts.len() >= 3 {
+                        let mut poly = LwPolyline::default();
+                        poly.set_is_closed(true);
+                        for ((x, y), b) in pts.into_iter().zip(bulges) {
+                            poly.vertices.push(LwPolylineVertex {
+                                x,
+                                y,
+                                bulge: b,
+                                ..Default::default()
+                            });
+                        }
+                        let mut ent = Entity::new(EntityType::LwPolyline(poly));
+                        ent.common = make_common(&out_layer, None);
+                        spawned.push(ent);
+                    }
+                } else {
+                    // Edge loop (check for circle edge code 72 == 2 or line edges code 72 == 1)
+                    let mut line_pts: Vec<(f64, f64)> = Vec::new();
+                    let mut cx = None;
+                    let mut cy = None;
+                    let mut cr = None;
+                    while idx < pairs.len()
+                        && pairs[idx].code != 97
+                        && pairs[idx].code != 92
+                        && pairs[idx].code != 75
+                    {
+                        match pairs[idx].code {
+                            10 => cx = pairs[idx].value.trim().parse::<f64>().ok(),
+                            20 => {
+                                cy = pairs[idx].value.trim().parse::<f64>().ok();
+                                if cr.is_none() {
+                                    if let (Some(px), Some(py)) = (cx, cy) {
+                                        line_pts.push((px, py));
+                                    }
+                                }
+                            }
+                            40 => cr = pairs[idx].value.trim().parse::<f64>().ok(),
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if let (Some(x), Some(y), Some(r)) = (cx, cy, cr) {
+                        let c = Circle::new(Point::new(x, y, 0.0), r);
+                        let mut ent = Entity::new(EntityType::Circle(c));
+                        ent.common = make_common(&out_layer, None);
+                        spawned.push(ent);
+                    } else if line_pts.len() >= 3 {
+                        let mut poly = LwPolyline::default();
+                        poly.set_is_closed(true);
+                        for (x, y) in line_pts {
+                            poly.vertices.push(LwPolylineVertex {
+                                x,
+                                y,
+                                ..Default::default()
+                            });
+                        }
+                        let mut ent = Entity::new(EntityType::LwPolyline(poly));
+                        ent.common = make_common(&out_layer, None);
+                        spawned.push(ent);
+                    }
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        if spawned.is_empty() {
+            return Err(DxfError::MutationError(format!(
+                "Hatch '{handle}' contains no reconstructible boundary loops"
+            )));
+        }
+        for ent in spawned {
+            created.push(ensure_unique_handles_on_add(drawing, ent));
+        }
+        return Ok(());
+    }
+
+    if sub_action == "add_island_loops" {
+        let mut added_pairs = Vec::new();
+        for ih in island_handles {
+            let spec = extract_closed_hatch_loop_from_handle(drawing, scale, ih)?;
+            append_hatch_loop_pairs(&mut added_pairs, &spec, false, inv_scale);
+        }
+        let rh = &mut raw_hatches[hatch_pos];
+        let new_count = rh.boundary_loop_count + island_handles.len();
+        rh.boundary_loop_count = new_count;
+        if let Some(pos_75) = rh.raw_pairs.iter().position(|p| p.code == 75) {
+            rh.raw_pairs.splice(pos_75..pos_75, added_pairs);
+        } else {
+            rh.raw_pairs.extend(added_pairs);
+        }
+        for p in &mut rh.raw_pairs {
+            if p.code == 91 {
+                p.value = new_count.to_string();
+                break;
+            }
+        }
+        modified.push(nh);
+        return Ok(());
+    }
+
+    if sub_action == "remove_loop_at_index" {
+        let target_idx = loop_index.unwrap_or(-1);
+        let rh = &mut raw_hatches[hatch_pos];
+        if target_idx < 0
+            || (target_idx as usize) >= rh.boundary_loop_count
+            || rh.boundary_loop_count <= 1
+        {
+            return Err(DxfError::MutationError(format!(
+                "remove_loop_at_index invalid index {target_idx} on hatch with {} loop(s)",
+                rh.boundary_loop_count
+            )));
+        }
+        let mut cur_loop = -1isize;
+        let mut start_pair = None;
+        let mut end_pair = None;
+        for (i, p) in rh.raw_pairs.iter().enumerate() {
+            if p.code == 92 {
+                cur_loop += 1;
+                if cur_loop == target_idx as isize {
+                    start_pair = Some(i);
+                } else if cur_loop == (target_idx as isize) + 1 && start_pair.is_some() {
+                    end_pair = Some(i);
+                    break;
+                }
+            } else if start_pair.is_some() && p.code == 75 {
+                end_pair = Some(i);
+                break;
+            }
+        }
+        let s = start_pair
+            .ok_or_else(|| DxfError::MutationError("loop index not found in DXF pairs".into()))?;
+        let e = end_pair.unwrap_or(rh.raw_pairs.len());
+        rh.raw_pairs.drain(s..e);
+        rh.boundary_loop_count -= 1;
+        for p in &mut rh.raw_pairs {
+            if p.code == 91 {
+                p.value = rh.boundary_loop_count.to_string();
+                break;
+            }
+        }
+        modified.push(nh);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_boundary_trace_dxf(
+    drawing: &mut Drawing,
+    scale: f64,
+    inv_scale: f64,
+    seed_points_m: &[[f64; 3]],
+    layer_filter: Option<&[String]>,
+    detect_islands: bool,
+    fuzz_tolerance_m: f64,
+    target_layer: &str,
+    color_index: Option<i16>,
+    created: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let layer_set: Option<BTreeSet<String>> = layer_filter.map(|ls| {
+        ls.iter()
+            .map(|l| l.trim().to_ascii_uppercase())
+            .filter(|l| !l.is_empty())
+            .collect()
+    });
+    let tol = GeometricTolerance::default();
+    let mut curves = Vec::new();
+    for ent in drawing.entities() {
+        let cad = convert_dxf_entity(ent, scale, &tol)?;
+        if let Some(ref ls) = layer_set {
+            if !ls.contains(&cad.layer.to_ascii_uppercase()) {
+                continue;
+            }
+        }
+        if let Some(c) = crate::analysis::cad_entity_to_curve2d(&cad) {
+            curves.push(c);
+        }
+    }
+    let seeds: Vec<Pt2> = seed_points_m
+        .iter()
+        .map(|p| Pt2::new(p[0], p[1]))
+        .collect::<Result<_, _>>()
+        .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    let (traced, failed) =
+        trace_closed_boundary_loops_2d(&curves, &seeds, detect_islands, fuzz_tolerance_m)
+            .map_err(|e| DxfError::MutationError(e.to_string()))?;
+    if !failed.is_empty() {
+        return Err(DxfError::MutationError(format!(
+            "boundary_trace failed to enclose {} seed point(s): {:?}",
+            failed.len(),
+            failed
+        )));
+    }
+    for loop_res in traced {
+        let mut poly = LwPolyline::default();
+        poly.set_is_closed(true);
+        for v in loop_res.outer_vertices {
+            poly.vertices.push(LwPolylineVertex {
+                x: v.x * inv_scale,
+                y: v.y * inv_scale,
+                bulge: v.bulge,
+                ..Default::default()
+            });
+        }
+        let mut ent = Entity::new(EntityType::LwPolyline(poly));
+        ent.common = make_common(target_layer, color_index);
+        created.push(ensure_unique_handles_on_add(drawing, ent));
+    }
     Ok(())
 }

@@ -30,10 +30,15 @@ pub mod writer;
 pub use analysis::{
     analyze_dxf_intersections_and_osnaps, audit_dxf_layer_usage_and_orphans,
     audit_dxf_topology_gaps_overlaps_and_collisions, build_bom_engineering_table,
-    extract_dxf_block_attributes_bom, inspect_dxf_extents_and_outliers, DxfBbox2,
-    DxfBlockAttributeBomReport, DxfBomGroupRow, DxfCurveIntersection, DxfExtentsAndOutliersReport,
-    DxfExtractedBlockInstance, DxfLayerUsageAuditReport, DxfLayerUsageRecord,
-    DxfMeasureAndAnalyzeReport, DxfOsnapPoint, DxfOutlierEntityRecord, DxfTopologyQaReport,
+    build_extracted_engineering_table, extract_dxf_block_attributes_bom,
+    extract_dxf_table_to_engineering_table, find_text_pattern_spans, glob_match,
+    inspect_dxf_extents_and_outliers, replace_text_pattern, select_and_filter_dxf_entities,
+    validate_dxf_boundary_closure_and_islands, DxfBbox2, DxfBlockAttributeBomReport,
+    DxfBomGroupRow, DxfBoundaryClosureReport, DxfBoundaryGapDiagnostic, DxfCurveIntersection,
+    DxfExtentsAndOutliersReport, DxfExtractedBlockInstance, DxfFenceHit, DxfLayerUsageAuditReport,
+    DxfLayerUsageRecord, DxfMeasureAndAnalyzeReport, DxfOsnapPoint, DxfOutlierEntityRecord,
+    DxfSelectAndFilterReport, DxfSelectAndFilterRequest, DxfSelectionFilter,
+    DxfSelfIntersectionDiagnostic, DxfTableExtractReport, DxfTextMatchRecord, DxfTopologyQaReport,
 };
 pub use cad_model::{
     convert_dxf_entity, convert_raw_hatch, expand_block_hierarchy_checked,
@@ -45,7 +50,8 @@ pub use error::{DxfError, UnsupportedEntityWarning};
 pub use mutation::{
     apply_dxf_batch, compute_dxf_plan_sha256, preview_dxf_batch, DxfAttdefSpec,
     DxfBatchApplyReport, DxfBatchApplyRequest, DxfBatchPreviewRequest, DxfBatchPreviewResponse,
-    DxfBlockAttributeUpdate, DxfChunkExecutionRecord, DxfMutationOp, ALLOWED_DRAFTING_SYSVARS,
+    DxfBlockAttributeUpdate, DxfChunkExecutionRecord, DxfModifyWhereAction, DxfMutationOp,
+    DxfTableCellPatch, DxfTableMergeRange, ALLOWED_DRAFTING_SYSVARS,
     DEFAULT_DXF_MUTATION_CHUNK_SIZE, DXF_BATCH_APPLY_TOKEN_DOMAIN, MAX_DXF_BATCH_TOTAL_OPERATIONS,
     MAX_DXF_MUTATION_CHUNK_SIZE,
 };

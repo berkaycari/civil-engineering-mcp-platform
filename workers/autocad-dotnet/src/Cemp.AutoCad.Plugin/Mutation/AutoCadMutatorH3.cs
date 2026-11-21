@@ -64,6 +64,7 @@ public static partial class AutoCadMutatorH3
                     throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
                 }
                 ValidateCadX1Preview(db, tr, bt, op);
+                ValidateCadX3Preview(db, tr, bt, lt, ltt, op);
                 if (op.Handles is not null)
                 {
                     bool isTransform = op.Op is "move" or "copy" or "rotate" or "scale" or "mirror";
@@ -292,6 +293,9 @@ public static partial class AutoCadMutatorH3
                     {
                         tr.Abort();
                     }
+                    string errMsg = ex is HostExecutionException hex
+                        ? $"{hex.ErrorCode}: {hex.Message}"
+                        : ex.Message;
                     chunkRecords.Add(new AutoCadEditChunkRecordDto
                     {
                         ChunkIndex = cIdx,
@@ -301,7 +305,7 @@ public static partial class AutoCadMutatorH3
                         CreatedHandles = committed ? cCreated : [],
                         ModifiedHandles = committed ? cModified : [],
                         ErasedHandles = committed ? cErased : [],
-                        Error = ex.Message
+                        Error = errMsg
                     });
 
                     if (committed)
@@ -322,7 +326,7 @@ public static partial class AutoCadMutatorH3
                         GloballyAtomic = totalChunks == 1,
                         ReconciliationRequired = anyCommitted,
                         ReadbackVerified = false,
-                        VerificationSummary = ex.Message,
+                        VerificationSummary = errMsg,
                         ChunkCount = totalChunks,
                         CreatedHandles = allCreated,
                         ModifiedHandles = allModified,
@@ -422,7 +426,7 @@ public static partial class AutoCadMutatorH3
     }
 
 #if AUTOCAD_SDK_AVAILABLE
-    private static ObjectId ResolveEntityId(Database db, string handleStr)
+    internal static ObjectId ResolveEntityId(Database db, string handleStr)
     {
         if (!long.TryParse(handleStr, System.Globalization.NumberStyles.HexNumber, null, out long handleVal))
         {
@@ -835,6 +839,7 @@ public static partial class AutoCadMutatorH3
                 }
             }
             SnapshotCadX1Auxiliary(db, tr, op, entities, ref blocks);
+            SnapshotCadX3Auxiliary(db, tr, op, entities);
             if ((op.Op is "create_layer" or "set_layer_properties") && !string.IsNullOrWhiteSpace(op.Name) && lt.Has(op.Name!))
             {
                 if (tr.GetObject(lt[op.Name!], OpenMode.ForRead) is LayerTableRecord ltr)
@@ -918,6 +923,7 @@ public static partial class AutoCadMutatorH3
         Arc => "ARC",
         Polyline => "LWPOLYLINE",
         Polyline3d => "3DPOLY",
+        Table => "ACAD_TABLE",
         BlockReference => "INSERT",
         AttributeDefinition => "ATTDEF",
         DBText => "TEXT",
@@ -932,10 +938,13 @@ public static partial class AutoCadMutatorH3
         Xline => "XLINE",
         Solid => "SOLID",
         Region => "REGION",
+        Wipeout => "WIPEOUT",
+        MLeader => "MLEADER",
+        Leader => "LEADER",
         _ => ent.GetType().Name.ToUpperInvariant()
     };
 
-    private static EntityPostconditionSnapshot ReadEntitySnapshot(Transaction tr, Entity ent)
+    internal static EntityPostconditionSnapshot ReadEntitySnapshot(Transaction tr, Entity ent)
     {
         var snap = new EntityPostconditionSnapshot
         {
@@ -1030,6 +1039,22 @@ public static partial class AutoCadMutatorH3
                 snap.RegionPerimeter = reg.Perimeter;
                 snap.Normal = [reg.Normal.X, reg.Normal.Y, reg.Normal.Z];
                 break;
+            case Table tb:
+            {
+                snap.Normal = [tb.Normal.X, tb.Normal.Y, tb.Normal.Z];
+                snap.InsertionPoint = [tb.Position.X, tb.Position.Y, tb.Position.Z];
+                snap.TableRows = tb.Rows.Count;
+                snap.TableColumns = tb.Columns.Count;
+                var grid = new List<List<string>>(tb.Rows.Count);
+                for (int r = 0; r < tb.Rows.Count; r++)
+                {
+                    var row = new List<string>(tb.Columns.Count);
+                    for (int c = 0; c < tb.Columns.Count; c++) row.Add(tb.Cells[r, c].TextString ?? string.Empty);
+                    grid.Add(row);
+                }
+                snap.TableCells = grid;
+                break;
+            }
             case BlockReference bref:
             {
                 string bname = bref.Name;
@@ -1076,6 +1101,7 @@ public static partial class AutoCadMutatorH3
                 snap.TextPosition = [t.Position.X, t.Position.Y, t.Position.Z];
                 snap.TextValue = t.TextString;
                 snap.TextHeight = t.Height;
+                snap.TextStyleName = t.TextStyleName;
                 snap.RotationDeg = t.Rotation * (180.0 / Math.PI);
                 snap.Normal = [t.Normal.X, t.Normal.Y, t.Normal.Z];
                 break;
@@ -1083,6 +1109,9 @@ public static partial class AutoCadMutatorH3
                 snap.TextPosition = [mt.Location.X, mt.Location.Y, mt.Location.Z];
                 snap.TextValue = mt.Contents;
                 snap.TextHeight = mt.TextHeight;
+                snap.TextStyleName = mt.TextStyleName;
+                snap.TextWidth = mt.Width;
+                snap.BackgroundFillEnabled = mt.BackgroundFill;
                 snap.RotationDeg = mt.Rotation * (180.0 / Math.PI);
                 snap.Normal = [mt.Normal.X, mt.Normal.Y, mt.Normal.Z];
                 break;
@@ -1132,12 +1161,68 @@ public static partial class AutoCadMutatorH3
                             [dd.FarChordPoint.X, dd.FarChordPoint.Y, dd.FarChordPoint.Z]
                         ];
                         break;
+                    case Point3AngularDimension p3:
+                        snap.DimensionSubtype = "angular_3point";
+                        snap.DefinitionPoints =
+                        [
+                            [p3.CenterPoint.X, p3.CenterPoint.Y, p3.CenterPoint.Z],
+                            [p3.XLine1Point.X, p3.XLine1Point.Y, p3.XLine1Point.Z],
+                            [p3.XLine2Point.X, p3.XLine2Point.Y, p3.XLine2Point.Z]
+                        ];
+                        break;
+                    case LineAngularDimension2 la:
+                        snap.DimensionSubtype = "angular_2line";
+                        snap.DefinitionPoints =
+                        [
+                            [la.XLine1Start.X, la.XLine1Start.Y, la.XLine1Start.Z],
+                            [la.XLine1End.X, la.XLine1End.Y, la.XLine1End.Z],
+                            [la.XLine2Start.X, la.XLine2Start.Y, la.XLine2Start.Z],
+                            [la.XLine2End.X, la.XLine2End.Y, la.XLine2End.Z]
+                        ];
+                        break;
+                    case OrdinateDimension ord:
+                        snap.DimensionSubtype = ord.UsingXAxis ? "ordinate_x" : "ordinate_y";
+                        snap.DefinitionPoints =
+                        [
+                            [ord.Origin.X, ord.Origin.Y, ord.Origin.Z],
+                            [ord.DefiningPoint.X, ord.DefiningPoint.Y, ord.DefiningPoint.Z],
+                            [ord.LeaderEndPoint.X, ord.LeaderEndPoint.Y, ord.LeaderEndPoint.Z]
+                        ];
+                        break;
+                    case ArcDimension arcDim:
+                        snap.DimensionSubtype = "arc_length";
+                        snap.DefinitionPoints =
+                        [
+                            [arcDim.CenterPoint.X, arcDim.CenterPoint.Y, arcDim.CenterPoint.Z],
+                            [arcDim.XLine1Point.X, arcDim.XLine1Point.Y, arcDim.XLine1Point.Z],
+                            [arcDim.XLine2Point.X, arcDim.XLine2Point.Y, arcDim.XLine2Point.Z]
+                        ];
+                        break;
                     default:
                         snap.DimensionSubtype = "unsupported";
                         break;
                 }
                 break;
             }
+            case Hatch hatch:
+                ReadHatchSnapshot(hatch, snap);
+                break;
+            case MLeader ml:
+                snap.Normal = [ml.Normal.X, ml.Normal.Y, ml.Normal.Z];
+                snap.LeaderLineCount = ml.LeaderLineCount;
+                if (ml.ContentType == ContentType.MTextContent && ml.MText is not null)
+                {
+                    snap.TextValue = ml.MText.Contents;
+                    snap.TextHeight = ml.MText.TextHeight;
+                }
+                break;
+            case Leader ld:
+                snap.Normal = [ld.Normal.X, ld.Normal.Y, ld.Normal.Z];
+                snap.LeaderLineCount = 1;
+                break;
+            case Wipeout:
+                snap.Normal = [0.0, 0.0, 1.0];
+                break;
         }
         return snap;
     }

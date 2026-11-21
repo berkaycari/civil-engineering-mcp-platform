@@ -8,7 +8,7 @@ use crate::workers::autocad::{
     CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY, CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
     CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE, CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
     CAP_AUTOCAD_DRAWING_QUERY_ENTITIES, CAP_AUTOCAD_LAYER_STYLE_APPLY,
-    CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+    CAP_AUTOCAD_LAYER_STYLE_PREVIEW, CAP_AUTOCAD_SELECT_AND_FILTER,
 };
 use crate::workers::runtime::{PersistentWorkerSlot, WorkerExecutionRequest};
 use crate::workflows::autocad::{acquire_autocad_runtime, AutocadWorkflowError};
@@ -269,6 +269,159 @@ pub struct AutocadEditOpParams {
     pub snap_micro_gaps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_snap_gap: Option<f64>,
+    // CAD-X3 fields (must match AutoCadEditOpDto verbatim)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub where_filter: Option<cemp_dxf::DxfSelectionFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_match_count: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_resolved_handles_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_action: Option<cemp_dxf::DxfModifyWhereAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_frame: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_behind_target_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary_vertices: Option<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc_chord_length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_tag_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_position: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_with: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_regex: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_sensitive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_mtext_inline_formatting: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_whitespace: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_dimension_prefix_suffix: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification_or_attachment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_mask_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_scale_factor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_aci_color: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex_or_origin: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_2_start: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_2_end: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc_line_point: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim_chain_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_polyline_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_direction_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line_offset: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_points: Option<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_point: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dogleg_length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_frame_box: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_block_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mleader_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_arrow_points: Option<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_leader_line_indices: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_rows: Option<Vec<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_widths: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_ranges: Option<Vec<cemp_dxf::DxfTableMergeRange>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_patches: Option<Vec<AutocadTableCellPatchParams>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_rows_at_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_rows_count: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_rows_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_rows_at_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_rows_count: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_boundary_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_island_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub associative: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_pt: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reassociate_hatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_points: Option<Vec<Vec<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_islands: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wipeout_frame_mode: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadTableCellPatchParams {
+    pub row: usize,
+    pub col: usize,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_height: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -793,6 +946,19 @@ pub struct AutocadMeasureAndAnalyzeParams {
     pub include_nested_blocks: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by_attribute_tags: Option<Vec<String>>,
+    // CAD-X3 (#57) Table extraction fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_window_min: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_window_max: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_row_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_table_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_unit_overrides: Option<BTreeMap<String, String>>,
 }
 
 impl Default for AutocadMeasureAndAnalyzeParams {
@@ -814,6 +980,12 @@ impl Default for AutocadMeasureAndAnalyzeParams {
             space: None,
             include_nested_blocks: None,
             group_by_attribute_tags: None,
+            table_handle: None,
+            grid_window_min: None,
+            grid_window_max: None,
+            header_row_index: None,
+            target_table_id: None,
+            column_unit_overrides: None,
         }
     }
 }
@@ -847,6 +1019,18 @@ struct AutocadMeasureAndAnalyzeWorkerRequest<'a> {
     include_nested_blocks: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     group_by_attribute_tags: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table_handle: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_window_min: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_window_max: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    header_row_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_table_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_unit_overrides: Option<&'a BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -879,6 +1063,15 @@ pub struct AutocadQaAndCompareParams {
     pub limit: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_empty_only: Option<bool>,
+    // CAD-X3 (#62) Boundary closure & island validation inputs
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_boundary_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_island_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_gap_search_distance: Option<f64>,
 }
 
 impl Default for AutocadQaAndCompareParams {
@@ -897,6 +1090,10 @@ impl Default for AutocadQaAndCompareParams {
             check_annotation_collisions: None,
             limit: None,
             include_empty_only: None,
+            outer_boundary_handles: None,
+            inner_island_handles: None,
+            layer_filter: None,
+            max_gap_search_distance: None,
         }
     }
 }
@@ -924,6 +1121,14 @@ struct AutocadQaAndCompareWorkerRequest<'a> {
     limit: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     include_empty_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outer_boundary_handles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inner_island_handles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_filter: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_gap_search_distance: Option<f64>,
 }
 
 fn parse_extend_mode(raw: Option<&str>) -> Result<ExtendMode, AutocadWorkflowError> {
@@ -968,7 +1173,9 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
 ) -> Result<serde_json::Value, AutocadWorkflowError> {
     if !matches!(
         params.action.as_str(),
-        "compute_intersections_and_osnaps" | "block_attribute_extract_bom"
+        "compute_intersections_and_osnaps"
+            | "block_attribute_extract_bom"
+            | "table_extract_to_engineering_table"
     ) {
         return Err(AutocadWorkflowError::OperationFailed(
             CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
@@ -985,6 +1192,37 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
                 e,
             )
         })?;
+
+        if params.action == "table_extract_to_engineering_table" {
+            let bbox = match (params.grid_window_min, params.grid_window_max) {
+                (Some(mn), Some(mx)) => Some(cemp_dxf::DxfBbox2 {
+                    min_x: mn[0],
+                    min_y: mn[1],
+                    max_x: mx[0],
+                    max_y: mx[1],
+                }),
+                _ => None,
+            };
+            let report = cemp_dxf::extract_dxf_table_to_engineering_table(
+                &safe_dxf,
+                unit_override,
+                params.table_handle.as_deref(),
+                bbox,
+                params.header_row_index.unwrap_or(0),
+                params
+                    .column_unit_overrides
+                    .as_ref()
+                    .unwrap_or(&BTreeMap::new()),
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
 
         if params.action == "block_attribute_extract_bom" {
             let report = cemp_dxf::extract_dxf_block_attributes_bom(
@@ -1070,6 +1308,12 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
         space: params.space.as_deref(),
         include_nested_blocks: params.include_nested_blocks,
         group_by_attribute_tags: params.group_by_attribute_tags.as_ref(),
+        table_handle: params.table_handle.as_deref(),
+        grid_window_min: params.grid_window_min,
+        grid_window_max: params.grid_window_max,
+        header_row_index: params.header_row_index,
+        target_table_id: params.target_table_id.as_deref(),
+        column_unit_overrides: params.column_unit_overrides.as_ref(),
     };
     let mut val = execute_autocad_worker_json(
         workspace,
@@ -1084,6 +1328,37 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
         &worker_payload,
     )
     .await?;
+
+    if params.action == "table_extract_to_engineering_table" {
+        if let Some(raw_cells_val) = val.get("raw_cells") {
+            if let Ok(raw_cells) = serde_json::from_value::<Vec<Vec<String>>>(raw_cells_val.clone())
+            {
+                let doc_label = params
+                    .target_table_id
+                    .as_deref()
+                    .or_else(|| val.get("document_id").and_then(|v| v.as_str()))
+                    .unwrap_or("autocad");
+                let empty_ov = BTreeMap::new();
+                let table = cemp_dxf::build_extracted_engineering_table(
+                    doc_label,
+                    &raw_cells,
+                    params.header_row_index.unwrap_or(0),
+                    params.column_unit_overrides.as_ref().unwrap_or(&empty_ov),
+                )
+                .map_err(|e| {
+                    AutocadWorkflowError::OperationFailed(
+                        CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                        e.to_string(),
+                    )
+                })?;
+                let tval = serde_json::to_value(table)
+                    .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()))?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("engineering_table".to_string(), tval);
+                }
+            }
+        }
+    }
 
     if params.action == "block_attribute_extract_bom" {
         if let Some(raw_rows) = val.get("aggregated_bom_rows") {
@@ -1117,7 +1392,9 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
 ) -> Result<serde_json::Value, AutocadWorkflowError> {
     if !matches!(
         params.action.as_str(),
-        "topology_gaps_overlaps_and_collisions" | "layer_usage_and_orphan_audit"
+        "topology_gaps_overlaps_and_collisions"
+            | "layer_usage_and_orphan_audit"
+            | "boundary_validate_closure_and_islands"
     ) {
         return Err(AutocadWorkflowError::OperationFailed(
             CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
@@ -1138,6 +1415,28 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
         let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
             AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(), e)
         })?;
+
+        if params.action == "boundary_validate_closure_and_islands" {
+            let max_gap = params.max_gap_search_distance.unwrap_or(0.05);
+            let default_layers: Vec<String> = params.layer.iter().cloned().collect();
+            let lf = params.layer_filter.as_deref().unwrap_or(&default_layers);
+            let report = cemp_dxf::validate_dxf_boundary_closure_and_islands(
+                &safe_dxf,
+                unit_override,
+                params.outer_boundary_handles.as_deref().unwrap_or(&[]),
+                params.inner_island_handles.as_deref().unwrap_or(&[]),
+                lf,
+                max_gap,
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
 
         if params.action == "layer_usage_and_orphan_audit" {
             let report = cemp_dxf::audit_dxf_layer_usage_and_orphans(
@@ -1218,6 +1517,10 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
         check_annotation_collisions: params.check_annotation_collisions,
         limit: params.limit,
         include_empty_only: params.include_empty_only,
+        outer_boundary_handles: params.outer_boundary_handles.as_ref(),
+        inner_island_handles: params.inner_island_handles.as_ref(),
+        layer_filter: params.layer_filter.as_ref(),
+        max_gap_search_distance: params.max_gap_search_distance,
     };
     execute_autocad_worker_json(
         workspace,
@@ -1637,4 +1940,315 @@ pub async fn apply_autocad_block_xref_workflow_with_slot(
     }
 
     Ok(value)
+}
+
+// =============================================================================
+// CAD-X3 Selection, Filter & Text Search (#16-#21, #48)
+// =============================================================================
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadSelectAndFilterParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    /// Optional workspace-contained DXF path for headless fallback selection without live AutoCAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf_fallback_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_drawing_fingerprint: Option<String>,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_pt: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_pt: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon_vertices: Option<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_fence: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_locked_layers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_index: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_color_bylayer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_linetype_bylayer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineweight: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_lineweight_bylayer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_any_bylayer_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_closed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_text_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_text_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension_subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_dimension_measurement: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dimension_measurement: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_dimension_overridden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute_predicates: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_regex: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_sensitive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_word: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spaces: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct AutocadSelectAndFilterWorkerRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_id: Option<&'a str>,
+    mode: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_pt: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_pt: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    polygon_vertices: Option<&'a Vec<[f64; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_fence: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_glob: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_filter: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entity_types: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclude_locked_layers: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_index: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_color_bylayer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linetype: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_linetype_bylayer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lineweight: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_lineweight_bylayer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_any_bylayer_override: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_closed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_regex: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_style: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_text_height: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_text_height: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimension_subtype: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_dimension_measurement: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_dimension_measurement: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_dimension_overridden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_name_glob: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attribute_predicates: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_regex: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    case_sensitive: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whole_word: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scopes: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spaces: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<usize>,
+}
+
+pub async fn select_and_filter_autocad_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadSelectAndFilterParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if !matches!(
+        params.mode.as_str(),
+        "window"
+            | "crossing_window"
+            | "window_polygon"
+            | "crossing_polygon"
+            | "by_visual_properties"
+            | "by_annotation_predicates"
+            | "text_find"
+    ) {
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_SELECT_AND_FILTER.to_string(),
+            format!("Unsupported selection mode '{}'", params.mode),
+        ));
+    }
+
+    if let Some(ref raw_dxf) = params.dxf_fallback_path {
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_SELECT_AND_FILTER.to_string(), e)
+        })?;
+        let req = cemp_dxf::DxfSelectAndFilterRequest {
+            unit_override,
+            expected_drawing_fingerprint: params.expected_drawing_fingerprint.clone(),
+            mode: params.mode.clone(),
+            filter: cemp_dxf::DxfSelectionFilter {
+                mode: Some(params.mode.clone()),
+                min_pt: params.min_pt,
+                max_pt: params.max_pt,
+                polygon_vertices: params.polygon_vertices.clone(),
+                is_fence: params.is_fence,
+                layer_glob: params.layer_glob.clone(),
+                layer_filter: params.layer_filter.clone(),
+                entity_types: params.entity_types.clone(),
+                exclude_locked_layers: params.exclude_locked_layers,
+                color_index: params.color_index,
+                is_color_bylayer: params.is_color_bylayer,
+                linetype: params.linetype.clone(),
+                is_linetype_bylayer: params.is_linetype_bylayer,
+                lineweight: params.lineweight,
+                is_lineweight_bylayer: params.is_lineweight_bylayer,
+                has_any_bylayer_override: params.has_any_bylayer_override,
+                is_closed: params.is_closed,
+                visible: params.visible,
+                text_regex: params.text_regex.clone(),
+                text_style: params.text_style.clone(),
+                min_text_height: params.min_text_height,
+                max_text_height: params.max_text_height,
+                dimension_subtype: params.dimension_subtype.clone(),
+                min_dimension_measurement: params.min_dimension_measurement,
+                max_dimension_measurement: params.max_dimension_measurement,
+                is_dimension_overridden: params.is_dimension_overridden,
+                block_name_glob: params.block_name_glob.clone(),
+                attribute_predicates: params.attribute_predicates.clone(),
+                space: params.space.clone(),
+            },
+            pattern: params.pattern.clone(),
+            is_regex: params.is_regex,
+            case_sensitive: params.case_sensitive,
+            whole_word: params.whole_word,
+            scopes: params.scopes.clone(),
+            spaces: params.spaces.clone(),
+            offset: params.offset,
+            limit: params.limit,
+        };
+        let report = cemp_dxf::select_and_filter_dxf_entities(&safe_dxf, &req).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_SELECT_AND_FILTER.to_string(),
+                e.to_string(),
+            )
+        })?;
+        return serde_json::to_value(report)
+            .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+    }
+
+    let worker_payload = AutocadSelectAndFilterWorkerRequest {
+        instance_id: params.instance_id.as_deref(),
+        document_id: params.document_id.as_deref(),
+        mode: &params.mode,
+        min_pt: params.min_pt,
+        max_pt: params.max_pt,
+        polygon_vertices: params.polygon_vertices.as_ref(),
+        is_fence: params.is_fence,
+        layer_glob: params.layer_glob.as_deref(),
+        layer_filter: params.layer_filter.as_ref(),
+        entity_types: params.entity_types.as_ref(),
+        exclude_locked_layers: params.exclude_locked_layers,
+        color_index: params.color_index,
+        is_color_bylayer: params.is_color_bylayer,
+        linetype: params.linetype.as_deref(),
+        is_linetype_bylayer: params.is_linetype_bylayer,
+        lineweight: params.lineweight,
+        is_lineweight_bylayer: params.is_lineweight_bylayer,
+        has_any_bylayer_override: params.has_any_bylayer_override,
+        is_closed: params.is_closed,
+        visible: params.visible,
+        text_regex: params.text_regex.as_deref(),
+        text_style: params.text_style.as_deref(),
+        min_text_height: params.min_text_height,
+        max_text_height: params.max_text_height,
+        dimension_subtype: params.dimension_subtype.as_deref(),
+        min_dimension_measurement: params.min_dimension_measurement,
+        max_dimension_measurement: params.max_dimension_measurement,
+        is_dimension_overridden: params.is_dimension_overridden,
+        block_name_glob: params.block_name_glob.as_deref(),
+        attribute_predicates: params.attribute_predicates.as_ref(),
+        space: params.space.as_deref(),
+        pattern: params.pattern.as_deref(),
+        is_regex: params.is_regex,
+        case_sensitive: params.case_sensitive,
+        whole_word: params.whole_word,
+        scopes: params.scopes.as_ref(),
+        spaces: params.spaces.as_ref(),
+        offset: params.offset,
+        limit: params.limit,
+    };
+    execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_SELECT_AND_FILTER,
+        PermissionContext {
+            granted_scope: PermissionScope::ReadOnly,
+            approved: false,
+            approval_reference: None,
+        },
+        30_000,
+        &worker_payload,
+    )
+    .await
 }

@@ -131,9 +131,9 @@ internal static class CadX2Tests
             ]
         }.Validate();
 
-        // 4. End-to-end WorkerHost IPC v1.1 dispatch across all new CAD-X2 capabilities (18 total)
+        // 4. End-to-end WorkerHost IPC v1.1 dispatch across all capabilities (19 total)
         var caps = AutoCadWorkerHost.GetAdvertisedCapabilities();
-        Require(caps.Count == 18, $"Expected 18 capabilities, got {caps.Count}");
+        Require(caps.Count == 19, $"Expected 19 capabilities, got {caps.Count}");
 
         string tmpDir = Path.Combine(Path.GetTempPath(), $"cemp_cadx2_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tmpDir);

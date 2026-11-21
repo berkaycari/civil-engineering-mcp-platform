@@ -1055,6 +1055,291 @@ public sealed class AutoCadEditOpDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? MaxSnapGap { get; set; }
 
+    // CAD-X3 Selection/Bulk, Wipeout/Revcloud, Text, Extended Dim, Leader, Table, Hatch, Boundary, DrawOrder fields
+    [JsonPropertyName("where_filter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadSelectionFilterDto? WhereFilter { get; set; }
+
+    [JsonPropertyName("expected_match_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ExpectedMatchCount { get; set; }
+
+    [JsonPropertyName("expected_resolved_handles_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedResolvedHandlesSha256 { get; set; }
+
+    [JsonPropertyName("set_action")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadModifyWhereActionDto? SetAction { get; set; }
+
+    [JsonPropertyName("show_frame")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ShowFrame { get; set; }
+
+    [JsonPropertyName("send_behind_target_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? SendBehindTargetHandles { get; set; }
+
+    [JsonPropertyName("boundary_vertices")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? BoundaryVertices { get; set; }
+
+    [JsonPropertyName("arc_chord_length")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ArcChordLength { get; set; }
+
+    [JsonPropertyName("revision_tag_text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RevisionTagText { get; set; }
+
+    [JsonPropertyName("tag_position")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? TagPosition { get; set; }
+
+    [JsonPropertyName("find_pattern")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FindPattern { get; set; }
+
+    [JsonPropertyName("replace_with")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReplaceWith { get; set; }
+
+    [JsonPropertyName("is_regex")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsRegex { get; set; }
+
+    [JsonPropertyName("case_sensitive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CaseSensitive { get; set; }
+
+    [JsonPropertyName("strip_mtext_inline_formatting")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? StripMtextInlineFormatting { get; set; }
+
+    [JsonPropertyName("trim_whitespace")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TrimWhitespace { get; set; }
+
+    [JsonPropertyName("allow_dimension_prefix_suffix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AllowDimensionPrefixSuffix { get; set; }
+
+    [JsonPropertyName("layer_filter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LayerFilter { get; set; }
+
+    [JsonPropertyName("scopes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Scopes { get; set; }
+
+    [JsonPropertyName("text_style")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TextStyle { get; set; }
+
+    [JsonPropertyName("width")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Width { get; set; }
+
+    [JsonPropertyName("justification_or_attachment")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? JustificationOrAttachment { get; set; }
+
+    [JsonPropertyName("background_mask_enabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? BackgroundMaskEnabled { get; set; }
+
+    [JsonPropertyName("background_scale_factor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? BackgroundScaleFactor { get; set; }
+
+    [JsonPropertyName("background_aci_color")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public short? BackgroundAciColor { get; set; }
+
+    [JsonPropertyName("vertex_or_origin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? VertexOrOrigin { get; set; }
+
+    [JsonPropertyName("line_2_start")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? Line2Start { get; set; }
+
+    [JsonPropertyName("line_2_end")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? Line2End { get; set; }
+
+    [JsonPropertyName("arc_line_point")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? ArcLinePoint { get; set; }
+
+    [JsonPropertyName("dim_style")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DimStyle { get; set; }
+
+    [JsonPropertyName("dim_chain_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DimChainMode { get; set; }
+
+    [JsonPropertyName("target_polyline_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetPolylineHandle { get; set; }
+
+    [JsonPropertyName("offset_direction_angle_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? OffsetDirectionAngleDeg { get; set; }
+
+    [JsonPropertyName("first_line_offset")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FirstLineOffset { get; set; }
+
+    [JsonPropertyName("stack_spacing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? StackSpacing { get; set; }
+
+    [JsonPropertyName("arrow_points")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? ArrowPoints { get; set; }
+
+    [JsonPropertyName("landing_point")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? LandingPoint { get; set; }
+
+    [JsonPropertyName("dogleg_length")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DoglegLength { get; set; }
+
+    [JsonPropertyName("text_frame_box")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TextFrameBox { get; set; }
+
+    [JsonPropertyName("content_block_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ContentBlockName { get; set; }
+
+    [JsonPropertyName("mleader_style")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MleaderStyle { get; set; }
+
+    [JsonPropertyName("handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Handle { get; set; }
+
+    [JsonPropertyName("add_arrow_points")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? AddArrowPoints { get; set; }
+
+    [JsonPropertyName("remove_leader_line_indices")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? RemoveLeaderLineIndices { get; set; }
+
+    [JsonPropertyName("title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; set; }
+
+    [JsonPropertyName("headers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Headers { get; set; }
+
+    [JsonPropertyName("table_rows")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<List<string>>? TableRows { get; set; }
+
+    [JsonPropertyName("column_widths")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double>? ColumnWidths { get; set; }
+
+    [JsonPropertyName("row_height")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? RowHeight { get; set; }
+
+    [JsonPropertyName("table_style")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TableStyle { get; set; }
+
+    [JsonPropertyName("merged_ranges")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadTableMergeRangeDto>? MergedRanges { get; set; }
+
+    [JsonPropertyName("cell_patches")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadTableCellPatchDto>? CellPatches { get; set; }
+
+    [JsonPropertyName("insert_rows_at_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? InsertRowsAtIndex { get; set; }
+
+    [JsonPropertyName("insert_rows_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? InsertRowsCount { get; set; }
+
+    [JsonPropertyName("insert_rows_height")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? InsertRowsHeight { get; set; }
+
+    [JsonPropertyName("delete_rows_at_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DeleteRowsAtIndex { get; set; }
+
+    [JsonPropertyName("delete_rows_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DeleteRowsCount { get; set; }
+
+    [JsonPropertyName("outer_boundary_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OuterBoundaryHandles { get; set; }
+
+    [JsonPropertyName("inner_island_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InnerIslandHandles { get; set; }
+
+    [JsonPropertyName("pattern_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PatternName { get; set; }
+
+    [JsonPropertyName("pattern_scale")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PatternScale { get; set; }
+
+    [JsonPropertyName("pattern_angle_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PatternAngleDeg { get; set; }
+
+    [JsonPropertyName("associative")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Associative { get; set; }
+
+    [JsonPropertyName("hatch_style")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HatchStyle { get; set; }
+
+    [JsonPropertyName("origin_pt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? OriginPt { get; set; }
+
+    [JsonPropertyName("loop_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LoopIndex { get; set; }
+
+    [JsonPropertyName("reassociate_hatch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReassociateHatch { get; set; }
+
+    [JsonPropertyName("seed_points")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double[]>? SeedPoints { get; set; }
+
+    [JsonPropertyName("detect_islands")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DetectIslands { get; set; }
+
+    [JsonPropertyName("reference_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReferenceHandle { get; set; }
+
+    [JsonPropertyName("wipeout_frame_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WipeoutFrameMode { get; set; }
+
     public static readonly HashSet<string> AllowedOps = new(StringComparer.Ordinal)
     {
         "create_layer", "set_layer_properties", "create_line", "create_circle", "create_arc", "create_lwpolyline",
@@ -1064,12 +1349,20 @@ public sealed class AutoCadEditOpDto
         "create_donut_or_solid2d", "create_region_2d",
         "trim_curves", "extend_curves", "fillet_curves", "chamfer_curves", "join_curves",
         "break_or_split_curve", "explode_entities", "polyline_edit_vertices",
-        "array_entities", "overkill_and_snap_endpoints"
+        "array_entities", "overkill_and_snap_endpoints",
+        "modify_where", "create_wipeout", "create_revision_cloud",
+        "text_replace_and_normalize", "text_edit_and_mask",
+        "create_dimension_extended", "create_dimension_chain_or_baseline",
+        "create_leader_or_mleader", "edit_mleader",
+        "create_table", "edit_table_cells",
+        "create_hatch", "edit_hatch", "hatch_boundary_reconstruct_or_edit",
+        "boundary_trace", "manage_draw_order_and_frames"
     };
 
     public static readonly HashSet<string> AllowedDimensionSubtypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "linear_or_aligned", "aligned", "rotated", "radial", "diameter"
+        "linear_or_aligned", "aligned", "rotated", "radial", "diameter",
+        "angular_3point", "angular_2line", "ordinate_x", "ordinate_y", "arc_length"
     };
 
     public void Validate()
@@ -1101,6 +1394,17 @@ public sealed class AutoCadEditOpDto
         if (FitPoints is not null) foreach (var p in FitPoints) ValidateFiniteArray(p, "fit_points[]");
         if (ControlPoints is not null) foreach (var p in ControlPoints) ValidateFiniteArray(p, "control_points[]");
         if (Corners is not null) foreach (var p in Corners) ValidateFiniteArray(p, "corners[]");
+        ValidateFiniteArray(TagPosition, "tag_position");
+        ValidateFiniteArray(VertexOrOrigin, "vertex_or_origin");
+        ValidateFiniteArray(Line2Start, "line_2_start");
+        ValidateFiniteArray(Line2End, "line_2_end");
+        ValidateFiniteArray(ArcLinePoint, "arc_line_point");
+        ValidateFiniteArray(LandingPoint, "landing_point");
+        ValidateFiniteArray(OriginPt, "origin_pt");
+        if (BoundaryVertices is not null) foreach (var p in BoundaryVertices) ValidateFiniteArray(p, "boundary_vertices[]");
+        if (ArrowPoints is not null) foreach (var p in ArrowPoints) ValidateFiniteArray(p, "arrow_points[]");
+        if (AddArrowPoints is not null) foreach (var p in AddArrowPoints) ValidateFiniteArray(p, "add_arrow_points[]");
+        if (SeedPoints is not null) foreach (var p in SeedPoints) ValidateFiniteArray(p, "seed_points[]");
 
         if (Radius.HasValue)
         {
@@ -1164,6 +1468,7 @@ public sealed class AutoCadEditOpDto
             }
         }
         ValidateCadX1Op();
+        CadX3ValidationHelper.ValidateCadX3Op(this);
         if (Vertices is not null)
         {
             foreach (var v in Vertices) v.Validate();
@@ -2063,11 +2368,53 @@ public sealed class AutoCadMeasureAndAnalyzeRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Space { get; set; }
 
+    // CAD-X3 (#57) Table extraction fields
+    [JsonPropertyName("table_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TableHandle { get; set; }
+
+    [JsonPropertyName("grid_window_min")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? GridWindowMin { get; set; }
+
+    [JsonPropertyName("grid_window_max")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? GridWindowMax { get; set; }
+
+    [JsonPropertyName("header_row_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? HeaderRowIndex { get; set; }
+
+    [JsonPropertyName("target_table_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetTableId { get; set; }
+
+    [JsonPropertyName("column_unit_overrides")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? ColumnUnitOverrides { get; set; }
+
     public void Validate()
     {
-        if (Action is not ("compute_intersections_and_osnaps" or "block_attribute_extract_bom"))
+        if (Action is not ("compute_intersections_and_osnaps" or "block_attribute_extract_bom" or "table_extract_to_engineering_table"))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_MEASURE_ACTION", $"Unsupported measure action '{Action}'.");
+        }
+        CadX2ValidationHelper.ValidateFiniteArray(GridWindowMin, "grid_window_min");
+        CadX2ValidationHelper.ValidateFiniteArray(GridWindowMax, "grid_window_max");
+        if (Action == "table_extract_to_engineering_table")
+        {
+            if (string.IsNullOrWhiteSpace(TableHandle) && (GridWindowMin is null || GridWindowMax is null))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_TABLE_EXTRACT", "table_extract_to_engineering_table requires table_handle or grid_window_min/grid_window_max.");
+            }
+            if (GridWindowMin is not null && GridWindowMax is not null && (GridWindowMin[0] >= GridWindowMax[0] || GridWindowMin[1] >= GridWindowMax[1]))
+            {
+                throw new ProtocolValidationException("ERR_INVALID_TABLE_EXTRACT", "grid_window_min must be strictly less than grid_window_max in X and Y.");
+            }
+            if (HeaderRowIndex is < 0)
+            {
+                throw new ProtocolValidationException("ERR_INVALID_TABLE_EXTRACT", "header_row_index cannot be negative.");
+            }
         }
         if (Handles is not null && Handles.Any(string.IsNullOrWhiteSpace))
         {
@@ -2178,6 +2525,43 @@ public sealed class AutoCadMeasureAndAnalyzeResponse
     [JsonPropertyName("aggregated_bom_rows")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AutoCadBomGroupRowDto>? AggregatedBomRows { get; set; }
+
+    // CAD-X3 (#57) Table extraction outputs
+    [JsonPropertyName("extraction_mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExtractionMode { get; set; }
+
+    [JsonPropertyName("table_handle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TableHandle { get; set; }
+
+    [JsonPropertyName("table_title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TableTitle { get; set; }
+
+    [JsonPropertyName("num_rows")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NumRows { get; set; }
+
+    [JsonPropertyName("num_columns")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NumColumns { get; set; }
+
+    [JsonPropertyName("headers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Headers { get; set; }
+
+    [JsonPropertyName("raw_cells")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<List<string>>? RawCells { get; set; }
+
+    [JsonPropertyName("unassigned_texts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? UnassignedTexts { get; set; }
+
+    [JsonPropertyName("engineering_table")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? EngineeringTable { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -2227,12 +2611,31 @@ public sealed class AutoCadQaAndCompareRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? IncludeEmptyOnly { get; set; }
 
+    // CAD-X3 (#62) Boundary closure & island validation inputs
+    [JsonPropertyName("outer_boundary_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OuterBoundaryHandles { get; set; }
+
+    [JsonPropertyName("inner_island_handles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InnerIslandHandles { get; set; }
+
+    [JsonPropertyName("layer_filter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LayerFilter { get; set; }
+
+    [JsonPropertyName("max_gap_search_distance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MaxGapSearchDistance { get; set; }
+
     public int Validate()
     {
-        if (Action is not ("topology_gaps_overlaps_and_collisions" or "layer_usage_and_orphan_audit"))
+        if (Action is not ("topology_gaps_overlaps_and_collisions" or "layer_usage_and_orphan_audit" or "boundary_validate_closure_and_islands"))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_QA_ACTION", $"Unsupported QA action '{Action}'.");
         }
+        if (MaxGapSearchDistance.HasValue && (!double.IsFinite(MaxGapSearchDistance.Value) || MaxGapSearchDistance.Value <= 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "max_gap_search_distance must be finite and > 0.");
         int limit = Limit.GetValueOrDefault(200);
         if (limit <= 0 || limit > InspectionConstants.MaxPageSize)
         {
@@ -2401,4 +2804,29 @@ public sealed class AutoCadQaAndCompareResponse
     [JsonPropertyName("layer_usage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AutoCadLayerUsageRecordDto>? LayerUsage { get; set; }
+
+    // CAD-X3 (#62) Boundary closure & island validation outputs
+    [JsonPropertyName("all_boundaries_valid")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AllBoundariesValid { get; set; }
+
+    [JsonPropertyName("valid_closed_loops_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ValidClosedLoopsCount { get; set; }
+
+    [JsonPropertyName("open_gap_diagnostics")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadBoundaryGapDiagnosticDto>? OpenGapDiagnostics { get; set; }
+
+    [JsonPropertyName("self_intersections")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadSelfIntersectionDiagnosticDto>? SelfIntersections { get; set; }
+
+    [JsonPropertyName("island_containment_errors")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? IslandContainmentErrors { get; set; }
+
+    [JsonPropertyName("net_valid_area")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? NetValidArea { get; set; }
 }

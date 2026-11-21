@@ -1,9 +1,10 @@
 use cemp_mcp::tools_cad_h3::{
     handle_autocad_block_xref_preview_with_slot, handle_autocad_document_preview_with_slot,
     handle_autocad_layer_style_preview_with_slot, handle_autocad_measure_and_analyze_with_slot,
-    handle_autocad_qa_and_compare_with_slot, handle_dxf_batch_apply, handle_dxf_batch_preview,
-    handle_dxf_blocks_and_text_inspect, handle_dxf_query_entities, DxfBatchApplyParams,
-    DxfBatchPreviewParams, DxfBlocksAndTextParams, DxfQueryEntitiesParams,
+    handle_autocad_qa_and_compare_with_slot, handle_autocad_select_and_filter_with_slot,
+    handle_dxf_batch_apply, handle_dxf_batch_preview, handle_dxf_blocks_and_text_inspect,
+    handle_dxf_query_entities, DxfBatchApplyParams, DxfBatchPreviewParams, DxfBlocksAndTextParams,
+    DxfQueryEntitiesParams,
 };
 use cemp_mcp::workers::autocad::{
     autocad_capabilities, autocad_m5_capabilities, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
@@ -16,7 +17,7 @@ use cemp_mcp::workers::autocad::{
 use cemp_mcp::workflows::{
     AutocadBlockXrefOpParams, AutocadBlockXrefPreviewParams, AutocadDocumentLifecycleParams,
     AutocadLayerStyleOpParams, AutocadLayerStylePreviewParams, AutocadMeasureAndAnalyzeParams,
-    AutocadQaAndCompareParams,
+    AutocadQaAndCompareParams, AutocadSelectAndFilterParams,
 };
 use cemp_mcp::CempServer;
 use serde_json::json;
@@ -60,6 +61,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
         "cemp_autocad_layer_style_apply",
         "cemp_autocad_block_xref_preview",
         "cemp_autocad_block_xref_apply",
+        "cemp_autocad_select_and_filter",
         // Existing CAD tools remain intact
         "cemp_dxf_inspect",
         "cemp_dxf_workflow",
@@ -77,7 +79,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
 
     assert_eq!(autocad_m5_capabilities().len(), 6);
     let all_caps = autocad_capabilities();
-    assert_eq!(all_caps.len(), 18);
+    assert_eq!(all_caps.len(), 19);
     for cap_id in [
         CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
@@ -91,6 +93,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
         CAP_AUTOCAD_LAYER_STYLE_APPLY,
         CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
         CAP_AUTOCAD_BLOCK_XREF_APPLY,
+        cemp_mcp::workers::autocad::CAP_AUTOCAD_SELECT_AND_FILTER,
     ] {
         assert!(
             all_caps.iter().any(|c| c.id == cap_id),
@@ -278,13 +281,13 @@ async fn cad_x1_catalog_discovery_dxf_fallback_and_region_rejection() {
         .iter()
         .find(|t| t.tool_name == "cemp_autocad_edit_preview")
         .unwrap();
-    assert_eq!(edit_meta.operations.len(), 34);
+    assert_eq!(edit_meta.operations.len(), 50);
     let dxf_meta = server
         .catalog()
         .iter()
         .find(|t| t.tool_name == "cemp_dxf_batch_preview")
         .unwrap();
-    assert_eq!(dxf_meta.operations.len(), 47);
+    assert_eq!(dxf_meta.operations.len(), 63);
 
     let dxf_path = ws.join("cadx1_fallback.dxf");
     std::fs::write(
@@ -410,7 +413,7 @@ async fn cad_x1_rust_host_negotiates_18_capabilities_with_real_csharp_worker() {
         .start_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID)
         .await
         .unwrap();
-    assert_eq!(snapshot.negotiated_capabilities.len(), 18);
+    assert_eq!(snapshot.negotiated_capabilities.len(), 19);
     for expected in [
         CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
@@ -499,10 +502,10 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
     .unwrap();
     assert!(seed_rep.readback_verified);
 
-    // 1. Catalog indexes all 73 tools and new CAD-X2 operations
+    // 1. Catalog indexes all 74 tools and new CAD-X2/CAD-X3 operations
     let server = CempServer::new(ws.to_path_buf());
     let ops_indexed: usize = server.catalog().iter().map(|m| m.operations.len()).sum();
-    assert_eq!(server.catalog().len(), 73);
+    assert_eq!(server.catalog().len(), 74);
     assert!(
         ops_indexed >= 280,
         "expected >= 280 catalog ops, got {ops_indexed}"
@@ -515,6 +518,10 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
         .catalog()
         .iter()
         .any(|m| m.tool_name == "cemp_autocad_block_xref_apply"));
+    assert!(server
+        .catalog()
+        .iter()
+        .any(|m| m.tool_name == "cemp_autocad_select_and_filter"));
 
     let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
 
@@ -647,5 +654,221 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
             || err_wblock_escape.to_lowercase().contains("traversal")
             || err_wblock_escape.to_lowercase().contains("workspace"),
         "{err_wblock_escape}"
+    );
+}
+
+#[tokio::test]
+async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_guards() {
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    let server = CempServer::new(ws.to_path_buf());
+    assert_eq!(server.catalog().len(), 74);
+    let sel_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_select_and_filter")
+        .expect("catalog must expose cemp_autocad_select_and_filter");
+    assert_eq!(sel_meta.operations.len(), 7);
+    let edit_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_edit_preview")
+        .unwrap();
+    assert_eq!(edit_meta.operations.len(), 50);
+    let dxf_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_dxf_batch_preview")
+        .unwrap();
+    assert_eq!(dxf_meta.operations.len(), 63);
+
+    // Seed DXF with room boundary, column island, dimension, formatted MText, block+attrib, and spatial table grid
+    let dxf_path = ws.join("cadx3_mcp.dxf");
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n201\n8\nWALLS\n62\n1\n10\n0.0\n20\n0.0\n30\n0.0\n11\n8.0\n21\n0.0\n31\n0.0\n\
+         0\nLINE\n5\n202\n8\nWALLS\n62\n1\n10\n8.0\n20\n0.0\n30\n0.0\n11\n8.0\n21\n6.0\n31\n0.0\n\
+         0\nLINE\n5\n203\n8\nWALLS\n62\n1\n10\n8.0\n20\n6.0\n30\n0.0\n11\n0.0\n21\n6.0\n31\n0.0\n\
+         0\nLINE\n5\n204\n8\nWALLS\n62\n1\n10\n0.0\n20\n6.0\n30\n0.0\n11\n0.0\n21\n0.0\n31\n0.0\n\
+         0\nMTEXT\n5\n205\n8\nNOTES\n10\n2.0\n20\n3.0\n30\n0.0\n40\n0.3\n1\n{\\fArial|b1;Beam   B101 \\P Check}\\P  Line2\n\
+         0\nDIMENSION\n5\n206\n8\nDIMS\n10\n4.0\n20\n7.0\n30\n0.0\n11\n4.0\n21\n7.0\n31\n0.0\n70\n1\n1\n<>\n100\nAcDbAlignedDimension\n13\n0.0\n23\n6.0\n33\n0.0\n14\n8.0\n24\n6.0\n34\n0.0\n\
+         0\nLINE\n5\n301\n8\nGRID\n10\n20.0\n20\n0.0\n30\n0.0\n11\n26.0\n21\n0.0\n31\n0.0\n\
+         0\nLINE\n5\n302\n8\nGRID\n10\n20.0\n20\n2.0\n30\n0.0\n11\n26.0\n21\n2.0\n31\n0.0\n\
+         0\nLINE\n5\n303\n8\nGRID\n10\n20.0\n20\n4.0\n30\n0.0\n11\n26.0\n21\n4.0\n31\n0.0\n\
+         0\nLINE\n5\n304\n8\nGRID\n10\n20.0\n20\n0.0\n30\n0.0\n11\n20.0\n21\n4.0\n31\n0.0\n\
+         0\nLINE\n5\n305\n8\nGRID\n10\n23.0\n20\n0.0\n30\n0.0\n11\n23.0\n21\n4.0\n31\n0.0\n\
+         0\nLINE\n5\n306\n8\nGRID\n10\n26.0\n20\n0.0\n30\n0.0\n11\n26.0\n21\n4.0\n31\n0.0\n\
+         0\nTEXT\n5\n310\n8\nGRID\n10\n21.0\n20\n3.0\n30\n0.0\n40\n0.3\n1\nItem\n\
+         0\nTEXT\n5\n311\n8\nGRID\n10\n24.0\n20\n3.0\n30\n0.0\n40\n0.3\n1\nQty\n\
+         0\nTEXT\n5\n312\n8\nGRID\n10\n21.0\n20\n1.0\n30\n0.0\n40\n0.3\n1\nC1\n\
+         0\nTEXT\n5\n313\n8\nGRID\n10\n24.0\n20\n1.0\n30\n0.0\n40\n0.3\n1\n12\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+
+    let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
+
+    // 1. select_and_filter crossing_polygon fence (#19) & by_visual_properties (#20) & text_find (#48)
+    let fence = handle_autocad_select_and_filter_with_slot(
+        ws,
+        &slot,
+        &AutocadSelectAndFilterParams {
+            dxf_fallback_path: Some("cadx3_mcp.dxf".into()),
+            mode: "crossing_polygon".into(),
+            polygon_vertices: Some(vec![[-1.0, 3.0], [10.0, 3.0]]),
+            is_fence: Some(true),
+            layer_glob: Some("WALL*".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fence["matched_count"], 2);
+    assert_eq!(fence["fence_intersections"].as_array().unwrap().len(), 2);
+
+    let tf = handle_autocad_select_and_filter_with_slot(
+        ws,
+        &slot,
+        &AutocadSelectAndFilterParams {
+            dxf_fallback_path: Some("cadx3_mcp.dxf".into()),
+            mode: "text_find".into(),
+            pattern: Some("B101".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(tf["matched_count"], 1);
+    assert_eq!(tf["matches"][0]["handle"], "205");
+
+    // 2. table_extract_to_engineering_table (#57) via spatial grid reconstruction
+    let tbl = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx3_mcp.dxf".into()),
+            action: "table_extract_to_engineering_table".into(),
+            grid_window_min: Some([19.5, -0.5]),
+            grid_window_max: Some([26.5, 4.5]),
+            header_row_index: Some(0),
+            target_table_id: Some("rebar-summary".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(tbl["num_rows"], 2);
+    assert_eq!(tbl["num_columns"], 2);
+    assert_eq!(
+        tbl["engineering_table"]["rows"].as_array().unwrap().len(),
+        1
+    );
+
+    // 3. boundary_trace (#61) + boundary_validate_closure_and_islands (#62)
+    let trace_prev = handle_dxf_batch_preview(
+        ws,
+        &DxfBatchPreviewParams {
+            input_file: "cadx3_mcp.dxf".into(),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![json!({
+                "op": "boundary_trace",
+                "seed_points_m": [[4.0, 3.0, 0.0]],
+                "layer_filter": ["WALLS"],
+                "detect_islands": true,
+                "target_layer": "TRACED_BOUNDARY"
+            })],
+        },
+    )
+    .unwrap();
+    let trace_app = handle_dxf_batch_apply(
+        ws,
+        &DxfBatchApplyParams {
+            input_file: "cadx3_mcp.dxf".into(),
+            output_file: None,
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: trace_prev.source_fingerprint,
+            preview_token: trace_prev.preview_token,
+            approved: true,
+            approval_reference: "APR-CADX3-MCP".into(),
+            operations: vec![json!({
+                "op": "boundary_trace",
+                "seed_points_m": [[4.0, 3.0, 0.0]],
+                "layer_filter": ["WALLS"],
+                "detect_islands": true,
+                "target_layer": "TRACED_BOUNDARY"
+            })],
+        },
+    )
+    .unwrap();
+    assert!(trace_app.readback_verified);
+    let traced_h = trace_app.created_handles[0].clone();
+
+    let bqa = handle_autocad_qa_and_compare_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx3_mcp.dxf".into()),
+            action: "boundary_validate_closure_and_islands".into(),
+            outer_boundary_handles: Some(vec![traced_h]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(bqa["all_boundaries_valid"], true);
+    assert!((bqa["net_valid_area_m2"].as_f64().unwrap() - 48.0).abs() < 1e-3);
+
+    // 4. Negative guard: dimension measurement forge refused without allow_dimension_prefix_suffix
+    let forge_ops = vec![json!({
+        "op": "text_replace_and_normalize",
+        "handles": ["206"],
+        "find_pattern": "<>",
+        "replace_with": "999",
+        "scopes": ["dimensions"]
+    })];
+    let forge_prev = handle_dxf_batch_preview(
+        ws,
+        &DxfBatchPreviewParams {
+            input_file: "cadx3_mcp.dxf".into(),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: forge_ops.clone(),
+        },
+    )
+    .unwrap();
+    let forge_app = handle_dxf_batch_apply(
+        ws,
+        &DxfBatchApplyParams {
+            input_file: "cadx3_mcp.dxf".into(),
+            output_file: None,
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: forge_prev.source_fingerprint,
+            preview_token: forge_prev.preview_token,
+            approved: true,
+            approval_reference: "APR-CADX3-FORGE".into(),
+            operations: forge_ops,
+        },
+    )
+    .unwrap();
+    assert!(!forge_app.readback_verified);
+    let forge_err = forge_app.chunks[0].error.as_deref().unwrap_or("");
+    assert!(
+        forge_err.contains("REFUSED_DIMENSION_MEASUREMENT_FORGE"),
+        "{forge_err}"
     );
 }

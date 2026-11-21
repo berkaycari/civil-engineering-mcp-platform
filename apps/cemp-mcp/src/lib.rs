@@ -903,7 +903,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_autocad_measure_and_analyze",
-        description = "Read-only 2D intersection (true/extended/tangent) and OSNAP point extraction across live AutoCAD 2027 curves or workspace DXF fallback."
+        description = "Read-only 2D intersection (true/extended/tangent), OSNAP extraction, Block BOM schedule extraction, and CAD/grid table extraction into EngineeringTable in live AutoCAD 2027 or workspace DXF fallback."
     )]
     pub async fn cemp_autocad_measure_and_analyze(
         &self,
@@ -932,8 +932,38 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_autocad_select_and_filter",
+        description = "Read-only spatial selection (window, crossing_window, window_polygon, crossing_polygon/fence), ByLayer visual property filtering, annotation filtering, and deep text search across live AutoCAD 2027 or workspace DXF fallback."
+    )]
+    pub async fn cemp_autocad_select_and_filter(
+        &self,
+        params: Parameters<workflows::AutocadSelectAndFilterParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_select_and_filter_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD select and filter serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD select and filter failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
         name = "cemp_autocad_qa_and_compare",
-        description = "Read-only 2D topology QA audit detecting duplicate entities, collinear overlaps, micro-gaps, dangling overshoots, and annotation collisions in live AutoCAD 2027 or workspace DXF fallback."
+        description = "Read-only 2D topology QA audit, layer usage/orphan audit, and closed boundary/island watertightness validation in live AutoCAD 2027 or workspace DXF fallback."
     )]
     pub async fn cemp_autocad_qa_and_compare(
         &self,

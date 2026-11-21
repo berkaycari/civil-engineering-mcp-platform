@@ -2798,6 +2798,1254 @@ pub fn audit_topology_2d(
     }
 }
 
+// ============================================================================
+// CAD-X3: Spatial Window/Polygon Selection, Revcloud, Boundary Tracing & QA
+// ============================================================================
+
+fn point_to_segment_distance_2d(p: Pt2, a: Pt2, b: Pt2) -> f64 {
+    let ab = b.sub(a);
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    if len2 <= 1e-24 {
+        return p.dist(a);
+    }
+    let t = (p.sub(a).dot(ab) / len2).clamp(0.0, 1.0);
+    let proj = Pt2 {
+        x: a.x + ab.x * t,
+        y: a.y + ab.y * t,
+    };
+    p.dist(proj)
+}
+
+/// Returns `true` if `pt` lies inside `polygon` or within `tol` of its boundary.
+pub fn point_in_polygon_2d(pt: Pt2, polygon: &[Pt2], tol: f64) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let tol = tol.max(1e-9);
+    let n = polygon.len();
+    for i in 0..n {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % n];
+        if point_to_segment_distance_2d(pt, a, b) <= tol {
+            return true;
+        }
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let vi = polygon[i];
+        let vj = polygon[j];
+        let crosses_y = (vi.y > pt.y) != (vj.y > pt.y);
+        if crosses_y {
+            let x_int = (vj.x - vi.x) * (pt.y - vi.y) / (vj.y - vi.y) + vi.x;
+            if pt.x < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Validates a simple non-self-intersecting 2D polygon (`>= 3` vertices) and returns its positive enclosed area.
+pub fn validate_simple_polygon_2d(polygon: &[Pt2], tol: f64) -> Result<f64, GeometryError> {
+    if polygon.len() < 3 {
+        return Err(GeometryError::InvalidPolylineVertexCount {
+            required: 3,
+            actual: polygon.len(),
+        });
+    }
+    for pt in polygon {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            return Err(GeometryError::NonFiniteCoordinate { x: pt.x, y: pt.y });
+        }
+    }
+    let tol = tol.max(1e-9);
+    let n = polygon.len();
+    for i in 0..n {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % n];
+        let len = a.dist(b);
+        if len <= tol {
+            return Err(GeometryError::DegeneratePolylineSegment {
+                first: i,
+                second: (i + 1) % n,
+            });
+        }
+    }
+    for i in 0..n {
+        let seg_i = Curve2d::Line {
+            start: polygon[i],
+            end: polygon[(i + 1) % n],
+        };
+        for j in (i + 1)..n {
+            let adjacent = j == i + 1 || (i == 0 && j + 1 == n);
+            if adjacent {
+                continue;
+            }
+            let seg_j = Curve2d::Line {
+                start: polygon[j],
+                end: polygon[(j + 1) % n],
+            };
+            if let Ok(hits) = compute_curve_intersections_2d(&seg_i, &seg_j, ExtendMode::None, tol)
+            {
+                if !hits.is_empty() {
+                    return Err(GeometryError::InvalidMeasurement(
+                        "selection polygon must not self-intersect".into(),
+                    ));
+                }
+            }
+        }
+    }
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % n];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    let area = 0.5 * area2.abs();
+    if area <= 1e-10 {
+        return Err(GeometryError::InvalidMeasurement(
+            "selection polygon encloses zero area".into(),
+        ));
+    }
+    Ok(area)
+}
+
+fn point_in_box_2d(pt: Pt2, min: Pt2, max: Pt2, tol: f64) -> bool {
+    pt.x >= min.x - tol && pt.x <= max.x + tol && pt.y >= min.y - tol && pt.y <= max.y + tol
+}
+
+fn curve_representative_points_2d(curve: &Curve2d) -> Option<Vec<Pt2>> {
+    match curve {
+        Curve2d::Line { start, end } => Some(vec![
+            *start,
+            Pt2 {
+                x: 0.5 * (start.x + end.x),
+                y: 0.5 * (start.y + end.y),
+            },
+            *end,
+        ]),
+        Curve2d::Circle { center, radius } => {
+            let mut pts = Vec::with_capacity(8);
+            for k in 0..8 {
+                let ang = (k as f64) * TAU / 8.0;
+                pts.push(Pt2 {
+                    x: center.x + radius * ang.cos(),
+                    y: center.y + radius * ang.sin(),
+                });
+            }
+            Some(pts)
+        }
+        Curve2d::Arc {
+            center,
+            radius,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            let sweep = arc_sweep_ccw(*start_angle_rad, *end_angle_rad);
+            let mut pts = Vec::with_capacity(9);
+            for k in 0..=8 {
+                let ang = start_angle_rad + sweep * (k as f64) / 8.0;
+                pts.push(Pt2 {
+                    x: center.x + radius * ang.cos(),
+                    y: center.y + radius * ang.sin(),
+                });
+            }
+            Some(pts)
+        }
+        Curve2d::LwPolyline { vertices, closed } => {
+            if vertices.is_empty() {
+                return Some(Vec::new());
+            }
+            let segs = polyline_to_atomic_curves(vertices, *closed);
+            if segs.is_empty() {
+                return Some(vertices.iter().map(|v| Pt2 { x: v.x, y: v.y }).collect());
+            }
+            let mut pts = Vec::new();
+            for s in segs {
+                if let Some(sub) = curve_representative_points_2d(&s) {
+                    pts.extend(sub);
+                }
+            }
+            Some(pts)
+        }
+        Curve2d::Ellipse {
+            center,
+            major_axis,
+            radius_ratio,
+            start_angle_rad,
+            end_angle_rad,
+        } => Some(sample_ellipse_points(
+            *center,
+            *major_axis,
+            *radius_ratio,
+            *start_angle_rad,
+            *end_angle_rad,
+            16,
+        )),
+        Curve2d::Spline {
+            fit_points,
+            control_points,
+            ..
+        } => {
+            let src = if fit_points.len() >= 2 {
+                fit_points
+            } else {
+                control_points
+            };
+            Some(src.clone())
+        }
+        Curve2d::Ray { .. } | Curve2d::XLine { .. } => None,
+    }
+}
+
+/// Evaluates whether a 2D curve matches a rectangular window (`crossing=false`: strict inside; `crossing=true`: inside or intersecting).
+pub fn curve_in_window_2d(curve: &Curve2d, min: Pt2, max: Pt2, crossing: bool, tol: f64) -> bool {
+    let tol = tol.max(1e-7);
+    let inside_all = match curve_representative_points_2d(curve) {
+        Some(pts) if !pts.is_empty() => pts.iter().all(|p| point_in_box_2d(*p, min, max, tol)),
+        _ => false,
+    };
+    if !crossing {
+        return inside_all;
+    }
+    if inside_all {
+        return true;
+    }
+    if let Some(pts) = curve_representative_points_2d(curve) {
+        if pts.iter().any(|p| point_in_box_2d(*p, min, max, tol)) {
+            return true;
+        }
+    }
+    let edges = [
+        Curve2d::Line {
+            start: Pt2 { x: min.x, y: min.y },
+            end: Pt2 { x: max.x, y: min.y },
+        },
+        Curve2d::Line {
+            start: Pt2 { x: max.x, y: min.y },
+            end: Pt2 { x: max.x, y: max.y },
+        },
+        Curve2d::Line {
+            start: Pt2 { x: max.x, y: max.y },
+            end: Pt2 { x: min.x, y: max.y },
+        },
+        Curve2d::Line {
+            start: Pt2 { x: min.x, y: max.y },
+            end: Pt2 { x: min.x, y: min.y },
+        },
+    ];
+    edges.iter().any(|edge| {
+        compute_curve_intersections_2d(curve, edge, ExtendMode::None, tol)
+            .is_ok_and(|hits| !hits.is_empty())
+    })
+}
+
+/// Evaluates whether a 2D curve matches a simple closed polygon (`crossing=false`: strict inside; `crossing=true`: inside or intersecting).
+pub fn curve_in_polygon_2d(curve: &Curve2d, polygon: &[Pt2], crossing: bool, tol: f64) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let tol = tol.max(1e-7);
+    let n = polygon.len();
+    let sample_pts = match curve_representative_points_2d(curve) {
+        Some(pts) if !pts.is_empty() => pts,
+        _ => {
+            if !crossing {
+                return false;
+            }
+            for i in 0..n {
+                let edge = Curve2d::Line {
+                    start: polygon[i],
+                    end: polygon[(i + 1) % n],
+                };
+                if compute_curve_intersections_2d(curve, &edge, ExtendMode::None, tol)
+                    .is_ok_and(|hits| !hits.is_empty())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    if !crossing {
+        if !sample_pts
+            .iter()
+            .all(|p| point_in_polygon_2d(*p, polygon, tol))
+        {
+            return false;
+        }
+        // Reject if any atomic sub-segment crosses strictly to the outside of a non-convex polygon edge.
+        let mut dense_ok = true;
+        for edge_idx in 0..n {
+            let edge = Curve2d::Line {
+                start: polygon[edge_idx],
+                end: polygon[(edge_idx + 1) % n],
+            };
+            if let Ok(hits) = compute_curve_intersections_2d(curve, &edge, ExtendMode::None, tol) {
+                for hit in hits {
+                    let on_boundary = (0..n).any(|k| {
+                        point_to_segment_distance_2d(hit.point, polygon[k], polygon[(k + 1) % n])
+                            <= tol
+                    });
+                    if !on_boundary {
+                        dense_ok = false;
+                        break;
+                    }
+                    // Verify midpoint perturbations when curve passes cleanly through boundary edge.
+                    if let Curve2d::Line { start, end } = curve {
+                        let d_end = hit.point.dist(*start).min(hit.point.dist(*end));
+                        if d_end > tol * 2.0 {
+                            let seg_dir = end.sub(*start);
+                            let len = seg_dir.norm();
+                            if len > tol * 4.0 {
+                                let u = seg_dir.scale(tol * 2.0 / len);
+                                let a = hit.point.sub(u);
+                                let b = hit.point.add(u);
+                                if !point_in_polygon_2d(a, polygon, tol)
+                                    || !point_in_polygon_2d(b, polygon, tol)
+                                {
+                                    dense_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !dense_ok {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if sample_pts
+        .iter()
+        .any(|p| point_in_polygon_2d(*p, polygon, tol))
+    {
+        return true;
+    }
+    for i in 0..n {
+        let edge = Curve2d::Line {
+            start: polygon[i],
+            end: polygon[(i + 1) % n],
+        };
+        if compute_curve_intersections_2d(curve, &edge, ExtendMode::None, tol)
+            .is_ok_and(|hits| !hits.is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes ordered intersection hits `(distance_along_fence, point)` between `curve` and an open polyline fence.
+pub fn curve_fence_intersections_2d(curve: &Curve2d, fence: &[Pt2], tol: f64) -> Vec<(f64, Pt2)> {
+    if fence.len() < 2 {
+        return Vec::new();
+    }
+    let tol = tol.max(1e-7);
+    let mut hits_out: Vec<(f64, Pt2)> = Vec::new();
+    let mut cum_dist = 0.0;
+    for w in fence.windows(2) {
+        let seg_len = w[0].dist(w[1]);
+        if seg_len <= 1e-12 {
+            continue;
+        }
+        let seg = Curve2d::Line {
+            start: w[0],
+            end: w[1],
+        };
+        if let Ok(hits) = compute_curve_intersections_2d(curve, &seg, ExtendMode::None, tol) {
+            let dir = w[1].sub(w[0]).scale(1.0 / seg_len);
+            for h in hits {
+                let along = h.point.sub(w[0]).dot(dir).clamp(0.0, seg_len);
+                let total_d = cum_dist + along;
+                if !hits_out.iter().any(|(prev_d, prev_p)| {
+                    (prev_d - total_d).abs() <= tol && prev_p.dist(h.point) <= tol
+                }) {
+                    hits_out.push((total_d, h.point));
+                }
+            }
+        }
+        cum_dist += seg_len;
+    }
+    hits_out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    hits_out
+}
+
+/// Generates closed counter-clockwise bulged `LWPOLYLINE` vertices for a 2D revision cloud (`#30`).
+pub fn generate_revision_cloud_vertices_2d(
+    boundary: &[Pt2],
+    arc_chord_length: f64,
+) -> Result<Vec<Vertex2d>, GeometryError> {
+    if !arc_chord_length.is_finite() || arc_chord_length <= 1e-6 {
+        return Err(GeometryError::InvalidMeasurement(
+            "arc_chord_length must be positive and finite".into(),
+        ));
+    }
+    let area = validate_simple_polygon_2d(boundary, 1e-6)?;
+    let _ = area;
+
+    // Ensure counter-clockwise orientation so positive bulge curves outward (to the right of v0->v1).
+    let mut signed_area2 = 0.0;
+    let n = boundary.len();
+    for i in 0..n {
+        let a = boundary[i];
+        let b = boundary[(i + 1) % n];
+        signed_area2 += a.x * b.y - b.x * a.y;
+    }
+    let ccw: Vec<Pt2> = if signed_area2 < 0.0 {
+        boundary.iter().rev().copied().collect()
+    } else {
+        boundary.to_vec()
+    };
+
+    const REVCLOUD_OUTWARD_BULGE: f64 = 0.520567;
+    let mut out = Vec::new();
+    let mut perimeter = 0.0;
+    for i in 0..n {
+        perimeter += ccw[i].dist(ccw[(i + 1) % n]);
+    }
+    let est_arcs: usize = (0..n)
+        .map(|i| {
+            let edge_len = ccw[i].dist(ccw[(i + 1) % n]);
+            (edge_len / arc_chord_length).round().max(1.0) as usize
+        })
+        .sum();
+    if !(4..=2000).contains(&est_arcs) {
+        return Err(GeometryError::InvalidMeasurement(format!(
+            "revision cloud arc count {est_arcs} (perimeter {perimeter:.4}, chord {arc_chord_length:.4}) must be between 4 and 2000"
+        )));
+    }
+
+    for i in 0..n {
+        let a = ccw[i];
+        let b = ccw[(i + 1) % n];
+        let edge_len = a.dist(b);
+        let divs = (edge_len / arc_chord_length).round().max(1.0) as usize;
+        for step in 0..divs {
+            let t = (step as f64) / (divs as f64);
+            out.push(Vertex2d {
+                x: a.x + (b.x - a.x) * t,
+                y: a.y + (b.y - a.y) * t,
+                bulge: REVCLOUD_OUTWARD_BULGE,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TracedBoundaryLoop2d {
+    pub seed_point: Pt2,
+    pub outer_vertices: Vec<Vertex2d>,
+    pub island_loops: Vec<Vec<Vertex2d>>,
+    pub gross_area_m2: f64,
+    pub net_area_m2: f64,
+    pub perimeter_m: f64,
+}
+
+#[derive(Clone, Debug)]
+struct PlanarSeg2d {
+    a: Pt2,
+    b: Pt2,
+    bulge_ab: f64,
+    arc_center: Option<Pt2>,
+    arc_radius: f64,
+}
+
+fn signed_area_and_perimeter_vertices(verts: &[Vertex2d]) -> (f64, f64) {
+    let segs = polyline_to_atomic_curves(verts, true);
+    let mut area2 = 0.0;
+    let mut perim = 0.0;
+    for s in segs {
+        match s {
+            Curve2d::Line { start, end } => {
+                area2 += start.x * end.y - end.x * start.y;
+                perim += start.dist(end);
+            }
+            Curve2d::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+            } => {
+                // polyline_to_atomic_curves swaps start/end when b < 0, so inspect vertex bulge directly below;
+                // fallback via chord + segment area works using sampled endpoints.
+                let sweep = arc_sweep_ccw(start_angle_rad, end_angle_rad);
+                perim += radius * sweep;
+                let p0 = Pt2 {
+                    x: center.x + radius * start_angle_rad.cos(),
+                    y: center.y + radius * start_angle_rad.sin(),
+                };
+                let p1 = Pt2 {
+                    x: center.x + radius * end_angle_rad.cos(),
+                    y: center.y + radius * end_angle_rad.sin(),
+                };
+                area2 += p0.x * p1.y - p1.x * p0.y;
+            }
+            _ => {}
+        }
+    }
+    // Exact Green's theorem with signed vertex bulges
+    let mut signed_area = 0.0;
+    let n = verts.len();
+    for i in 0..n {
+        let a = verts[i];
+        let b = verts[(i + 1) % n];
+        signed_area += 0.5 * (a.x * b.y - b.x * a.y);
+        if a.bulge.abs() > 1e-9 {
+            let chord = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
+            if chord > 1e-12 {
+                let sweep = 4.0 * a.bulge.atan();
+                let radius = chord * (1.0 + a.bulge * a.bulge) / (4.0 * a.bulge.abs());
+                let seg_area = 0.5 * radius * radius * (sweep - sweep.sin());
+                signed_area += seg_area;
+            }
+        }
+    }
+    let _ = area2;
+    (signed_area, perim)
+}
+
+fn vertices_to_polygon_samples(verts: &[Vertex2d]) -> Vec<Pt2> {
+    let mut pts = Vec::new();
+    let n = verts.len();
+    for i in 0..n {
+        let a = verts[i];
+        let b = verts[(i + 1) % n];
+        pts.push(Pt2 { x: a.x, y: a.y });
+        if let Some((center, radius, sa, ea)) = bulge_segment_to_arc(a, b) {
+            let sweep = arc_sweep_ccw(sa, ea);
+            for k in 1..4 {
+                let frac = (k as f64) / 4.0;
+                let ang = if a.bulge >= 0.0 {
+                    sa + sweep * frac
+                } else {
+                    ea - sweep * frac
+                };
+                pts.push(Pt2 {
+                    x: center.x + radius * ang.cos(),
+                    y: center.y + radius * ang.sin(),
+                });
+            }
+        }
+    }
+    pts
+}
+
+fn canonicalize_circle_as_vertices(center: Pt2, radius: f64) -> Vec<Vertex2d> {
+    vec![
+        Vertex2d {
+            x: center.x - radius,
+            y: center.y,
+            bulge: 1.0,
+        },
+        Vertex2d {
+            x: center.x + radius,
+            y: center.y,
+            bulge: 1.0,
+        },
+    ]
+}
+
+fn extract_minimal_planar_faces_2d(curves: &[Curve2d], fuzz_tol: f64) -> Vec<Vec<Vertex2d>> {
+    let fuzz_tol = fuzz_tol.clamp(1e-6, 0.05);
+    let mut raw_segs: Vec<Curve2d> = Vec::new();
+    let mut face_loops: Vec<Vec<Vertex2d>> = Vec::new();
+
+    for c in curves {
+        match c {
+            Curve2d::Circle { center, radius } if radius.is_finite() && *radius > 1e-6 => {
+                // Also record full circle loop as candidate face, and split at any curve intersections below if needed.
+                face_loops.push(canonicalize_circle_as_vertices(*center, *radius));
+                raw_segs.push(Curve2d::Arc {
+                    center: *center,
+                    radius: *radius,
+                    start_angle_rad: 0.0,
+                    end_angle_rad: PI,
+                });
+                raw_segs.push(Curve2d::Arc {
+                    center: *center,
+                    radius: *radius,
+                    start_angle_rad: PI,
+                    end_angle_rad: TAU,
+                });
+            }
+            Curve2d::Line { start, end } if start.dist(*end) > 1e-7 => raw_segs.push(c.clone()),
+            Curve2d::Arc { radius, .. } if radius.is_finite() && *radius > 1e-6 => {
+                raw_segs.push(c.clone())
+            }
+            Curve2d::LwPolyline { vertices, closed } => {
+                raw_segs.extend(polyline_to_atomic_curves(vertices, *closed));
+            }
+            _ => {}
+        }
+    }
+
+    // Split every line and arc segment at all mutual intersections (preserving circular arcs cleanly).
+    let mut split_planar: Vec<PlanarSeg2d> = Vec::new();
+    for i in 0..raw_segs.len() {
+        let mut pts_on_seg: Vec<Pt2> = match &raw_segs[i] {
+            Curve2d::Line { start, end } => vec![*start, *end],
+            Curve2d::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+            } => vec![
+                Pt2 {
+                    x: center.x + radius * start_angle_rad.cos(),
+                    y: center.y + radius * start_angle_rad.sin(),
+                },
+                Pt2 {
+                    x: center.x + radius * end_angle_rad.cos(),
+                    y: center.y + radius * end_angle_rad.sin(),
+                },
+            ],
+            _ => continue,
+        };
+        for j in 0..raw_segs.len() {
+            if i == j {
+                continue;
+            }
+            if let Ok(hits) = compute_curve_intersections_2d(
+                &raw_segs[i],
+                &raw_segs[j],
+                ExtendMode::None,
+                fuzz_tol,
+            ) {
+                for h in hits {
+                    pts_on_seg.push(h.point);
+                }
+            }
+        }
+
+        match &raw_segs[i] {
+            Curve2d::Line { start, end } => {
+                let d = end.sub(*start);
+                let len = d.norm();
+                if len <= 1e-9 {
+                    continue;
+                }
+                let u = d.scale(1.0 / len);
+                let mut params: Vec<(f64, Pt2)> = pts_on_seg
+                    .into_iter()
+                    .filter_map(|p| {
+                        let t = p.sub(*start).dot(u);
+                        if t >= -fuzz_tol && t <= len + fuzz_tol {
+                            Some((t.clamp(0.0, len), p))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                params.sort_by(|a, b| a.0.total_cmp(&b.0));
+                params.dedup_by(|a, b| (a.0 - b.0).abs() <= fuzz_tol * 0.5);
+                for w in params.windows(2) {
+                    if w[0].1.dist(w[1].1) > fuzz_tol {
+                        split_planar.push(PlanarSeg2d {
+                            a: w[0].1,
+                            b: w[1].1,
+                            bulge_ab: 0.0,
+                            arc_center: None,
+                            arc_radius: 0.0,
+                        });
+                    }
+                }
+            }
+            Curve2d::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+            } => {
+                let sweep = arc_sweep_ccw(*start_angle_rad, *end_angle_rad);
+                let s0 = norm_angle_0_2pi(*start_angle_rad);
+                let mut params: Vec<f64> = pts_on_seg
+                    .into_iter()
+                    .filter_map(|p| {
+                        let ang = norm_angle_0_2pi((p.y - center.y).atan2(p.x - center.x));
+                        let rel = norm_angle_0_2pi(ang - s0);
+                        if rel <= sweep + 1e-5 {
+                            Some(rel.clamp(0.0, sweep))
+                        } else if (TAU - rel) <= 1e-5 {
+                            Some(0.0)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                params.push(0.0);
+                params.push(sweep);
+                params.sort_by(|a, b| a.total_cmp(b));
+                params.dedup_by(|a, b| ((*a - *b).abs() * radius) <= fuzz_tol * 0.5);
+                for w in params.windows(2) {
+                    let sub_sweep = w[1] - w[0];
+                    if sub_sweep * radius <= fuzz_tol {
+                        continue;
+                    }
+                    let a_ang = s0 + w[0];
+                    let b_ang = s0 + w[1];
+                    let pa = Pt2 {
+                        x: center.x + radius * a_ang.cos(),
+                        y: center.y + radius * a_ang.sin(),
+                    };
+                    let pb = Pt2 {
+                        x: center.x + radius * b_ang.cos(),
+                        y: center.y + radius * b_ang.sin(),
+                    };
+                    split_planar.push(PlanarSeg2d {
+                        a: pa,
+                        b: pb,
+                        bulge_ab: (sub_sweep * 0.25).tan(),
+                        arc_center: Some(*center),
+                        arc_radius: *radius,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Weld endpoints within `fuzz_tol` into discrete graph nodes.
+    let mut nodes: Vec<Pt2> = Vec::new();
+    let intern_node = |pt: Pt2, nodes: &mut Vec<Pt2>| -> usize {
+        if let Some((idx, _)) = nodes
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.dist(pt).total_cmp(&b.dist(pt)))
+            .filter(|(_, p)| p.dist(pt) <= fuzz_tol)
+        {
+            idx
+        } else {
+            nodes.push(pt);
+            nodes.len() - 1
+        }
+    };
+
+    #[derive(Clone, Copy)]
+    struct HalfEdge {
+        from: usize,
+        to: usize,
+        twin: usize,
+        out_angle: f64,
+        bulge: f64,
+    }
+
+    let mut half_edges: Vec<HalfEdge> = Vec::new();
+    let mut seen_undirected: BTreeSet<(usize, usize, i64)> = BTreeSet::new();
+
+    for seg in split_planar {
+        let u = intern_node(seg.a, &mut nodes);
+        let v = intern_node(seg.b, &mut nodes);
+        if u == v {
+            continue;
+        }
+        let pa = nodes[u];
+        let pb = nodes[v];
+        if pa.dist(pb) <= fuzz_tol * 0.5 && seg.bulge_ab.abs() < 1e-6 {
+            continue;
+        }
+        let key_pair = if u < v { (u, v) } else { (v, u) };
+        let b_quant = (seg.bulge_ab.abs() * 10000.0).round() as i64;
+        if !seen_undirected.insert((key_pair.0, key_pair.1, b_quant)) {
+            continue;
+        }
+        let (out_uv, out_vu) = if let Some(c) = seg.arc_center {
+            let _ = seg.arc_radius;
+            let ang_a = (pa.y - c.y).atan2(pa.x - c.x);
+            let ang_b = (pb.y - c.y).atan2(pb.x - c.x);
+            let tangent_fwd = norm_angle_0_2pi(ang_a + PI * 0.5);
+            let tangent_rev = norm_angle_0_2pi(ang_b - PI * 0.5);
+            (tangent_fwd, tangent_rev)
+        } else {
+            let d = pb.sub(pa);
+            (
+                norm_angle_0_2pi(d.y.atan2(d.x)),
+                norm_angle_0_2pi((-d.y).atan2(-d.x)),
+            )
+        };
+        let idx_uv = half_edges.len();
+        let idx_vu = idx_uv + 1;
+        half_edges.push(HalfEdge {
+            from: u,
+            to: v,
+            twin: idx_vu,
+            out_angle: out_uv,
+            bulge: seg.bulge_ab,
+        });
+        half_edges.push(HalfEdge {
+            from: v,
+            to: u,
+            twin: idx_uv,
+            out_angle: out_vu,
+            bulge: -seg.bulge_ab,
+        });
+    }
+
+    if half_edges.is_empty() {
+        return face_loops;
+    }
+
+    // Build CCW-sorted outgoing edge adjacency per node, then prune dead-end twigs iteratively.
+    let mut active = vec![true; half_edges.len()];
+    loop {
+        let mut changed = false;
+        let mut deg = vec![0usize; nodes.len()];
+        for (i, e) in half_edges.iter().enumerate() {
+            if active[i] {
+                deg[e.from] += 1;
+            }
+        }
+        for i in 0..half_edges.len() {
+            if active[i] && (deg[half_edges[i].from] <= 1 || deg[half_edges[i].to] <= 1) {
+                active[i] = false;
+                active[half_edges[i].twin] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (i, e) in half_edges.iter().enumerate() {
+        if active[i] {
+            outgoing[e.from].push(i);
+        }
+    }
+    for adj in &mut outgoing {
+        adj.sort_by(|&a, &b| half_edges[a].out_angle.total_cmp(&half_edges[b].out_angle));
+    }
+
+    // Build position lookup of each half-edge inside its `from` node's sorted `outgoing` list.
+    let mut pos_in_out = vec![0usize; half_edges.len()];
+    for adj in &outgoing {
+        for (pos, &e_idx) in adj.iter().enumerate() {
+            pos_in_out[e_idx] = pos;
+        }
+    }
+
+    // Walk all minimal faces taking tightest LEFT turn `(pos(twin) - 1) mod degree`.
+    let mut visited = vec![false; half_edges.len()];
+    for start_e in 0..half_edges.len() {
+        if !active[start_e] || visited[start_e] {
+            continue;
+        }
+        let mut curr = start_e;
+        let mut loop_edges = Vec::new();
+        let mut guard = 0usize;
+        let closed_ok = loop {
+            if visited[curr] {
+                break curr == start_e && !loop_edges.is_empty();
+            }
+            visited[curr] = true;
+            loop_edges.push(curr);
+            guard += 1;
+            if guard > half_edges.len() + 2 {
+                break false;
+            }
+            let twin = half_edges[curr].twin;
+            let v = half_edges[curr].to;
+            let adj = &outgoing[v];
+            if adj.len() < 2 {
+                break false;
+            }
+            let twin_pos = pos_in_out[twin];
+            let next_pos = if twin_pos == 0 {
+                adj.len() - 1
+            } else {
+                twin_pos - 1
+            };
+            curr = adj[next_pos];
+            if curr == start_e {
+                break true;
+            }
+        };
+        if !closed_ok || loop_edges.len() < 2 {
+            continue;
+        }
+        let verts: Vec<Vertex2d> = loop_edges
+            .iter()
+            .map(|&ei| {
+                let e = half_edges[ei];
+                let p = nodes[e.from];
+                Vertex2d {
+                    x: p.x,
+                    y: p.y,
+                    bulge: e.bulge,
+                }
+            })
+            .collect();
+        let (signed_area, _) = signed_area_and_perimeter_vertices(&verts);
+        if signed_area > 1e-8 {
+            face_loops.push(verts);
+        }
+    }
+
+    // Deduplicate identical face loops (e.g., an isolated circle present both as raw circle and split arcs).
+    let mut deduped: Vec<(Vec<Vertex2d>, f64)> = Vec::new();
+    for f in face_loops {
+        let (sa, _) = signed_area_and_perimeter_vertices(&f);
+        if sa <= 1e-8 {
+            continue;
+        }
+        let poly = vertices_to_polygon_samples(&f);
+        let cx = poly.iter().map(|p| p.x).sum::<f64>() / (poly.len().max(1) as f64);
+        let cy = poly.iter().map(|p| p.y).sum::<f64>() / (poly.len().max(1) as f64);
+        let duplicate = deduped.iter().any(|(prev_f, prev_sa)| {
+            (prev_sa - sa).abs() <= fuzz_tol.max(1e-5) && prev_f.len() == f.len() && {
+                let prev_poly = vertices_to_polygon_samples(prev_f);
+                let pcx =
+                    prev_poly.iter().map(|p| p.x).sum::<f64>() / (prev_poly.len().max(1) as f64);
+                let pcy =
+                    prev_poly.iter().map(|p| p.y).sum::<f64>() / (prev_poly.len().max(1) as f64);
+                (cx - pcx).hypot(cy - pcy) <= fuzz_tol.max(1e-4)
+            }
+        });
+        if !duplicate {
+            deduped.push((f, sa));
+        }
+    }
+    deduped.into_iter().map(|(f, _)| f).collect()
+}
+
+/// Traces minimal closed 2D `LWPOLYLINE` loops enclosing each supplied `seed_point` from intersecting curves (`#61`).
+pub fn trace_closed_boundary_loops_2d(
+    curves: &[Curve2d],
+    seed_points: &[Pt2],
+    detect_islands: bool,
+    fuzz_tol: f64,
+) -> Result<(Vec<TracedBoundaryLoop2d>, Vec<Pt2>), GeometryError> {
+    if seed_points.is_empty() {
+        return Err(GeometryError::InvalidMeasurement(
+            "boundary_trace requires at least one seed point".into(),
+        ));
+    }
+    let faces = extract_minimal_planar_faces_2d(curves, fuzz_tol);
+    let mut face_infos: Vec<(Vec<Vertex2d>, Vec<Pt2>, f64, f64)> = faces
+        .into_iter()
+        .filter_map(|verts| {
+            let poly = vertices_to_polygon_samples(&verts);
+            if poly.len() < 2 {
+                return None;
+            }
+            let (area, perim) = signed_area_and_perimeter_vertices(&verts);
+            if area <= 1e-8 || !area.is_finite() {
+                return None;
+            }
+            Some((verts, poly, area, perim))
+        })
+        .collect();
+    face_infos.sort_by(|a, b| a.2.total_cmp(&b.2));
+
+    let mut traced = Vec::new();
+    let mut failed_seeds = Vec::new();
+
+    for &seed in seed_points {
+        // Minimal-area face containing `seed`. Also check closed Curve2d primitives directly as containment fallback.
+        let mut enclosing: Vec<usize> = face_infos
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, poly, _, _))| {
+                poly.len() >= 3 && point_in_polygon_2d(seed, poly, fuzz_tol.max(1e-7))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        if enclosing.is_empty() {
+            failed_seeds.push(seed);
+            continue;
+        }
+        // Smallest area face enclosing `seed` is the tightest cell around `seed`.
+        enclosing.sort_by(|&i, &j| face_infos[i].2.total_cmp(&face_infos[j].2));
+        let outer_idx = enclosing[0];
+        let (ref outer_verts, ref outer_poly, gross_area, perim) = face_infos[outer_idx];
+
+        let mut islands = Vec::new();
+        let mut island_area = 0.0;
+        if detect_islands && outer_poly.len() >= 3 {
+            for (j, (iverts, ipoly, iarea, _)) in face_infos.iter().enumerate() {
+                if j == outer_idx || *iarea >= gross_area - 1e-7 {
+                    continue;
+                }
+                if !ipoly.is_empty()
+                    && !point_in_polygon_2d(seed, ipoly, 1e-7)
+                    && ipoly
+                        .iter()
+                        .all(|p| point_in_polygon_2d(*p, outer_poly, 1e-6))
+                {
+                    islands.push(iverts.clone());
+                    island_area += *iarea;
+                }
+            }
+        }
+        traced.push(TracedBoundaryLoop2d {
+            seed_point: seed,
+            outer_vertices: outer_verts.clone(),
+            island_loops: islands,
+            gross_area_m2: gross_area,
+            net_area_m2: (gross_area - island_area).max(0.0),
+            perimeter_m: perim,
+        });
+    }
+
+    Ok((traced, failed_seeds))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundaryGapDiagnostic2d {
+    pub handle: String,
+    pub gap_start: Pt2,
+    pub gap_end: Pt2,
+    pub gap_distance_m: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundarySelfIntersectionDiagnostic2d {
+    pub handle: String,
+    pub point: Pt2,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundaryClosureValidation2d {
+    pub all_boundaries_valid: bool,
+    pub valid_closed_loops_count: usize,
+    pub open_gap_diagnostics: Vec<BoundaryGapDiagnostic2d>,
+    pub self_intersections: Vec<BoundarySelfIntersectionDiagnostic2d>,
+    pub island_containment_errors: Vec<String>,
+    pub net_valid_area_m2: f64,
+}
+
+type ClosedBoundaryResult = Result<(f64, Vec<Pt2>), Option<(Pt2, Pt2, f64)>>;
+
+fn closed_curve_area_and_polygon_2d(curve: &Curve2d, max_gap_m: f64) -> ClosedBoundaryResult {
+    match curve {
+        Curve2d::Circle { center, radius } if radius.is_finite() && *radius > 1e-7 => {
+            let mut poly = Vec::with_capacity(24);
+            for k in 0..24 {
+                let a = (k as f64) * TAU / 24.0;
+                poly.push(Pt2 {
+                    x: center.x + radius * a.cos(),
+                    y: center.y + radius * a.sin(),
+                });
+            }
+            Ok((PI * radius * radius, poly))
+        }
+        Curve2d::LwPolyline { vertices, closed } => {
+            if vertices.len() < 2 {
+                return Err(None);
+            }
+            let first = Pt2 {
+                x: vertices[0].x,
+                y: vertices[0].y,
+            };
+            let last_v = vertices.last().unwrap();
+            let last = Pt2 {
+                x: last_v.x,
+                y: last_v.y,
+            };
+            let gap = first.dist(last);
+            if !*closed && gap > 1e-6 {
+                if gap <= max_gap_m {
+                    return Err(Some((last, first, gap)));
+                }
+                return Err(Some((last, first, gap)));
+            }
+            let effective: Vec<Vertex2d> = if !*closed && gap <= 1e-6 && vertices.len() >= 3 {
+                vertices[..vertices.len() - 1].to_vec()
+            } else {
+                vertices.clone()
+            };
+            if effective.len() < 3 && effective.iter().all(|v| v.bulge.abs() <= 1e-9) {
+                return Err(None);
+            }
+            let (sa, _) = signed_area_and_perimeter_vertices(&effective);
+            let poly = vertices_to_polygon_samples(&effective);
+            Ok((sa.abs(), poly))
+        }
+        Curve2d::Line { start, end } => Err(Some((*start, *end, start.dist(*end)))),
+        Curve2d::Arc {
+            center,
+            radius,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            let p0 = Pt2 {
+                x: center.x + radius * start_angle_rad.cos(),
+                y: center.y + radius * start_angle_rad.sin(),
+            };
+            let p1 = Pt2 {
+                x: center.x + radius * end_angle_rad.cos(),
+                y: center.y + radius * end_angle_rad.sin(),
+            };
+            Err(Some((p0, p1, p0.dist(p1))))
+        }
+        Curve2d::Ellipse {
+            center,
+            major_axis,
+            radius_ratio,
+            start_angle_rad,
+            end_angle_rad,
+        } => {
+            let sweep = (*end_angle_rad - *start_angle_rad).abs();
+            if (sweep - TAU).abs() > 1e-4 {
+                let pts = sample_ellipse_points(
+                    *center,
+                    *major_axis,
+                    *radius_ratio,
+                    *start_angle_rad,
+                    *end_angle_rad,
+                    24,
+                );
+                let p0 = pts[0];
+                let p1 = *pts.last().unwrap();
+                return Err(Some((p0, p1, p0.dist(p1))));
+            }
+            let a = major_axis.norm();
+            let b = a * radius_ratio;
+            let pts = sample_ellipse_points(*center, *major_axis, *radius_ratio, 0.0, TAU, 32);
+            Ok((PI * a * b, pts))
+        }
+        _ => Err(None),
+    }
+}
+
+/// Validates boundary watertight closure, self-intersections, and island containment (`#62`).
+pub fn validate_boundaries_and_islands_2d(
+    outer_curves: &[(String, Curve2d)],
+    island_curves: &[(String, Curve2d)],
+    max_gap_m: f64,
+) -> BoundaryClosureValidation2d {
+    let max_gap_m = max_gap_m.max(1e-6);
+    let mut open_gap_diagnostics = Vec::new();
+    let mut self_intersections = Vec::new();
+    let mut island_containment_errors = Vec::new();
+    let mut valid_closed_loops_count = 0usize;
+    let mut valid_outer_loops: Vec<(String, f64, Vec<Pt2>)> = Vec::new();
+    let mut valid_island_loops: Vec<(String, f64, Vec<Pt2>)> = Vec::new();
+
+    let check_self_intersection =
+        |handle: &str, curve: &Curve2d, out: &mut Vec<BoundarySelfIntersectionDiagnostic2d>| {
+            if let Curve2d::LwPolyline { vertices, closed } = curve {
+                let segs = polyline_to_atomic_curves(vertices, *closed);
+                for i in 0..segs.len() {
+                    for j in (i + 1)..segs.len() {
+                        let adjacent = j == i + 1 || (*closed && i == 0 && j + 1 == segs.len());
+                        if adjacent {
+                            continue;
+                        }
+                        if let Ok(hits) = compute_curve_intersections_2d(
+                            &segs[i],
+                            &segs[j],
+                            ExtendMode::None,
+                            1e-6,
+                        ) {
+                            for h in hits {
+                                out.push(BoundarySelfIntersectionDiagnostic2d {
+                                    handle: handle.to_string(),
+                                    point: h.point,
+                                    detail: format!("non-adjacent segments {i} and {j} intersect"),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+    for (handle, curve) in outer_curves {
+        let pre_si = self_intersections.len();
+        check_self_intersection(handle, curve, &mut self_intersections);
+        let has_si = self_intersections.len() > pre_si;
+        match closed_curve_area_and_polygon_2d(curve, max_gap_m) {
+            Ok((area, poly)) => {
+                if !has_si && area > 1e-9 {
+                    valid_closed_loops_count += 1;
+                    valid_outer_loops.push((handle.clone(), area, poly));
+                }
+            }
+            Err(Some((gs, ge, dist))) => {
+                open_gap_diagnostics.push(BoundaryGapDiagnostic2d {
+                    handle: handle.clone(),
+                    gap_start: gs,
+                    gap_end: ge,
+                    gap_distance_m: dist,
+                });
+            }
+            Err(None) => {
+                island_containment_errors.push(format!(
+                    "outer boundary '{handle}' has degenerate or unsupported geometry"
+                ));
+            }
+        }
+    }
+
+    for (handle, curve) in island_curves {
+        let pre_si = self_intersections.len();
+        check_self_intersection(handle, curve, &mut self_intersections);
+        let has_si = self_intersections.len() > pre_si;
+        match closed_curve_area_and_polygon_2d(curve, max_gap_m) {
+            Ok((area, poly)) => {
+                if !has_si && area > 1e-9 {
+                    valid_closed_loops_count += 1;
+                    valid_island_loops.push((handle.clone(), area, poly));
+                }
+            }
+            Err(Some((gs, ge, dist))) => {
+                open_gap_diagnostics.push(BoundaryGapDiagnostic2d {
+                    handle: handle.clone(),
+                    gap_start: gs,
+                    gap_end: ge,
+                    gap_distance_m: dist,
+                });
+            }
+            Err(None) => {
+                island_containment_errors.push(format!(
+                    "island boundary '{handle}' has degenerate or unsupported geometry"
+                ));
+            }
+        }
+    }
+
+    let mut valid_island_area_sum = 0.0;
+    for (ih, iarea, ipoly) in &valid_island_loops {
+        let contained = valid_outer_loops.iter().any(|(_, oarea, opoly)| {
+            *iarea < *oarea && ipoly.iter().all(|p| point_in_polygon_2d(*p, opoly, 1e-5))
+        });
+        if !contained {
+            island_containment_errors.push(format!(
+                "island loop '{ih}' is not strictly enclosed within any valid outer boundary"
+            ));
+        } else {
+            valid_island_area_sum += *iarea;
+        }
+    }
+
+    let outer_area_sum: f64 = valid_outer_loops.iter().map(|(_, a, _)| *a).sum();
+    let net_valid_area_m2 = (outer_area_sum - valid_island_area_sum).max(0.0);
+    let all_boundaries_valid = open_gap_diagnostics.is_empty()
+        && self_intersections.is_empty()
+        && island_containment_errors.is_empty()
+        && valid_closed_loops_count > 0;
+
+    BoundaryClosureValidation2d {
+        all_boundaries_valid,
+        valid_closed_loops_count,
+        open_gap_diagnostics,
+        self_intersections,
+        island_containment_errors,
+        net_valid_area_m2,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2910,5 +4158,240 @@ mod tests {
         );
         assert_eq!(qa.duplicate_pairs.len(), 1);
         assert_eq!(qa.near_gap_pairs.len(), 1);
+    }
+
+    #[test]
+    fn cad_x3_geometry_selection_revcloud_trace_and_boundary_qa() {
+        // 1. Window vs Crossing-Window exact diagonal line check
+        let win_min = Pt2 { x: 2.0, y: 2.0 };
+        let win_max = Pt2 { x: 6.0, y: 6.0 };
+        let inside_line = Curve2d::Line {
+            start: Pt2 { x: 3.0, y: 3.0 },
+            end: Pt2 { x: 5.0, y: 5.0 },
+        };
+        let crossing_diag = Curve2d::Line {
+            start: Pt2 { x: 0.0, y: 4.0 },
+            end: Pt2 { x: 4.0, y: 8.0 }, // crosses (2,6) edge! Wait: at x=2, y=6; at x=1.5, y=5.5; check (0,5)->(5,10) misses!
+        };
+        let missing_diag = Curve2d::Line {
+            start: Pt2 { x: 0.0, y: 5.0 },
+            end: Pt2 { x: 3.0, y: 8.0 }, // AABB (0..3, 5..8) overlaps window (2..6, 2..6), but segment satisfies y = x + 5 > 6 at x>=2!
+        };
+        let thru_diag = Curve2d::Line {
+            start: Pt2 { x: 1.0, y: 4.0 },
+            end: Pt2 { x: 5.0, y: 8.0 }, // at x=3, y=6 (on edge), at x=2, y=5 (inside)!
+        };
+        assert!(curve_in_window_2d(
+            &inside_line,
+            win_min,
+            win_max,
+            false,
+            1e-6
+        ));
+        assert!(curve_in_window_2d(&thru_diag, win_min, win_max, true, 1e-6));
+        assert!(!curve_in_window_2d(
+            &thru_diag, win_min, win_max, false, 1e-6
+        ));
+        assert!(!curve_in_window_2d(
+            &missing_diag,
+            win_min,
+            win_max,
+            true,
+            1e-6
+        ));
+        let _ = crossing_diag;
+
+        // 2. L-shaped Polygon Selection + Open Fence
+        let l_poly = vec![
+            Pt2 { x: 0.0, y: 0.0 },
+            Pt2 { x: 10.0, y: 0.0 },
+            Pt2 { x: 10.0, y: 4.0 },
+            Pt2 { x: 4.0, y: 4.0 },
+            Pt2 { x: 4.0, y: 10.0 },
+            Pt2 { x: 0.0, y: 10.0 },
+        ];
+        assert!(validate_simple_polygon_2d(&l_poly, 1e-6).unwrap() > 60.0);
+        assert!(!curve_in_polygon_2d(&inside_line, &l_poly, false, 1e-6));
+        let inside_l = Curve2d::Circle {
+            center: Pt2 { x: 2.0, y: 2.0 },
+            radius: 1.0,
+        };
+        assert!(curve_in_polygon_2d(&inside_l, &l_poly, false, 1e-6));
+        let fence = vec![Pt2 { x: -1.0, y: 2.0 }, Pt2 { x: 5.0, y: 2.0 }];
+        let hits = curve_fence_intersections_2d(&inside_l, &fence, 1e-6);
+        assert_eq!(hits.len(), 2);
+        assert!((hits[0].0 - 2.0).abs() < 1e-6);
+        assert!((hits[1].0 - 4.0).abs() < 1e-6);
+
+        // 3. Revision cloud CW input -> normalized CCW with outward bulges
+        let cw_rect = vec![
+            Pt2 { x: 0.0, y: 0.0 },
+            Pt2 { x: 0.0, y: 4.0 },
+            Pt2 { x: 6.0, y: 4.0 },
+            Pt2 { x: 6.0, y: 0.0 },
+        ];
+        let rev_verts = generate_revision_cloud_vertices_2d(&cw_rect, 1.0).unwrap();
+        assert_eq!(rev_verts.len(), 20);
+        for s in polyline_to_atomic_curves(&rev_verts, true) {
+            if let Curve2d::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+            } = s
+            {
+                let mid_ang = start_angle_rad + 0.5 * arc_sweep_ccw(start_angle_rad, end_angle_rad);
+                let mx = center.x + radius * mid_ang.cos();
+                let my = center.y + radius * mid_ang.sin();
+                // Midpoint must be outside interior strictly inside [0.1..5.9, 0.1..3.9]
+                assert!(!(mx > 0.05 && mx < 5.95 && my > 0.05 && my < 3.95));
+            } else {
+                panic!("expected arc segment in revcloud");
+            }
+        }
+
+        // 4. Planar boundary trace with overshoots and interior island
+        let lines = vec![
+            Curve2d::Line {
+                start: Pt2 { x: -1.0, y: 0.0 },
+                end: Pt2 { x: 11.0, y: 0.0 },
+            },
+            Curve2d::Line {
+                start: Pt2 { x: 10.0, y: -1.0 },
+                end: Pt2 { x: 10.0, y: 9.0 },
+            },
+            Curve2d::Line {
+                start: Pt2 { x: 11.0, y: 8.0 },
+                end: Pt2 { x: -1.0, y: 8.0 },
+            },
+            Curve2d::Line {
+                start: Pt2 { x: 0.0, y: 9.0 },
+                end: Pt2 { x: 0.0, y: -1.0 },
+            },
+            Curve2d::LwPolyline {
+                vertices: vec![
+                    Vertex2d {
+                        x: 2.0,
+                        y: 2.0,
+                        bulge: 0.0,
+                    },
+                    Vertex2d {
+                        x: 4.0,
+                        y: 2.0,
+                        bulge: 0.0,
+                    },
+                    Vertex2d {
+                        x: 4.0,
+                        y: 4.0,
+                        bulge: 0.0,
+                    },
+                    Vertex2d {
+                        x: 2.0,
+                        y: 4.0,
+                        bulge: 0.0,
+                    },
+                ],
+                closed: true,
+            },
+        ];
+        let (traced, failed) =
+            trace_closed_boundary_loops_2d(&lines, &[Pt2 { x: 7.0, y: 5.0 }], true, 1e-4).unwrap();
+        assert!(failed.is_empty());
+        assert_eq!(traced.len(), 1);
+        assert!((traced[0].gross_area_m2 - 80.0).abs() < 1e-5);
+        assert_eq!(traced[0].island_loops.len(), 1);
+        assert!((traced[0].net_area_m2 - 76.0).abs() < 1e-5);
+
+        // 5. Boundary validation: valid vs open gap & exterior island
+        let outer = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 0.0,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 10.0,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 10.0,
+                    y: 8.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 0.0,
+                    y: 8.0,
+                    bulge: 0.0,
+                },
+            ],
+            closed: true,
+        };
+        let valid_island = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 2.0,
+                    y: 2.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 4.0,
+                    y: 2.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 4.0,
+                    y: 4.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 2.0,
+                    y: 4.0,
+                    bulge: 0.0,
+                },
+            ],
+            closed: true,
+        };
+        let ok_rep = validate_boundaries_and_islands_2d(
+            &[("OUT1".into(), outer.clone())],
+            &[("ISL1".into(), valid_island)],
+            0.05,
+        );
+        assert!(ok_rep.all_boundaries_valid);
+        assert!((ok_rep.net_valid_area_m2 - 76.0).abs() < 1e-6);
+
+        let gap_island = Curve2d::LwPolyline {
+            vertices: vec![
+                Vertex2d {
+                    x: 12.0,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 14.0,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 14.0,
+                    y: 2.0,
+                    bulge: 0.0,
+                },
+                Vertex2d {
+                    x: 12.02,
+                    y: 0.0,
+                    bulge: 0.0,
+                },
+            ],
+            closed: false,
+        };
+        let bad_rep = validate_boundaries_and_islands_2d(
+            &[("OUT1".into(), outer)],
+            &[("BAD1".into(), gap_island)],
+            0.05,
+        );
+        assert!(!bad_rep.all_boundaries_valid);
+        assert_eq!(bad_rep.open_gap_diagnostics.len(), 1);
     }
 }

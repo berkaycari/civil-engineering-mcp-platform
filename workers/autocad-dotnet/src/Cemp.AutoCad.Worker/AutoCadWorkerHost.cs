@@ -251,6 +251,18 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.block_xref.apply.out.v1",
             Idempotency = "non_idempotent_mutation",
             RetryPolicy = "reconciliation_required_before_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapSelectAndFilter,
+            Description = "Select and filter AutoCAD entities by window/polygon/fence, visual properties, annotation predicates, or deep text search.",
+            RequiredPermission = "ReadOnly",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.drawing.select_and_filter.in.v1",
+            OutputSchemaId = "cemp.autocad.drawing.select_and_filter.out.v1",
+            Idempotency = "idempotent_read_only",
+            RetryPolicy = "safe_read_only_retry"
         }
     ];
 
@@ -1164,6 +1176,13 @@ public sealed class AutoCadWorkerHost
                 return await DispatchH3BridgeCapabilityAsync<AutoCadBlockXrefApplyRequest>(
                     operationId, correlationId, req, timeoutMs,
                     BridgeProtocolConstants.CmdBlockXrefApply,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapSelectAndFilter:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadSelectAndFilterRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdSelectAndFilter,
                     r => { r.Validate(); return r.InstanceId; },
                     cancellationToken).ConfigureAwait(false);
 

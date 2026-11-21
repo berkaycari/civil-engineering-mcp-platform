@@ -29,6 +29,10 @@ public static partial class AutoCadInspectorH3
         {
             return MeasureBlockAttributeExtractBom(instanceId, request, editCounters);
         }
+        if (request.Action == "table_extract_to_engineering_table")
+        {
+            return MeasureTableExtractToEngineeringTable(instanceId, request, editCounters);
+        }
         Document targetDoc = ResolveTargetDocument(request.DocumentId, requireActive: false);
         Database db = targetDoc.Database;
         string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);
@@ -127,6 +131,10 @@ public static partial class AutoCadInspectorH3
         if (request.Action == "layer_usage_and_orphan_audit")
         {
             return QaLayerUsageAndOrphanAudit(instanceId, request, editCounters, limit);
+        }
+        if (request.Action == "boundary_validate_closure_and_islands")
+        {
+            return QaBoundaryValidateClosureAndIslands(instanceId, request, editCounters, limit);
         }
         Document targetDoc = ResolveTargetDocument(request.DocumentId, requireActive: false);
         Database db = targetDoc.Database;

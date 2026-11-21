@@ -119,6 +119,23 @@ public sealed class EntityPostconditionSnapshot
     // Polyline constant width (e.g. DONUT / PEDIT Width)
     public double? ConstantWidth { get; set; }
 
+    // CAD-X3 Extended Text / MText / Hatch / Leader / Table
+    public string? TextStyleName { get; set; }
+    public double? TextWidth { get; set; }
+    public bool? BackgroundFillEnabled { get; set; }
+    public string? HatchPatternName { get; set; }
+    public bool? HatchSolidFill { get; set; }
+    public bool? HatchAssociative { get; set; }
+    public int? HatchLoopCount { get; set; }
+    public double? HatchScale { get; set; }
+    public double? HatchAngleDeg { get; set; }
+    public double? HatchArea { get; set; }
+    public List<EntityPostconditionSnapshot>? HatchLoops { get; set; }
+    public int? LeaderLineCount { get; set; }
+    public int? TableRows { get; set; }
+    public int? TableColumns { get; set; }
+    public List<List<string>>? TableCells { get; set; }
+
     // Ellipse / Spline / Ray / XLine / Solid2d / Region2d (CAD-X1)
     public double[]? MajorAxis { get; set; }
     public double? RadiusRatio { get; set; }
@@ -178,6 +195,21 @@ public sealed class EntityPostconditionSnapshot
             DimensionLinePoint = DimensionLinePoint?.ToArray(),
             DimensionRotationDeg = DimensionRotationDeg,
             DimensionStyleName = DimensionStyleName,
+            TextStyleName = TextStyleName,
+            TextWidth = TextWidth,
+            BackgroundFillEnabled = BackgroundFillEnabled,
+            HatchPatternName = HatchPatternName,
+            HatchSolidFill = HatchSolidFill,
+            HatchAssociative = HatchAssociative,
+            HatchLoopCount = HatchLoopCount,
+            HatchScale = HatchScale,
+            HatchAngleDeg = HatchAngleDeg,
+            HatchArea = HatchArea,
+            HatchLoops = HatchLoops?.Select(l => l.Clone()).ToList(),
+            LeaderLineCount = LeaderLineCount,
+            TableRows = TableRows,
+            TableColumns = TableColumns,
+            TableCells = TableCells?.Select(r => new List<string>(r)).ToList(),
             BboxMin = BboxMin?.ToArray(),
             BboxMax = BboxMax?.ToArray(),
         };
@@ -214,6 +246,7 @@ public sealed class ExpectedPostconditionManifest
     public HashSet<string> VerifiedCleanHandles { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, LayerPostconditionSnapshot> ModifiedLayers { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> MissingPostconditions { get; } = [];
+    public int ExtraVerifiedChecks { get; set; }
 }
 
 public interface IAutoCadReadbackSource
@@ -603,7 +636,7 @@ public static partial class AutoCadPostconditionVerifier
                     break;
                 }
                 default:
-                    HandleCadX1ExpectedOp(op, opLayer, workingEntities, preBlocks, manifest, createdHandles, ref createIdx);
+                    HandleCadX1ExpectedOp(op, opLayer, workingEntities, preBlocks, manifest, createdHandles, ref createIdx, modifiedHandles);
                     break;
             }
         }
@@ -772,6 +805,13 @@ public static partial class AutoCadPostconditionVerifier
                 missingFieldCount++;
                 AddMismatch("clean_entity", ch, "existence", "live", "missing_or_erased", mismatches);
             }
+        }
+
+        if (manifest.ExtraVerifiedChecks > 0)
+        {
+            checkedCount += manifest.ExtraVerifiedChecks;
+            requiredPostconditions += manifest.ExtraVerifiedChecks;
+            verifiedEntityTypes.Add("DATABASE_SYSVAR");
         }
 
         if (checkedCount == 0)
@@ -986,6 +1026,22 @@ public static partial class AutoCadPostconditionVerifier
                 Require("bbox_min", true, IsFiniteVec(act.BboxMin, 2));
                 Require("bbox_max", true, IsFiniteVec(act.BboxMax, 2));
                 break;
+            case "HATCH":
+                Require("hatch_pattern_name", !string.IsNullOrWhiteSpace(exp.HatchPatternName), !string.IsNullOrWhiteSpace(act.HatchPatternName));
+                Require("hatch_loop_count", exp.HatchLoopCount is > 0, act.HatchLoopCount is > 0);
+                break;
+            case "MLEADER":
+            case "LEADER":
+                Require("leader_line_count", exp.LeaderLineCount is > 0, act.LeaderLineCount is > 0);
+                break;
+            case "ACAD_TABLE":
+                Require("table_rows", exp.TableRows is > 0, act.TableRows is > 0);
+                Require("table_columns", exp.TableColumns is > 0, act.TableColumns is > 0);
+                break;
+            case "WIPEOUT":
+                Require("bbox_min", IsFiniteVec(exp.BboxMin, 2), IsFiniteVec(act.BboxMin, 2));
+                Require("bbox_max", IsFiniteVec(exp.BboxMax, 2), IsFiniteVec(act.BboxMax, 2));
+                break;
             default:
                 Require("bbox_min", IsFiniteVec(exp.BboxMin, 2), IsFiniteVec(act.BboxMin, 2));
                 Require("bbox_max", IsFiniteVec(exp.BboxMax, 2), IsFiniteVec(act.BboxMax, 2));
@@ -1156,8 +1212,66 @@ public static partial class AutoCadPostconditionVerifier
             AddMismatch(kind, exp.Handle, "dimension_line_point", FormatVec(exp.DimensionLinePoint), FormatVec(act.DimensionLinePoint), mismatches);
         if (exp.DimensionRotationDeg.HasValue && (!act.DimensionRotationDeg.HasValue || !tol.AngleDegEquals(exp.DimensionRotationDeg.Value, act.DimensionRotationDeg.Value)))
             AddMismatch(kind, exp.Handle, "dimension_rotation_deg", exp.DimensionRotationDeg.Value.ToString("R", CultureInfo.InvariantCulture), act.DimensionRotationDeg?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
-        if (exp.DimensionMeasurement.HasValue && (!act.DimensionMeasurement.HasValue || !tol.LengthEquals(exp.DimensionMeasurement.Value, act.DimensionMeasurement.Value)))
-            AddMismatch(kind, exp.Handle, "dimension_measurement", exp.DimensionMeasurement.Value.ToString("R", CultureInfo.InvariantCulture), act.DimensionMeasurement?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.DimensionMeasurement.HasValue)
+        {
+            string normSub = NormalizeDimensionSubtype(exp.DimensionSubtype);
+            bool measOk = normSub is "angular_3point" or "angular_2line"
+                ? (act.DimensionMeasurement.HasValue && tol.AngleRadEquals(exp.DimensionMeasurement.Value, act.DimensionMeasurement.Value))
+                : (act.DimensionMeasurement.HasValue && tol.LengthEquals(exp.DimensionMeasurement.Value, act.DimensionMeasurement.Value));
+            if (!measOk)
+                AddMismatch(kind, exp.Handle, "dimension_measurement", exp.DimensionMeasurement.Value.ToString("R", CultureInfo.InvariantCulture), act.DimensionMeasurement?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        }
+
+        if (!string.IsNullOrWhiteSpace(exp.TextStyleName) && !string.Equals(exp.TextStyleName, act.TextStyleName, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "text_style_name", exp.TextStyleName, act.TextStyleName ?? "null", mismatches);
+        if (exp.TextWidth.HasValue && (!act.TextWidth.HasValue || !tol.LengthEquals(exp.TextWidth.Value, act.TextWidth.Value)))
+            AddMismatch(kind, exp.Handle, "text_width", exp.TextWidth.Value.ToString("R", CultureInfo.InvariantCulture), act.TextWidth?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.BackgroundFillEnabled.HasValue && (!act.BackgroundFillEnabled.HasValue || exp.BackgroundFillEnabled != act.BackgroundFillEnabled))
+            AddMismatch(kind, exp.Handle, "background_fill_enabled", exp.BackgroundFillEnabled.Value.ToString(), act.BackgroundFillEnabled?.ToString() ?? "null", mismatches);
+
+        if (!string.IsNullOrWhiteSpace(exp.HatchPatternName) && !string.Equals(exp.HatchPatternName, act.HatchPatternName, StringComparison.OrdinalIgnoreCase))
+            AddMismatch(kind, exp.Handle, "hatch_pattern_name", exp.HatchPatternName, act.HatchPatternName ?? "null", mismatches);
+        if (exp.HatchSolidFill.HasValue && (!act.HatchSolidFill.HasValue || exp.HatchSolidFill != act.HatchSolidFill))
+            AddMismatch(kind, exp.Handle, "hatch_solid_fill", exp.HatchSolidFill.Value.ToString(), act.HatchSolidFill?.ToString() ?? "null", mismatches);
+        if (exp.HatchAssociative.HasValue && (!act.HatchAssociative.HasValue || exp.HatchAssociative != act.HatchAssociative))
+            AddMismatch(kind, exp.Handle, "hatch_associative", exp.HatchAssociative.Value.ToString(), act.HatchAssociative?.ToString() ?? "null", mismatches);
+        if (exp.HatchLoopCount.HasValue && exp.HatchLoopCount != act.HatchLoopCount)
+            AddMismatch(kind, exp.Handle, "hatch_loop_count", exp.HatchLoopCount.Value.ToString(CultureInfo.InvariantCulture), act.HatchLoopCount?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.HatchScale.HasValue && (!act.HatchScale.HasValue || Math.Abs(exp.HatchScale.Value - act.HatchScale.Value) > 1e-5))
+            AddMismatch(kind, exp.Handle, "hatch_scale", exp.HatchScale.Value.ToString("R", CultureInfo.InvariantCulture), act.HatchScale?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.HatchAngleDeg.HasValue && (!act.HatchAngleDeg.HasValue || !tol.AngleDegEquals(exp.HatchAngleDeg.Value, act.HatchAngleDeg.Value)))
+            AddMismatch(kind, exp.Handle, "hatch_angle_deg", exp.HatchAngleDeg.Value.ToString("R", CultureInfo.InvariantCulture), act.HatchAngleDeg?.ToString("R", CultureInfo.InvariantCulture) ?? "null", mismatches);
+
+        if (exp.LeaderLineCount.HasValue && exp.LeaderLineCount != act.LeaderLineCount)
+            AddMismatch(kind, exp.Handle, "leader_line_count", exp.LeaderLineCount.Value.ToString(CultureInfo.InvariantCulture), act.LeaderLineCount?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.TableRows.HasValue && exp.TableRows != act.TableRows)
+            AddMismatch(kind, exp.Handle, "table_rows", exp.TableRows.Value.ToString(CultureInfo.InvariantCulture), act.TableRows?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.TableColumns.HasValue && exp.TableColumns != act.TableColumns)
+            AddMismatch(kind, exp.Handle, "table_columns", exp.TableColumns.Value.ToString(CultureInfo.InvariantCulture), act.TableColumns?.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+        if (exp.TableCells is not null)
+        {
+            if (act.TableCells is null || act.TableCells.Count != exp.TableCells.Count)
+                AddMismatch(kind, exp.Handle, "table_cells.rows", exp.TableCells.Count.ToString(CultureInfo.InvariantCulture), act.TableCells?.Count.ToString(CultureInfo.InvariantCulture) ?? "null", mismatches);
+            else
+            {
+                for (int r = 0; r < exp.TableCells.Count; r++)
+                {
+                    if (act.TableCells[r].Count != exp.TableCells[r].Count)
+                    {
+                        AddMismatch(kind, exp.Handle, $"table_cells[{r}].cols", exp.TableCells[r].Count.ToString(CultureInfo.InvariantCulture), act.TableCells[r].Count.ToString(CultureInfo.InvariantCulture), mismatches);
+                        break;
+                    }
+                    for (int c = 0; c < exp.TableCells[r].Count; c++)
+                    {
+                        if (!string.Equals(exp.TableCells[r][c], act.TableCells[r][c], StringComparison.Ordinal))
+                        {
+                            AddMismatch(kind, exp.Handle, $"table_cells[{r},{c}]", exp.TableCells[r][c], act.TableCells[r][c], mismatches);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         // Generic bounds comparison if no explicit point geometry was modeled for that entity type
         if (exp.Start is null && exp.Center is null && exp.InsertionPoint is null && exp.TextPosition is null && exp.Vertices is null
@@ -1207,6 +1321,11 @@ public static partial class AutoCadPostconditionVerifier
         if (string.Equals(raw, "rotated", StringComparison.OrdinalIgnoreCase)) return "rotated";
         if (string.Equals(raw, "radial", StringComparison.OrdinalIgnoreCase)) return "radial";
         if (string.Equals(raw, "diameter", StringComparison.OrdinalIgnoreCase)) return "diameter";
+        if (string.Equals(raw, "angular_3point", StringComparison.OrdinalIgnoreCase)) return "angular_3point";
+        if (string.Equals(raw, "angular_2line", StringComparison.OrdinalIgnoreCase)) return "angular_2line";
+        if (string.Equals(raw, "ordinate_x", StringComparison.OrdinalIgnoreCase)) return "ordinate_x";
+        if (string.Equals(raw, "ordinate_y", StringComparison.OrdinalIgnoreCase)) return "ordinate_y";
+        if (string.Equals(raw, "arc_length", StringComparison.OrdinalIgnoreCase)) return "arc_length";
         return "unsupported";
     }
 

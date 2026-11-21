@@ -732,6 +732,10 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 return DispatchTypedBridgeCommand<AutoCadBlockXrefApplyRequest, AutoCadBlockXrefApplyResponse>(
                     request, threadId, _session.ApplyBlockXref);
 
+            case BridgeProtocolConstants.CmdSelectAndFilter:
+                return DispatchTypedBridgeCommand<AutoCadSelectAndFilterRequest, AutoCadSelectAndFilterResponse>(
+                    request, threadId, _session.SelectAndFilter);
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_BRIDGE_COMMAND",

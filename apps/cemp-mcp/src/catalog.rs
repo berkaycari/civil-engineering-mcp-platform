@@ -701,7 +701,7 @@ fn op_list(
         .collect()
 }
 
-const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 47] = [
+const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 63] = [
     (
         "create_layer",
         "op=create_layer",
@@ -937,9 +937,89 @@ const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 47] = [
         "op=xref_reload_unload_repath",
         "External XREF reload/unload/repath/bind (requires LIVE_AUTOCAD_DOTNET; fails closed in headless DXF)",
     ),
+    (
+        "modify_where",
+        "op=modify_where",
+        "QSELECT + CHPROP/ERASE atomic bulk edit by selection filter with stale-context digest guard",
+    ),
+    (
+        "create_wipeout",
+        "op=create_wipeout",
+        "Create a polygonal WIPEOUT mask boundary on a DXF layer",
+    ),
+    (
+        "create_revision_cloud",
+        "op=create_revision_cloud",
+        "Create a CCW bulged revision cloud polyline with optional delta tag annotation",
+    ),
+    (
+        "text_replace_and_normalize",
+        "op=text_replace_and_normalize",
+        "Bulk text find/replace, MTEXT inline formatting strip, and whitespace normalization (dimensions refused by default)",
+    ),
+    (
+        "text_edit_and_mask",
+        "op=text_edit_and_mask",
+        "Edit TEXT/MTEXT height, width, rotation, style, justification, and background mask",
+    ),
+    (
+        "create_dimension_extended",
+        "op=create_dimension_extended",
+        "Create angular_3point, angular_2line, ordinate_x/ordinate_y, or arc_length (live AutoCAD) dimension",
+    ),
+    (
+        "create_dimension_chain_or_baseline",
+        "op=create_dimension_chain_or_baseline",
+        "Create chain, baseline, chain_with_overall, or polyline_exterior_auto stacked dimension series",
+    ),
+    (
+        "create_leader_or_mleader",
+        "op=create_leader_or_mleader",
+        "Create a LEADER or MLEADER callout with landing point and text or block content",
+    ),
+    (
+        "edit_mleader",
+        "op=edit_mleader",
+        "Edit native MLEADER arrows/text/landing (requires LIVE_AUTOCAD_DOTNET; fails closed in headless DXF)",
+    ),
+    (
+        "create_table",
+        "op=create_table",
+        "Create a structured schedule table with title, headers, rows, and column widths",
+    ),
+    (
+        "edit_table_cells",
+        "op=edit_table_cells",
+        "Edit native ACAD_TABLE cell values, row insert/delete, and merges (requires LIVE_AUTOCAD_DOTNET)",
+    ),
+    (
+        "create_hatch",
+        "op=create_hatch",
+        "Create a HATCH entity from closed outer boundaries and inner islands",
+    ),
+    (
+        "edit_hatch",
+        "op=edit_hatch",
+        "Modify HATCH pattern, scale, angle, origin, style, or associativity",
+    ),
+    (
+        "hatch_boundary_reconstruct_or_edit",
+        "op=hatch_boundary_reconstruct_or_edit",
+        "Reconstruct closed boundary polylines from a hatch or add/remove hatch boundary loops",
+    ),
+    (
+        "boundary_trace",
+        "op=boundary_trace",
+        "Trace closed watertight loops enclosing seed points via planar half-edge arrangement (BPOLY)",
+    ),
+    (
+        "manage_draw_order_and_frames",
+        "op=manage_draw_order_and_frames",
+        "Reorder entity draw order (move_to_top/bottom/above/below, standardize hatches/annotations) or set WIPEOUTFRAME",
+    ),
 ];
 
-const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 34] = [
+const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 50] = [
     (
         "create_layer",
         "op=create_layer",
@@ -1105,6 +1185,86 @@ const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 34] = [
         "overkill_and_snap_endpoints",
         "op=overkill_and_snap_endpoints",
         "Clean duplicate curves, merge collinear overlaps, and snap micro-gaps cleanly",
+    ),
+    (
+        "modify_where",
+        "op=modify_where",
+        "Select AutoCAD entities via QSELECT predicate filter with SHA-256 stale guard and CHPROP/erase atomically",
+    ),
+    (
+        "create_wipeout",
+        "op=create_wipeout",
+        "Create an AutoCAD Wipeout masking polygon with optional frame toggle and draw order placement",
+    ),
+    (
+        "create_revision_cloud",
+        "op=create_revision_cloud",
+        "Create a CCW bulged revision cloud polyline with optional revision delta triangle and tag",
+    ),
+    (
+        "text_replace_and_normalize",
+        "op=text_replace_and_normalize",
+        "Find/replace, strip MText inline formatting, and normalize whitespace safely without forging dimension text",
+    ),
+    (
+        "text_edit_and_mask",
+        "op=text_edit_and_mask",
+        "Edit DBText/MText value, height, width, style, justification, and MText background wipeout mask",
+    ),
+    (
+        "create_dimension_extended",
+        "op=create_dimension_extended",
+        "Create angular_3point, angular_2line, ordinate_x, ordinate_y, or arc_length dimension entities",
+    ),
+    (
+        "create_dimension_chain_or_baseline",
+        "op=create_dimension_chain_or_baseline",
+        "Create continuous, baseline, chain_with_overall, or exterior polyline dimension series",
+    ),
+    (
+        "create_leader_or_mleader",
+        "op=create_leader_or_mleader",
+        "Create Leader or MLeader multi-arrow callouts with MText/block content",
+    ),
+    (
+        "edit_mleader",
+        "op=edit_mleader",
+        "Update MLeader text, landing position, and add or remove leader lines",
+    ),
+    (
+        "create_table",
+        "op=create_table",
+        "Create native AutoCAD Table entity with title, headers, rows, column widths, and merges",
+    ),
+    (
+        "edit_table_cells",
+        "op=edit_table_cells",
+        "Patch native AutoCAD Table cells, insert/delete rows, and merge cell ranges",
+    ),
+    (
+        "create_hatch",
+        "op=create_hatch",
+        "Create associative AutoCAD Hatch with scale/angle ordered before pattern and outer/island loops",
+    ),
+    (
+        "edit_hatch",
+        "op=edit_hatch",
+        "Modify AutoCAD Hatch pattern, scale, angle, style, origin, and associativity",
+    ),
+    (
+        "hatch_boundary_reconstruct_or_edit",
+        "op=hatch_boundary_reconstruct_or_edit",
+        "Reconstruct closed boundary entities from an AutoCAD Hatch or add/remove loops",
+    ),
+    (
+        "boundary_trace",
+        "op=boundary_trace",
+        "Trace closed watertight loops around seed points (BPOLY) into closed Polyline entities",
+    ),
+    (
+        "manage_draw_order_and_frames",
+        "op=manage_draw_order_and_frames",
+        "Reorder DrawOrderTable (hatches back, annotations front, above/below) and set WIPEOUTFRAME",
     ),
 ];
 
@@ -1955,12 +2115,39 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_qa_and_compare"),
-        summary: "Read-only 2D intersection (true/extended/tangent) and OSNAP point extraction for live AutoCAD curves or workspace DXF fallback.",
+        summary: "Read-only 2D intersection/OSNAP analysis, Block BOM extraction, and ACAD_TABLE/spatial grid extraction to EngineeringTable for live AutoCAD or workspace DXF fallback.",
         preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
-        tags: &["cad", "autocad", "dxf", "measure", "intersection", "osnap", "cad-x1"],
+        tags: &["cad", "autocad", "dxf", "measure", "intersection", "osnap", "table", "bom", "cad-x1", "cad-x2", "cad-x3"],
         operations: op_list("cemp_autocad_measure_and_analyze", ToolRiskClass::ReadOnly, &[
             ("autocad.drawing.measure_and_analyze.compute_intersections_and_osnaps", "action=compute_intersections_and_osnaps", "Compute pairwise 2D intersections (none/extend_first/extend_both) and extract endpoint/midpoint/center/quadrant/nearest/perpendicular/tangent OSNAP points", &["intersection", "osnap", "measure"]),
             ("autocad.drawing.measure_and_analyze.block_attribute_extract_bom", "action=block_attribute_extract_bom", "Extract block reference attributes across ModelSpace/PaperSpace and aggregate BOM schedules into a typed EngineeringTable", &["block", "attribute", "bom", "schedule", "cad-x2"]),
+            ("autocad.drawing.measure_and_analyze.table_extract_to_engineering_table", "action=table_extract_to_engineering_table", "Extract native ACAD_TABLE or spatial grid geometry+text into a validated typed EngineeringTable", &["table", "schedule", "extract", "units", "cad-x3"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_select_and_filter",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_edit_preview"),
+        summary: "Read-only spatial selection (window/crossing/polygon/fence), visual ByLayer property filtering, annotation predicate filtering, and deep text search in live AutoCAD 2027 or workspace DXF.",
+        preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
+        tags: &["cad", "autocad", "dxf", "select", "filter", "window", "fence", "text_find", "qselect", "cad-x3"],
+        operations: op_list("cemp_autocad_select_and_filter", ToolRiskClass::ReadOnly, &[
+            ("autocad.drawing.select_and_filter.window", "mode=window", "Select entities strictly enclosed inside an axis-aligned 2D window", &["select", "window", "cad-x3"]),
+            ("autocad.drawing.select_and_filter.crossing_window", "mode=crossing_window", "Select entities enclosed inside or crossing a 2D window boundary", &["select", "crossing", "cad-x3"]),
+            ("autocad.drawing.select_and_filter.window_polygon", "mode=window_polygon", "Select entities strictly inside a simple closed 2D polygon", &["select", "polygon", "cad-x3"]),
+            ("autocad.drawing.select_and_filter.crossing_polygon", "mode=crossing_polygon", "Select entities enclosed/crossing a closed polygon or intersecting an open fence polyline", &["select", "polygon", "fence", "cad-x3"]),
+            ("autocad.drawing.select_and_filter.by_visual_properties", "mode=by_visual_properties", "Filter entities by layer glob, color/linetype/lineweight ByLayer overrides, closure, and visibility", &["qselect", "visual", "bylayer", "cad-x3"]),
+            ("autocad.drawing.select_and_filter.by_annotation_predicates", "mode=by_annotation_predicates", "Filter annotations/blocks by text regex, style, height bounds, dimension subtype/overrides, and attributes", &["filter", "annotation", "attributes", "cad-x3"]),
+            ("autocad.drawing.select_and_filter.text_find", "mode=text_find", "Deep text search across TEXT, MTEXT, ATTRIB, MLEADER, DIMENSION, and TABLE cells across spaces", &["find", "text", "search", "cad-x3"]),
         ]),
     }));
 
@@ -1976,12 +2163,13 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_measure_and_analyze"),
-        summary: "Read-only 2D topology QA audit and layer usage/orphan audit in live AutoCAD 2027 or workspace DXF fallback.",
+        summary: "Read-only 2D topology QA audit, layer usage/orphan audit, and closed boundary/island validation in live AutoCAD 2027 or workspace DXF fallback.",
         preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
-        tags: &["cad", "autocad", "dxf", "qa", "topology", "layer", "orphan", "cad-x1", "cad-x2"],
+        tags: &["cad", "autocad", "dxf", "qa", "topology", "layer", "orphan", "boundary", "cad-x1", "cad-x2", "cad-x3"],
         operations: op_list("cemp_autocad_qa_and_compare", ToolRiskClass::ReadOnly, &[
             ("autocad.drawing.qa_and_compare.topology_gaps_overlaps_and_collisions", "action=topology_gaps_overlaps_and_collisions", "Audit 2D geometry for exact/reversed duplicates, collinear overlaps, near-gaps, dangling overshoots, and text/dimension collisions", &["qa", "topology", "gap", "overlap", "collision"]),
             ("autocad.drawing.qa_and_compare.layer_usage_and_orphan_audit", "action=layer_usage_and_orphan_audit", "Audit per-layer ModelSpace/PaperSpace/Block counts, purgeable empty layers, block-referenced layers, and DEFPOINTS/layer 0 hygiene", &["qa", "layer", "orphan", "purge", "cad-x2"]),
+            ("autocad.drawing.qa_and_compare.boundary_validate_closure_and_islands", "action=boundary_validate_closure_and_islands", "Validate boundary loop watertightness, open gap locations, self-intersections, island containment, and net area", &["qa", "boundary", "watertight", "hatch", "cad-x3"]),
         ]),
     }));
 
@@ -3260,7 +3448,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 73);
+        assert_eq!(catalog.len(), 74);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

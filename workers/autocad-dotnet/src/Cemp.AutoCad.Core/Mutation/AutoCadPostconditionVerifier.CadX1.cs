@@ -12,7 +12,8 @@ public static partial class AutoCadPostconditionVerifier
         IReadOnlyDictionary<string, List<EntityPostconditionSnapshot>>? preBlocks,
         ExpectedPostconditionManifest manifest,
         IReadOnlyList<string> createdHandles,
-        ref int createIdx)
+        ref int createIdx,
+        IReadOnlyList<string> modifiedHandles)
     {
         switch (op.Op)
         {
@@ -620,6 +621,16 @@ public static partial class AutoCadPostconditionVerifier
                 }
                 break;
             }
+            default:
+                AutoCadPostconditionVerifier.HandleCadX3ExpectedOp(
+                    op,
+                    opLayer,
+                    workingEntities,
+                    manifest,
+                    createdHandles,
+                    ref createIdx,
+                    modifiedHandles);
+                break;
         }
     }
 

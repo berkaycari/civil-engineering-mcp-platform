@@ -1855,3 +1855,521 @@ fn cad_x2_dxf_layer_style_block_units_extents_bom_audit_and_security_guards() {
         .contains(&"EMPTY_LAYER".to_string()));
     assert!(!audit.is_clean);
 }
+
+#[test]
+fn cad_x3_dxf_selection_annotations_tables_hatches_boundaries_and_guards() {
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let dxf_path = write_base_dxf(ws);
+
+    // Stage 1: Create geometry, walls/beams, closed outer+island polylines, text, dim, wipeout, revcloud, table, leader
+    let stage1 = vec![
+        DxfMutationOp::CreateLwPolyline {
+            vertices: vec![
+                DxfVertex2D {
+                    x_m: 0.0,
+                    y_m: 0.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 10.0,
+                    y_m: 0.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 10.0,
+                    y_m: 8.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 0.0,
+                    y_m: 8.0,
+                    bulge: 0.0,
+                },
+            ],
+            is_closed: true,
+            layer: "S-SLAB".into(),
+            elevation_m: 0.0,
+            color_index: Some(1),
+        },
+        DxfMutationOp::CreateLwPolyline {
+            vertices: vec![
+                DxfVertex2D {
+                    x_m: 2.0,
+                    y_m: 2.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 4.0,
+                    y_m: 2.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 4.0,
+                    y_m: 4.0,
+                    bulge: 0.0,
+                },
+                DxfVertex2D {
+                    x_m: 2.0,
+                    y_m: 4.0,
+                    bulge: 0.0,
+                },
+            ],
+            is_closed: true,
+            layer: "S-OPENING".into(),
+            elevation_m: 0.0,
+            color_index: Some(3),
+        },
+        DxfMutationOp::CreateLine {
+            start_m: [0.0, 5.0, 0.0],
+            end_m: [3.0, 8.0, 0.0],
+            layer: "S-DIAG".into(),
+            color_index: Some(2),
+        },
+        DxfMutationOp::CreateText {
+            value: "CONCRETE C25/30".into(),
+            location_m: [1.0, 6.0, 0.0],
+            height_m: 0.30,
+            rotation_deg: 0.0,
+            layer: "S-TEXT".into(),
+            style: None,
+            color_index: Some(4),
+        },
+        DxfMutationOp::CreateRevisionCloud {
+            boundary_vertices_m: vec![[12.0, 0.0], [16.0, 0.0], [16.0, 4.0], [12.0, 4.0]],
+            arc_chord_length_m: 1.0,
+            revision_tag_text: Some("R05".into()),
+            tag_position_m: None,
+            layer: "S-REV".into(),
+            color_index: Some(1),
+        },
+        DxfMutationOp::CreateWipeout {
+            vertices_m: vec![[12.5, 0.5], [14.5, 0.5], [14.5, 1.5], [12.5, 1.5]],
+            show_frame: Some(false),
+            send_behind_target_handles: None,
+            layer: "S-WIPEOUT".into(),
+        },
+        DxfMutationOp::CreateDimensionExtended {
+            dimension_subtype: "angular_3point".into(),
+            vertex_or_origin_m: Some([0.0, 0.0, 0.0]),
+            point_1_m: [5.0, 0.0, 0.0],
+            point_2_m: Some([0.0, 5.0, 0.0]),
+            line_2_start_m: None,
+            line_2_end_m: None,
+            arc_line_point_m: [2.5, 2.5, 0.0],
+            dim_style: None,
+            layer: "S-DIM".into(),
+            color_index: None,
+        },
+        DxfMutationOp::CreateDimensionChainOrBaseline {
+            dim_chain_mode: "chain_with_overall".into(),
+            points_m: Some(vec![[0.0, 10.0, 0.0], [4.0, 10.0, 0.0], [10.0, 10.0, 0.0]]),
+            target_polyline_handle: None,
+            offset_direction_angle_deg: 0.0,
+            first_line_offset_m: 1.0,
+            stack_spacing_m: 1.0,
+            dim_style: None,
+            layer: "S-DIM".into(),
+            color_index: None,
+        },
+        DxfMutationOp::CreateLeaderOrMleader {
+            sub_kind: "mleader".into(),
+            arrow_points_m: vec![[5.0, 4.0, 0.0]],
+            landing_point_m: [7.0, 6.0, 0.0],
+            dogleg_length_m: Some(0.5),
+            text_value: Some("NOTE C25/30".into()),
+            text_height_m: Some(0.25),
+            text_frame_box: Some(true),
+            content_block_name: None,
+            attributes: None,
+            mleader_style: None,
+            layer: "S-NOTE".into(),
+            color_index: None,
+        },
+        DxfMutationOp::CreateTable {
+            insertion_point_m: [20.0, 10.0, 0.0],
+            title: None,
+            headers: vec!["Mark".into(), "Length (m)".into()],
+            table_rows: vec![
+                vec!["B1".into(), "4.50".into()],
+                vec!["B2".into(), "6.00".into()],
+            ],
+            column_widths_m: vec![3.0, 4.0],
+            row_height_m: 1.0,
+            text_height_m: 0.30,
+            table_style: None,
+            merged_ranges: None,
+            layer: "S-TABLE".into(),
+            color_index: None,
+        },
+    ];
+    let p1 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: stage1.clone(),
+        },
+    )
+    .unwrap();
+    let r1 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p1.source_fingerprint,
+            preview_token: p1.preview_token,
+            approved: true,
+            approval_reference: "CAD-X3-S1".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: stage1,
+        },
+    )
+    .unwrap();
+    assert!(r1.readback_verified, "r1 failed: {:?}", r1.chunks);
+    let outer_h = r1.created_handles[0].clone();
+    let island_h = r1.created_handles[1].clone();
+    let text_h = r1.created_handles[3].clone();
+
+    // Spatial selection (#16, #17, #18, #19, #20, #21, #48)
+    let win_sel = cemp_dxf::select_and_filter_dxf_entities(
+        &dxf_path,
+        &cemp_dxf::DxfSelectAndFilterRequest {
+            mode: "window".into(),
+            filter: cemp_dxf::DxfSelectionFilter {
+                min_pt: Some([1.5, 1.5]),
+                max_pt: Some([4.5, 4.5]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(win_sel.matched_handles.contains(&island_h));
+    assert!(!win_sel.matched_handles.contains(&outer_h));
+
+    // Crossing window must EXCLUDE the diagonal line [0,5]->[3,8] relative to [2..6, 2..6]
+    let cross_sel = cemp_dxf::select_and_filter_dxf_entities(
+        &dxf_path,
+        &cemp_dxf::DxfSelectAndFilterRequest {
+            mode: "crossing_window".into(),
+            filter: cemp_dxf::DxfSelectionFilter {
+                min_pt: Some([2.0, 2.0]),
+                max_pt: Some([6.0, 6.0]),
+                layer_glob: Some("S-DIAG".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cross_sel.matched_count, 0);
+
+    // Fence selection (#19)
+    let fence_sel = cemp_dxf::select_and_filter_dxf_entities(
+        &dxf_path,
+        &cemp_dxf::DxfSelectAndFilterRequest {
+            mode: "crossing_polygon".into(),
+            filter: cemp_dxf::DxfSelectionFilter {
+                polygon_vertices: Some(vec![[5.0, -1.0], [5.0, 12.0]]),
+                is_fence: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!fence_sel.fence_intersections.unwrap_or_default().is_empty());
+
+    // Text find (#48) finds both TEXT and MULTILEADER
+    let tfind = cemp_dxf::select_and_filter_dxf_entities(
+        &dxf_path,
+        &cemp_dxf::DxfSelectAndFilterRequest {
+            mode: "text_find".into(),
+            pattern: Some("C25/30".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(tfind.total_matches.unwrap_or(0) >= 2);
+
+    // Table extract (#57) reconstructs spatial grid into EngineeringTable
+    let tbl_rep = cemp_dxf::extract_dxf_table_to_engineering_table(
+        &dxf_path,
+        None,
+        None,
+        Some(cemp_dxf::DxfBbox2 {
+            min_x: 19.5,
+            min_y: 6.5,
+            max_x: 27.5,
+            max_y: 10.5,
+        }),
+        0,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(tbl_rep.num_rows, 3);
+    assert_eq!(tbl_rep.num_columns, 2);
+    assert_eq!(tbl_rep.raw_cells[1][0], "B1");
+
+    // Boundary closure validation (#62)
+    let bqa = cemp_dxf::validate_dxf_boundary_closure_and_islands(
+        &dxf_path,
+        None,
+        std::slice::from_ref(&outer_h),
+        std::slice::from_ref(&island_h),
+        &[],
+        0.05,
+    )
+    .unwrap();
+    assert!(bqa.all_boundaries_valid);
+    assert!((bqa.net_valid_area_m2 - 76.0).abs() < 1e-5);
+
+    // Stage 2: CreateHatch (#58), EditHatch (#59), Reconstruct (#60), Trace (#61), TextReplace (#49), TextEdit (#50), ModifyWhere (#22)
+    let vis_sel = cemp_dxf::select_and_filter_dxf_entities(
+        &dxf_path,
+        &cemp_dxf::DxfSelectAndFilterRequest {
+            mode: "by_visual_properties".into(),
+            filter: cemp_dxf::DxfSelectionFilter {
+                layer_glob: Some("S-*".into()),
+                has_any_bylayer_override: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let stage2 = vec![
+        DxfMutationOp::ModifyWhere {
+            where_filter: cemp_dxf::DxfSelectionFilter {
+                layer_glob: Some("S-*".into()),
+                has_any_bylayer_override: Some(true),
+                ..Default::default()
+            },
+            expected_match_count: Some(vis_sel.matched_count),
+            expected_resolved_handles_sha256: Some(vis_sel.selection_digest.clone()),
+            set_action: cemp_dxf::DxfModifyWhereAction {
+                reset_bylayer: Some(true),
+                ..Default::default()
+            },
+        },
+        DxfMutationOp::CreateHatch {
+            outer_boundary_handles: vec![outer_h.clone()],
+            inner_island_handles: Some(vec![island_h.clone()]),
+            pattern_name: "ANSI31".into(),
+            pattern_scale: Some(0.5),
+            pattern_angle_deg: Some(45.0),
+            associative: Some(true),
+            hatch_style: Some("Normal".into()),
+            layer: "S-HATCH".into(),
+            color_index: None,
+        },
+        DxfMutationOp::TextReplaceAndNormalize {
+            find_pattern: Some("C25/30".into()),
+            replace_with: Some("C35/45".into()),
+            is_regex: Some(false),
+            case_sensitive: Some(true),
+            strip_mtext_inline_formatting: Some(true),
+            trim_whitespace: Some(true),
+            allow_dimension_prefix_suffix: Some(false),
+            handles: None,
+            layer_filter: None,
+            scopes: None,
+        },
+        DxfMutationOp::TextEditAndMask {
+            handles: vec![text_h.clone()],
+            text_value: None,
+            text_height_m: Some(0.45),
+            rotation_deg: None,
+            text_style: None,
+            width_m: None,
+            justification_or_attachment: Some("MiddleCenter".into()),
+            background_mask_enabled: None,
+            background_scale_factor: None,
+            background_aci_color: None,
+        },
+        DxfMutationOp::BoundaryTrace {
+            seed_points_m: vec![[7.0, 5.0, 0.0]],
+            layer_filter: Some(vec!["S-SLAB".into(), "S-OPENING".into()]),
+            detect_islands: Some(true),
+            fuzz_tolerance_m: Some(1e-4),
+            target_layer: "S-TRACE".into(),
+            color_index: Some(6),
+        },
+    ];
+    let p2 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: stage2.clone(),
+        },
+    )
+    .unwrap();
+    let r2 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p2.source_fingerprint,
+            preview_token: p2.preview_token,
+            approved: true,
+            approval_reference: "CAD-X3-S2".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: stage2,
+        },
+    )
+    .unwrap();
+    assert!(r2.readback_verified, "r2 failed: {:?}", r2.chunks);
+    let hatch_h = r2.created_handles[0].clone();
+
+    // Stage 3: EditHatch (#59) & HatchBoundaryReconstructOrEdit (#60)
+    let stage3 = vec![
+        DxfMutationOp::EditHatch {
+            handles: vec![hatch_h.clone()],
+            pattern_name: Some("SOLID".into()),
+            pattern_scale: Some(1.0),
+            pattern_angle_deg: Some(0.0),
+            hatch_style: Some("Outer".into()),
+            origin_pt_m: None,
+            associative: Some(false),
+        },
+        DxfMutationOp::HatchBoundaryReconstructOrEdit {
+            handle: hatch_h,
+            sub_action: "reconstruct_boundary_entities".into(),
+            inner_island_handles: None,
+            loop_index: None,
+            reassociate_hatch: None,
+            target_layer: Some("S-RECON".into()),
+        },
+    ];
+    let p3 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: stage3.clone(),
+        },
+    )
+    .unwrap();
+    let r3 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p3.source_fingerprint,
+            preview_token: p3.preview_token,
+            approved: true,
+            approval_reference: "CAD-X3-S3".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: stage3,
+        },
+    )
+    .unwrap();
+    assert!(r3.readback_verified);
+    assert_eq!(r3.created_handles.len(), 2);
+
+    // Fail-closed guards: EditMleader, EditTableCells, ArcDimension in headless DXF + Dimension forge guard
+    for bad_op in [
+        DxfMutationOp::EditMleader {
+            handle: "103".into(),
+            text_value: Some("X".into()),
+            landing_point_m: None,
+            add_arrow_points_m: None,
+            remove_leader_line_indices: None,
+            text_height_m: None,
+        },
+        DxfMutationOp::EditTableCells {
+            handle: "100".into(),
+            cell_patches: None,
+            insert_rows_at_index: None,
+            insert_rows_count: None,
+            insert_rows_height_m: None,
+            delete_rows_at_index: None,
+            delete_rows_count: None,
+            merged_ranges: None,
+        },
+    ] {
+        let err = preview_dxf_batch(
+            &dxf_path,
+            &DxfBatchPreviewRequest {
+                unit_override: None,
+                project_id: None,
+                project_revision: None,
+                chunk_size: None,
+                operations: vec![bad_op],
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("LIVE_AUTOCAD_DOTNET"));
+    }
+
+    // Explicit dimension scope without allow_dimension_prefix_suffix=true must fail closed at apply
+    let forge_ops = vec![DxfMutationOp::TextReplaceAndNormalize {
+        find_pattern: Some("<>".into()),
+        replace_with: Some("9999".into()),
+        is_regex: Some(false),
+        case_sensitive: Some(true),
+        strip_mtext_inline_formatting: None,
+        trim_whitespace: None,
+        allow_dimension_prefix_suffix: Some(false),
+        handles: None,
+        layer_filter: None,
+        scopes: Some(vec!["dimensions".into()]),
+    }];
+    let p_forge = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: forge_ops.clone(),
+        },
+    )
+    .unwrap();
+    let r_forge = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: p_forge.source_fingerprint,
+            preview_token: p_forge.preview_token,
+            approved: true,
+            approval_reference: "CAD-X3-FORGE".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: forge_ops,
+        },
+    )
+    .unwrap();
+    assert!(!r_forge.readback_verified);
+    assert!(r_forge.chunks[0]
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("REFUSED_DIMENSION_MEASUREMENT_FORGE"));
+}

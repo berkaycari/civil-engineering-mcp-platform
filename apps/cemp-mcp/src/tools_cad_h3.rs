@@ -8,11 +8,12 @@ use crate::workflows::autocad_h3::{
     measure_and_analyze_autocad_workflow_with_slot, preview_autocad_block_xref_workflow_with_slot,
     preview_autocad_document_workflow_with_slot, preview_autocad_edit_workflow_with_slot,
     preview_autocad_layer_style_workflow_with_slot, qa_and_compare_autocad_workflow_with_slot,
-    query_autocad_entities_workflow_with_slot, AutocadAnnotationsAndBlocksParams,
-    AutocadBlockXrefApplyParams, AutocadBlockXrefPreviewParams, AutocadDocumentApplyParams,
-    AutocadDocumentLifecycleParams, AutocadEditApplyParams, AutocadEditPreviewParams,
-    AutocadLayerStyleApplyParams, AutocadLayerStylePreviewParams, AutocadMeasureAndAnalyzeParams,
-    AutocadQaAndCompareParams, AutocadQueryEntitiesParams,
+    query_autocad_entities_workflow_with_slot, select_and_filter_autocad_workflow_with_slot,
+    AutocadAnnotationsAndBlocksParams, AutocadBlockXrefApplyParams, AutocadBlockXrefPreviewParams,
+    AutocadDocumentApplyParams, AutocadDocumentLifecycleParams, AutocadEditApplyParams,
+    AutocadEditPreviewParams, AutocadLayerStyleApplyParams, AutocadLayerStylePreviewParams,
+    AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams, AutocadQueryEntitiesParams,
+    AutocadSelectAndFilterParams,
 };
 use cemp_dxf::{
     apply_dxf_batch, inspect_dxf_blocks_and_text, preview_dxf_batch, query_dxf_entities,
@@ -385,6 +386,16 @@ pub async fn handle_autocad_block_xref_apply_with_slot(
     params: &AutocadBlockXrefApplyParams,
 ) -> Result<serde_json::Value, String> {
     apply_autocad_block_xref_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_select_and_filter_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadSelectAndFilterParams,
+) -> Result<serde_json::Value, String> {
+    select_and_filter_autocad_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }

@@ -197,6 +197,11 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
         return AutoCadBlockXrefManager.Apply(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
     }
 
+    public AutoCadSelectAndFilterResponse SelectAndFilter(AutoCadSelectAndFilterRequest request)
+    {
+        return AutoCadInspectorH3.SelectAndFilter(_instanceId, request, _editCounters);
+    }
+
 #if AUTOCAD_SDK_AVAILABLE
     public static string ComputeDocumentId(Document doc, Database db)
     {

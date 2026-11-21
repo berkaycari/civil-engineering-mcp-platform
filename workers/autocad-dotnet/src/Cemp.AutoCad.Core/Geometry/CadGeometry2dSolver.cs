@@ -1218,4 +1218,552 @@ public static class CadGeometry2dSolver
                 return null;
         }
     }
+
+    // ========================================================================
+    // CAD-X3 Spatial Selection, Revision Cloud, Boundary Trace & Validation
+    // ========================================================================
+
+    public sealed class TracedBoundaryLoopResult
+    {
+        public List<Vertex2d> Vertices { get; set; } = [];
+        public double Area { get; set; }
+        public double Perimeter { get; set; }
+        public bool IsIsland { get; set; }
+    }
+
+    public sealed class BoundaryClosureValidationResult
+    {
+        public bool AllBoundariesValid { get; set; }
+        public int ValidClosedLoopsCount { get; set; }
+        public List<Cemp.AutoCad.Contracts.AutoCadBoundaryGapDiagnosticDto> OpenGaps { get; set; } = [];
+        public List<Cemp.AutoCad.Contracts.AutoCadSelfIntersectionDiagnosticDto> SelfIntersections { get; set; } = [];
+        public List<string> IslandContainmentErrors { get; set; } = [];
+        public double NetValidArea { get; set; }
+    }
+
+    public static bool PointInPolygon(Pt2 pt, IReadOnlyList<Pt2> poly)
+    {
+        if (poly.Count < 3) return false;
+        bool inside = false;
+        int n = poly.Count;
+        for (int i = 0, j = n - 1; i < n; j = i++)
+        {
+            var pi = poly[i];
+            var pj = poly[j];
+            if (Math.Abs(Cross(pj.Sub(pi), pt.Sub(pi))) <= 1e-9
+                && pt.X >= Math.Min(pi.X, pj.X) - 1e-9 && pt.X <= Math.Max(pi.X, pj.X) + 1e-9
+                && pt.Y >= Math.Min(pi.Y, pj.Y) - 1e-9 && pt.Y <= Math.Max(pi.Y, pj.Y) + 1e-9)
+            {
+                return true;
+            }
+            bool intersect = ((pi.Y > pt.Y) != (pj.Y > pt.Y))
+                && (pt.X < (pj.X - pi.X) * (pt.Y - pi.Y) / ((pj.Y - pi.Y) == 0 ? 1e-18 : (pj.Y - pi.Y)) + pi.X);
+            if (intersect) inside = !inside;
+        }
+        return inside;
+    }
+
+    private static double Cross(Pt2 a, Pt2 b) => a.X * b.Y - a.Y * b.X;
+
+    private static bool SegmentsIntersect2d(Pt2 a0, Pt2 a1, Pt2 b0, Pt2 b1, out Pt2 hit)
+    {
+        hit = default;
+        var da = a1.Sub(a0);
+        var db = b1.Sub(b0);
+        double denom = Cross(da, db);
+        if (Math.Abs(denom) <= 1e-12) return false;
+        var diff = b0.Sub(a0);
+        double t = Cross(diff, db) / denom;
+        double u = Cross(diff, da) / denom;
+        if (t >= -1e-7 && t <= 1.0 + 1e-7 && u >= -1e-7 && u <= 1.0 + 1e-7)
+        {
+            hit = new Pt2(a0.X + Math.Clamp(t, 0.0, 1.0) * da.X, a0.Y + Math.Clamp(t, 0.0, 1.0) * da.Y);
+            return true;
+        }
+        return false;
+    }
+
+    public static (bool IsValid, double Area, string? Error) ValidateSimplePolygon(IReadOnlyList<Pt2> poly)
+    {
+        if (poly.Count < 3) return (false, 0.0, "Polygon requires at least 3 vertices.");
+        double area2 = 0.0;
+        for (int i = 0; i < poly.Count; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % poly.Count];
+            if (a.Dist(b) <= 1e-9) return (false, 0.0, $"Polygon has duplicate consecutive vertices at index {i}.");
+            area2 += a.X * b.Y - b.X * a.Y;
+        }
+        double area = 0.5 * Math.Abs(area2);
+        if (area <= 1e-9) return (false, 0.0, "Polygon has zero area (collinear vertices).");
+        int n = poly.Count;
+        for (int i = 0; i < n; i++)
+        {
+            var a0 = poly[i];
+            var a1 = poly[(i + 1) % n];
+            for (int j = i + 2; j < n; j++)
+            {
+                if (i == 0 && j == n - 1) continue;
+                var b0 = poly[j];
+                var b1 = poly[(j + 1) % n];
+                if (SegmentsIntersect2d(a0, a1, b0, b1, out _))
+                {
+                    return (false, area, $"Polygon self-intersects between edges {i} and {j}.");
+                }
+            }
+        }
+        return (true, area, null);
+    }
+
+    private static List<Pt2> SampleCurvePointsDense(Curve2d c, int arcSteps = 16)
+    {
+        var pts = new List<Pt2>();
+        foreach (var seg in CurveToSegments(c))
+        {
+            if (!seg.IsArc)
+            {
+                pts.Add(seg.P0);
+                pts.Add(seg.P1);
+            }
+            else
+            {
+                double sweep = seg.EndRad - seg.StartRad;
+                if (sweep <= 1e-9) sweep += Tau;
+                for (int i = 0; i <= arcSteps; i++)
+                {
+                    double a = seg.StartRad + sweep * i / arcSteps;
+                    pts.Add(new Pt2(seg.Center.X + seg.Radius * Math.Cos(a), seg.Center.Y + seg.Radius * Math.Sin(a)));
+                }
+            }
+        }
+        return pts;
+    }
+
+    public static (bool Inside, bool CrossesBoundary) CurveInWindow(Curve2d curve, Pt2 minPt, Pt2 maxPt, double tol = 1e-6)
+    {
+        var poly = new List<Pt2>
+        {
+            new(minPt.X, minPt.Y),
+            new(maxPt.X, minPt.Y),
+            new(maxPt.X, maxPt.Y),
+            new(minPt.X, maxPt.Y)
+        };
+        return CurveInPolygon(curve, poly, tol);
+    }
+
+    public static (bool Inside, bool CrossesBoundary) CurveInPolygon(Curve2d curve, IReadOnlyList<Pt2> poly, double tol = 1e-6)
+    {
+        if (poly.Count < 3) return (false, false);
+        var boundaryLines = new List<Curve2d.Line>(poly.Count);
+        for (int i = 0; i < poly.Count; i++)
+        {
+            boundaryLines.Add(new Curve2d.Line(poly[i], poly[(i + 1) % poly.Count]));
+        }
+
+        bool crosses = false;
+        foreach (var bLine in boundaryLines)
+        {
+            if (ComputeCurveIntersections(curve, bLine, "none", tol).Count > 0)
+            {
+                crosses = true;
+                break;
+            }
+        }
+
+        var samplePts = SampleCurvePointsDense(curve);
+        if (samplePts.Count == 0) return (false, crosses);
+        bool allInside = samplePts.All(p => PointInPolygon(p, poly));
+        bool anyInside = samplePts.Any(p => PointInPolygon(p, poly));
+        bool inside = allInside && !crosses;
+        bool crossesBoundary = crosses || (anyInside && !allInside);
+        return (inside, crossesBoundary);
+    }
+
+    public static List<(double DistanceAlongFence, Pt2 Point)> CurveFenceIntersections(Curve2d curve, IReadOnlyList<Pt2> fencePts, double tol = 1e-6)
+    {
+        var hits = new List<(double Dist, Pt2 Pt)>();
+        if (fencePts.Count < 2) return hits;
+        double accumDist = 0.0;
+        for (int i = 0; i + 1 < fencePts.Count; i++)
+        {
+            var p0 = fencePts[i];
+            var p1 = fencePts[i + 1];
+            double segLen = p0.Dist(p1);
+            if (segLen <= 1e-9) continue;
+            var seg = new Curve2d.Line(p0, p1);
+            foreach (var ix in ComputeCurveIntersections(curve, seg, "none", tol))
+            {
+                double localD = p0.Dist(ix.Point);
+                hits.Add((accumDist + localD, ix.Point));
+            }
+            accumDist += segLen;
+        }
+        hits.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+        var dedup = new List<(double, Pt2)>();
+        foreach (var h in hits)
+        {
+            if (dedup.Count == 0 || Math.Abs(h.Dist - dedup[^1].Item1) > tol * 2.0)
+            {
+                dedup.Add(h);
+            }
+        }
+        return dedup;
+    }
+
+    public static List<Vertex2d> GenerateRevisionCloudVertices(IReadOnlyList<Pt2> boundaryPts, double arcChordLength)
+    {
+        var pts = new List<Pt2>(boundaryPts);
+        if (pts.Count < 3) return [];
+        double area2 = 0.0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            area2 += a.X * b.Y - b.X * a.Y;
+        }
+        if (area2 < 0.0) pts.Reverse(); // ensure CCW so positive bulge bows outward
+
+        double chord = Math.Max(arcChordLength, 1e-4);
+        var outVerts = new List<Vertex2d>();
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            double edgeLen = a.Dist(b);
+            if (edgeLen <= 1e-9) continue;
+            int nArcs = Math.Max(1, (int)Math.Round(edgeLen / chord));
+            for (int k = 0; k < nArcs; k++)
+            {
+                double t = (double)k / nArcs;
+                double x = a.X + (b.X - a.X) * t;
+                double y = a.Y + (b.Y - a.Y) * t;
+                double bulge = ((k + i) % 2 == 0) ? 0.55 : 0.65;
+                outVerts.Add(new Vertex2d(x, y, bulge));
+            }
+        }
+        return outVerts;
+    }
+
+    public static List<TracedBoundaryLoopResult> TraceClosedBoundaryLoops(
+        IReadOnlyList<Curve2d> curves,
+        IReadOnlyList<Pt2> seeds,
+        double fuzzTol = 1e-4,
+        bool detectIslands = true)
+    {
+        double tol = Math.Max(fuzzTol, 1e-6);
+        var candidateLoops = new List<(List<Vertex2d> Verts, List<Pt2> Ring, double Area, double Perim)>();
+        var rawSegs = new List<(Pt2 P0, Pt2 P1)>();
+
+        foreach (var c in curves)
+        {
+            if (c is Curve2d.LwPolyline pl && pl.Closed && pl.Vertices.Count >= 3)
+            {
+                var ring = pl.Vertices.Select(v => new Pt2(v.X, v.Y)).ToList();
+                var res = TryComputeClosedLoopAreaAndPerimeter(pl);
+                if (res.HasValue && res.Value.Area > 1e-9)
+                {
+                    candidateLoops.Add(([.. pl.Vertices], ring, res.Value.Area, res.Value.Perimeter));
+                }
+            }
+            else if (c is Curve2d.Circle ci && ci.Radius > 1e-6)
+            {
+                var ring = SampleCurvePointsDense(ci, 24);
+                var verts = new List<Vertex2d>
+                {
+                    new(ci.Center.X + ci.Radius, ci.Center.Y, 1.0),
+                    new(ci.Center.X - ci.Radius, ci.Center.Y, 1.0)
+                };
+                candidateLoops.Add((verts, ring, Math.PI * ci.Radius * ci.Radius, Tau * ci.Radius));
+            }
+            else
+            {
+                foreach (var seg in CurveToSegments(c))
+                {
+                    if (!seg.IsArc && seg.P0.Dist(seg.P1) > tol)
+                    {
+                        rawSegs.Add((seg.P0, seg.P1));
+                    }
+                    else if (seg.IsArc)
+                    {
+                        var pts = SampleCurvePointsDense(new Curve2d.Arc(seg.Center, seg.Radius, seg.StartRad, seg.EndRad), 12);
+                        for (int i = 0; i + 1 < pts.Count; i++)
+                        {
+                            if (pts[i].Dist(pts[i + 1]) > tol) rawSegs.Add((pts[i], pts[i + 1]));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Build half-edge planar face graph from non-polyline rawSegs
+        if (rawSegs.Count >= 3)
+        {
+            var nodes = new List<Pt2>();
+            int GetNode(Pt2 p)
+            {
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    if (nodes[i].Dist(p) <= tol) return i;
+                }
+                nodes.Add(p);
+                return nodes.Count - 1;
+            }
+            var dirEdges = new List<(int U, int V, double Angle)>();
+            foreach (var (p0, p1) in rawSegs)
+            {
+                int u = GetNode(p0);
+                int v = GetNode(p1);
+                if (u == v) continue;
+                var d = nodes[v].Sub(nodes[u]);
+                dirEdges.Add((u, v, Math.Atan2(d.Y, d.X)));
+                dirEdges.Add((v, u, Math.Atan2(-d.Y, -d.X)));
+            }
+            var adj = new Dictionary<int, List<int>>();
+            for (int e = 0; e < dirEdges.Count; e++)
+            {
+                if (!adj.TryGetValue(dirEdges[e].U, out var list))
+                {
+                    list = [];
+                    adj[dirEdges[e].U] = list;
+                }
+                list.Add(e);
+            }
+            foreach (var list in adj.Values) list.Sort((a, b) => dirEdges[a].Angle.CompareTo(dirEdges[b].Angle));
+
+            var visited = new bool[dirEdges.Count];
+            for (int startE = 0; startE < dirEdges.Count; startE++)
+            {
+                if (visited[startE]) continue;
+                var faceNodes = new List<int>();
+                int cur = startE;
+                bool valid = true;
+                for (int step = 0; step < dirEdges.Count + 2; step++)
+                {
+                    if (visited[cur]) { valid = cur == startE && faceNodes.Count >= 3; break; }
+                    visited[cur] = true;
+                    faceNodes.Add(dirEdges[cur].U);
+                    int v = dirEdges[cur].V;
+                    int rev = cur ^ 1;
+                    if (!adj.TryGetValue(v, out var outgoing) || outgoing.Count == 0) { valid = false; break; }
+                    int pos = outgoing.IndexOf(rev);
+                    if (pos < 0) { valid = false; break; }
+                    // Leftmost turn => previous in CCW-sorted outgoing list around v
+                    int nextPos = (pos - 1 + outgoing.Count) % outgoing.Count;
+                    cur = outgoing[nextPos];
+                }
+                if (valid)
+                {
+                    var ring = faceNodes.Select(idx => nodes[idx]).ToList();
+                    double signedArea = 0.0;
+                    double perim = 0.0;
+                    for (int i = 0; i < ring.Count; i++)
+                    {
+                        var a = ring[i];
+                        var b = ring[(i + 1) % ring.Count];
+                        signedArea += 0.5 * (a.X * b.Y - b.X * a.Y);
+                        perim += a.Dist(b);
+                    }
+                    if (signedArea > 1e-6)
+                    {
+                        var verts = ring.Select(p => new Vertex2d(p.X, p.Y, 0.0)).ToList();
+                        candidateLoops.Add((verts, ring, signedArea, perim));
+                    }
+                }
+            }
+        }
+
+        var results = new List<TracedBoundaryLoopResult>();
+        var addedIndices = new HashSet<int>();
+        foreach (var seed in seeds)
+        {
+            int bestIdx = -1;
+            double bestArea = double.MaxValue;
+            for (int i = 0; i < candidateLoops.Count; i++)
+            {
+                if (PointInPolygon(seed, candidateLoops[i].Ring) && candidateLoops[i].Area < bestArea)
+                {
+                    bestArea = candidateLoops[i].Area;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0 && addedIndices.Add(bestIdx))
+            {
+                var outer = candidateLoops[bestIdx];
+                results.Add(new TracedBoundaryLoopResult
+                {
+                    Vertices = outer.Verts,
+                    Area = outer.Area,
+                    Perimeter = outer.Perim,
+                    IsIsland = false
+                });
+                if (detectIslands)
+                {
+                    for (int j = 0; j < candidateLoops.Count; j++)
+                    {
+                        if (j == bestIdx || addedIndices.Contains(j)) continue;
+                        var cand = candidateLoops[j];
+                        if (cand.Area < outer.Area - 1e-6 && cand.Ring.All(p => PointInPolygon(p, outer.Ring)))
+                        {
+                            addedIndices.Add(j);
+                            results.Add(new TracedBoundaryLoopResult
+                            {
+                                Vertices = cand.Verts,
+                                Area = cand.Area,
+                                Perimeter = cand.Perim,
+                                IsIsland = true
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        return results;
+    }
+
+    public static BoundaryClosureValidationResult ValidateBoundariesAndIslands(
+        IReadOnlyList<(string Handle, Curve2d? Curve)> outerItems,
+        IReadOnlyList<(string Handle, Curve2d? Curve)> islandItems,
+        double maxGapSearchDist = 0.05)
+    {
+        var result = new BoundaryClosureValidationResult();
+        var validOuterRings = new List<(string Handle, List<Pt2> Ring, double Area)>();
+
+        void InspectList(IReadOnlyList<(string Handle, Curve2d? Curve)> items, bool isIsland)
+        {
+            foreach (var (h, c) in items)
+            {
+                if (c is null)
+                {
+                    result.IslandContainmentErrors.Add($"Boundary entity '{h}' is not a valid 2D curve.");
+                    continue;
+                }
+                if (c is Curve2d.Circle ci && ci.Radius > 1e-9)
+                {
+                    double area = Math.PI * ci.Radius * ci.Radius;
+                    var ring = SampleCurvePointsDense(ci, 24);
+                    result.ValidClosedLoopsCount++;
+                    if (!isIsland)
+                    {
+                        result.NetValidArea += area;
+                        validOuterRings.Add((h, ring, area));
+                    }
+                    else
+                    {
+                        ValidateIslandContainment(h, ring, area);
+                    }
+                    continue;
+                }
+                if (c is Curve2d.LwPolyline pl)
+                {
+                    if (pl.Vertices.Count < 2)
+                    {
+                        result.OpenGaps.Add(new Cemp.AutoCad.Contracts.AutoCadBoundaryGapDiagnosticDto { Handle = h, GapStart = [0, 0, 0], GapEnd = [0, 0, 0], GapDistance = 0 });
+                        continue;
+                    }
+                    var pStart = new Pt2(pl.Vertices[0].X, pl.Vertices[0].Y);
+                    var pEnd = new Pt2(pl.Vertices[^1].X, pl.Vertices[^1].Y);
+                    double gap = pStart.Dist(pEnd);
+                    if (!pl.Closed && gap > 1e-6)
+                    {
+                        result.OpenGaps.Add(new Cemp.AutoCad.Contracts.AutoCadBoundaryGapDiagnosticDto
+                        {
+                            Handle = h,
+                            GapStart = [pStart.X, pStart.Y, 0.0],
+                            GapEnd = [pEnd.X, pEnd.Y, 0.0],
+                            GapDistance = gap
+                        });
+                        continue;
+                    }
+                    if (!pl.Closed && gap <= 1e-6 && pl.Vertices.Count >= 3)
+                    {
+                        // Geometrically touching endpoints on open polyline still count as topological gap if Closed flag false and within search dist, or check SimplePolygon
+                    }
+                    var ring = pl.Vertices.Select(v => new Pt2(v.X, v.Y)).ToList();
+                    var (isValid, polyArea, err) = ValidateSimplePolygon(ring);
+                    if (!isValid && err is not null && err.Contains("self-intersects", StringComparison.OrdinalIgnoreCase))
+                    {
+                        result.SelfIntersections.Add(new Cemp.AutoCad.Contracts.AutoCadSelfIntersectionDiagnosticDto
+                        {
+                            Handle = h,
+                            Point = [ring[0].X, ring[0].Y, 0.0],
+                            Detail = err
+                        });
+                        continue;
+                    }
+                    double area = TryComputeClosedLoopAreaAndPerimeter(new Curve2d.LwPolyline(pl.Vertices, true))?.Area ?? polyArea;
+                    if (area <= 1e-9)
+                    {
+                        result.SelfIntersections.Add(new Cemp.AutoCad.Contracts.AutoCadSelfIntersectionDiagnosticDto
+                        {
+                            Handle = h,
+                            Point = [ring[0].X, ring[0].Y, 0.0],
+                            Detail = err ?? "Degenerate zero-area boundary"
+                        });
+                        continue;
+                    }
+                    result.ValidClosedLoopsCount++;
+                    if (!isIsland)
+                    {
+                        result.NetValidArea += area;
+                        validOuterRings.Add((h, ring, area));
+                    }
+                    else
+                    {
+                        ValidateIslandContainment(h, ring, area);
+                    }
+                }
+                else
+                {
+                    // Open LINE / ARC
+                    var pts = SampleCurvePointsDense(c, 16);
+                    if (pts.Count >= 2 && pts[0].Dist(pts[^1]) <= maxGapSearchDist)
+                    {
+                        double d = pts[0].Dist(pts[^1]);
+                        result.OpenGaps.Add(new Cemp.AutoCad.Contracts.AutoCadBoundaryGapDiagnosticDto
+                        {
+                            Handle = h,
+                            GapStart = [pts[0].X, pts[0].Y, 0.0],
+                            GapEnd = [pts[^1].X, pts[^1].Y, 0.0],
+                            GapDistance = d
+                        });
+                    }
+                    else if (pts.Count >= 2)
+                    {
+                        result.OpenGaps.Add(new Cemp.AutoCad.Contracts.AutoCadBoundaryGapDiagnosticDto
+                        {
+                            Handle = h,
+                            GapStart = [pts[0].X, pts[0].Y, 0.0],
+                            GapEnd = [pts[^1].X, pts[^1].Y, 0.0],
+                            GapDistance = pts[0].Dist(pts[^1])
+                        });
+                    }
+                }
+            }
+        }
+
+        void ValidateIslandContainment(string islandHandle, List<Pt2> islandRing, double islandArea)
+        {
+            if (validOuterRings.Count == 0)
+            {
+                result.IslandContainmentErrors.Add($"Island '{islandHandle}' cannot be checked because no valid outer boundary exists.");
+                return;
+            }
+            bool insideAnyOuter = validOuterRings.Any(o => islandRing.All(p => PointInPolygon(p, o.Ring)));
+            if (!insideAnyOuter)
+            {
+                result.IslandContainmentErrors.Add($"Island '{islandHandle}' is not strictly inside any valid outer boundary.");
+                return;
+            }
+            result.NetValidArea = Math.Max(0.0, result.NetValidArea - islandArea);
+        }
+
+        InspectList(outerItems, false);
+        InspectList(islandItems, true);
+
+        result.AllBoundariesValid = result.OpenGaps.Count == 0
+            && result.SelfIntersections.Count == 0
+            && result.IslandContainmentErrors.Count == 0
+            && result.ValidClosedLoopsCount > 0;
+        return result;
+    }
 }
