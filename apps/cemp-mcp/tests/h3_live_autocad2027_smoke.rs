@@ -4794,4 +4794,569 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
             .await;
         let _ = acad_child.wait();
     }
+
+    #[tokio::test]
+    #[ignore = "Requires live AutoCAD 2027 CoreConsole + .NET 10 SDK/Release build"]
+    async fn cad_x7_live_autocad2027_civil2d_structural_grid_plan_foundation_rebar_and_sheet_smoke()
+    {
+        use cemp_dxf::{
+            compile_civil2d_workflow, Civil2dAnalyticalSummary, Civil2dWorkflowRequest,
+            DetailCalloutSpec, ElevationMarkerSpec, FoundationAndFootingPlanDraftRequest,
+            GridAxisSpec, IsolatedFootingSpec, NorthArrowSpec, PileCapSpec, PlanBeamSpec,
+            PlanColumnSpec, PlanShearWallSpec, PlanSlabOpeningSpec, PlanSlabSpec,
+            RebarAnnotationAndBarScheduleRequest, RebarItemSpec, SectionCutSpec,
+            SectionElevationAndDetailCalloutsRequest, SheetRevisionEntry, StripFootingSpec,
+            StructuralGridGenerateRequest, StructuralPlanElementsDraftRequest,
+            StructuralSheetComposeRequest,
+        };
+        use cemp_mcp::workflows::autocad_h3::dxf_op_to_autocad_edit_op;
+        use std::collections::BTreeMap;
+
+        let accore = PathBuf::from(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(plugin_dll.is_file());
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx7.done");
+        let scr_file = scratch.path().join("run_cad_x7_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx7_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "60000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X7 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut reg = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(512),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        reg.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(reg, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx7-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx7-docs-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.documents[0].document_id.clone();
+
+        async fn run_live_civil2d(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            req: Civil2dWorkflowRequest,
+        ) -> Civil2dAnalyticalSummary {
+            let mut plan = compile_civil2d_workflow(&req).unwrap();
+            let acad_ops: Vec<_> = plan
+                .autocad_operations()
+                .iter()
+                .map(|op| dxf_op_to_autocad_edit_op(op).unwrap())
+                .collect();
+            let ops_json = serde_json::to_value(&acad_ops).unwrap();
+
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx7-prev-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 20_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops_json
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "preview {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx7-app-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX7-{tag}")),
+                    },
+                    timeout_ms: 30_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX7-{tag}"),
+                        "operations": ops_json
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "apply {tag}: {:?}",
+                a_res.error
+            );
+            let a_data = a_res.data.unwrap();
+            assert_eq!(
+                a_data["readback_verified"], true,
+                "readback failed for {tag}"
+            );
+            let created_handles: Vec<String> = a_data["created_handles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            plan.assign_handles(&created_handles, true);
+            plan.analytical_summary
+        }
+
+        // #85 Structural Grid (with CENTER linetype & S-GRID-BUBBLE auto-bootstrap)
+        let grid_sum = run_live_civil2d(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "grid",
+            Civil2dWorkflowRequest::StructuralGridGenerate(StructuralGridGenerateRequest {
+                origin_m: [0.0, 0.0],
+                rotation_deg: 0.0,
+                x_axes: vec![
+                    GridAxisSpec {
+                        label: "A".into(),
+                        offset_m: 0.0,
+                    },
+                    GridAxisSpec {
+                        label: "B".into(),
+                        offset_m: 6.0,
+                    },
+                ],
+                y_axes: vec![
+                    GridAxisSpec {
+                        label: "1".into(),
+                        offset_m: 0.0,
+                    },
+                    GridAxisSpec {
+                        label: "2".into(),
+                        offset_m: 5.0,
+                    },
+                ],
+                extension_before_m: 2.0,
+                extension_after_m: 2.0,
+                bubble_radius_m: 0.45,
+                bubble_ends: "both".into(),
+                include_dimensions: true,
+                grid_layer: None,
+                bubble_layer: None,
+                dimension_layer: None,
+            }),
+        )
+        .await;
+        match grid_sum {
+            Civil2dAnalyticalSummary::StructuralGrid {
+                grid_line_handles,
+                bubble_insert_handles,
+                dimension_handles,
+                grid_intersections_m,
+                ..
+            } => {
+                assert_eq!(grid_intersections_m.len(), 4);
+                assert_eq!(grid_line_handles.len(), 4);
+                assert_eq!(bubble_insert_handles.len(), 8);
+                assert_eq!(dimension_handles.len(), 4);
+            }
+            other => panic!("unexpected summary: {other:?}"),
+        }
+
+        // #86 Structural Plan Elements
+        let plan_sum = run_live_civil2d(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "plan",
+            Civil2dWorkflowRequest::StructuralPlanElementsDraft(
+                StructuralPlanElementsDraftRequest {
+                    columns: vec![
+                        PlanColumnSpec {
+                            id: "S101".into(),
+                            center_m: [0.0, 0.0],
+                            shape: Some("rect".into()),
+                            width_m: Some(0.5),
+                            depth_m: Some(0.5),
+                            diameter_m: None,
+                            rotation_deg: 0.0,
+                            layer: None,
+                        },
+                        PlanColumnSpec {
+                            id: "S102".into(),
+                            center_m: [6.0, 0.0],
+                            shape: Some("circle".into()),
+                            width_m: None,
+                            depth_m: None,
+                            diameter_m: Some(0.6),
+                            rotation_deg: 0.0,
+                            layer: None,
+                        },
+                    ],
+                    shear_walls: vec![PlanShearWallSpec {
+                        id: "P101".into(),
+                        start_m: [0.0, 5.0],
+                        end_m: [3.0, 5.0],
+                        thickness_m: 0.25,
+                        layer: None,
+                    }],
+                    beams: vec![PlanBeamSpec {
+                        id: "K101".into(),
+                        start_m: [0.0, 0.0],
+                        end_m: [6.0, 0.0],
+                        width_m: 0.30,
+                        height_cm: Some(60.0),
+                        layer: None,
+                    }],
+                    slabs: vec![PlanSlabSpec {
+                        id: "D101".into(),
+                        boundary_m: vec![[0.0, 0.0], [6.0, 0.0], [6.0, 5.0], [0.0, 5.0]],
+                        thickness_cm: Some(15.0),
+                        label_point_m: None,
+                        layer: None,
+                    }],
+                    slab_openings: vec![PlanSlabOpeningSpec {
+                        id: Some("B1".into()),
+                        boundary_m: vec![[1.5, 1.5], [2.5, 1.5], [2.5, 2.5], [1.5, 2.5]],
+                        layer: None,
+                    }],
+                    trim_beams_at_supports: true,
+                    include_beam_centerlines: true,
+                    include_hatch: true,
+                    hatch_pattern: "ANSI31".into(),
+                    hatch_scale: 0.35,
+                    tag_text_height_m: 0.25,
+                },
+            ),
+        )
+        .await;
+        match plan_sum {
+            Civil2dAnalyticalSummary::StructuralPlan {
+                trimmed_beam_count,
+                created_beam_handles,
+                ..
+            } => {
+                assert_eq!(trimmed_beam_count, 1);
+                assert_eq!(created_beam_handles.len(), 3);
+            }
+            other => panic!("unexpected summary: {other:?}"),
+        }
+
+        // #87 Foundation & Footing Plan
+        let fnd_sum = run_live_civil2d(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "fndn",
+            Civil2dWorkflowRequest::FoundationAndFootingPlanDraft(
+                FoundationAndFootingPlanDraftRequest {
+                    isolated_footings: vec![IsolatedFootingSpec {
+                        id: "T101".into(),
+                        center_m: [0.0, -10.0],
+                        footing_lx_m: 2.0,
+                        footing_ly_m: 2.0,
+                        footing_depth_cm: Some(50.0),
+                        pedestal_bx_m: Some(0.5),
+                        pedestal_hy_m: Some(0.5),
+                        blinding_offset_m: 0.1,
+                        rotation_deg: 0.0,
+                        include_dimensions: true,
+                    }],
+                    strip_footings: vec![StripFootingSpec {
+                        id: "ST1".into(),
+                        start_m: [0.0, -15.0],
+                        end_m: [5.0, -15.0],
+                        web_width_m: 0.4,
+                        base_width_m: 1.2,
+                        blinding_offset_m: 0.1,
+                    }],
+                    pile_caps: vec![PileCapSpec {
+                        id: "KB1".into(),
+                        boundary_m: vec![[8.0, -15.0], [11.0, -15.0], [11.0, -12.0], [8.0, -12.0]],
+                        pile_centers_m: vec![[9.0, -14.0], [10.0, -13.0]],
+                        pile_diameter_m: 0.6,
+                        blinding_offset_m: 0.0,
+                    }],
+                    tag_text_height_m: 0.25,
+                },
+            ),
+        )
+        .await;
+        assert!(matches!(
+            fnd_sum,
+            Civil2dAnalyticalSummary::FoundationPlan { .. }
+        ));
+
+        // #88 Section, Elevation & Detail Callouts
+        let cal_sum = run_live_civil2d(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "callouts",
+            Civil2dWorkflowRequest::SectionElevationAndDetailCallouts(
+                SectionElevationAndDetailCalloutsRequest {
+                    section_cuts: vec![SectionCutSpec {
+                        section_label: "A".into(),
+                        sheet_ref: "S-201".into(),
+                        start_m: [-1.0, 2.5],
+                        end_m: [7.0, 2.5],
+                        view_direction: "left".into(),
+                        bubble_radius_m: 0.45,
+                    }],
+                    elevation_markers: vec![ElevationMarkerSpec {
+                        point_m: [2.0, 2.5],
+                        elevation_value_m: 3.5,
+                        marker_style: "section_triangle".into(),
+                        label_prefix: Some("TOP".into()),
+                        text_height_m: 0.25,
+                    }],
+                    detail_callouts: vec![DetailCalloutSpec {
+                        detail_id: "D1".into(),
+                        sheet_ref: "S-301".into(),
+                        center_m: [0.0, 0.0],
+                        radius_m: 0.8,
+                        bubble_point_m: [1.5, -1.5],
+                        bubble_radius_m: 0.45,
+                    }],
+                    north_arrow: Some(NorthArrowSpec {
+                        origin_m: [14.0, 8.0],
+                        radius_m: 0.75,
+                        north_angle_deg: 15.0,
+                    }),
+                    symbol_layer: None,
+                },
+            ),
+        )
+        .await;
+        assert!(matches!(
+            cal_sum,
+            Civil2dAnalyticalSummary::SectionElevationCallouts { .. }
+        ));
+
+        // #89 Rebar Annotation & Native ACAD_TABLE Bar Bending Schedule
+        let rebar_sum = run_live_civil2d(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "rebar",
+            Civil2dWorkflowRequest::RebarAnnotationAndBarSchedule(
+                RebarAnnotationAndBarScheduleRequest {
+                    items: vec![RebarItemSpec {
+                        bar_mark: "12".into(),
+                        bar_kind: Some("longitudinal".into()),
+                        diameter_mm: 16,
+                        count: 8,
+                        spacing_cm: None,
+                        geometry_points_m: vec![[0.0, -25.0], [4.55, -25.0]],
+                        stirrup_box_m: None,
+                        hook_length_m: 0.15,
+                        cutting_length_m: None,
+                        callout_point_m: None,
+                    }],
+                    table_insertion_point_m: [20.0, 10.0],
+                    table_title: Some("LIVE REBAR SCHEDULE".into()),
+                    steel_density_kg_m3: 7850.0,
+                    text_height_m: 0.25,
+                    section_dot_visual_scale: 1.5,
+                },
+            ),
+        )
+        .await;
+        match rebar_sum {
+            Civil2dAnalyticalSummary::RebarSchedule {
+                created_table_handles,
+                grand_total_steel_mass_kg,
+                ..
+            } => {
+                assert_eq!(created_table_handles.len(), 1);
+                assert!(grand_total_steel_mass_kg > 60.0);
+            }
+            other => panic!("unexpected summary: {other:?}"),
+        }
+
+        // #90 Structural Sheet Compose (ISO_A1 + CEMP_TITLEBLOCK auto-bootstrap + Revision Table)
+        let mut attrs = BTreeMap::new();
+        attrs.insert("PROJECT_NAME".into(), "LIVE_CADX7_TOWER".into());
+        attrs.insert("SHEET_NO".into(), "S-101".into());
+        attrs.insert("SHEET_TITLE".into(), "STRUCTURAL_FRAMING".into());
+        attrs.insert("SCALE".into(), "1:50".into());
+        attrs.insert("REVISION".into(), "R0".into());
+        let sheet_sum = run_live_civil2d(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "sheet",
+            Civil2dWorkflowRequest::StructuralSheetCompose(StructuralSheetComposeRequest {
+                origin_m: [-5.0, -30.0],
+                sheet_size: "ISO_A1".into(),
+                orientation: "landscape".into(),
+                drawing_scale: 50.0,
+                titleblock_attributes: attrs,
+                revisions: vec![SheetRevisionEntry {
+                    rev: "R0".into(),
+                    date: "2026-11-22".into(),
+                    description: "For Construction".into(),
+                    author: Some("CEMP".into()),
+                }],
+                general_notes: vec!["Concrete C30/37, Steel B420C.".into()],
+                bootstrap_standard_layers: true,
+                include_layer_legend: true,
+                sheet_layer: None,
+            }),
+        )
+        .await;
+        match sheet_sum {
+            Civil2dAnalyticalSummary::StructuralSheet {
+                titleblock_insert_handle,
+                revision_table_handle,
+                usable_drawing_area_bbox_m,
+                titleblock_bbox_m,
+                ..
+            } => {
+                assert!(titleblock_insert_handle.is_some());
+                assert!(revision_table_handle.is_some());
+                assert!(usable_drawing_area_bbox_m[2] < titleblock_bbox_m[0]);
+            }
+            other => panic!("unexpected summary: {other:?}"),
+        }
+
+        println!("[LIVE CAD-X7] All 6 Civil/Structural 2D Drafting Workflows (#85-#90) verified in live AutoCAD 2027 with readback_verified=true!");
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x7 live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
 }

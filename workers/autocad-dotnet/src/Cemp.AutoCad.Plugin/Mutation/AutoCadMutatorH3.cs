@@ -47,7 +47,8 @@ public static partial class AutoCadMutatorH3
             {
                 if (op.Op == "insert_block")
                 {
-                    if (string.IsNullOrWhiteSpace(op.BlockName) || !bt.Has(op.BlockName))
+                    if (string.IsNullOrWhiteSpace(op.BlockName)
+                        || (!bt.Has(op.BlockName) && !IsStandardCivil2dBlockName(op.BlockName)))
                     {
                         throw new HostExecutionException("BLOCK_NOT_FOUND", $"Block '{op.BlockName}' does not exist in drawing.");
                     }
@@ -59,7 +60,9 @@ public static partial class AutoCadMutatorH3
                         throw new HostExecutionException("LAYER_NOT_FOUND", $"Layer '{op.Name}' does not exist in drawing.");
                     }
                 }
-                if (!string.IsNullOrWhiteSpace(op.Linetype) && !ltt.Has(op.Linetype))
+                if (!string.IsNullOrWhiteSpace(op.Linetype)
+                    && !ltt.Has(op.Linetype)
+                    && !IsStandardAutoCadLinetypeName(op.Linetype))
                 {
                     throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
                 }
@@ -476,7 +479,7 @@ public static partial class AutoCadMutatorH3
                     {
                         ltr = (LayerTableRecord)tr.GetObject(lt[lname], OpenMode.ForWrite);
                     }
-                    ApplyLayerProperties(db, ltt, ltr, op);
+                    ApplyLayerProperties(db, tr, ltt, ltr, op);
                     modified.Add($"LAYER:{ltr.Name}");
                     break;
                 }
@@ -489,7 +492,7 @@ public static partial class AutoCadMutatorH3
                     }
                     LinetypeTable ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
                     var ltr = (LayerTableRecord)tr.GetObject(lt[lname], OpenMode.ForWrite);
-                    ApplyLayerProperties(db, ltt, ltr, op);
+                    ApplyLayerProperties(db, tr, ltt, ltr, op);
                     modified.Add($"LAYER:{ltr.Name}");
                     break;
                 }
@@ -536,7 +539,9 @@ public static partial class AutoCadMutatorH3
                 }
                 case "insert_block":
                 {
-                    ObjectId btrId = bt[op.BlockName!];
+                    ObjectId btrId = bt.Has(op.BlockName!)
+                        ? bt[op.BlockName!]
+                        : AutoCreateCivil2dSymbolBlock(db, tr, bt, op.BlockName!, op.Attributes);
                     Point3d pt = ToPoint3d(op.InsertionPoint);
                     var bref = new BlockReference(pt, btrId)
                     {
@@ -752,9 +757,7 @@ public static partial class AutoCadMutatorH3
                         if (op.ColorIndex.HasValue) ent.ColorIndex = op.ColorIndex.Value;
                         if (!string.IsNullOrWhiteSpace(op.Linetype))
                         {
-                            if (!ltt.Has(op.Linetype!))
-                                throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
-                            ent.LinetypeId = ltt[op.Linetype!];
+                            ent.LinetypeId = EnsureOrLoadLinetype(db, tr, ltt, op.Linetype!);
                         }
                         if (op.Lineweight.HasValue) ent.LineWeight = (LineWeight)op.Lineweight.Value;
                         if (op.IsOff.HasValue) ent.Visible = !op.IsOff.Value;
@@ -771,6 +774,7 @@ public static partial class AutoCadMutatorH3
 
     private static void ApplyLayerProperties(
         Database db,
+        Transaction tr,
         LinetypeTable ltt,
         LayerTableRecord ltr,
         AutoCadEditOpDto op)
@@ -781,11 +785,7 @@ public static partial class AutoCadMutatorH3
         }
         if (!string.IsNullOrWhiteSpace(op.Linetype))
         {
-            if (!ltt.Has(op.Linetype!))
-            {
-                throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.Linetype}' does not exist in drawing.");
-            }
-            ltr.LinetypeObjectId = ltt[op.Linetype!];
+            ltr.LinetypeObjectId = EnsureOrLoadLinetype(db, tr, ltt, op.Linetype!);
         }
         if (op.Lineweight.HasValue)
         {
@@ -1297,6 +1297,134 @@ public static partial class AutoCadMutatorH3
                     "UNSUPPORTED_OFFSET_ENTITY",
                     $"Offset is supported only for LINE, CIRCLE, ARC, and straight-segment LWPOLYLINE, got '{src.GetType().Name}'.");
         }
+    }
+
+    private static bool IsStandardAutoCadLinetypeName(string name) =>
+        name.Trim().ToUpperInvariant() is
+            "CONTINUOUS" or "BYLAYER" or "BYBLOCK" or
+            "CENTER" or "CENTER2" or "DASHED" or "DASHED2" or
+            "HIDDEN" or "HIDDEN2" or "PHANTOM" or "PHANTOM2" or
+            "DASHDOT" or "DOT";
+
+    private static bool IsStandardCivil2dBlockName(string name) =>
+        name.Trim().ToUpperInvariant() is
+            "S-GRID-BUBBLE" or "CEMP_TITLEBLOCK" or "CEMP_SECTION_BUBBLE" or
+            "CEMP_ELEV_DATUM" or "CEMP_DETAIL_BUBBLE" or "CEMP_NORTH_ARROW";
+
+    private static ObjectId EnsureOrLoadLinetype(
+        Database db,
+        Transaction tr,
+        LinetypeTable ltt,
+        string linetypeName)
+    {
+        if (ltt.Has(linetypeName))
+        {
+            return ltt[linetypeName];
+        }
+        if (!IsStandardAutoCadLinetypeName(linetypeName))
+        {
+            throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{linetypeName}' does not exist in drawing.");
+        }
+
+        string upper = linetypeName.Trim().ToUpperInvariant();
+        foreach (string linFile in new[] { "acadiso.lin", "acad.lin" })
+        {
+            try
+            {
+                db.LoadLineTypeFile(upper, linFile);
+                if (ltt.Has(upper)) return ltt[upper];
+                if (ltt.Has(linetypeName)) return ltt[linetypeName];
+            }
+            catch
+            {
+                // Fall back to next .lin file or programmatic standard definition below.
+            }
+        }
+
+        ltt.UpgradeOpen();
+        var rec = new LinetypeTableRecord
+        {
+            Name = upper,
+            AsciiDescription = $"{upper} standard civil linetype"
+        };
+        double[] dashes = upper switch
+        {
+            "CENTER" or "CENTER2" => [1.25, -0.25, 0.25, -0.25],
+            "PHANTOM" or "PHANTOM2" => [1.25, -0.25, 0.25, -0.25, 0.25, -0.25],
+            "DASHDOT" => [0.5, -0.25, 0.0, -0.25],
+            "DOT" => [0.0, -0.25],
+            _ => [0.5, -0.25]
+        };
+        rec.NumDashes = dashes.Length;
+        double totalLen = 0.0;
+        for (int i = 0; i < dashes.Length; i++)
+        {
+            rec.SetDashLengthAt(i, dashes[i]);
+            totalLen += Math.Abs(dashes[i]);
+        }
+        rec.PatternLength = totalLen;
+        ObjectId id = ltt.Add(rec);
+        tr.AddNewlyCreatedDBObject(rec, true);
+        return id;
+    }
+
+    private static ObjectId AutoCreateCivil2dSymbolBlock(
+        Database db,
+        Transaction tr,
+        BlockTable bt,
+        string blockName,
+        Dictionary<string, string>? attributes)
+    {
+        bt.UpgradeOpen();
+        var btr = new BlockTableRecord
+        {
+            Name = blockName,
+            Origin = Point3d.Origin
+        };
+        ObjectId btrId = bt.Add(btr);
+        tr.AddNewlyCreatedDBObject(btr, true);
+
+        if (blockName.Equals("S-GRID-BUBBLE", StringComparison.OrdinalIgnoreCase)
+            || blockName.Equals("CEMP_SECTION_BUBBLE", StringComparison.OrdinalIgnoreCase)
+            || blockName.Equals("CEMP_DETAIL_BUBBLE", StringComparison.OrdinalIgnoreCase))
+        {
+            var c = new Circle(Point3d.Origin, Vector3d.ZAxis, 1.0) { Layer = "0" };
+            btr.AppendEntity(c);
+            tr.AddNewlyCreatedDBObject(c, true);
+        }
+        else
+        {
+            var pl = new Polyline(4) { Layer = "0", Closed = true };
+            pl.AddVertexAt(0, new Point2d(0.0, 0.0), 0.0, 0.0, 0.0);
+            pl.AddVertexAt(1, new Point2d(1.0, 0.0), 0.0, 0.0, 0.0);
+            pl.AddVertexAt(2, new Point2d(1.0, 0.5), 0.0, 0.0, 0.0);
+            pl.AddVertexAt(3, new Point2d(0.0, 0.5), 0.0, 0.0, 0.0);
+            btr.AppendEntity(pl);
+            tr.AddNewlyCreatedDBObject(pl, true);
+        }
+
+        if (attributes is not null)
+        {
+            double yOffset = 0.0;
+            foreach (var kv in attributes)
+            {
+                var ad = new AttributeDefinition(
+                    new Point3d(0.0, yOffset, 0.0),
+                    kv.Value ?? string.Empty,
+                    kv.Key,
+                    kv.Key,
+                    db.Textstyle)
+                {
+                    Height = 0.25,
+                    Layer = "0",
+                    Constant = false
+                };
+                btr.AppendEntity(ad);
+                tr.AddNewlyCreatedDBObject(ad, true);
+                yOffset -= 0.35;
+            }
+        }
+        return btrId;
     }
 #endif
 }

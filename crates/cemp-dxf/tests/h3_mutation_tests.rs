@@ -3267,3 +3267,517 @@ fn cad_x6_dxf_preflight_standards_dimension_truth_revision_diff_and_checkpoints(
     )
     .is_err());
 }
+
+#[test]
+fn cad_x7_dxf_structural_grid_plan_foundation_callouts_rebar_and_sheet_workflows() {
+    use cemp_dxf::{
+        apply_dxf_civil2d, preview_dxf_civil2d, Civil2dAnalyticalSummary, Civil2dWorkflowRequest,
+        DetailCalloutSpec, DxfCivil2dApplyRequest, DxfCivil2dPreviewRequest, ElevationMarkerSpec,
+        FoundationAndFootingPlanDraftRequest, GridAxisSpec, IsolatedFootingSpec, NorthArrowSpec,
+        PileCapSpec, PlanBeamSpec, PlanColumnSpec, PlanShearWallSpec, PlanSlabOpeningSpec,
+        PlanSlabSpec, RebarAnnotationAndBarScheduleRequest, RebarItemSpec, SectionCutSpec,
+        SectionElevationAndDetailCalloutsRequest, SheetRevisionEntry, StripFootingSpec,
+        StructuralGridGenerateRequest, StructuralPlanElementsDraftRequest,
+        StructuralSheetComposeRequest,
+    };
+
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+    let base_dxf = write_base_dxf(dir.path());
+    let work_dxf = dir.path().join("civil2d_work.dxf");
+    std::fs::copy(&base_dxf, &work_dxf).unwrap();
+
+    // Helper closure for preview -> apply cycle on work_dxf
+    let run_cycle = |req: Civil2dWorkflowRequest, ref_id: &str| {
+        let prev = preview_dxf_civil2d(
+            &work_dxf,
+            &DxfCivil2dPreviewRequest {
+                unit_override: None,
+                project_id: Some("PROJ_CADX7".into()),
+                project_revision: Some(1),
+                chunk_size: None,
+                request: req.clone(),
+            },
+        )
+        .unwrap();
+        apply_dxf_civil2d(
+            &work_dxf,
+            Some(dir.path()),
+            &DxfCivil2dApplyRequest {
+                unit_override: None,
+                project_id: Some("PROJ_CADX7".into()),
+                project_revision: Some(1),
+                chunk_size: None,
+                expected_source_fingerprint: prev.batch_preview.source_fingerprint.clone(),
+                preview_token: prev.batch_preview.preview_token.clone(),
+                approved: true,
+                approval_reference: ref_id.into(),
+                output_path: None,
+                request: req,
+            },
+        )
+        .unwrap()
+    };
+
+    // 1. #85 Structural Grid Generate (rotated 15 deg)
+    let grid_rep = run_cycle(
+        Civil2dWorkflowRequest::StructuralGridGenerate(StructuralGridGenerateRequest {
+            origin_m: [1.0, 2.0],
+            rotation_deg: 15.0,
+            x_axes: vec![
+                GridAxisSpec {
+                    label: "A".into(),
+                    offset_m: 0.0,
+                },
+                GridAxisSpec {
+                    label: "B".into(),
+                    offset_m: 5.0,
+                },
+                GridAxisSpec {
+                    label: "C".into(),
+                    offset_m: 11.0,
+                },
+            ],
+            y_axes: vec![
+                GridAxisSpec {
+                    label: "1".into(),
+                    offset_m: 0.0,
+                },
+                GridAxisSpec {
+                    label: "2".into(),
+                    offset_m: 4.5,
+                },
+                GridAxisSpec {
+                    label: "3".into(),
+                    offset_m: 9.0,
+                },
+            ],
+            extension_before_m: 2.0,
+            extension_after_m: 2.0,
+            bubble_radius_m: 0.45,
+            bubble_ends: "both".into(),
+            include_dimensions: true,
+            grid_layer: None,
+            bubble_layer: None,
+            dimension_layer: None,
+        }),
+        "CAD-X7-GRID",
+    );
+    assert!(grid_rep.readback_verified);
+    match &grid_rep.analytical_summary {
+        Civil2dAnalyticalSummary::StructuralGrid {
+            grid_intersections_m,
+            x_total_span_m,
+            y_total_span_m,
+            grid_line_handles,
+            bubble_insert_handles,
+            dimension_handles,
+            ..
+        } => {
+            assert_eq!(grid_intersections_m.len(), 9);
+            assert!((x_total_span_m - 11.0).abs() < 1e-9);
+            assert!((y_total_span_m - 9.0).abs() < 1e-9);
+            assert_eq!(grid_line_handles.len(), 6);
+            assert_eq!(bubble_insert_handles.len(), 12);
+            assert_eq!(dimension_handles.len(), 6);
+        }
+        other => panic!("unexpected summary: {other:?}"),
+    }
+
+    // 2. #86 Structural Plan Elements Draft (columns, wall, trimmed beam, slab + opening)
+    let plan_rep = run_cycle(
+        Civil2dWorkflowRequest::StructuralPlanElementsDraft(StructuralPlanElementsDraftRequest {
+            columns: vec![
+                PlanColumnSpec {
+                    id: "S101".into(),
+                    center_m: [0.0, 0.0],
+                    shape: Some("rect".into()),
+                    width_m: Some(0.50),
+                    depth_m: Some(0.50),
+                    diameter_m: None,
+                    rotation_deg: 0.0,
+                    layer: None,
+                },
+                PlanColumnSpec {
+                    id: "S102".into(),
+                    center_m: [5.0, 0.0],
+                    shape: Some("circle".into()),
+                    width_m: None,
+                    depth_m: None,
+                    diameter_m: Some(0.60),
+                    rotation_deg: 0.0,
+                    layer: None,
+                },
+            ],
+            shear_walls: vec![PlanShearWallSpec {
+                id: "P101".into(),
+                start_m: [0.0, 4.5],
+                end_m: [3.0, 4.5],
+                thickness_m: 0.25,
+                layer: None,
+            }],
+            beams: vec![PlanBeamSpec {
+                id: "K101".into(),
+                start_m: [0.0, 0.0],
+                end_m: [5.0, 0.0],
+                width_m: 0.30,
+                height_cm: Some(60.0),
+                layer: None,
+            }],
+            slabs: vec![PlanSlabSpec {
+                id: "D101".into(),
+                boundary_m: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 4.5], [0.0, 4.5]],
+                thickness_cm: Some(15.0),
+                label_point_m: None,
+                layer: None,
+            }],
+            slab_openings: vec![PlanSlabOpeningSpec {
+                id: Some("B1".into()),
+                boundary_m: vec![[1.5, 1.5], [2.5, 1.5], [2.5, 2.5], [1.5, 2.5]],
+                layer: None,
+            }],
+            trim_beams_at_supports: true,
+            include_beam_centerlines: true,
+            include_hatch: true,
+            hatch_pattern: "ANSI31".into(),
+            hatch_scale: 0.35,
+            tag_text_height_m: 0.25,
+        }),
+        "CAD-X7-PLAN",
+    );
+    assert!(plan_rep.readback_verified);
+    match &plan_rep.analytical_summary {
+        Civil2dAnalyticalSummary::StructuralPlan {
+            total_concrete_plan_area_m2,
+            trimmed_beam_count,
+            created_column_handles,
+            created_wall_handles,
+            created_beam_handles,
+            created_slab_handles,
+            ..
+        } => {
+            assert_eq!(*trimmed_beam_count, 1);
+            assert!(*total_concrete_plan_area_m2 > 22.0);
+            assert!(!created_column_handles.is_empty());
+            assert!(!created_wall_handles.is_empty());
+            assert_eq!(created_beam_handles.len(), 3);
+            assert_eq!(created_slab_handles.len(), 4);
+        }
+        other => panic!("unexpected summary: {other:?}"),
+    }
+
+    // 3. #87 Foundation & Footing Plan Draft
+    let fnd_rep = run_cycle(
+        Civil2dWorkflowRequest::FoundationAndFootingPlanDraft(
+            FoundationAndFootingPlanDraftRequest {
+                isolated_footings: vec![IsolatedFootingSpec {
+                    id: "T101".into(),
+                    center_m: [0.0, 0.0],
+                    footing_lx_m: 2.0,
+                    footing_ly_m: 2.0,
+                    footing_depth_cm: Some(50.0),
+                    pedestal_bx_m: Some(0.50),
+                    pedestal_hy_m: Some(0.50),
+                    blinding_offset_m: 0.10,
+                    rotation_deg: 0.0,
+                    include_dimensions: true,
+                }],
+                strip_footings: vec![StripFootingSpec {
+                    id: "ST1".into(),
+                    start_m: [0.0, 0.0],
+                    end_m: [5.0, 0.0],
+                    web_width_m: 0.40,
+                    base_width_m: 1.20,
+                    blinding_offset_m: 0.10,
+                }],
+                pile_caps: vec![PileCapSpec {
+                    id: "KB1".into(),
+                    boundary_m: vec![[8.0, 0.0], [11.0, 0.0], [11.0, 3.0], [8.0, 3.0]],
+                    pile_centers_m: vec![[8.8, 0.8], [10.2, 0.8], [8.8, 2.2], [10.2, 2.2]],
+                    pile_diameter_m: 0.60,
+                    blinding_offset_m: 0.10,
+                }],
+                tag_text_height_m: 0.25,
+            },
+        ),
+        "CAD-X7-FNDN",
+    );
+    assert!(fnd_rep.readback_verified);
+    match &fnd_rep.analytical_summary {
+        Civil2dAnalyticalSummary::FoundationPlan {
+            total_footing_footprint_m2,
+            total_blinding_footprint_m2,
+            created_footing_handles,
+            created_blinding_handles,
+            created_pile_handles,
+            ..
+        } => {
+            // 4.0 + 6.0 + 9.0 = 19.0
+            assert!((total_footing_footprint_m2 - 19.0).abs() < 1e-6);
+            // (2.2*2.2) + (5.2*1.4) = 4.84 + 7.28 = 12.12
+            assert!((total_blinding_footprint_m2 - 12.12).abs() < 1e-6);
+            assert!(!created_footing_handles.is_empty());
+            assert_eq!(created_blinding_handles.len(), 2);
+            assert_eq!(created_pile_handles.len(), 12);
+        }
+        other => panic!("unexpected summary: {other:?}"),
+    }
+
+    // 4. #88 Section, Elevation & Detail Callouts
+    let cal_rep = run_cycle(
+        Civil2dWorkflowRequest::SectionElevationAndDetailCallouts(
+            SectionElevationAndDetailCalloutsRequest {
+                section_cuts: vec![SectionCutSpec {
+                    section_label: "A".into(),
+                    sheet_ref: "S-201".into(),
+                    start_m: [-1.0, 2.25],
+                    end_m: [6.0, 2.25],
+                    view_direction: "left".into(),
+                    bubble_radius_m: 0.45,
+                }],
+                elevation_markers: vec![
+                    ElevationMarkerSpec {
+                        point_m: [1.0, 2.0],
+                        elevation_value_m: 0.0,
+                        marker_style: "section_triangle".into(),
+                        label_prefix: Some("FLOOR".into()),
+                        text_height_m: 0.25,
+                    },
+                    ElevationMarkerSpec {
+                        point_m: [3.0, 2.0],
+                        elevation_value_m: 3.5,
+                        marker_style: "plan_circle".into(),
+                        label_prefix: None,
+                        text_height_m: 0.25,
+                    },
+                ],
+                detail_callouts: vec![DetailCalloutSpec {
+                    detail_id: "D1".into(),
+                    sheet_ref: "S-301".into(),
+                    center_m: [0.0, 0.0],
+                    radius_m: 0.80,
+                    bubble_point_m: [2.0, -1.5],
+                    bubble_radius_m: 0.45,
+                }],
+                north_arrow: Some(NorthArrowSpec {
+                    origin_m: [14.0, 8.0],
+                    radius_m: 0.80,
+                    north_angle_deg: 20.0,
+                }),
+                symbol_layer: None,
+            },
+        ),
+        "CAD-X7-CALLOUT",
+    );
+    assert!(cal_rep.readback_verified);
+    match &cal_rep.analytical_summary {
+        Civil2dAnalyticalSummary::SectionElevationCallouts {
+            formatted_elevations,
+            created_north_arrow_handle,
+            ..
+        } => {
+            assert_eq!(formatted_elevations, &vec!["FLOOR ±0.00", "+3.50"]);
+            assert!(created_north_arrow_handle.is_some());
+        }
+        other => panic!("unexpected summary: {other:?}"),
+    }
+
+    // 5. #89 Rebar Annotation & Bar Schedule
+    let rebar_rep = run_cycle(
+        Civil2dWorkflowRequest::RebarAnnotationAndBarSchedule(
+            RebarAnnotationAndBarScheduleRequest {
+                items: vec![
+                    RebarItemSpec {
+                        bar_mark: "12".into(),
+                        bar_kind: Some("longitudinal".into()),
+                        diameter_mm: 16,
+                        count: 8,
+                        spacing_cm: None,
+                        geometry_points_m: vec![[0.0, 0.0], [4.55, 0.0]],
+                        stirrup_box_m: None,
+                        hook_length_m: 0.15,
+                        cutting_length_m: None, // 4.55 + 2*0.15 = 4.85 m
+                        callout_point_m: None,
+                    },
+                    RebarItemSpec {
+                        bar_mark: "14".into(),
+                        bar_kind: Some("stirrup".into()),
+                        diameter_mm: 10,
+                        count: 20,
+                        spacing_cm: Some(15.0),
+                        geometry_points_m: vec![[2.0, -2.0]],
+                        stirrup_box_m: Some([0.25, 0.50]),
+                        hook_length_m: 0.10,
+                        cutting_length_m: None, // 2*(0.25+0.50) + 0.20 = 1.70 m
+                        callout_point_m: None,
+                    },
+                ],
+                table_insertion_point_m: [20.0, 10.0],
+                table_title: None,
+                steel_density_kg_m3: 7850.0,
+                text_height_m: 0.25,
+                section_dot_visual_scale: 1.5,
+            },
+        ),
+        "CAD-X7-REBAR",
+    );
+    assert!(rebar_rep.readback_verified);
+    match &rebar_rep.analytical_summary {
+        Civil2dAnalyticalSummary::RebarSchedule {
+            total_length_by_diameter_m,
+            grand_total_steel_mass_kg,
+            bar_schedule_table,
+            created_table_handles,
+            ..
+        } => {
+            assert!((total_length_by_diameter_m[&16] - 38.80).abs() < 1e-6);
+            assert!((total_length_by_diameter_m[&10] - 34.00).abs() < 1e-6);
+            let expected_mass = 38.80 * (std::f64::consts::PI * 0.016_f64.powi(2) / 4.0 * 7850.0)
+                + 34.00 * (std::f64::consts::PI * 0.010_f64.powi(2) / 4.0 * 7850.0);
+            assert!((grand_total_steel_mass_kg - expected_mass).abs() < 1e-6);
+            assert_eq!(bar_schedule_table.rows.len(), 2);
+            assert!(!created_table_handles.is_empty());
+        }
+        other => panic!("unexpected summary: {other:?}"),
+    }
+
+    // 6. #90 Structural Sheet Compose (ISO_A1 at 1:50)
+    let mut tb_attrs = BTreeMap::new();
+    tb_attrs.insert("PROJECT_NAME".into(), "CEMP_TOWER_B2".into());
+    tb_attrs.insert("SHEET_NO".into(), "S-101".into());
+    tb_attrs.insert("SHEET_TITLE".into(), "GROUND_FLOOR_PLAN".into());
+    tb_attrs.insert("SCALE".into(), "1:50".into());
+    tb_attrs.insert("REVISION".into(), "R1".into());
+    let sheet_rep = run_cycle(
+        Civil2dWorkflowRequest::StructuralSheetCompose(StructuralSheetComposeRequest {
+            origin_m: [-5.0, -5.0],
+            sheet_size: "ISO_A1".into(),
+            orientation: "landscape".into(),
+            drawing_scale: 50.0,
+            titleblock_attributes: tb_attrs,
+            revisions: vec![SheetRevisionEntry {
+                rev: "R1".into(),
+                date: "2026-11-22".into(),
+                description: "Issued for Construction".into(),
+                author: Some("CEMP".into()),
+            }],
+            general_notes: vec!["Concrete C30/37, Rebar B420C.".into()],
+            bootstrap_standard_layers: true,
+            include_layer_legend: true,
+            sheet_layer: None,
+        }),
+        "CAD-X7-SHEET",
+    );
+    assert!(sheet_rep.readback_verified);
+    match &sheet_rep.analytical_summary {
+        Civil2dAnalyticalSummary::StructuralSheet {
+            sheet_width_m,
+            sheet_height_m,
+            usable_drawing_area_bbox_m,
+            titleblock_bbox_m,
+            titleblock_insert_handle,
+            bootstrapped_layers,
+            ..
+        } => {
+            assert!((sheet_width_m - 42.05).abs() < 1e-6);
+            assert!((sheet_height_m - 29.70).abs() < 1e-6);
+            // Usable area strictly left of titleblock (disjoint X ranges)
+            assert!(usable_drawing_area_bbox_m[2] < titleblock_bbox_m[0]);
+            assert!(titleblock_insert_handle.is_some());
+            assert!(bootstrapped_layers.len() >= 10);
+        }
+        other => panic!("unexpected summary: {other:?}"),
+    }
+
+    // Failure checks: pedestal > footing, unsupported rebar dia Ø15, missing SHEET_NO
+    assert!(preview_dxf_civil2d(
+        &work_dxf,
+        &DxfCivil2dPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            request: Civil2dWorkflowRequest::FoundationAndFootingPlanDraft(
+                FoundationAndFootingPlanDraftRequest {
+                    isolated_footings: vec![IsolatedFootingSpec {
+                        id: "BAD_F".into(),
+                        center_m: [0.0, 0.0],
+                        footing_lx_m: 1.0,
+                        footing_ly_m: 1.0,
+                        footing_depth_cm: None,
+                        pedestal_bx_m: Some(1.5),
+                        pedestal_hy_m: Some(0.5),
+                        blinding_offset_m: 0.0,
+                        rotation_deg: 0.0,
+                        include_dimensions: false,
+                    }],
+                    strip_footings: vec![],
+                    pile_caps: vec![],
+                    tag_text_height_m: 0.25,
+                },
+            ),
+        },
+    )
+    .is_err());
+
+    assert!(preview_dxf_civil2d(
+        &work_dxf,
+        &DxfCivil2dPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            request: Civil2dWorkflowRequest::RebarAnnotationAndBarSchedule(
+                RebarAnnotationAndBarScheduleRequest {
+                    items: vec![RebarItemSpec {
+                        bar_mark: "99".into(),
+                        bar_kind: Some("longitudinal".into()),
+                        diameter_mm: 15,
+                        count: 4,
+                        spacing_cm: None,
+                        geometry_points_m: vec![[0.0, 0.0], [2.0, 0.0]],
+                        stirrup_box_m: None,
+                        hook_length_m: 0.0,
+                        cutting_length_m: None,
+                        callout_point_m: None,
+                    }],
+                    table_insertion_point_m: [0.0, 0.0],
+                    table_title: None,
+                    steel_density_kg_m3: 7850.0,
+                    text_height_m: 0.25,
+                    section_dot_visual_scale: 1.5,
+                },
+            ),
+        },
+    )
+    .is_err());
+
+    let mut bad_tb = BTreeMap::new();
+    bad_tb.insert("PROJECT_NAME".into(), "X".into());
+    bad_tb.insert("SHEET_TITLE".into(), "Y".into());
+    bad_tb.insert("SCALE".into(), "1:50".into());
+    assert!(preview_dxf_civil2d(
+        &work_dxf,
+        &DxfCivil2dPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            request: Civil2dWorkflowRequest::StructuralSheetCompose(
+                StructuralSheetComposeRequest {
+                    origin_m: [0.0, 0.0],
+                    sheet_size: "ISO_A1".into(),
+                    orientation: "landscape".into(),
+                    drawing_scale: 50.0,
+                    titleblock_attributes: bad_tb,
+                    revisions: vec![],
+                    general_notes: vec![],
+                    bootstrap_standard_layers: false,
+                    include_layer_legend: false,
+                    sheet_layer: None,
+                },
+            ),
+        },
+    )
+    .is_err());
+}

@@ -91,7 +91,7 @@ pub struct AutocadEditPolylineVertexParams {
     pub bulge: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutocadEditOpParams {
     pub op: String,
@@ -3697,4 +3697,488 @@ pub async fn apply_autocad_layout_viewport_workflow_with_slot(
     }
 
     Ok(value)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadCivil2dWorkflowPreviewParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf_fallback_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_size: Option<i32>,
+    pub request: cemp_dxf::Civil2dWorkflowRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadCivil2dWorkflowApplyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf_fallback_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_size: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_drawing_state_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_source_fingerprint: Option<String>,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    pub request: cemp_dxf::Civil2dWorkflowRequest,
+}
+
+pub fn dxf_op_to_autocad_edit_op(
+    op: &cemp_dxf::DxfMutationOp,
+) -> Result<AutocadEditOpParams, AutocadWorkflowError> {
+    use cemp_dxf::{DxfDimensionSubtype, DxfMutationOp};
+    Ok(match op {
+        DxfMutationOp::CreateLayer {
+            name,
+            color_index,
+            linetype,
+            lineweight,
+            is_frozen,
+            is_locked,
+            is_on,
+        } => AutocadEditOpParams {
+            op: "create_layer".into(),
+            name: Some(name.clone()),
+            color_index: *color_index,
+            linetype: linetype.clone(),
+            lineweight: lineweight.map(i32::from),
+            is_frozen: Some(*is_frozen),
+            is_locked: Some(*is_locked),
+            is_off: Some(!*is_on),
+            ..Default::default()
+        },
+        DxfMutationOp::CreateLine {
+            start_m,
+            end_m,
+            layer,
+            color_index,
+        } => AutocadEditOpParams {
+            op: "create_line".into(),
+            start: Some(start_m.to_vec()),
+            end: Some(end_m.to_vec()),
+            layer: Some(layer.clone()),
+            color_index: *color_index,
+            ..Default::default()
+        },
+        DxfMutationOp::CreateCircle {
+            center_m,
+            radius_m,
+            layer,
+            color_index,
+        } => AutocadEditOpParams {
+            op: "create_circle".into(),
+            center: Some(center_m.to_vec()),
+            radius: Some(*radius_m),
+            layer: Some(layer.clone()),
+            color_index: *color_index,
+            ..Default::default()
+        },
+        DxfMutationOp::CreateLwPolyline {
+            vertices,
+            is_closed,
+            layer,
+            elevation_m: _,
+            color_index,
+        } => AutocadEditOpParams {
+            op: "create_lwpolyline".into(),
+            vertices: Some(
+                vertices
+                    .iter()
+                    .map(|v| AutocadEditPolylineVertexParams {
+                        x: v.x_m,
+                        y: v.y_m,
+                        bulge: Some(v.bulge),
+                    })
+                    .collect(),
+            ),
+            is_closed: Some(*is_closed),
+            layer: Some(layer.clone()),
+            color_index: *color_index,
+            ..Default::default()
+        },
+        DxfMutationOp::InsertBlock {
+            block_name,
+            insertion_point_m,
+            scale,
+            rotation_deg,
+            layer,
+            attributes,
+        } => AutocadEditOpParams {
+            op: "insert_block".into(),
+            block_name: Some(block_name.clone()),
+            insertion_point: Some(insertion_point_m.to_vec()),
+            scale: Some(scale.to_vec()),
+            rotation_deg: Some(*rotation_deg),
+            layer: Some(layer.clone()),
+            attributes: if attributes.is_empty() {
+                None
+            } else {
+                Some(attributes.clone())
+            },
+            ..Default::default()
+        },
+        DxfMutationOp::CreateText {
+            value,
+            location_m,
+            height_m,
+            rotation_deg,
+            layer,
+            style: _,
+            color_index,
+        } => AutocadEditOpParams {
+            op: "create_text".into(),
+            text_value: Some(value.clone()),
+            insertion_point: Some(location_m.to_vec()),
+            text_height: Some(*height_m),
+            rotation_deg: Some(*rotation_deg),
+            layer: Some(layer.clone()),
+            color_index: *color_index,
+            ..Default::default()
+        },
+        DxfMutationOp::CreateDimension {
+            subtype,
+            point1_m,
+            point2_m,
+            text_mid_point_m,
+            layer,
+            dim_style: _,
+            override_text,
+        } => AutocadEditOpParams {
+            op: "create_dimension".into(),
+            dimension_subtype: Some(match subtype {
+                DxfDimensionSubtype::LinearOrAligned => "linear_or_aligned".into(),
+                DxfDimensionSubtype::Radial => "radial".into(),
+                DxfDimensionSubtype::Diameter => "diameter".into(),
+                DxfDimensionSubtype::Angular3Point => "angular_3point".into(),
+                DxfDimensionSubtype::Ordinate => "ordinate".into(),
+            }),
+            start: Some(point1_m.to_vec()),
+            end: Some(point2_m.to_vec()),
+            center: Some(text_mid_point_m.to_vec()),
+            layer: Some(layer.clone()),
+            text_value: override_text.clone(),
+            ..Default::default()
+        },
+        DxfMutationOp::CreateDonutOrSolid2d {
+            sub_kind,
+            center_m,
+            inner_diameter_m,
+            outer_diameter_m,
+            corners_m,
+            layer,
+            color_index,
+        } => AutocadEditOpParams {
+            op: "create_donut_or_solid2d".into(),
+            sub_kind: Some(sub_kind.clone()),
+            center: center_m.map(|p| p.to_vec()),
+            inner_diameter: *inner_diameter_m,
+            outer_diameter: *outer_diameter_m,
+            corners: corners_m
+                .as_ref()
+                .map(|cs| cs.iter().map(|c| c.to_vec()).collect()),
+            layer: Some(layer.clone()),
+            color_index: *color_index,
+            ..Default::default()
+        },
+        DxfMutationOp::CreateTable {
+            insertion_point_m,
+            title,
+            headers,
+            table_rows,
+            column_widths_m,
+            row_height_m,
+            text_height_m,
+            table_style,
+            merged_ranges,
+            layer,
+            color_index,
+        } => AutocadEditOpParams {
+            op: "create_table".into(),
+            insertion_point: Some(insertion_point_m.to_vec()),
+            title: title.clone(),
+            headers: Some(headers.clone()),
+            table_rows: Some(table_rows.clone()),
+            column_widths: Some(column_widths_m.clone()),
+            row_height: Some(*row_height_m),
+            text_height: Some(*text_height_m),
+            table_style: table_style.clone(),
+            merged_ranges: merged_ranges.clone(),
+            layer: Some(layer.clone()),
+            color_index: *color_index,
+            ..Default::default()
+        },
+        other => {
+            return Err(AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.to_string(),
+                format!("Unsupported compiled Civil2D AutoCAD op: {other:?}"),
+            ));
+        }
+    })
+}
+
+pub async fn preview_autocad_civil2d_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadCivil2dWorkflowPreviewParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if let Some(ref raw_dxf) = params.dxf_fallback_path {
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.to_string(), e)
+        })?;
+        let project_revision = params
+            .project_revision
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok());
+        let resp = cemp_dxf::preview_dxf_civil2d(
+            &safe_dxf,
+            &cemp_dxf::DxfCivil2dPreviewRequest {
+                unit_override,
+                project_id: params.project_id.clone(),
+                project_revision,
+                chunk_size: params.chunk_size.map(|c| c.max(1) as usize),
+                request: params.request.clone(),
+            },
+        )
+        .map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.to_string(),
+                e.to_string(),
+            )
+        })?;
+        return Ok(serde_json::json!({
+            "backend": "HEADLESS_DXF",
+            "workflow": resp.workflow,
+            "verification_level": resp.verification_level,
+            "source_fingerprint": resp.batch_preview.source_fingerprint,
+            "preview_token": resp.batch_preview.preview_token,
+            "batch_preview": resp.batch_preview,
+            "analytical_summary": resp.analytical_summary,
+        }));
+    }
+
+    let plan = cemp_dxf::compile_civil2d_workflow(&params.request).map_err(|e| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.to_string(),
+            e.to_string(),
+        )
+    })?;
+    let autocad_ops = plan
+        .autocad_operations()
+        .iter()
+        .map(dxf_op_to_autocad_edit_op)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let worker_preview = preview_autocad_edit_workflow_with_slot(
+        workspace,
+        slot,
+        &AutocadEditPreviewParams {
+            instance_id: params.instance_id.clone(),
+            document_id: params.document_id.clone(),
+            project_id: params.project_id.clone(),
+            project_revision: params.project_revision.clone(),
+            chunk_size: params.chunk_size,
+            operations: autocad_ops,
+        },
+    )
+    .await?;
+
+    Ok(serde_json::json!({
+        "backend": "LIVE_AUTOCAD_DOTNET",
+        "workflow": plan.workflow_name,
+        "verification_level": "WorkflowVerified (2D drafting only; not structural design verification)",
+        "document_id": worker_preview.get("document_id").cloned().unwrap_or(serde_json::Value::Null),
+        "drawing_state_digest": worker_preview.get("drawing_state_digest").cloned().unwrap_or(serde_json::Value::Null),
+        "preview_token": worker_preview.get("preview_token").cloned().unwrap_or(serde_json::Value::Null),
+        "worker_preview": worker_preview,
+        "analytical_summary": plan.analytical_summary,
+    }))
+}
+
+pub async fn apply_autocad_civil2d_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadCivil2dWorkflowApplyParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approved=true is required for cemp_autocad_civil2d_apply".into(),
+        ));
+    }
+    if params.approval_reference.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty".into(),
+        ));
+    }
+
+    if let Some(ref raw_dxf) = params.dxf_fallback_path {
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DRAWING_EDIT_APPLY.to_string(), e)
+        })?;
+        let expected_fp = params
+            .expected_source_fingerprint
+            .clone()
+            .or_else(|| params.expected_drawing_state_digest.clone())
+            .ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_EDIT_APPLY.to_string(),
+                    "expected_source_fingerprint is required for DXF fallback apply".into(),
+                )
+            })?;
+        let output_abs = match params.output_path {
+            Some(ref p) => Some(
+                resolve_safe_workspace_path(workspace, p)
+                    .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            None => None,
+        };
+        let project_revision = params
+            .project_revision
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok());
+        let report = cemp_dxf::apply_dxf_civil2d(
+            &safe_dxf,
+            Some(workspace),
+            &cemp_dxf::DxfCivil2dApplyRequest {
+                unit_override,
+                project_id: params.project_id.clone(),
+                project_revision,
+                chunk_size: params.chunk_size.map(|c| c.max(1) as usize),
+                expected_source_fingerprint: expected_fp,
+                preview_token: params.preview_token.clone(),
+                approved: params.approved,
+                approval_reference: params.approval_reference.clone(),
+                output_path: output_abs,
+                request: params.request.clone(),
+            },
+        )
+        .map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DRAWING_EDIT_APPLY.to_string(),
+                e.to_string(),
+            )
+        })?;
+        if workspace.join("manifest.json").is_file() {
+            if let Ok(rel) = Path::new(&report.batch_report.target_path).strip_prefix(workspace) {
+                let _ = ArtifactManifest::register_artifact_with_lock(
+                    workspace,
+                    &rel.to_string_lossy(),
+                    ArtifactType::DrawingDxf,
+                );
+            }
+        }
+        return Ok(serde_json::json!({
+            "backend": "HEADLESS_DXF",
+            "workflow": report.workflow,
+            "verification_level": report.verification_level,
+            "readback_verified": report.readback_verified,
+            "batch_report": report.batch_report,
+            "analytical_summary": report.analytical_summary,
+        }));
+    }
+
+    let document_id = params.document_id.clone().ok_or_else(|| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_EDIT_APPLY.to_string(),
+            "document_id is required for live AutoCAD apply".into(),
+        )
+    })?;
+    let expected_digest = params
+        .expected_drawing_state_digest
+        .clone()
+        .or_else(|| params.expected_source_fingerprint.clone())
+        .ok_or_else(|| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DRAWING_EDIT_APPLY.to_string(),
+                "expected_drawing_state_digest is required for live AutoCAD apply".into(),
+            )
+        })?;
+
+    let mut plan = cemp_dxf::compile_civil2d_workflow(&params.request).map_err(|e| {
+        AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_EDIT_APPLY.to_string(),
+            e.to_string(),
+        )
+    })?;
+    let autocad_ops = plan
+        .autocad_operations()
+        .iter()
+        .map(dxf_op_to_autocad_edit_op)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let worker_apply = apply_autocad_edit_workflow_with_slot(
+        workspace,
+        slot,
+        &AutocadEditApplyParams {
+            instance_id: params.instance_id.clone(),
+            document_id,
+            project_id: params.project_id.clone(),
+            project_revision: params.project_revision.clone(),
+            chunk_size: params.chunk_size,
+            expected_drawing_state_digest: expected_digest,
+            preview_token: params.preview_token.clone(),
+            approved: params.approved,
+            approval_reference: params.approval_reference.clone(),
+            fail_on_chunk_index: None,
+            inject_readback_mismatch_target: None,
+            operations: autocad_ops,
+        },
+    )
+    .await?;
+
+    let created_handles: Vec<String> = worker_apply
+        .get("created_handles")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let readback_verified = worker_apply
+        .get("readback_verified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    plan.assign_handles(&created_handles, true);
+
+    Ok(serde_json::json!({
+        "backend": "LIVE_AUTOCAD_DOTNET",
+        "workflow": plan.workflow_name,
+        "verification_level": "WorkflowVerified (2D drafting only; not structural design verification)",
+        "readback_verified": readback_verified,
+        "updated_drawing_state_digest": worker_apply.get("updated_drawing_state_digest").cloned().unwrap_or(serde_json::Value::Null),
+        "created_handles": created_handles,
+        "analytical_summary": plan.analytical_summary,
+        "worker_apply": worker_apply,
+    }))
 }

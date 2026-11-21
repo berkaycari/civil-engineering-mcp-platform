@@ -512,7 +512,7 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
     // 1. Catalog indexes all 76 tools and new CAD-X2/CAD-X3/CAD-X4 operations
     let server = CempServer::new(ws.to_path_buf());
     let ops_indexed: usize = server.catalog().iter().map(|m| m.operations.len()).sum();
-    assert_eq!(server.catalog().len(), 76);
+    assert_eq!(server.catalog().len(), 78);
     assert!(
         ops_indexed >= 280,
         "expected >= 280 catalog ops, got {ops_indexed}"
@@ -581,7 +581,8 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
     )
     .await
     .unwrap();
-    assert_eq!(extents["evaluated_entities"], 3);
+    // True model-space entities in cadx2_mcp.dxf: LINE 100 + INSERT TAG_BLK (= 2; phantom empty attribute MTEXT stripped)
+    assert_eq!(extents["evaluated_entities"], 2);
 
     // 5. Security guards BEFORE touching worker: forbidden sysvar, same-path recovery, workspace escape
     let err_sysvar = handle_autocad_document_preview_with_slot(
@@ -671,7 +672,7 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 76);
+    assert_eq!(server.catalog().len(), 78);
     let sel_meta = server
         .catalog()
         .iter()
@@ -887,7 +888,7 @@ async fn cad_x4_catalog_discovery_layout_viewport_named_view_chspace_and_guards(
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 76);
+    assert_eq!(server.catalog().len(), 78);
     let lv_prev = server
         .catalog()
         .iter()
@@ -1217,7 +1218,7 @@ async fn cad_x5_catalog_discovery_measurements_section_properties_quantity_and_c
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 76);
+    assert_eq!(server.catalog().len(), 78);
     let meas_meta = server
         .catalog()
         .iter()
@@ -1460,7 +1461,7 @@ async fn cad_x6_catalog_discovery_preflight_standards_dimension_truth_diff_and_c
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 76);
+    assert_eq!(server.catalog().len(), 78);
 
     let qa_meta = server
         .catalog()
@@ -1692,4 +1693,257 @@ async fn cad_x6_catalog_discovery_preflight_standards_dimension_truth_diff_and_c
     assert!(ip_app["pre_restore_backup_checkpoint_id"]
         .as_str()
         .is_some());
+}
+
+#[tokio::test]
+async fn cad_x7_catalog_discovery_civil2d_grid_plan_foundation_callouts_rebar_and_sheet() {
+    use cemp_dxf::{
+        Civil2dWorkflowRequest, FoundationAndFootingPlanDraftRequest, GridAxisSpec,
+        IsolatedFootingSpec, PlanBeamSpec, PlanColumnSpec, RebarAnnotationAndBarScheduleRequest,
+        RebarItemSpec, StructuralGridGenerateRequest, StructuralPlanElementsDraftRequest,
+        StructuralSheetComposeRequest,
+    };
+    use cemp_mcp::workflows::autocad_h3::{
+        apply_autocad_civil2d_workflow_with_slot, preview_autocad_civil2d_workflow_with_slot,
+        AutocadCivil2dWorkflowApplyParams, AutocadCivil2dWorkflowPreviewParams,
+    };
+    use std::collections::BTreeMap;
+
+    ensure_test_signing_key();
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    let server = CempServer::new(ws.to_path_buf());
+    assert_eq!(server.catalog().len(), 78);
+
+    let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
+    let dxf_path = ws.join("cadx7_mcp.dxf");
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+
+    // Verify all 6 CAD-X7 workflows execute through preview -> apply with manifest registration
+    std::fs::write(
+        ws.join("manifest.json"),
+        serde_json::json!({"project_id": "CADX7_MCP", "revision": 1, "artifacts": []}).to_string(),
+    )
+    .unwrap();
+
+    let run = |req: Civil2dWorkflowRequest, ref_id: &'static str| {
+        let ws = ws.to_path_buf();
+        let slot = slot.clone();
+        async move {
+            let prev = preview_autocad_civil2d_workflow_with_slot(
+                &ws,
+                &slot,
+                &AutocadCivil2dWorkflowPreviewParams {
+                    instance_id: None,
+                    document_id: None,
+                    dxf_fallback_path: Some("cadx7_mcp.dxf".into()),
+                    project_id: None,
+                    project_revision: None,
+                    unit_override: None,
+                    chunk_size: None,
+                    request: req.clone(),
+                },
+            )
+            .await
+            .unwrap();
+            apply_autocad_civil2d_workflow_with_slot(
+                &ws,
+                &slot,
+                &AutocadCivil2dWorkflowApplyParams {
+                    instance_id: None,
+                    document_id: None,
+                    dxf_fallback_path: Some("cadx7_mcp.dxf".into()),
+                    project_id: None,
+                    project_revision: None,
+                    unit_override: None,
+                    chunk_size: None,
+                    expected_drawing_state_digest: None,
+                    expected_source_fingerprint: Some(
+                        prev["source_fingerprint"].as_str().unwrap().into(),
+                    ),
+                    preview_token: prev["preview_token"].as_str().unwrap().into(),
+                    approved: true,
+                    approval_reference: ref_id.into(),
+                    output_path: None,
+                    request: req,
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let grid = run(
+        Civil2dWorkflowRequest::StructuralGridGenerate(StructuralGridGenerateRequest {
+            origin_m: [0.0, 0.0],
+            rotation_deg: 0.0,
+            x_axes: vec![
+                GridAxisSpec {
+                    label: "A".into(),
+                    offset_m: 0.0,
+                },
+                GridAxisSpec {
+                    label: "B".into(),
+                    offset_m: 6.0,
+                },
+            ],
+            y_axes: vec![
+                GridAxisSpec {
+                    label: "1".into(),
+                    offset_m: 0.0,
+                },
+                GridAxisSpec {
+                    label: "2".into(),
+                    offset_m: 5.0,
+                },
+            ],
+            extension_before_m: 2.0,
+            extension_after_m: 2.0,
+            bubble_radius_m: 0.45,
+            bubble_ends: "both".into(),
+            include_dimensions: true,
+            grid_layer: None,
+            bubble_layer: None,
+            dimension_layer: None,
+        }),
+        "MCP-X7-1",
+    )
+    .await;
+    assert_eq!(grid["readback_verified"], true);
+    assert_eq!(grid["analytical_summary"]["x_total_span_m"], 6.0);
+
+    let plan = run(
+        Civil2dWorkflowRequest::StructuralPlanElementsDraft(StructuralPlanElementsDraftRequest {
+            columns: vec![
+                PlanColumnSpec {
+                    id: "S101".into(),
+                    center_m: [0.0, 0.0],
+                    shape: Some("rect".into()),
+                    width_m: Some(0.5),
+                    depth_m: Some(0.5),
+                    diameter_m: None,
+                    rotation_deg: 0.0,
+                    layer: None,
+                },
+                PlanColumnSpec {
+                    id: "S102".into(),
+                    center_m: [6.0, 0.0],
+                    shape: Some("rect".into()),
+                    width_m: Some(0.5),
+                    depth_m: Some(0.5),
+                    diameter_m: None,
+                    rotation_deg: 0.0,
+                    layer: None,
+                },
+            ],
+            shear_walls: vec![],
+            beams: vec![PlanBeamSpec {
+                id: "K101".into(),
+                start_m: [0.0, 0.0],
+                end_m: [6.0, 0.0],
+                width_m: 0.30,
+                height_cm: Some(60.0),
+                layer: None,
+            }],
+            slabs: vec![],
+            slab_openings: vec![],
+            trim_beams_at_supports: true,
+            include_beam_centerlines: true,
+            include_hatch: true,
+            hatch_pattern: "ANSI31".into(),
+            hatch_scale: 0.35,
+            tag_text_height_m: 0.25,
+        }),
+        "MCP-X7-2",
+    )
+    .await;
+    assert_eq!(plan["readback_verified"], true);
+    assert_eq!(plan["analytical_summary"]["trimmed_beam_count"], 1);
+
+    let fnd = run(
+        Civil2dWorkflowRequest::FoundationAndFootingPlanDraft(
+            FoundationAndFootingPlanDraftRequest {
+                isolated_footings: vec![IsolatedFootingSpec {
+                    id: "T101".into(),
+                    center_m: [0.0, 0.0],
+                    footing_lx_m: 2.0,
+                    footing_ly_m: 2.0,
+                    footing_depth_cm: Some(50.0),
+                    pedestal_bx_m: Some(0.5),
+                    pedestal_hy_m: Some(0.5),
+                    blinding_offset_m: 0.1,
+                    rotation_deg: 0.0,
+                    include_dimensions: true,
+                }],
+                strip_footings: vec![],
+                pile_caps: vec![],
+                tag_text_height_m: 0.25,
+            },
+        ),
+        "MCP-X7-3",
+    )
+    .await;
+    assert_eq!(fnd["readback_verified"], true);
+
+    let rebar = run(
+        Civil2dWorkflowRequest::RebarAnnotationAndBarSchedule(
+            RebarAnnotationAndBarScheduleRequest {
+                items: vec![RebarItemSpec {
+                    bar_mark: "12".into(),
+                    bar_kind: Some("longitudinal".into()),
+                    diameter_mm: 16,
+                    count: 8,
+                    spacing_cm: None,
+                    geometry_points_m: vec![[0.0, 0.0], [4.55, 0.0]],
+                    stirrup_box_m: None,
+                    hook_length_m: 0.15,
+                    cutting_length_m: None,
+                    callout_point_m: None,
+                }],
+                table_insertion_point_m: [10.0, 10.0],
+                table_title: None,
+                steel_density_kg_m3: 7850.0,
+                text_height_m: 0.25,
+                section_dot_visual_scale: 1.5,
+            },
+        ),
+        "MCP-X7-4",
+    )
+    .await;
+    assert_eq!(rebar["readback_verified"], true);
+    assert!(
+        rebar["analytical_summary"]["grand_total_steel_mass_kg"]
+            .as_f64()
+            .unwrap()
+            > 60.0
+    );
+
+    let mut attrs = BTreeMap::new();
+    attrs.insert("PROJECT_NAME".into(), "CEMP".into());
+    attrs.insert("SHEET_NO".into(), "S-101".into());
+    attrs.insert("SHEET_TITLE".into(), "FRAMING_PLAN".into());
+    attrs.insert("SCALE".into(), "1:50".into());
+    let sheet = run(
+        Civil2dWorkflowRequest::StructuralSheetCompose(StructuralSheetComposeRequest {
+            origin_m: [-2.0, -2.0],
+            sheet_size: "ISO_A1".into(),
+            orientation: "landscape".into(),
+            drawing_scale: 50.0,
+            titleblock_attributes: attrs,
+            revisions: vec![],
+            general_notes: vec!["C30/37 concrete.".into()],
+            bootstrap_standard_layers: true,
+            include_layer_legend: true,
+            sheet_layer: None,
+        }),
+        "MCP-X7-5",
+    )
+    .await;
+    assert_eq!(sheet["readback_verified"], true);
 }

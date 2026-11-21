@@ -251,14 +251,80 @@ pub fn build_profile_summaries(
         .collect()
 }
 
+fn normalize_search_token(raw: &str) -> String {
+    let clean = raw
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .to_ascii_lowercase();
+    match clean.as_str() {
+        "layers" => "layer".into(),
+        "lines" => "line".into(),
+        "columns" => "column".into(),
+        "revisions" => "revision".into(),
+        "layouts" => "layout".into(),
+        "polylines" => "polyline".into(),
+        "dimensions" => "dimension".into(),
+        "blocks" => "block".into(),
+        "entities" => "entity".into(),
+        "drawings" => "drawing".into(),
+        "areas" => "area".into(),
+        "grids" => "grid".into(),
+        "duplicates" => "duplicate".into(),
+        "clouds" => "cloud".into(),
+        "exports" => "export".into(),
+        "renames" => "rename".into(),
+        "merges" => "merge".into(),
+        "trims" => "trim".into(),
+        "compares" => "compare".into(),
+        "generates" => "generate".into(),
+        "measures" => "measure".into(),
+        _ => clean,
+    }
+}
+
+fn is_search_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "a" | "an"
+            | "the"
+            | "two"
+            | "all"
+            | "to"
+            | "in"
+            | "on"
+            | "of"
+            | "for"
+            | "and"
+            | "or"
+            | "with"
+            | "from"
+            | "into"
+            | "by"
+            | "bir"
+            | "iki"
+            | "tum"
+            | "ve"
+    )
+}
+
 fn tokenize_query(query: Option<&str>) -> Vec<String> {
     let Some(q) = query else {
         return Vec::new();
     };
-    q.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-        .map(|t| t.trim().to_ascii_lowercase())
+    let raw: Vec<String> = q
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .map(normalize_search_token)
         .filter(|t| !t.is_empty())
-        .collect()
+        .collect();
+    let filtered: Vec<String> = raw
+        .iter()
+        .filter(|t| !is_search_stopword(t))
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        raw
+    } else {
+        filtered
+    }
 }
 
 fn contains_token(haystack_lower: &str, token: &str) -> bool {
@@ -325,6 +391,8 @@ fn score_tool_and_ops(
                 || op.action_selector.eq_ignore_ascii_case(tok)
             {
                 op_hits += 300;
+            } else if op.tags.iter().any(|t| t.eq_ignore_ascii_case(tok)) {
+                op_hits += 45;
             } else if contains_token(&op_blobs[idx], tok) {
                 op_hits += 20;
             }
@@ -335,22 +403,44 @@ fn score_tool_and_ops(
         total_score += tok_score + op_hits;
     }
 
-    let matched_ops: Vec<OperationDescriptor> = meta
+    // Align preview vs apply tie-breaking with user intent ("export" -> deliverable apply tool;
+    // general design/mutation queries -> safe preview tool first).
+    let wants_export = tokens.iter().any(|t| t == "export");
+    if wants_export && meta.registers_manifest_artifact {
+        total_score += 15;
+    } else if !wants_export && meta.risk_class == ToolRiskClass::PreviewCompute {
+        total_score += 5;
+    }
+
+    let mut scored_ops: Vec<(i64, usize, &OperationDescriptor)> = meta
         .operations
         .iter()
         .enumerate()
-        .filter(|(idx, _)| {
-            tokens
+        .filter_map(|(idx, op)| {
+            let blob = &op_blobs[idx];
+            let hit_count: usize = tokens
                 .iter()
-                .any(|tok| contains_token(&op_blobs[*idx], tok))
+                .filter(|tok| contains_token(blob, tok))
+                .count();
+            if hit_count == 0 {
+                return None;
+            }
+            let exact_tags: i64 = tokens
+                .iter()
+                .filter(|tok| op.tags.iter().any(|t| t.eq_ignore_ascii_case(tok)))
+                .count() as i64;
+            Some(((hit_count as i64) * 100 + exact_tags * 20, idx, op))
         })
-        .map(|(_, op)| op.clone())
         .collect();
+    scored_ops.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-    let ops_out = if matched_ops.is_empty() {
+    let ops_out = if scored_ops.is_empty() {
         meta.operations.clone()
     } else {
-        matched_ops
+        scored_ops
+            .into_iter()
+            .map(|(_, _, op)| op.clone())
+            .collect()
     };
 
     Some((total_score, ops_out))
@@ -2080,13 +2170,37 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
             AUTOCAD_H3_EDIT_OP_SPECS
                 .iter()
                 .map(|(variant, selector, desc)| {
+                    let mut tags = vec!["autocad", "edit", variant];
+                    match *variant {
+                        "overkill_and_snap_endpoints" => tags.extend_from_slice(&[
+                            "cad-x1",
+                            "find",
+                            "duplicate",
+                            "lines",
+                            "overkill",
+                            "cleanup",
+                        ]),
+                        "trim_curves" => tags.extend_from_slice(&["cad-x1", "trim", "geometry"]),
+                        "create_revision_cloud" => {
+                            tags.extend_from_slice(&["cad-x3", "revcloud", "revision", "cloud"])
+                        }
+                        "create_dimension_chain_or_baseline" => tags.extend_from_slice(&[
+                            "cad-x3",
+                            "dimension",
+                            "columns",
+                            "column",
+                            "chain",
+                            "baseline",
+                        ]),
+                        _ => {}
+                    }
                     op(
                         tool,
                         &format!("autocad.edit.{prefix}.{variant}"),
                         selector,
                         desc,
                         risk,
-                        &["autocad", "edit", variant],
+                        &tags,
                     )
                 })
                 .collect()
@@ -2104,9 +2218,9 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_edit_apply"),
-        summary: "Preview chunked AutoCAD 2027 H3 + CAD-X1 drafting operations across 34 op types (2D primitives, blocks, text/mtext, dims, topology editing, layers) with HMAC token.",
+        summary: "Preview chunked AutoCAD 2027 H3 + CAD-X1/CAD-X3 drafting operations (trim geometry, overkill duplicate lines, blocks, text, dimension chains, revision clouds, hatches, tables) with HMAC token.",
         preconditions: &["Supports automatic chunk splitting beyond 1,000 operations."],
-        tags: &["cad", "autocad", "edit", "preview", "blocks", "text", "dimensions"],
+        tags: &["cad", "autocad", "edit", "preview", "geometry", "blocks", "text", "dimensions", "overkill", "revcloud"],
         operations: acad_edit_ops("cemp_autocad_edit_preview", ToolRiskClass::PreviewCompute, "preview"),
     }));
 
@@ -2201,7 +2315,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
             ("autocad.drawing.measure_and_analyze.block_attribute_extract_bom", "action=block_attribute_extract_bom", "Extract block reference attributes across ModelSpace/PaperSpace and aggregate BOM schedules into a typed EngineeringTable", &["block", "attribute", "bom", "schedule", "cad-x2"]),
             ("autocad.drawing.measure_and_analyze.table_extract_to_engineering_table", "action=table_extract_to_engineering_table", "Extract native ACAD_TABLE or spatial grid geometry+text into a validated typed EngineeringTable", &["table", "schedule", "extract", "units", "cad-x3"]),
             ("autocad.drawing.measure_and_analyze.measure_curves", "action=measure_curves", "Compute handle-addressed 2D curve lengths, chords, radii, sagittas, sweep angles, segment breakdowns, and unit conversion totals (m/cm/mm/ft/in)", &["measure", "length", "curve", "arc", "polyline", "cad-x5"]),
-            ("autocad.drawing.measure_and_analyze.measure_area_and_perimeter", "action=measure_area_and_perimeter", "Compute gross/net 2D area with inner island subtraction, perimeters, 2D centroid, and optional thickness volume (m3)", &["measure", "area", "perimeter", "volume", "centroid", "cad-x5"]),
+            ("autocad.drawing.measure_and_analyze.measure_area_and_perimeter", "action=measure_area_and_perimeter", "Compute gross/net 2D closed polyline/circle area with inner island subtraction, perimeters, 2D centroid, and optional thickness volume (m3)", &["measure", "closed", "polyline", "area", "perimeter", "volume", "centroid", "cad-x5"]),
             ("autocad.drawing.measure_and_analyze.measure_distance", "action=measure_distance", "Compute 2D distance, delta X/Y, XY angle, and exact minimum clearance witness points for point-to-point, point-to-curve, and curve-to-curve operands", &["measure", "distance", "clearance", "cad-x5"]),
             ("autocad.drawing.measure_and_analyze.measure_angle_and_curvature", "action=measure_angle_and_curvature", "Measure acute/obtuse/CCW angle, parallelism/perpendicularity, and extended intersection between lines/segments, plus arc/circle curvature metrics", &["measure", "angle", "curvature", "radius", "cad-x5"]),
             ("autocad.drawing.measure_and_analyze.measure_section_properties_2d", "action=measure_section_properties_2d", "Compute exact planar 2D cross-section properties (A, P, centroid, centroidal and principal moments of inertia Ixx/Iyy/Ixy/I1/I2, radii of gyration, elastic section moduli) with outer minus inner voids", &["section-properties", "inertia", "centroid", "structural", "cad-x5"]),
@@ -2389,15 +2503,19 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
             AUTOCAD_LAYOUT_VIEWPORT_OP_SPECS
                 .iter()
                 .map(|(action, selector, desc)| {
+                    let mut tags = vec![
+                        "autocad", "layout", "viewport", "plot", "pdf", "cad-x4", action,
+                    ];
+                    if *action == "batch_plot_multi_layout_pdf" {
+                        tags.extend_from_slice(&["export", "layouts"]);
+                    }
                     op(
                         tool,
                         &format!("autocad.layout_viewport.{prefix}.{action}"),
                         selector,
                         desc,
                         risk,
-                        &[
-                            "autocad", "layout", "viewport", "plot", "pdf", "cad-x4", action,
-                        ],
+                        &tags,
                     )
                 })
                 .collect()
@@ -2437,11 +2555,111 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: true,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_layout_viewport_preview"),
-        summary: "Apply approved PaperSpace layout, page setup, viewport, CHSPACE, and multi-layout PDF batch plotting operations with readback, /MediaBox verification, and manifest registration.",
+        summary: "Apply approved PaperSpace layout, page setup, viewport, CHSPACE, and batch export all layouts to PDF with readback, /MediaBox verification, and manifest registration.",
         preconditions: &["Requires `approved=true`, `approval_reference`, `expected_drawing_state_digest`, and `preview_token`."],
-        tags: &["cad", "autocad", "layout", "viewport", "chspace", "plot", "pdf", "cad-x4", "apply"],
+        tags: &["cad", "autocad", "layout", "viewport", "chspace", "plot", "pdf", "export", "cad-x4", "apply"],
         operations: acad_layout_viewport_ops(
             "cemp_autocad_layout_viewport_apply",
+            ToolRiskClass::ApprovedMutation,
+            "apply",
+        ),
+    }));
+
+    let acad_civil2d_ops = |tool: &str,
+                            risk: ToolRiskClass,
+                            prefix: &str|
+     -> Vec<OperationDescriptor> {
+        [
+                (
+                    "structural_grid_generate",
+                    "workflow=structural_grid_generate",
+                    "Generate 2D orthogonal or rotated structural column grid (S-GRID CENTER), axis bubbles (S-GRID-BUBBLE), 2-tier dimensions, and verified intersection coordinate table",
+                    &["autocad", "dxf", "civil2d", "grid", "column", "axis", "cad-x7"][..],
+                ),
+                (
+                    "structural_plan_elements_draft",
+                    "workflow=structural_plan_elements_draft",
+                    "Draft 2D structural floor framing plan columns (S-COLS), shear walls (S-WALL), double-line beams trimmed at support faces (S-BEAM), slabs, and openings with plan concrete area",
+                    &["autocad", "dxf", "civil2d", "plan", "slab", "beam", "wall", "cad-x7"][..],
+                ),
+                (
+                    "foundation_and_footing_plan_draft",
+                    "workflow=foundation_and_footing_plan_draft",
+                    "Draft 2D isolated pad footings (S-FNDN), blinding concrete rings (grobeton), strip footings, and pile caps with pile symbols and footprint totals",
+                    &["autocad", "dxf", "civil2d", "foundation", "footing", "pile", "cad-x7"][..],
+                ),
+                (
+                    "section_elevation_and_detail_callouts",
+                    "workflow=section_elevation_and_detail_callouts",
+                    "Place 2D section cut markers, elevation datum markers (kot), detail callout bubbles, and oriented north arrow on S-ANNO-SYMB",
+                    &["autocad", "dxf", "civil2d", "section", "elevation", "detail", "north", "cad-x7"][..],
+                ),
+                (
+                    "rebar_annotation_and_bar_schedule",
+                    "workflow=rebar_annotation_and_bar_schedule",
+                    "Draw 2D rebar polylines, stirrups, cross-section dots, callouts, and compute Bar Bending Schedule Table + validated EngineeringTable steel mass",
+                    &["autocad", "dxf", "civil2d", "rebar", "schedule", "table", "steel", "cad-x7"][..],
+                ),
+                (
+                    "structural_sheet_compose",
+                    "workflow=structural_sheet_compose",
+                    "Compose ISO 5457 structural sheet border (A0-A4), zone ticks, CEMP_TITLEBLOCK, revision history table, general notes, and standard S-* layers",
+                    &["autocad", "dxf", "civil2d", "sheet", "titleblock", "iso", "cad-x7"][..],
+                ),
+            ]
+            .into_iter()
+            .map(|(action, selector, desc, tags)| {
+                op(
+                    tool,
+                    &format!("autocad.civil2d.{prefix}.{action}"),
+                    selector,
+                    desc,
+                    risk,
+                    tags,
+                )
+            })
+            .collect()
+    };
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_civil2d_preview",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_civil2d_apply"),
+        summary: "Preview CAD-X7 Civil/Structural 2D drafting workflows: column grid generator, framing plan elements, foundation plan, callouts, rebar schedule, and ISO sheet compose.",
+        preconditions: &["Outputs are 2D drafting representations (WorkflowVerified); not structural code compliance checks."],
+        tags: &["cad", "autocad", "dxf", "civil2d", "structural", "grid", "column", "rebar", "foundation", "sheet", "cad-x7"],
+        operations: acad_civil2d_ops(
+            "cemp_autocad_civil2d_preview",
+            ToolRiskClass::PreviewCompute,
+            "preview",
+        ),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_civil2d_apply",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_civil2d_preview"),
+        summary: "Apply approved CAD-X7 Civil/Structural 2D drafting workflows (column grid, framing plan, foundations, callouts, rebar schedule, ISO sheet) with readback verification and role handles.",
+        preconditions: &["Requires `approved=true`, `approval_reference`, preview token, and digest/fingerprint."],
+        tags: &["cad", "autocad", "dxf", "civil2d", "structural", "grid", "rebar", "foundation", "sheet", "cad-x7", "apply"],
+        operations: acad_civil2d_ops(
+            "cemp_autocad_civil2d_apply",
             ToolRiskClass::ApprovedMutation,
             "apply",
         ),
@@ -3600,7 +3818,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 76);
+        assert_eq!(catalog.len(), 78);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

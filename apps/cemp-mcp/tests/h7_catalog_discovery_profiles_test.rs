@@ -96,8 +96,8 @@ fn catalog_completeness_and_router_parity_61_tools_over_240_operations() {
 
     assert_eq!(
         server.catalog().len(),
-        76,
-        "CAD-X4 consolidated catalog must contain 76 tools"
+        78,
+        "CAD-X7 consolidated catalog must contain 78 tools"
     );
 
     let total_ops: usize = server.catalog().iter().map(|t| t.operations.len()).sum();
@@ -322,7 +322,7 @@ fn selective_profiles_and_token_budget_reduction_exceeds_85_percent() {
         budget.estimated_full_catalog_schema_tokens,
         budget.schema_token_reduction_percent
     );
-    assert_eq!(budget.total_catalog_tool_count, 76);
+    assert_eq!(budget.total_catalog_tool_count, 78);
     assert_eq!(budget.active_tool_count, 5);
     assert!(budget.total_operation_count > 240);
     assert!(
@@ -760,4 +760,146 @@ fn real_subprocess_stdio_profiles_cli_env_and_list_changed_e2e() {
         "invalid --profiles must fail closed with non-zero exit"
     );
     let _ = fs::remove_dir_all(&ws_c);
+}
+
+#[test]
+fn cad_x8_natural_language_discovery_corpus_and_operation_count_verification() {
+    use cemp_adapter_api::{McpProfile, ProfileTokenBudgetMetrics};
+    use cemp_mcp::catalog::{handle_capabilities_search, CapabilitiesSearchParams};
+
+    let ws = new_temp_workspace("cemp_cadx8_corpus");
+    let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());
+    let router_tools = server.tool_router.list_all();
+    catalog::verify_catalog_against_router(server.catalog(), &router_tools)
+        .expect("CAD-X7/CAD-X8 catalog must match ToolRouter 1:1");
+    assert_eq!(server.catalog().len(), 78);
+
+    // Count unique logical AutoCAD operations across all cemp_autocad_* tools
+    let mut unique_autocad_ops = std::collections::BTreeSet::new();
+    for meta in server.catalog() {
+        if meta.tool_name.starts_with("cemp_autocad_") {
+            for op in &meta.operations {
+                unique_autocad_ops.insert(op.operation_id.clone());
+            }
+        }
+    }
+    assert!(
+        unique_autocad_ops.len() >= 124,
+        "CAD-X8 expects >= 124 logical AutoCAD operations across preview/apply/query tools, got {}",
+        unique_autocad_ops.len()
+    );
+
+    // Benchmark 10 natural-language engineering queries -> expected (tool_name, op_id)
+    let benchmark: [(&str, &str, &str); 10] = [
+        (
+            "rename a layer",
+            "cemp_autocad_layer_style_preview",
+            "autocad.layer_style.preview.layer_rename",
+        ),
+        (
+            "merge two layers",
+            "cemp_autocad_layer_style_preview",
+            "autocad.layer_style.preview.layer_merge",
+        ),
+        (
+            "find duplicate lines",
+            "cemp_autocad_edit_preview",
+            "autocad.edit.preview.overkill_and_snap_endpoints",
+        ),
+        (
+            "trim geometry",
+            "cemp_autocad_edit_preview",
+            "autocad.edit.preview.trim_curves",
+        ),
+        (
+            "create a revision cloud",
+            "cemp_autocad_edit_preview",
+            "autocad.edit.preview.create_revision_cloud",
+        ),
+        (
+            "dimension all columns",
+            "cemp_autocad_edit_preview",
+            "autocad.edit.preview.create_dimension_chain_or_baseline",
+        ),
+        (
+            "measure closed polyline area",
+            "cemp_autocad_measure_and_analyze",
+            "autocad.drawing.measure_and_analyze.measure_area_and_perimeter",
+        ),
+        (
+            "compare two drawing revisions",
+            "cemp_autocad_qa_and_compare",
+            "autocad.drawing.qa_and_compare.drawing_diff_revisions",
+        ),
+        (
+            "generate a column grid",
+            "cemp_autocad_civil2d_preview",
+            "autocad.civil2d.preview.structural_grid_generate",
+        ),
+        (
+            "export all layouts to PDF",
+            "cemp_autocad_layout_viewport_apply",
+            "autocad.layout_viewport.apply.batch_plot_multi_layout_pdf",
+        ),
+    ];
+
+    for (query, expected_tool, expected_op) in benchmark {
+        let report = handle_capabilities_search(
+            &server,
+            &CapabilitiesSearchParams {
+                query: Some(query.into()),
+                include_operations: true,
+                limit: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("search failed for '{query}': {e}"));
+        let top = report
+            .tools
+            .first()
+            .unwrap_or_else(|| panic!("no matches for benchmark query '{query}'"));
+        assert_eq!(
+            top.tool_name,
+            expected_tool,
+            "query '{query}' ranked '{}' instead of '{expected_tool}' (top ops={:?})",
+            top.tool_name,
+            top.matched_operations
+                .iter()
+                .map(|o| o.operation_id.as_str())
+                .collect::<Vec<_>>()
+        );
+        let top_op = top
+            .matched_operations
+            .first()
+            .unwrap_or_else(|| panic!("tool '{expected_tool}' returned no ops for '{query}'"));
+        assert_eq!(
+            top_op.operation_id, expected_op,
+            "query '{query}' ranked top op '{}' instead of '{expected_op}'",
+            top_op.operation_id
+        );
+    }
+
+    // Minimal startup token budget stays < 1,500 tokens even at 78 tools
+    let min_server = CempServer::with_profiles(
+        ws.clone(),
+        McpProfile::parse_profile_list("minimal").unwrap(),
+    );
+    let active_bytes = serde_json::to_vec(&min_server.list_active_tools())
+        .unwrap()
+        .len();
+    let full_bytes = serde_json::to_vec(&router_tools).unwrap().len();
+    let budget = ProfileTokenBudgetMetrics::from_byte_sizes(
+        min_server.list_active_tools().len(),
+        server.catalog().len(),
+        server.catalog().iter().map(|t| t.operations.len()).sum(),
+        active_bytes,
+        full_bytes,
+    );
+    assert!(
+        budget.estimated_active_schema_tokens < 1500,
+        "minimal startup schema budget {} exceeded 1,500 tokens",
+        budget.estimated_active_schema_tokens
+    );
+    assert!(budget.schema_token_reduction_percent >= 85);
+    let _ = fs::remove_dir_all(&ws);
 }

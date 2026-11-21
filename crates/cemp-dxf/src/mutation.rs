@@ -7717,6 +7717,7 @@ fn serialize_drawing_with_preserved(
     let _ = MAX_DXF_QUERY_LIMIT;
     let mut text = String::from_utf8(out)
         .map_err(|e| DxfError::ExportError(format!("saved DXF was not valid UTF-8: {e}")))?;
+    text = strip_bogus_attribute_empty_mtext(&text);
 
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
 
@@ -8053,6 +8054,62 @@ fn restore_layer_flags_in_dxf_text(
     let mut joined = out.join("\n");
     if text.ends_with('\n') {
         joined.push('\n');
+    }
+    joined
+}
+
+/// Removes empty `0/MTEXT` sub-records (`handle == 0`/missing and no non-empty text) that `dxf` 0.6.2
+/// unconditionally emits after `ATTRIB` and `ATTDEF`, which otherwise split `INSERT..SEQEND` chunks
+/// and corrupt entity roundtrips on sequential `apply_dxf_batch` mutations.
+fn strip_bogus_attribute_empty_mtext(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 4 {
+        return text.to_string();
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut prev_ent_type = String::new();
+    let mut i = 0usize;
+    while i + 1 < lines.len() {
+        let code = lines[i].trim();
+        let val = lines[i + 1].trim();
+        if code == "0" {
+            let upper = val.to_ascii_uppercase();
+            if upper == "MTEXT" && matches!(prev_ent_type.as_str(), "ATTRIB" | "ATTDEF") {
+                let mut j = i + 2;
+                let mut has_nonzero_handle = false;
+                let mut has_nonempty_text = false;
+                while j + 1 < lines.len() {
+                    let c = lines[j].trim();
+                    let v = lines[j + 1].trim();
+                    if c == "0" {
+                        break;
+                    }
+                    if c == "5" && !v.is_empty() && v != "0" {
+                        has_nonzero_handle = true;
+                    }
+                    if matches!(c, "1" | "3") && !v.is_empty() {
+                        has_nonempty_text = true;
+                    }
+                    j += 2;
+                }
+                if !has_nonzero_handle && !has_nonempty_text {
+                    i = j;
+                    continue;
+                }
+            }
+            prev_ent_type = upper;
+        }
+        out.push(lines[i]);
+        out.push(lines[i + 1]);
+        i += 2;
+    }
+    if lines.len() % 2 == 1 {
+        out.push(lines[lines.len() - 1]);
+    }
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut joined = out.join(eol);
+    if text.ends_with('\n') {
+        joined.push_str(eol);
     }
     joined
 }

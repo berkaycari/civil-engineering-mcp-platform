@@ -18,6 +18,7 @@
 
 pub mod analysis;
 pub mod cad_model;
+pub mod civil2d;
 pub mod error;
 pub mod mutation;
 pub mod query;
@@ -59,6 +60,18 @@ pub use cad_model::{
     extract_block_definitions, extract_layer_records, resolve_drawing_units,
     strip_mtext_formatting, DxfAttributeDefinitionInfo, DxfAttributeInfo, DxfBlockDefinition,
     DxfCadEntity, DxfCadEntityKind, DxfDimensionSubtype, DxfLayerRecord, DxfVertex2D, DxfVertex3D,
+};
+pub use civil2d::{
+    apply_dxf_civil2d, compile_civil2d_workflow, format_elevation_string, preview_dxf_civil2d,
+    Civil2dAnalyticalSummary, Civil2dCompiledOp, Civil2dHandleRole, Civil2dWorkflowRequest,
+    CompiledCivil2dPlan, DetailCalloutSpec, DxfCivil2dApplyReport, DxfCivil2dApplyRequest,
+    DxfCivil2dPreviewRequest, DxfCivil2dPreviewResponse, ElevationMarkerSpec,
+    FoundationAndFootingPlanDraftRequest, GridAxisSpec, IsolatedFootingSpec, NorthArrowSpec,
+    PileCapSpec, PlanBeamSpec, PlanColumnSpec, PlanShearWallSpec, PlanSlabOpeningSpec,
+    PlanSlabSpec, RebarAnnotationAndBarScheduleRequest, RebarItemSpec, SectionCutSpec,
+    SectionElevationAndDetailCalloutsRequest, SheetRevisionEntry, StripFootingSpec,
+    StructuralGridGenerateRequest, StructuralPlanElementsDraftRequest,
+    StructuralSheetComposeRequest, ALLOWED_REBAR_DIAMETERS_MM, DEFAULT_STEEL_DENSITY_KG_M3,
 };
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use mutation::{

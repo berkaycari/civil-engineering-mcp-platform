@@ -1172,6 +1172,66 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_autocad_civil2d_preview",
+        description = "Preview CAD-X7 Civil/Structural 2D drafting workflows (#85 structural_grid_generate, #86 structural_plan_elements_draft, #87 foundation_and_footing_plan_draft, #88 section_elevation_and_detail_callouts, #89 rebar_annotation_and_bar_schedule, #90 structural_sheet_compose) with analytical verification and signed approval token."
+    )]
+    pub async fn cemp_autocad_civil2d_preview(
+        &self,
+        params: Parameters<workflows::AutocadCivil2dWorkflowPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_civil2d_preview_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD Civil2D preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD Civil2D preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_civil2d_apply",
+        description = "Apply approved CAD-X7 Civil/Structural 2D drafting workflows (#85-#90) in live AutoCAD 2027 or workspace DXF with transactional readback verification and role-grouped handles (2D drafting only; WorkflowVerified)."
+    )]
+    pub async fn cemp_autocad_civil2d_apply(
+        &self,
+        params: Parameters<workflows::AutocadCivil2dWorkflowApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_civil2d_apply_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD Civil2D apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD Civil2D apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
         name = "cemp_rfem_health",
         description = "Inspect local Dlubal RFEM 6 installation, RFEM6.exe process running state, gRPC port 9000 reachability, and API key configuration (strictly non-mutating)."
     )]
