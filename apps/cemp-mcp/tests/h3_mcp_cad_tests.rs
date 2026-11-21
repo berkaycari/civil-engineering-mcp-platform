@@ -1,15 +1,22 @@
 use cemp_mcp::tools_cad_h3::{
-    handle_autocad_measure_and_analyze_with_slot, handle_autocad_qa_and_compare_with_slot,
-    handle_dxf_batch_apply, handle_dxf_batch_preview, handle_dxf_blocks_and_text_inspect,
-    handle_dxf_query_entities, DxfBatchApplyParams, DxfBatchPreviewParams, DxfBlocksAndTextParams,
-    DxfQueryEntitiesParams,
+    handle_autocad_block_xref_preview_with_slot, handle_autocad_document_preview_with_slot,
+    handle_autocad_layer_style_preview_with_slot, handle_autocad_measure_and_analyze_with_slot,
+    handle_autocad_qa_and_compare_with_slot, handle_dxf_batch_apply, handle_dxf_batch_preview,
+    handle_dxf_blocks_and_text_inspect, handle_dxf_query_entities, DxfBatchApplyParams,
+    DxfBatchPreviewParams, DxfBlocksAndTextParams, DxfQueryEntitiesParams,
 };
-use cemp_mcp::workflows::{AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams};
 use cemp_mcp::workers::autocad::{
     autocad_capabilities, autocad_m5_capabilities, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
-    CAP_AUTOCAD_DOCUMENT_APPLY, CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY,
-    CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
-    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
+    CAP_AUTOCAD_BLOCK_XREF_APPLY, CAP_AUTOCAD_BLOCK_XREF_PREVIEW, CAP_AUTOCAD_DOCUMENT_APPLY,
+    CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY, CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
+    CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE, CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
+    CAP_AUTOCAD_DRAWING_QUERY_ENTITIES, CAP_AUTOCAD_LAYER_STYLE_APPLY,
+    CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+};
+use cemp_mcp::workflows::{
+    AutocadBlockXrefOpParams, AutocadBlockXrefPreviewParams, AutocadDocumentLifecycleParams,
+    AutocadLayerStyleOpParams, AutocadLayerStylePreviewParams, AutocadMeasureAndAnalyzeParams,
+    AutocadQaAndCompareParams,
 };
 use cemp_mcp::CempServer;
 use serde_json::json;
@@ -49,6 +56,10 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
         "cemp_autocad_document_apply",
         "cemp_autocad_measure_and_analyze",
         "cemp_autocad_qa_and_compare",
+        "cemp_autocad_layer_style_preview",
+        "cemp_autocad_layer_style_apply",
+        "cemp_autocad_block_xref_preview",
+        "cemp_autocad_block_xref_apply",
         // Existing CAD tools remain intact
         "cemp_dxf_inspect",
         "cemp_dxf_workflow",
@@ -66,7 +77,7 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
 
     assert_eq!(autocad_m5_capabilities().len(), 6);
     let all_caps = autocad_capabilities();
-    assert_eq!(all_caps.len(), 14);
+    assert_eq!(all_caps.len(), 18);
     for cap_id in [
         CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
         CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
@@ -76,6 +87,10 @@ fn h3_mcp_tool_router_exposes_all_10_new_cad_tools() {
         CAP_AUTOCAD_DOCUMENT_APPLY,
         CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
+        CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+        CAP_AUTOCAD_LAYER_STYLE_APPLY,
+        CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+        CAP_AUTOCAD_BLOCK_XREF_APPLY,
     ] {
         assert!(
             all_caps.iter().any(|c| c.id == cap_id),
@@ -269,7 +284,7 @@ async fn cad_x1_catalog_discovery_dxf_fallback_and_region_rejection() {
         .iter()
         .find(|t| t.tool_name == "cemp_dxf_batch_preview")
         .unwrap();
-    assert_eq!(dxf_meta.operations.len(), 32);
+    assert_eq!(dxf_meta.operations.len(), 47);
 
     let dxf_path = ws.join("cadx1_fallback.dxf");
     std::fs::write(
@@ -363,7 +378,7 @@ async fn cad_x1_catalog_discovery_dxf_fallback_and_region_rejection() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn cad_x1_rust_host_negotiates_14_capabilities_with_real_csharp_worker() {
+async fn cad_x1_rust_host_negotiates_18_capabilities_with_real_csharp_worker() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
     let fresh_release =
@@ -395,10 +410,14 @@ async fn cad_x1_rust_host_negotiates_14_capabilities_with_real_csharp_worker() {
         .start_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID)
         .await
         .unwrap();
-    assert_eq!(snapshot.negotiated_capabilities.len(), 14);
+    assert_eq!(snapshot.negotiated_capabilities.len(), 18);
     for expected in [
         CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
+        CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+        CAP_AUTOCAD_LAYER_STYLE_APPLY,
+        CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+        CAP_AUTOCAD_BLOCK_XREF_APPLY,
     ] {
         assert!(
             snapshot
@@ -409,6 +428,224 @@ async fn cad_x1_rust_host_negotiates_14_capabilities_with_real_csharp_worker() {
     }
 
     let _ = runtime
-        .stop_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID, "cad-x1 handshake ok")
+        .stop_worker(cemp_mcp::workers::AUTOCAD_WORKER_ID, "cad-x2 handshake ok")
         .await;
+}
+
+#[tokio::test]
+async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let dxf_path = ws.join("cadx2_mcp.dxf");
+
+    std::fs::write(
+        &dxf_path,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n100\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n11\n2.0\n21\n0.0\n31\n0.0\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .unwrap();
+    let seed_ops = vec![
+        json!({ "op": "create_layer", "name": "EMPTY_CADX2", "color_index": 5 }),
+        json!({
+            "op": "block_define",
+            "block_name": "TAG_BLK",
+            "base_point_m": [0.0, 0.0, 0.0],
+            "inline_entities": [
+                { "op": "create_circle", "center_m": [0.0, 0.0, 0.0], "radius_m": 0.2, "layer": "0" }
+            ],
+            "attribute_definitions": [
+                { "tag": "ELEM", "prompt": "Element", "default_value": "COL", "position_m": [0.0, 0.0, 0.0], "height_m": 0.2 }
+            ]
+        }),
+        json!({
+            "op": "insert_block",
+            "block_name": "TAG_BLK",
+            "insertion_point_m": [1.0, 1.0, 0.0],
+            "layer": "0",
+            "attributes": { "ELEM": "C-101" }
+        }),
+    ];
+    let seed_prev = handle_dxf_batch_preview(
+        ws,
+        &DxfBatchPreviewParams {
+            input_file: "cadx2_mcp.dxf".into(),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: seed_ops.clone(),
+        },
+    )
+    .unwrap();
+    let seed_rep = handle_dxf_batch_apply(
+        ws,
+        &DxfBatchApplyParams {
+            input_file: "cadx2_mcp.dxf".into(),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: seed_prev.source_fingerprint,
+            preview_token: seed_prev.preview_token,
+            approved: true,
+            approval_reference: "CADX2-SEED".into(),
+            output_file: None,
+            operations: seed_ops,
+        },
+    )
+    .unwrap();
+    assert!(seed_rep.readback_verified);
+
+    // 1. Catalog indexes all 73 tools and new CAD-X2 operations
+    let server = CempServer::new(ws.to_path_buf());
+    let ops_indexed: usize = server.catalog().iter().map(|m| m.operations.len()).sum();
+    assert_eq!(server.catalog().len(), 73);
+    assert!(
+        ops_indexed >= 280,
+        "expected >= 280 catalog ops, got {ops_indexed}"
+    );
+    assert!(server
+        .catalog()
+        .iter()
+        .any(|m| m.tool_name == "cemp_autocad_layer_style_apply"));
+    assert!(server
+        .catalog()
+        .iter()
+        .any(|m| m.tool_name == "cemp_autocad_block_xref_apply"));
+
+    let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
+
+    // 2. DXF fallback for #44 block_attribute_extract_bom + validated EngineeringTable
+    let bom = handle_autocad_measure_and_analyze_with_slot(
+        ws,
+        &slot,
+        &AutocadMeasureAndAnalyzeParams {
+            dxf_fallback_path: Some("cadx2_mcp.dxf".into()),
+            action: "block_attribute_extract_bom".into(),
+            block_names: Some(vec!["TAG_BLK".into()]),
+            group_by_attribute_tags: Some(vec!["ELEM".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(bom["total_instances"], 1);
+    assert_eq!(bom["aggregated_bom_rows"][0]["count"], 1);
+    assert!(bom["engineering_table"]["rows"].as_array().unwrap().len() == 1);
+
+    // 3. DXF fallback for #12 layer_usage_and_orphan_audit
+    let audit = handle_autocad_qa_and_compare_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx2_mcp.dxf".into()),
+            action: "layer_usage_and_orphan_audit".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(audit["empty_purgeable_layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "EMPTY_CADX2"));
+
+    // 4. DXF fallback for #05 extents_and_limits_inspect
+    let extents = handle_autocad_document_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentLifecycleParams {
+            action: "extents_and_limits_inspect".into(),
+            dxf_fallback_path: Some("cadx2_mcp.dxf".into()),
+            include_per_layer_extents: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(extents["evaluated_entities"], 3);
+
+    // 5. Security guards BEFORE touching worker: forbidden sysvar, same-path recovery, workspace escape
+    let err_sysvar = handle_autocad_document_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentLifecycleParams {
+            action: "sysvars_inspect_and_set".into(),
+            variable_names: Some(vec!["SECURELOAD".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_sysvar.contains("ERR_FORBIDDEN_SYSVAR"), "{err_sysvar}");
+
+    let err_rec = handle_autocad_document_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentLifecycleParams {
+            action: "recover_and_verify".into(),
+            source_file_path: Some("same.dwg".into()),
+            file_path: Some("same.dwg".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_rec.contains("ERR_PROTECTED_SOURCE_FILE"), "{err_rec}");
+
+    let err_lin_escape = handle_autocad_layer_style_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadLayerStylePreviewParams {
+            instance_id: None,
+            document_id: None,
+            project_id: None,
+            project_revision: None,
+            operations: vec![AutocadLayerStyleOpParams {
+                op: "linetype_load_and_list".into(),
+                linetypes_to_load: Some(vec!["DASHED".into()]),
+                source_lin_file: Some("../outside.lin".into()),
+                ..Default::default()
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_lin_escape.to_lowercase().contains("parent")
+            || err_lin_escape.to_lowercase().contains("escape")
+            || err_lin_escape.to_lowercase().contains("traversal")
+            || err_lin_escape.to_lowercase().contains("workspace"),
+        "{err_lin_escape}"
+    );
+
+    let err_wblock_escape = handle_autocad_block_xref_preview_with_slot(
+        ws,
+        &slot,
+        &AutocadBlockXrefPreviewParams {
+            instance_id: None,
+            document_id: None,
+            project_id: None,
+            project_revision: None,
+            operations: vec![AutocadBlockXrefOpParams {
+                op: "wblock_export".into(),
+                block_name: Some("TAG_BLK".into()),
+                target_file_path: Some("../../escape.dwg".into()),
+                ..Default::default()
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_wblock_escape.to_lowercase().contains("parent")
+            || err_wblock_escape.to_lowercase().contains("escape")
+            || err_wblock_escape.to_lowercase().contains("traversal")
+            || err_wblock_escape.to_lowercase().contains("workspace"),
+        "{err_wblock_escape}"
+    );
 }

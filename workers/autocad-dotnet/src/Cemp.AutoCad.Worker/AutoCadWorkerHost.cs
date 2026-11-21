@@ -203,6 +203,54 @@ public sealed class AutoCadWorkerHost
             OutputSchemaId = "cemp.autocad.drawing.qa_and_compare.out.v1",
             Idempotency = "idempotent_read_only",
             RetryPolicy = "safe_read_only_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapLayerStylePreview,
+            Description = "Preview AutoCAD layer governance, layer state, linetype, textstyle, dimstyle, mleaderstyle, and tablestyle mutations.",
+            RequiredPermission = "MutationPreview",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.layer_style.preview.in.v1",
+            OutputSchemaId = "cemp.autocad.layer_style.preview.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapLayerStyleApply,
+            Description = "Apply approved AutoCAD layer and style governance mutations with post-commit readback verification.",
+            RequiredPermission = "MutationApply",
+            RequiresApproval = true,
+            SupportsPreview = true,
+            InputSchemaId = "cemp.autocad.layer_style.apply.in.v1",
+            OutputSchemaId = "cemp.autocad.layer_style.apply.out.v1",
+            Idempotency = "non_idempotent_mutation",
+            RetryPolicy = "reconciliation_required_before_retry"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapBlockXrefPreview,
+            Description = "Preview AutoCAD block definition, attribute sync, WBLOCK export, and workspace-contained XREF mutations.",
+            RequiredPermission = "MutationPreview",
+            RequiresApproval = false,
+            SupportsPreview = false,
+            InputSchemaId = "cemp.autocad.block_xref.preview.in.v1",
+            OutputSchemaId = "cemp.autocad.block_xref.preview.out.v1",
+            Idempotency = "idempotent_mutation",
+            RetryPolicy = "never_retry_automatically"
+        },
+        new CapabilityContractDto
+        {
+            Id = WorkerProtocolConstants.CapBlockXrefApply,
+            Description = "Apply approved AutoCAD block, attribute, WBLOCK, and XREF operations with readback verification.",
+            RequiredPermission = "MutationApply",
+            RequiresApproval = true,
+            SupportsPreview = true,
+            InputSchemaId = "cemp.autocad.block_xref.apply.in.v1",
+            OutputSchemaId = "cemp.autocad.block_xref.apply.out.v1",
+            Idempotency = "non_idempotent_mutation",
+            RetryPolicy = "reconciliation_required_before_retry"
         }
     ];
 
@@ -1088,6 +1136,34 @@ public sealed class AutoCadWorkerHost
                 return await DispatchH3BridgeCapabilityAsync<AutoCadQaAndCompareRequest>(
                     operationId, correlationId, req, timeoutMs,
                     BridgeProtocolConstants.CmdQaAndCompare,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapLayerStylePreview:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadLayerStylePreviewRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdLayerStylePreview,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapLayerStyleApply:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadLayerStyleApplyRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdLayerStyleApply,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapBlockXrefPreview:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadBlockXrefPreviewRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdBlockXrefPreview,
+                    r => { r.Validate(); return r.InstanceId; },
+                    cancellationToken).ConfigureAwait(false);
+
+            case WorkerProtocolConstants.CapBlockXrefApply:
+                return await DispatchH3BridgeCapabilityAsync<AutoCadBlockXrefApplyRequest>(
+                    operationId, correlationId, req, timeoutMs,
+                    BridgeProtocolConstants.CmdBlockXrefApply,
                     r => { r.Validate(); return r.InstanceId; },
                     cancellationToken).ConfigureAwait(false);
 

@@ -1486,3 +1486,372 @@ fn cad_x1_topology_editing_overkill_and_analysis_qa() {
     assert_eq!(qa_after.duplicate_pairs.len(), 0);
     assert_eq!(qa_after.near_gap_pairs.len(), 0);
 }
+
+#[test]
+fn cad_x2_dxf_layer_style_block_units_extents_bom_audit_and_security_guards() {
+    use cemp_dxf::{
+        audit_dxf_layer_usage_and_orphans, extract_dxf_block_attributes_bom,
+        inspect_dxf_extents_and_outliers, DxfAttdefSpec, DxfBlockAttributeUpdate,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    let dxf_path = ws.join("cadx2_suite.dxf");
+
+    // Seed DXF in Meters with core cluster entities + one spatial outlier + layers
+    let mut d = dxf::Drawing::new();
+    d.header.version = dxf::enums::AcadVersion::R2000;
+    d.header.default_drawing_units = dxf::enums::Units::Meters;
+    for lname in ["STR_COL", "STR_OLD_LAYER", "EMPTY_LAYER"] {
+        d.add_layer(dxf::tables::Layer {
+            name: lname.into(),
+            ..Default::default()
+        });
+    }
+    for i in 0..5 {
+        let mut e =
+            dxf::entities::Entity::new(dxf::entities::EntityType::Line(dxf::entities::Line::new(
+                dxf::Point::new(i as f64 * 2.0, 0.0, 0.0),
+                dxf::Point::new(i as f64 * 2.0 + 1.0, 1.0, 0.0),
+            )));
+        e.common.layer = if i == 0 {
+            "STR_OLD_LAYER".into()
+        } else {
+            "STR_COL".into()
+        };
+        d.add_entity(e);
+    }
+    let mut outlier =
+        dxf::entities::Entity::new(dxf::entities::EntityType::Line(dxf::entities::Line::new(
+            dxf::Point::new(5000.0, 5000.0, 0.0),
+            dxf::Point::new(5001.0, 5001.0, 0.0),
+        )));
+    outlier.common.layer = "STR_COL".into();
+    d.add_entity(outlier);
+    d.save_file(&dxf_path).unwrap();
+
+    // 1. Extents & IQR outlier check (#05)
+    let ext = inspect_dxf_extents_and_outliers(&dxf_path, None, true, Some(2.0)).unwrap();
+    assert_eq!(ext.evaluated_entities, 6);
+    assert!(
+        !ext.outlier_entities.is_empty(),
+        "expected outlier at (5000,5000) to be flagged"
+    );
+    assert!(ext.core_cluster_extents.unwrap().max_x < 100.0);
+
+    // 2. Security negative checks: forbidden sysvar, protected layers, binary .dwg WBLOCK, live-only XREF
+    let bad_sysvar = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::SysvarsSet {
+                updates: [("SECURELOAD".into(), serde_json::json!(0))]
+                    .into_iter()
+                    .collect(),
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(bad_sysvar.to_string().contains("ERR_FORBIDDEN_SYSVAR"));
+
+    let bad_rename = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::LayerRename {
+                old_name: "0".into(),
+                new_name: "NEW0".into(),
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(bad_rename.to_string().contains("ERR_PROTECTED_LAYER"));
+
+    let bad_xref = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![DxfMutationOp::XrefAttachOrDetach {
+                sub_action: "attach".into(),
+                xref_name: "BASE".into(),
+                xref_file_path: Some("base.dwg".into()),
+            }],
+        },
+    )
+    .unwrap_err();
+    assert!(bad_xref.to_string().contains("LIVE_AUTOCAD_DOTNET"));
+
+    // 3. Apply valid CAD-X2 governance + block ops
+    let mut sysvars = std::collections::BTreeMap::new();
+    sysvars.insert("LTSCALE".into(), serde_json::json!(10.0));
+    sysvars.insert("DIMSCALE".into(), serde_json::json!(50.0));
+
+    let ops = vec![
+        DxfMutationOp::UnitsAndLimitsConfigure {
+            insunits: Some("Meters".into()),
+            measurement_system: Some("Metric".into()),
+            linear_display_format: Some(2),
+            linear_precision: Some(3),
+            angular_display_format: Some(0),
+            angular_precision: Some(2),
+            limits_min_m: Some([0.0, 0.0]),
+            limits_max_m: Some([100.0, 80.0]),
+            limcheck: Some(true),
+        },
+        DxfMutationOp::SysvarsSet { updates: sysvars },
+        DxfMutationOp::LayerRename {
+            old_name: "STR_OLD_LAYER".into(),
+            new_name: "STR_MERGED_SRC".into(),
+        },
+        DxfMutationOp::LinetypeLoadAndList {
+            linetypes_to_load: vec!["CENTER".into(), "DASHED".into()],
+            source_lin_file: None,
+            list_only: None,
+        },
+        DxfMutationOp::TextstyleManage {
+            style_action: "create_or_update".into(),
+            style_name: Some("CEMP_ISO".into()),
+            font_file_or_family: Some("isocp.shx".into()),
+            fixed_height_m: Some(0.25),
+            width_factor: Some(0.85),
+            oblique_angle_deg: Some(0.0),
+            set_active: Some(true),
+        },
+        DxfMutationOp::DimstyleAndTablestyleManage {
+            style_kind: "dimstyle".into(),
+            style_action: "create_or_update".into(),
+            style_name: Some("CEMP_DIM_50".into()),
+            text_style_name: Some("CEMP_ISO".into()),
+            overall_scale: Some(50.0),
+            text_height_m: Some(0.18),
+            arrow_size_m: Some(0.15),
+            linear_scale_factor: Some(1.0),
+            decimal_places: Some(2),
+            set_active: Some(true),
+        },
+        DxfMutationOp::LayerStateManage {
+            state_action: "save".into(),
+            state_name: Some("PLAN_STATE".into()),
+            mask_flags: None,
+        },
+        DxfMutationOp::BlockDefine {
+            block_name: "SYM_COL".into(),
+            base_point_m: Some([0.0, 0.0, 0.0]),
+            source_handles: None,
+            inline_entities: Some(vec![DxfMutationOp::CreateCircle {
+                center_m: [0.0, 0.0, 0.0],
+                radius_m: 0.25,
+                layer: "STR_COL".into(),
+                color_index: Some(1),
+            }]),
+            attribute_definitions: Some(vec![
+                DxfAttdefSpec {
+                    tag: "MARK".into(),
+                    prompt: "Column Mark".into(),
+                    default_value: "C1".into(),
+                    position_m: [0.3, 0.0, 0.0],
+                    height_m: 0.2,
+                    is_constant: None,
+                    is_preset: None,
+                    layer: Some("STR_COL".into()),
+                },
+                DxfAttdefSpec {
+                    tag: "SIZE".into(),
+                    prompt: "Section".into(),
+                    default_value: "400x400".into(),
+                    position_m: [0.3, -0.3, 0.0],
+                    height_m: 0.2,
+                    is_constant: None,
+                    is_preset: None,
+                    layer: Some("STR_COL".into()),
+                },
+            ]),
+            source_entity_disposition: None,
+            overwrite_existing: Some(true),
+        },
+    ];
+
+    let prev = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ops.clone(),
+        },
+    )
+    .unwrap();
+    let rep = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: prev.source_fingerprint,
+            preview_token: prev.preview_token,
+            approved: true,
+            approval_reference: "CAD-X2-STAGE1".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ops,
+        },
+    )
+    .unwrap();
+    assert!(rep.readback_verified);
+
+    // Insert two SYM_COL blocks, then test LayerMerge, BlockAttributeEditOrSync, WblockExport, BOM & Audit
+    let ins_ops = vec![
+        DxfMutationOp::LayerMerge {
+            source_layers: vec!["STR_MERGED_SRC".into()],
+            target_layer: "STR_COL".into(),
+            delete_merged_layers: Some(true),
+            skip_locked_layers: None,
+        },
+        DxfMutationOp::InsertBlock {
+            block_name: "SYM_COL".into(),
+            insertion_point_m: [2.0, 2.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            rotation_deg: 0.0,
+            layer: "STR_COL".into(),
+            attributes: [
+                ("MARK".into(), "S1".into()),
+                ("SIZE".into(), "500x500".into()),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        DxfMutationOp::InsertBlock {
+            block_name: "SYM_COL".into(),
+            insertion_point_m: [6.0, 2.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            rotation_deg: 0.0,
+            layer: "STR_COL".into(),
+            attributes: [
+                ("MARK".into(), "S2".into()),
+                ("SIZE".into(), "500x500".into()),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        DxfMutationOp::WblockExport {
+            block_name: Some("SYM_COL".into()),
+            source_handles: None,
+            base_point_m: Some([0.0, 0.0, 0.0]),
+            target_file_path: "exported/sym_col.dxf".into(),
+            overwrite: Some(true),
+        },
+    ];
+    let prev2 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: ins_ops.clone(),
+        },
+    )
+    .unwrap();
+    let rep2 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: prev2.source_fingerprint,
+            preview_token: prev2.preview_token,
+            approved: true,
+            approval_reference: "CAD-X2-STAGE2".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: ins_ops,
+        },
+    )
+    .unwrap();
+    assert_eq!(rep2.created_handles.len(), 2);
+    assert!(ws.join("exported/sym_col.dxf").is_file());
+
+    // Edit attribute on first insert & rename block definition
+    let edit_ops = vec![
+        DxfMutationOp::BlockAttributeEditOrSync {
+            updates: Some(vec![DxfBlockAttributeUpdate {
+                handle: rep2.created_handles[0].clone(),
+                attributes: [("MARK".into(), "S1-REV".into())].into_iter().collect(),
+            }]),
+            attsync_block_names: Some(vec!["SYM_COL".into()]),
+            fail_on_missing_tag: Some(true),
+        },
+        DxfMutationOp::BlockRenameOrReplace {
+            sub_action: "rename_definition".into(),
+            old_block_name: "SYM_COL".into(),
+            new_block_name: "SYM_COL_V2".into(),
+            target_insert_handles: None,
+            purge_old_block_if_unreferenced: None,
+        },
+    ];
+    let prev3 = preview_dxf_batch(
+        &dxf_path,
+        &DxfBatchPreviewRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: edit_ops.clone(),
+        },
+    )
+    .unwrap();
+    let rep3 = apply_dxf_batch(
+        &dxf_path,
+        Some(ws),
+        &DxfBatchApplyRequest {
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            expected_source_fingerprint: prev3.source_fingerprint,
+            preview_token: prev3.preview_token,
+            approved: true,
+            approval_reference: "CAD-X2-STAGE3".into(),
+            output_path: None,
+            fail_on_chunk_index: None,
+            operations: edit_ops,
+        },
+    )
+    .unwrap();
+    assert!(rep3.readback_verified);
+
+    // 4. BOM extraction (#44) & Layer usage audit (#12)
+    let bom = extract_dxf_block_attributes_bom(
+        &dxf_path,
+        None,
+        &["SYM_COL_V2".into()],
+        &[],
+        false,
+        &["SIZE".into()],
+    )
+    .unwrap();
+    assert_eq!(bom.total_instances, 2);
+    assert_eq!(bom.aggregated_bom_rows.len(), 1);
+    assert_eq!(bom.aggregated_bom_rows[0].count, 2);
+    assert!(bom.engineering_table.validate().is_empty());
+
+    let audit = audit_dxf_layer_usage_and_orphans(&dxf_path, None, false, 100).unwrap();
+    assert!(audit
+        .empty_purgeable_layers
+        .contains(&"EMPTY_LAYER".to_string()));
+    assert!(!audit.is_clean);
+}

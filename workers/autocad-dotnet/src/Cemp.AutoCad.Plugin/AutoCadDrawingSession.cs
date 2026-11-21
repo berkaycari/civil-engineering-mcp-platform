@@ -177,6 +177,26 @@ public sealed class AutoCadDrawingSession : IDrawingSession, IDisposable
         return AutoCadInspectorH3.QaAndCompare(_instanceId, request, _editCounters);
     }
 
+    public AutoCadLayerStylePreviewResponse PreviewLayerStyle(AutoCadLayerStylePreviewRequest request)
+    {
+        return AutoCadLayerStyleManager.Preview(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public AutoCadLayerStyleApplyResponse ApplyLayerStyle(AutoCadLayerStyleApplyRequest request)
+    {
+        return AutoCadLayerStyleManager.Apply(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
+    }
+
+    public AutoCadBlockXrefPreviewResponse PreviewBlockXref(AutoCadBlockXrefPreviewRequest request)
+    {
+        return AutoCadBlockXrefManager.Preview(_instanceId, request, _editCounters, _signingKey);
+    }
+
+    public AutoCadBlockXrefApplyResponse ApplyBlockXref(AutoCadBlockXrefApplyRequest request)
+    {
+        return AutoCadBlockXrefManager.Apply(_instanceId, request, _editCounters, _signingKey, _consumedNonces);
+    }
+
 #if AUTOCAD_SDK_AVAILABLE
     public static string ComputeDocumentId(Document doc, Database db)
     {

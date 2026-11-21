@@ -701,7 +701,7 @@ fn op_list(
         .collect()
 }
 
-const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 32] = [
+const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 47] = [
     (
         "create_layer",
         "op=create_layer",
@@ -861,6 +861,81 @@ const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 32] = [
         "overkill_and_snap_endpoints",
         "op=overkill_and_snap_endpoints",
         "Deduplicate, merge collinear overlaps, and snap micro-gaps across 2D geometry",
+    ),
+    (
+        "units_and_limits_configure",
+        "op=units_and_limits_configure",
+        "Configure DXF $INSUNITS, $MEASUREMENT, linear/angular formats/precisions, and $LIMMIN/$LIMMAX/$LIMCHECK",
+    ),
+    (
+        "sysvars_set",
+        "op=sysvars_set",
+        "Set whitelisted drafting header system variables (LTSCALE, DIMSCALE, TEXTSIZE, ORTHOMODE, OSMODE, etc.)",
+    ),
+    (
+        "layer_rename",
+        "op=layer_rename",
+        "Rename a DXF layer and cascade entity/hatch/block/raw references (protecting 0 and DEFPOINTS)",
+    ),
+    (
+        "layer_merge",
+        "op=layer_merge",
+        "Merge source DXF layers into target_layer and optionally remove merged layers",
+    ),
+    (
+        "layer_clone_and_set_current",
+        "op=layer_clone_and_set_current",
+        "Clone an existing layer, set $CLAYER current, or safely delete an empty unreferenced layer",
+    ),
+    (
+        "layer_state_manage",
+        "op=layer_state_manage",
+        "List, save, restore, or delete named layer states persisted in DXF XRecord objects",
+    ),
+    (
+        "linetype_load_and_list",
+        "op=linetype_load_and_list",
+        "Load standard ISO/ACADISO linetypes (CENTER, DASHED, HIDDEN, DOT, DASHDOT, PHANTOM) into DXF LTYPE table",
+    ),
+    (
+        "textstyle_manage",
+        "op=textstyle_manage",
+        "List, create/update, or activate DXF TEXTSTYLE definitions with font, height, width factor, and oblique angle",
+    ),
+    (
+        "dimstyle_and_tablestyle_manage",
+        "op=dimstyle_and_tablestyle_manage",
+        "List, create/update, or activate DXF DIMSTYLE definitions (plus read-only mleaderstyle/tablestyle listing)",
+    ),
+    (
+        "block_define",
+        "op=block_define",
+        "Define a DXF BLOCK with base point, source/inline entities, and ATTDEF attribute definitions",
+    ),
+    (
+        "block_rename_or_replace",
+        "op=block_rename_or_replace",
+        "Rename a DXF block definition or swap INSERT references with optional orphan block purge",
+    ),
+    (
+        "block_attribute_edit_or_sync",
+        "op=block_attribute_edit_or_sync",
+        "Edit INSERT ATTRIB tag values by handle and/or run ATTSYNC from block ATTDEF definitions",
+    ),
+    (
+        "wblock_export",
+        "op=wblock_export",
+        "Export a DXF block definition or handle selection to an atomic workspace-contained DXF file",
+    ),
+    (
+        "xref_attach_or_detach",
+        "op=xref_attach_or_detach",
+        "External XREF attach/overlay/detach (requires LIVE_AUTOCAD_DOTNET; fails closed in headless DXF)",
+    ),
+    (
+        "xref_reload_unload_repath",
+        "op=xref_reload_unload_repath",
+        "External XREF reload/unload/repath/bind (requires LIVE_AUTOCAD_DOTNET; fails closed in headless DXF)",
     ),
 ];
 
@@ -1033,7 +1108,7 @@ const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 34] = [
     ),
 ];
 
-const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 8] = [
+const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 15] = [
     (
         "open",
         "action=open",
@@ -1073,6 +1148,112 @@ const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 8] = [
         "inspect_xrefs",
         "action=inspect_xrefs",
         "Inspect external XREF attachments and status",
+    ),
+    (
+        "summary_info_inspect",
+        "action=summary_info_inspect",
+        "Inspect DWG SummaryInfo metadata, custom properties, timestamps, and DWG format version",
+    ),
+    (
+        "summary_info_set",
+        "action=summary_info_set",
+        "Set typed DWG SummaryInfo standard fields and bounded custom properties",
+    ),
+    (
+        "units_and_limits_configure",
+        "action=units_and_limits_configure",
+        "Configure INSUNITS, MEASUREMENT, LUNITS/LUPREC, AUNITS/AUPREC, LIMMIN/LIMMAX, and LIMCHECK",
+    ),
+    (
+        "sysvars_inspect_and_set",
+        "action=sysvars_inspect_and_set",
+        "Inspect or set whitelisted drafting system variables (LTSCALE, PSLTSCALE, MSLTSCALE, DIMSCALE, OSMODE, etc.)",
+    ),
+    (
+        "extents_and_limits_inspect",
+        "action=extents_and_limits_inspect",
+        "Inspect drawing extents, core cluster bounds, per-layer bounding boxes, configured limits, and IQR spatial outliers",
+    ),
+    (
+        "create_from_template",
+        "action=create_from_template",
+        "Create a new verified DWG drawing from a template or SI structural/civil preset",
+    ),
+    (
+        "recover_and_verify",
+        "action=recover_and_verify",
+        "Run non-destructive recovery on a separate DWG copy while verifying source SHA-256 remains untouched",
+    ),
+];
+
+const AUTOCAD_LAYER_STYLE_OP_SPECS: [(&str, &str, &str); 7] = [
+    (
+        "layer_rename",
+        "op=layer_rename",
+        "Safely rename a layer across symbol table and references while protecting 0 and DEFPOINTS",
+    ),
+    (
+        "layer_merge",
+        "op=layer_merge",
+        "Merge source layers across ModelSpace, PaperSpace, and BlockTableRecords into target_layer",
+    ),
+    (
+        "layer_clone_and_set_current",
+        "op=layer_clone_and_set_current",
+        "Clone an existing layer, set CLAYER current, or delete an unreferenced non-protected layer",
+    ),
+    (
+        "layer_state_manage",
+        "op=layer_state_manage",
+        "List, save, restore, or delete named AutoCAD LayerStateManager snapshots",
+    ),
+    (
+        "linetype_load_and_list",
+        "op=linetype_load_and_list",
+        "List LinetypeTable entries and load standard ISO/acadiso or custom workspace .lin linetypes",
+    ),
+    (
+        "textstyle_manage",
+        "op=textstyle_manage",
+        "List, create/update, or activate AutoCAD TextStyleTableRecord fonts and proportions",
+    ),
+    (
+        "dimstyle_and_tablestyle_manage",
+        "op=dimstyle_and_tablestyle_manage",
+        "List, create/update, or activate DimStyle, MLeaderStyle, and TableStyle standards",
+    ),
+];
+
+const AUTOCAD_BLOCK_XREF_OP_SPECS: [(&str, &str, &str); 6] = [
+    (
+        "block_define",
+        "op=block_define",
+        "Create a BlockTableRecord from handles or inline entities plus ATTDEF attribute definitions with cycle protection",
+    ),
+    (
+        "block_rename_or_replace",
+        "op=block_rename_or_replace",
+        "Rename a BlockTableRecord definition or swap BlockReference targets across spaces",
+    ),
+    (
+        "block_attribute_edit_or_sync",
+        "op=block_attribute_edit_or_sync",
+        "Edit AttributeReference tag values on BlockReferences and synchronize ATTSYNC attribute definitions",
+    ),
+    (
+        "wblock_export",
+        "op=wblock_export",
+        "Export a block definition or selection set to an independent workspace DWG/DXF via Database.Wblock",
+    ),
+    (
+        "xref_attach_or_detach",
+        "op=xref_attach_or_detach",
+        "Attach, overlay, or detach external DWG XREFs with cycle and workspace containment checks",
+    ),
+    (
+        "xref_reload_unload_repath",
+        "op=xref_reload_unload_repath",
+        "Reload, unload, repath-and-reload, or bind (Bind/Insert) external XREF definitions",
     ),
 ];
 
@@ -1779,6 +1960,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         tags: &["cad", "autocad", "dxf", "measure", "intersection", "osnap", "cad-x1"],
         operations: op_list("cemp_autocad_measure_and_analyze", ToolRiskClass::ReadOnly, &[
             ("autocad.drawing.measure_and_analyze.compute_intersections_and_osnaps", "action=compute_intersections_and_osnaps", "Compute pairwise 2D intersections (none/extend_first/extend_both) and extract endpoint/midpoint/center/quadrant/nearest/perpendicular/tangent OSNAP points", &["intersection", "osnap", "measure"]),
+            ("autocad.drawing.measure_and_analyze.block_attribute_extract_bom", "action=block_attribute_extract_bom", "Extract block reference attributes across ModelSpace/PaperSpace and aggregate BOM schedules into a typed EngineeringTable", &["block", "attribute", "bom", "schedule", "cad-x2"]),
         ]),
     }));
 
@@ -1794,12 +1976,135 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_measure_and_analyze"),
-        summary: "Read-only 2D topology QA audit for duplicates, collinear overlaps, micro-gaps, dangling overshoots, and annotation collisions.",
+        summary: "Read-only 2D topology QA audit and layer usage/orphan audit in live AutoCAD 2027 or workspace DXF fallback.",
         preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
-        tags: &["cad", "autocad", "dxf", "qa", "topology", "gap", "overlap", "collision", "cad-x1"],
+        tags: &["cad", "autocad", "dxf", "qa", "topology", "layer", "orphan", "cad-x1", "cad-x2"],
         operations: op_list("cemp_autocad_qa_and_compare", ToolRiskClass::ReadOnly, &[
             ("autocad.drawing.qa_and_compare.topology_gaps_overlaps_and_collisions", "action=topology_gaps_overlaps_and_collisions", "Audit 2D geometry for exact/reversed duplicates, collinear overlaps, near-gaps, dangling overshoots, and text/dimension collisions", &["qa", "topology", "gap", "overlap", "collision"]),
+            ("autocad.drawing.qa_and_compare.layer_usage_and_orphan_audit", "action=layer_usage_and_orphan_audit", "Audit per-layer ModelSpace/PaperSpace/Block counts, purgeable empty layers, block-referenced layers, and DEFPOINTS/layer 0 hygiene", &["qa", "layer", "orphan", "purge", "cad-x2"]),
         ]),
+    }));
+
+    let acad_layer_style_ops =
+        |tool: &str, risk: ToolRiskClass, prefix: &str| -> Vec<OperationDescriptor> {
+            AUTOCAD_LAYER_STYLE_OP_SPECS
+                .iter()
+                .map(|(action, selector, desc)| {
+                    op(
+                        tool,
+                        &format!("autocad.layer_style.{prefix}.{action}"),
+                        selector,
+                        desc,
+                        risk,
+                        &["autocad", "layer", "style", "cad-x2", action],
+                    )
+                })
+                .collect()
+        };
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_layer_style_preview",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_layer_style_apply"),
+        summary: "Preview AutoCAD 2027 layer governance (rename, merge, clone/set_current/delete_empty, layer states), linetype loading, textstyles, and dimstyles/tablestyles.",
+        preconditions: &["Protected layers `0` and `DEFPOINTS` cannot be renamed, merged, or deleted."],
+        tags: &["cad", "autocad", "layer", "linetype", "textstyle", "dimstyle", "cad-x2"],
+        operations: acad_layer_style_ops(
+            "cemp_autocad_layer_style_preview",
+            ToolRiskClass::PreviewCompute,
+            "preview",
+        ),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_layer_style_apply",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_layer_style_preview"),
+        summary: "Apply approved AutoCAD 2027 layer and style governance mutations with digest check and readback verification.",
+        preconditions: &["Requires `approved=true`, `approval_reference`, `expected_drawing_state_digest`, and `preview_token`."],
+        tags: &["cad", "autocad", "layer", "style", "apply", "cad-x2"],
+        operations: acad_layer_style_ops(
+            "cemp_autocad_layer_style_apply",
+            ToolRiskClass::ApprovedMutation,
+            "apply",
+        ),
+    }));
+
+    let acad_block_xref_ops =
+        |tool: &str, risk: ToolRiskClass, prefix: &str| -> Vec<OperationDescriptor> {
+            AUTOCAD_BLOCK_XREF_OP_SPECS
+                .iter()
+                .map(|(action, selector, desc)| {
+                    op(
+                        tool,
+                        &format!("autocad.block_xref.{prefix}.{action}"),
+                        selector,
+                        desc,
+                        risk,
+                        &["autocad", "block", "attribute", "xref", "cad-x2", action],
+                    )
+                })
+                .collect()
+        };
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_block_xref_preview",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_block_xref_apply"),
+        summary: "Preview AutoCAD 2027 block definition, rename/replace, attribute edit/ATTSYNC, WBLOCK export, and XREF attach/reload/bind operations.",
+        preconditions: &["Export and XREF paths are workspace-contained and checked for circular nesting."],
+        tags: &["cad", "autocad", "block", "attribute", "wblock", "xref", "cad-x2"],
+        operations: acad_block_xref_ops(
+            "cemp_autocad_block_xref_preview",
+            ToolRiskClass::PreviewCompute,
+            "preview",
+        ),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_block_xref_apply",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_block_xref_preview"),
+        summary: "Apply approved AutoCAD 2027 block, attribute, WBLOCK export, and XREF operations with readback verification and manifest registration.",
+        preconditions: &["Requires `approved=true`, `approval_reference`, `expected_drawing_state_digest`, and `preview_token`."],
+        tags: &["cad", "autocad", "block", "xref", "wblock", "apply", "cad-x2"],
+        operations: acad_block_xref_ops(
+            "cemp_autocad_block_xref_apply",
+            ToolRiskClass::ApprovedMutation,
+            "apply",
+        ),
     }));
 
     // -------------------------------------------------------------------------
@@ -2955,7 +3260,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 69);
+        assert_eq!(catalog.len(), 73);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

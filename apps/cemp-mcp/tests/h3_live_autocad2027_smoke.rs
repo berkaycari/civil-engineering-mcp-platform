@@ -10,11 +10,12 @@ mod live_windows {
     use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
     use cemp_mcp::workers::autocad::{
         build_autocad_worker_spec, locate_autocad_worker_exe, AUTOCAD_INSTANCE_DIR_ENV,
-        AUTOCAD_WORKER_ID, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT, CAP_AUTOCAD_DOCUMENT_APPLY,
+        AUTOCAD_WORKER_ID, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
+        CAP_AUTOCAD_BLOCK_XREF_APPLY, CAP_AUTOCAD_BLOCK_XREF_PREVIEW, CAP_AUTOCAD_DOCUMENT_APPLY,
         CAP_AUTOCAD_DOCUMENT_LIST, CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY,
         CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
         CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
-        CAP_AUTOCAD_INSTANCE_LIST,
+        CAP_AUTOCAD_INSTANCE_LIST, CAP_AUTOCAD_LAYER_STYLE_APPLY, CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
     };
     use cemp_mcp::workers::{
         DiscoveredInstanceSummary, DocumentListRequest, DocumentListResponse, InstanceListRequest,
@@ -37,15 +38,15 @@ mod live_windows {
 
     fn locate_plugin_dll() -> PathBuf {
         let root = repo_root();
+        let release = root.join(
+            "workers/autocad-dotnet/src/Cemp.AutoCad.Plugin/bin/Release/net10.0-windows/Cemp.AutoCad.Plugin.dll",
+        );
         let bundled = root.join(
             "workers/autocad-dotnet/dist/CEMP.AutoCad.bundle/Contents/Win64/Cemp.AutoCad.Plugin.dll",
         );
-        if bundled.is_file() {
-            return bundled;
-        }
-        root.join(
+        newer_path(release, Some(bundled)).unwrap_or(root.join(
             "workers/autocad-dotnet/src/Cemp.AutoCad.Plugin/bin/Release/net10.0-windows/Cemp.AutoCad.Plugin.dll",
-        )
+        ))
     }
 
     fn newer_path(a: PathBuf, b: Option<PathBuf>) -> Option<PathBuf> {
@@ -1131,7 +1132,7 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
         let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
         assert_eq!(snapshot.negotiated_version.unwrap().minor, 1);
-        assert_eq!(snapshot.negotiated_capabilities.len(), 14);
+        assert_eq!(snapshot.negotiated_capabilities.len(), 18);
 
         let inst_res = runtime
             .execute_operation(WorkerExecutionRequest {
@@ -1517,6 +1518,702 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
         std::fs::write(&done_file, "done").unwrap();
         let _ = runtime
             .stop_worker(AUTOCAD_WORKER_ID, "cad-x1 live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires local AutoCAD 2027 installation at D:\\Autocad\\AutoCAD 2027"]
+    async fn cad_x2_live_autocad2027_layer_style_block_xref_and_doc_smoke() {
+        let accore = Path::new(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(plugin_dll.is_file());
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx2.done");
+        let scr_file = scratch.path().join("run_cad_x2_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx2_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "60000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X2 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut registry = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(256),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        registry.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(registry, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_capabilities.len(), 18);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx2-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx2-docs-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.documents[0].document_id.clone();
+
+        async fn cadx2_edit_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx2-ep-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 8000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "edit prev {tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx2-ea-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_EDIT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("CADX2-{tag}")),
+                    },
+                    timeout_ms: 15000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("CADX2-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "edit apply {tag}: {:?}",
+                a_res.error
+            );
+            let data = a_res.data.unwrap();
+            assert_eq!(data["transaction_state"], "committed");
+            assert_eq!(data["readback_verified"], true);
+            data
+        }
+
+        // Helper closures for doc, layer_style, block_xref previews/applies
+        async fn run_doc_step(
+            rt: &mut WorkerRuntime,
+            inst_id: &str,
+            doc_id: &str,
+            tag: &str,
+            req: serde_json::Value,
+        ) -> serde_json::Value {
+            let mut body = req;
+            body["instance_id"] = json!(inst_id);
+            body["document_id"] = json!(doc_id);
+            let p_res = rt
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx2-prev-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15000,
+                    payload: body.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "doc prev {tag}: {:?}",
+                p_res.error
+            );
+            let p = p_res.data.unwrap();
+            let a_res = rt
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx2-apply-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("CAD-X2-{tag}")),
+                    },
+                    timeout_ms: 20000,
+                    payload: json!({
+                        "instance_id": inst_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p["drawing_state_digest"],
+                        "preview_token": p["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("CAD-X2-{tag}"),
+                        "request": body
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "doc apply {tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn run_two_phase(
+            rt: &mut WorkerRuntime,
+            prev_cap: &str,
+            apply_cap: &str,
+            inst_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = rt
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx2-prev-{tag}"),
+                    capability_id: prev_cap.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15000,
+                    payload: json!({
+                        "instance_id": inst_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "prev {tag}: {:?}",
+                p_res.error
+            );
+            let p = p_res.data.unwrap();
+            let a_res = rt
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx2-apply-{tag}"),
+                    capability_id: apply_cap.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("CAD-X2-{tag}")),
+                    },
+                    timeout_ms: 20000,
+                    payload: json!({
+                        "instance_id": inst_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p["drawing_state_digest"],
+                        "preview_token": p["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("CAD-X2-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "apply {tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        // 1. Document Utilities (#01-#07)
+        let sum_set = run_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "sum-set",
+            json!({
+                "action": "summary_info_set",
+                "title": "CEMP Live Tower CAD-X2",
+                "author": "CEMP",
+                "revision_number": "R2",
+                "custom_properties_upsert": { "CODE": "TS500" }
+            }),
+        )
+        .await;
+        assert_eq!(sum_set["summary_info"]["title"], "CEMP Live Tower CAD-X2");
+        assert_eq!(
+            sum_set["summary_info"]["custom_properties"]["CODE"],
+            "TS500"
+        );
+
+        let units_set = run_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "units-set",
+            json!({
+                "action": "units_and_limits_configure",
+                "insunits": "Meters",
+                "measurement_system": "Metric",
+                "linear_display_format": 2,
+                "linear_precision": 3,
+                "limits_min": [0.0, 0.0],
+                "limits_max": [200.0, 150.0],
+                "limcheck": true
+            }),
+        )
+        .await;
+        assert_eq!(units_set["units_config"]["insunits_name"], "Meters");
+
+        let sv_set = run_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "sysvars-set",
+            json!({
+                "action": "sysvars_inspect_and_set",
+                "sysvar_updates": { "LTSCALE": 12.5, "PSLTSCALE": 1, "MSLTSCALE": 1, "DIMSCALE": 50.0 }
+            }),
+        )
+        .await;
+        assert!((sv_set["sysvars"]["LTSCALE"]["value"].as_f64().unwrap() - 12.5).abs() < 1e-6);
+
+        // Create seed geometry + spatial outlier for extents inspect, layers for merge/rename/audit
+        let seed_res = cadx2_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cadx2-seed",
+            json!([
+                { "op": "create_layer", "name": "SRC_A", "color_index": 1 },
+                { "op": "create_layer", "name": "TGT_BEAMS", "color_index": 3 },
+                { "op": "create_layer", "name": "EMPTY_UNUSED", "color_index": 5 },
+                { "op": "create_line", "layer": "SRC_A", "start": [0.0, 0.0, 0.0], "end": [10.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "TGT_BEAMS", "start": [0.0, 5.0, 0.0], "end": [10.0, 5.0, 0.0] },
+                { "op": "create_line", "layer": "TGT_BEAMS", "start": [2.0, 0.0, 0.0], "end": [2.0, 5.0, 0.0] },
+                { "op": "create_line", "layer": "TGT_BEAMS", "start": [4.0, 0.0, 0.0], "end": [4.0, 5.0, 0.0] },
+                { "op": "create_line", "layer": "TGT_BEAMS", "start": [6.0, 0.0, 0.0], "end": [6.0, 5.0, 0.0] },
+                { "op": "create_line", "layer": "TGT_BEAMS", "start": [5000.0, 5000.0, 0.0], "end": [5001.0, 5001.0, 0.0] }
+            ]),
+        )
+        .await;
+        assert_eq!(seed_res["created_handles"].as_array().unwrap().len(), 6);
+
+        let ext_p = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx2-ext-prev".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_PREVIEW.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::MutationPreview,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 10000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "extents_and_limits_inspect",
+                    "include_per_layer_extents": true,
+                    "outlier_iqr_multiplier": 2.0
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert!(!ext_p["extents_report"]["outlier_entities"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        let base_dwg = work_dir.join("base_cadx2.dwg");
+        let tpl_dwg = work_dir.join("new_from_tpl.dwg");
+        let rec_dwg = work_dir.join("recovered_cadx2.dwg");
+        let _ = run_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "save-base",
+            json!({ "action": "save_as", "file_path": base_dwg.to_string_lossy() }),
+        )
+        .await;
+        let _ = run_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "from-tpl",
+            json!({
+                "action": "create_from_template",
+                "file_path": tpl_dwg.to_string_lossy(),
+                "preset": "SI_M_CIVIL",
+                "open_after_create": false,
+                "overwrite": true
+            }),
+        )
+        .await;
+        assert!(tpl_dwg.is_file());
+
+        let rec_res = run_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "recover",
+            json!({
+                "action": "recover_and_verify",
+                "source_file_path": base_dwg.to_string_lossy(),
+                "file_path": rec_dwg.to_string_lossy(),
+                "fix_errors": true
+            }),
+        )
+        .await;
+        assert!(rec_dwg.is_file());
+        assert_eq!(rec_res["succeeded"], true);
+
+        // 2. Layer & Style Governance (#08-#11, #13-#15)
+        let ls_res = run_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+            CAP_AUTOCAD_LAYER_STYLE_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "layer-style",
+            json!([
+                { "op": "layer_rename", "old_name": "SRC_A", "new_name": "SRC_A_REN" },
+                { "op": "layer_merge", "source_layers": ["SRC_A_REN"], "target_layer": "TGT_BEAMS", "delete_merged_layers": true },
+                { "op": "layer_clone_and_set_current", "sub_action": "clone_layer", "source_layer": "TGT_BEAMS", "target_layer": "CLONED_COL", "make_current": true },
+                { "op": "layer_state_manage", "state_action": "save", "state_name": "PLAN_VIEW_STATE" },
+                { "op": "linetype_load_and_list", "linetypes_to_load": ["CENTER", "DASHED"] },
+                { "op": "textstyle_manage", "style_action": "create_or_update", "style_name": "CEMP_TXT_LIVE", "font_file_or_family": "Arial", "fixed_height": 0.25, "width_factor": 0.9, "set_active": true },
+                { "op": "dimstyle_and_tablestyle_manage", "style_kind": "dimstyle", "style_action": "create_or_update", "style_name": "CEMP_DIM_LIVE", "overall_scale": 50.0, "text_height": 0.2, "arrow_size": 0.15, "set_active": true },
+                { "op": "dimstyle_and_tablestyle_manage", "style_kind": "mleaderstyle", "style_action": "create_or_update", "style_name": "CEMP_MLEADER_LIVE", "text_height": 0.2 },
+                { "op": "dimstyle_and_tablestyle_manage", "style_kind": "tablestyle", "style_action": "create_or_update", "style_name": "CEMP_TBL_LIVE", "text_height": 0.2 }
+            ]),
+        )
+        .await;
+        assert_eq!(ls_res["readback_verified"], true);
+        assert_eq!(ls_res["active_clayer"], "CLONED_COL");
+        assert!(ls_res["loaded_linetypes"].as_array().unwrap().len() >= 2);
+        assert!(ls_res["saved_layer_states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "PLAN_VIEW_STATE"));
+
+        // #12 Layer Usage & Orphan Audit
+        let qa_layers = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx2-qa-layers".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 10000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "layer_usage_and_orphan_audit",
+                    "limit": 200
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert!(qa_layers["empty_purgeable_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "EMPTY_UNUSED"));
+
+        // 3. Block, Attribute, WBLOCK & XREF (#41-#47)
+        let blk_def = run_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+            CAP_AUTOCAD_BLOCK_XREF_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "blk-def",
+            json!([
+                {
+                    "op": "block_define",
+                    "block_name": "CEMP_COL_X2",
+                    "base_point": [0.0, 0.0, 0.0],
+                    "inline_entities": [
+                        { "op": "create_circle", "center": [0.0, 0.0, 0.0], "radius": 0.25, "layer": "TGT_BEAMS" }
+                    ],
+                    "attribute_definitions": [
+                        { "tag": "MARK", "prompt": "Mark", "default_value": "C1", "position": [0.4, 0.0, 0.0], "height": 0.2, "layer": "TGT_BEAMS" },
+                        { "tag": "SECT", "prompt": "Section", "default_value": "400x400", "position": [0.4, -0.3, 0.0], "height": 0.2, "layer": "TGT_BEAMS" }
+                    ],
+                    "overwrite_existing": true
+                }
+            ]),
+        )
+        .await;
+        assert_eq!(blk_def["readback_verified"], true);
+
+        let ins_res = cadx2_edit_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cadx2-ins",
+            json!([
+                { "op": "insert_block", "block_name": "CEMP_COL_X2", "layer": "TGT_BEAMS", "insertion_point": [1.0, 1.0, 0.0], "scale": [1.0, 1.0, 1.0], "rotation_deg": 0.0, "attributes": { "MARK": "C01", "SECT": "500x500" } },
+                { "op": "insert_block", "block_name": "CEMP_COL_X2", "layer": "TGT_BEAMS", "insertion_point": [3.0, 1.0, 0.0], "scale": [1.0, 1.0, 1.0], "rotation_deg": 0.0, "attributes": { "MARK": "C02", "SECT": "500x500" } }
+            ]),
+        )
+        .await;
+        let ins_handles = ins_res["created_handles"].as_array().unwrap();
+        let h_ins0 = ins_handles[0].as_str().unwrap().to_string();
+
+        let wblock_dwg = work_dir.join("col_xref_wblock.dwg");
+        let blk_ops = run_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+            CAP_AUTOCAD_BLOCK_XREF_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "blk-ops",
+            json!([
+                {
+                    "op": "block_attribute_edit_or_sync",
+                    "updates": [{ "handle": h_ins0, "attributes": { "MARK": "C01-REV" } }],
+                    "attsync_block_names": ["CEMP_COL_X2"],
+                    "fail_on_missing_tag": true
+                },
+                {
+                    "op": "wblock_export",
+                    "block_name": "CEMP_COL_X2",
+                    "target_file_path": wblock_dwg.to_string_lossy(),
+                    "overwrite": true
+                },
+                {
+                    "op": "block_rename_or_replace",
+                    "sub_action": "rename_definition",
+                    "old_block_name": "CEMP_COL_X2",
+                    "new_block_name": "CEMP_COL_X2_V2"
+                }
+            ]),
+        )
+        .await;
+        assert_eq!(blk_ops["readback_verified"], true);
+        assert!(wblock_dwg.is_file());
+
+        // #44 BOM Extraction on live AutoCAD
+        let bom_live = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx2-bom-live".into(),
+                capability_id: CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 10000,
+                payload: json!({
+                    "instance_id": inst.instance_id,
+                    "document_id": doc_id,
+                    "action": "block_attribute_extract_bom",
+                    "block_names": ["CEMP_COL_X2_V2"],
+                    "group_by_attribute_tags": ["SECT"]
+                }),
+            })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(bom_live["total_instances"], 2);
+        assert_eq!(bom_live["aggregated_bom_rows"][0]["count"], 2);
+
+        // XREF attach -> reload -> bind_insert_mode
+        let xref_res = run_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+            CAP_AUTOCAD_BLOCK_XREF_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "xref-lifecycle",
+            json!([
+                {
+                    "op": "xref_attach_or_detach",
+                    "sub_action": "attach",
+                    "xref_name": "XREF_COL",
+                    "xref_file_path": wblock_dwg.to_string_lossy(),
+                    "insertion_point": [20.0, 0.0, 0.0],
+                    "layer": "TGT_BEAMS"
+                },
+                {
+                    "op": "xref_reload_unload_repath",
+                    "sub_action": "reload",
+                    "xref_names": ["XREF_COL"]
+                },
+                {
+                    "op": "xref_reload_unload_repath",
+                    "sub_action": "bind_insert_mode",
+                    "xref_names": ["XREF_COL"]
+                }
+            ]),
+        )
+        .await;
+        assert_eq!(xref_res["readback_verified"], true);
+
+        println!("[LIVE CAD-X2] All 22 logical CAD-X2 ops verified in live AutoCAD 2027 (readback_verified=true)!");
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x2 live smoke finished")
             .await;
         let _ = acad_child.wait();
     }

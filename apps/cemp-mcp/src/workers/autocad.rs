@@ -61,6 +61,18 @@ pub const CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE: &str = "autocad.drawing.measu
 /// CAD-X1 capability: read-only 2D topology gap, overlap, and collision QA audit.
 pub const CAP_AUTOCAD_DRAWING_QA_AND_COMPARE: &str = "autocad.drawing.qa_and_compare";
 
+/// CAD-X2 capability: preview AutoCAD layer, linetype, textstyle, and dimstyle/tablestyle governance ops.
+pub const CAP_AUTOCAD_LAYER_STYLE_PREVIEW: &str = "autocad.layer_style.preview";
+
+/// CAD-X2 capability: apply approved AutoCAD layer and style governance ops with readback verification.
+pub const CAP_AUTOCAD_LAYER_STYLE_APPLY: &str = "autocad.layer_style.apply";
+
+/// CAD-X2 capability: preview AutoCAD block, attribute, WBLOCK export, and external XREF operations.
+pub const CAP_AUTOCAD_BLOCK_XREF_PREVIEW: &str = "autocad.block_xref.preview";
+
+/// CAD-X2 capability: apply approved AutoCAD block, attribute, WBLOCK export, and external XREF operations.
+pub const CAP_AUTOCAD_BLOCK_XREF_APPLY: &str = "autocad.block_xref.apply";
+
 /// Environment variable overriding the per-user AutoCAD instance discovery directory.
 pub const AUTOCAD_INSTANCE_DIR_ENV: &str = "CEMP_AUTOCAD_INSTANCE_DIR";
 
@@ -1061,6 +1073,42 @@ pub fn autocad_capabilities() -> Vec<CapabilityContract> {
         IdempotencyClassification::IdempotentReadOnly,
         RetryClassification::SafeReadOnlyRetry,
     );
+    push_cap(
+        CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+        "Preview AutoCAD layer governance, layer states, linetypes, text styles, and dim/table/mleader style changes.",
+        PermissionScope::MutationPreview,
+        false,
+        false,
+        IdempotencyClassification::IdempotentMutation,
+        RetryClassification::NeverRetryAutomatically,
+    );
+    push_cap(
+        CAP_AUTOCAD_LAYER_STYLE_APPLY,
+        "Apply approved AutoCAD layer and style governance operations with transactional readback verification.",
+        PermissionScope::MutationApply,
+        true,
+        true,
+        IdempotencyClassification::NonIdempotentMutation,
+        RetryClassification::ReconciliationRequiredBeforeRetry,
+    );
+    push_cap(
+        CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+        "Preview AutoCAD block definition, rename/replace, attribute edit/ATTSYNC, WBLOCK export, and XREF operations.",
+        PermissionScope::MutationPreview,
+        false,
+        false,
+        IdempotencyClassification::IdempotentMutation,
+        RetryClassification::NeverRetryAutomatically,
+    );
+    push_cap(
+        CAP_AUTOCAD_BLOCK_XREF_APPLY,
+        "Apply approved AutoCAD block, attribute, WBLOCK export, and XREF operations with readback verification.",
+        PermissionScope::MutationApply,
+        true,
+        true,
+        IdempotencyClassification::NonIdempotentMutation,
+        RetryClassification::ReconciliationRequiredBeforeRetry,
+    );
     caps
 }
 
@@ -1111,6 +1159,7 @@ pub fn register_autocad_worker(
 }
 
 /// Helper to locate the built `Cemp.AutoCad.Worker.exe` binary across debug/release and installed locations.
+/// Prefers `CEMP_AUTOCAD_WORKER_EXE` override when set, otherwise picks the candidate with the newest modified timestamp.
 pub fn locate_autocad_worker_exe() -> Option<PathBuf> {
     if let Some(path_str) = std::env::var_os("CEMP_AUTOCAD_WORKER_EXE") {
         let p = PathBuf::from(path_str);
@@ -1119,33 +1168,34 @@ pub fn locate_autocad_worker_exe() -> Option<PathBuf> {
         }
     }
 
+    let mut candidates = Vec::new();
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        let candidates = [
-            repo_root.join("workers/autocad-dotnet/dist/worker/Cemp.AutoCad.Worker.exe"),
-            repo_root.join("dist/worker/Cemp.AutoCad.Worker.exe"),
+        candidates.extend([
             repo_root.join(
                 "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe",
             ),
+            repo_root.join("workers/autocad-dotnet/dist/worker/Cemp.AutoCad.Worker.exe"),
+            repo_root.join("dist/worker/Cemp.AutoCad.Worker.exe"),
             repo_root.join(
                 "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Debug/net10.0/Cemp.AutoCad.Worker.exe",
             ),
-        ];
-        if let Some(cand) = candidates.into_iter().find(|cand| cand.is_file()) {
-            return Some(cand);
-        }
+        ]);
     }
-
-    let cwd_candidates = [
-        PathBuf::from("workers/autocad-dotnet/dist/worker/Cemp.AutoCad.Worker.exe"),
-        PathBuf::from("dist/worker/Cemp.AutoCad.Worker.exe"),
+    candidates.extend([
         PathBuf::from(
             "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Release/net10.0/Cemp.AutoCad.Worker.exe",
         ),
+        PathBuf::from("workers/autocad-dotnet/dist/worker/Cemp.AutoCad.Worker.exe"),
+        PathBuf::from("dist/worker/Cemp.AutoCad.Worker.exe"),
         PathBuf::from(
             "workers/autocad-dotnet/src/Cemp.AutoCad.Worker/bin/Debug/net10.0/Cemp.AutoCad.Worker.exe",
         ),
         PathBuf::from("Cemp.AutoCad.Worker.exe"),
-    ];
-    cwd_candidates.into_iter().find(|cand| cand.is_file())
+    ]);
+
+    candidates
+        .into_iter()
+        .filter(|c| c.is_file())
+        .max_by_key(|c| std::fs::metadata(c).and_then(|m| m.modified()).ok())
 }

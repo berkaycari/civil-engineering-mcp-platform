@@ -10,12 +10,13 @@
 |---|---|---:|---|---|
 | **CAD-X0** | Source-code capability gap audit, `U-C4N/Autocad-MCP` comparison & 90-op proposal | Audit & Plan (90 ops specified) | **COMPLETED** | Persisted in this document |
 | **CAD-X1** | Essential 2D Geometry Creation, Corner Editing & Topology (`#23`–`#28`, `#31`–`#40`, `#76`, `#82`) | 18 | **COMPLETED** | All 18 logical ops implemented & live AutoCAD 2027 verified; see [CAD-X1-geometry-topology-acceptance.md](file:///c:/Users/Berkay/Desktop/civil-engineering-mcp-platform/docs/milestones/CAD-X1-geometry-topology-acceptance.md) |
-| **CAD-X2** | Advanced Selection, Text Find/Replace & Dimension Automation (`#16`–`#22`, `#48`–`#52`) | 12 | PLANNED | — |
-| **CAD-X3** | Layer/Style Governance & Document Utilities (`#01`–`#05`, `#08`–`#15`) | 13 | PLANNED | — |
-| **CAD-X4** | Hatch, Boundary Tracing, Wipeout, Revision Clouds & MLeader (`#29`–`#30`, `#53`–`#54`, `#58`–`#63`) | 10 | PLANNED | — |
-| **CAD-X5** | Measurement, Engineering Tables & Quantity Takeoff (`#44`, `#55`–`#57`, `#71`–`#75`, `#77`–`#78`) | 11 | PLANNED | — |
-| **CAD-X6** | Blocks, Attributes, XREFs & Layouts/Viewports/Multi-Sheet PDF (`#41`–`#43`, `#45`–`#47`, `#64`–`#70`) | 13 | PLANNED | — |
-| **CAD-X7** | Drawing QA Preflight, Standards Audit, Diff & Civil/Structural 2D Workflows (`#06`–`#07`, `#79`–`#81`, `#83`–`#90`) | 13 | PLANNED | — |
+| **CAD-X2** | Layer, Style, Block, Attribute & XREF Management (`#01`–`#15`, `#41`–`#47`) | 22 | **COMPLETED** | All 22 logical ops implemented & live AutoCAD 2027 verified; see [CAD-X2-layer-style-block-xref-acceptance.md](file:///c:/Users/Berkay/Desktop/civil-engineering-mcp-platform/docs/milestones/CAD-X2-layer-style-block-xref-acceptance.md) |
+| **CAD-X3** | Advanced Selection, Text, Dimensions, Leaders, Tables, Hatches & Boundaries (`#16`–`#22`, `#29`–`#30`, `#48`–`#63`) | 25 | PLANNED | — |
+| **CAD-X4** | Layout, Viewport, Plotting & Deliverable Management (`#64`–`#70`) | 7 | PLANNED | — |
+| **CAD-X5** | Measurement, Quantity & Geometry Analysis (`#71`–`#75`, `#77`–`#78`) | 7 | PLANNED | — |
+| **CAD-X6** | Drawing QA, Standards, Comparison & Revision Control (`#79`–`#81`, `#83`–`#84`) | 5 | PLANNED | — |
+| **CAD-X7** | Civil/Structural 2D Drafting Workflows (`#85`–`#90`) | 6 | PLANNED | — |
+| **CAD-X8** | Full Catalog Integration, Discovery Corpus, Performance & Regression Gates (`#01`–`#90` + baseline) | Consolidation & Verification (124–126 total ops) | PLANNED | — |
 
 ---
 # CEMP CAD-X0 — Comprehensive AutoCAD 2D Capability Gap Audit & 90 New Tool Proposals
@@ -2387,8 +2388,8 @@ To prevent `ListTools` schema explosion (Section 9), the 90 new logical operatio
 
 ### Batch `CAD-X3`: Advanced Selection, Text, Dimensions, Leaders, Tables, Hatches & Boundaries
 - **Scope:** Spatial window/crossing/polygon selection & `modify_where` (`#16`–`#22`), wipeout & revcloud creation (`#29`–`#30`), text find/replace/edit/mask (`#48`–`#50`), extended/chain/baseline dimensions (`#51`–`#52`), leaders/mleaders (`#53`–`#54`), native tables (`#55`–`#57`), and hatch/boundary/draw-order management (`#58`–`#63`).
-- **Selected Operation IDs (24 Logical Operations):** `#16`–`#22`, `#29`, `#30`, `#48`–`#63`.
-- **Expected New Logical Operation Count:** `+24` (Cumulative: `98` strict / `100` expanded).
+- **Selected Operation IDs (25 Logical Operations):** `#16`–`#22`, `#29`, `#30`, `#48`–`#63`.
+- **Expected New Logical Operation Count:** `+25` (Cumulative: `99` strict / `101` expanded).
 - **Rust Files Likely to Change:** `crates/cemp-geometry/src/polygon.rs` (new 2D polygon containment & planar face walker), `crates/cemp-dxf/src/{raw_scan.rs, mutation.rs, query.rs}`, `apps/cemp-mcp/src/{lib.rs, catalog.rs, tools_cad_h3.rs, workflows/autocad_h3.rs}`.
 - **C# Files Likely to Change:** `Cemp.AutoCad.Contracts/AutoCadH3Models.cs`, `Cemp.AutoCad.Core/Mutation/AutoCadPostconditionVerifier.cs`, `Cemp.AutoCad.Plugin/Inspection/AutoCadInspectorH3.cs`, `Cemp.AutoCad.Plugin/Mutation/AutoCadMutatorH3.cs`.
 - **Required AutoCAD API Research:** Verify `Editor.TraceBoundary` vs `Cemp.AutoCad.Core` planar half-edge boundary tracer in `accoreconsole.exe`.

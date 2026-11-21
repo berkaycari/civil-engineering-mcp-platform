@@ -962,6 +962,126 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_autocad_layer_style_preview",
+        description = "Preview AutoCAD 2027 layer governance (rename, merge, clone/set_current/delete_empty, layer states), linetype loading, text styles, and dimstyle/mleaderstyle/tablestyle updates."
+    )]
+    pub async fn cemp_autocad_layer_style_preview(
+        &self,
+        params: Parameters<workflows::AutocadLayerStylePreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_layer_style_preview_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD layer/style preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD layer/style preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_layer_style_apply",
+        description = "Apply approved AutoCAD 2027 layer and style governance operations inside a verified transaction with full readback."
+    )]
+    pub async fn cemp_autocad_layer_style_apply(
+        &self,
+        params: Parameters<workflows::AutocadLayerStyleApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_layer_style_apply_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD layer/style apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD layer/style apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_block_xref_preview",
+        description = "Preview AutoCAD 2027 block definition creation, rename/replace, attribute edit/ATTSYNC, WBLOCK export, and external XREF attach/overlay/detach/reload/unload/repath/bind operations."
+    )]
+    pub async fn cemp_autocad_block_xref_preview(
+        &self,
+        params: Parameters<workflows::AutocadBlockXrefPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_block_xref_preview_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD block/xref preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD block/xref preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_block_xref_apply",
+        description = "Apply approved AutoCAD 2027 block, attribute, WBLOCK export, and external XREF operations with readback verification and manifest registration."
+    )]
+    pub async fn cemp_autocad_block_xref_apply(
+        &self,
+        params: Parameters<workflows::AutocadBlockXrefApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_block_xref_apply_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD block/xref apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD block/xref apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
         name = "cemp_rfem_health",
         description = "Inspect local Dlubal RFEM 6 installation, RFEM6.exe process running state, gRPC port 9000 reachability, and API key configuration (strictly non-mutating)."
     )]

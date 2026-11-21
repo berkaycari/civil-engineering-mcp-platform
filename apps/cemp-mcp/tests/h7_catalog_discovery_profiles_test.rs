@@ -96,8 +96,8 @@ fn catalog_completeness_and_router_parity_61_tools_over_240_operations() {
 
     assert_eq!(
         server.catalog().len(),
-        69,
-        "CAD-X1 consolidated catalog must contain 69 tools"
+        73,
+        "CAD-X2 consolidated catalog must contain 73 tools"
     );
 
     let total_ops: usize = server.catalog().iter().map(|t| t.operations.len()).sum();
@@ -322,7 +322,7 @@ fn selective_profiles_and_token_budget_reduction_exceeds_85_percent() {
         budget.estimated_full_catalog_schema_tokens,
         budget.schema_token_reduction_percent
     );
-    assert_eq!(budget.total_catalog_tool_count, 69);
+    assert_eq!(budget.total_catalog_tool_count, 73);
     assert_eq!(budget.active_tool_count, 5);
     assert!(budget.total_operation_count > 240);
     assert!(

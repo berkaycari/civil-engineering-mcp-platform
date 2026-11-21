@@ -4,9 +4,11 @@
 use crate::tools::parse_dxf_units;
 use crate::workers::autocad::{
     locate_autocad_worker_exe, AUTOCAD_WORKER_ID, CAP_AUTOCAD_ANNOTATIONS_AND_BLOCKS_INSPECT,
-    CAP_AUTOCAD_DOCUMENT_APPLY, CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY,
-    CAP_AUTOCAD_DRAWING_EDIT_PREVIEW, CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
-    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE, CAP_AUTOCAD_DRAWING_QUERY_ENTITIES,
+    CAP_AUTOCAD_BLOCK_XREF_APPLY, CAP_AUTOCAD_BLOCK_XREF_PREVIEW, CAP_AUTOCAD_DOCUMENT_APPLY,
+    CAP_AUTOCAD_DOCUMENT_PREVIEW, CAP_AUTOCAD_DRAWING_EDIT_APPLY, CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
+    CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE, CAP_AUTOCAD_DRAWING_QA_AND_COMPARE,
+    CAP_AUTOCAD_DRAWING_QUERY_ENTITIES, CAP_AUTOCAD_LAYER_STYLE_APPLY,
+    CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
 };
 use crate::workers::runtime::{PersistentWorkerSlot, WorkerExecutionRequest};
 use crate::workflows::autocad::{acquire_autocad_runtime, AutocadWorkflowError};
@@ -324,7 +326,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutocadDocumentLifecycleParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -344,6 +346,70 @@ pub struct AutocadDocumentLifecycleParams {
     pub layout: Option<AutocadLayoutConfigParams>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_errors: Option<bool>,
+    // CAD-X2 (#01-#07) extended fields matching AutoCadDocumentLifecycleRequest verbatim
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keywords: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_saved_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperlink_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_properties_upsert: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_properties_remove: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insunits: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement_system: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_display_format: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_precision: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angular_display_format: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angular_precision: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_min: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_max: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limcheck: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sysvar_updates: Option<BTreeMap<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_per_layer_extents: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outlier_iqr_multiplier: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_after_create: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_unreferenced: Option<bool>,
+    /// Optional workspace DXF fallback path (never forwarded to C# worker).
+    #[serde(default, skip_serializing)]
+    pub dxf_fallback_path: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub unit_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -502,16 +568,83 @@ pub async fn apply_autocad_edit_workflow_with_slot(
     .await
 }
 
+fn validate_allowed_sysvar_name(name: &str) -> Result<(), AutocadWorkflowError> {
+    let allowed = cemp_dxf::ALLOWED_DRAFTING_SYSVARS
+        .iter()
+        .any(|(k, _, _, _)| k.eq_ignore_ascii_case(name));
+    if !allowed {
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+            format!(
+                "ERR_FORBIDDEN_SYSVAR: system variable '{name}' is outside CEMP's safe drafting whitelist."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn contain_document_lifecycle_path(
     workspace: &Path,
     req: &AutocadDocumentLifecycleParams,
 ) -> Result<AutocadDocumentLifecycleParams, AutocadWorkflowError> {
+    if let Some(ref names) = req.variable_names {
+        for n in names {
+            validate_allowed_sysvar_name(n)?;
+        }
+    }
+    if let Some(ref updates) = req.sysvar_updates {
+        for k in updates.keys() {
+            validate_allowed_sysvar_name(k)?;
+        }
+    }
+
     let mut resolved = req.clone();
+    resolved.dxf_fallback_path = None;
+    resolved.unit_override = None;
+
     if let Some(ref raw_path) = req.file_path {
         let safe = resolve_safe_workspace_path(workspace, raw_path)
             .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
         resolved.file_path = Some(safe.to_string_lossy().into_owned());
     }
+    if let Some(ref raw_tpl) = req.template_file_path {
+        let safe = resolve_safe_workspace_path(workspace, raw_tpl)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        resolved.template_file_path = Some(safe.to_string_lossy().into_owned());
+    }
+    if let Some(ref raw_src) = req.source_file_path {
+        let safe = resolve_safe_workspace_path(workspace, raw_src)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        resolved.source_file_path = Some(safe.to_string_lossy().into_owned());
+    }
+
+    if req.action == "recover_and_verify" {
+        match (
+            resolved.source_file_path.as_deref(),
+            resolved.file_path.as_deref(),
+        ) {
+            (Some(src), Some(dst)) if src.eq_ignore_ascii_case(dst) => {
+                return Err(AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    "ERR_PROTECTED_SOURCE_FILE: recovered output file_path must differ from source_file_path.".into(),
+                ));
+            }
+            (None, _) => {
+                return Err(AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    "ERR_MISSING_SOURCE_PATH: recover_and_verify requires source_file_path.".into(),
+                ));
+            }
+            (_, None) => {
+                return Err(AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    "ERR_MISSING_FILE_PATH: recover_and_verify requires output file_path.".into(),
+                ));
+            }
+            _ => {}
+        }
+    }
+
     Ok(resolved)
 }
 
@@ -520,6 +653,30 @@ pub async fn preview_autocad_document_workflow_with_slot(
     slot: &PersistentWorkerSlot,
     params: &AutocadDocumentLifecycleParams,
 ) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if params.action == "extents_and_limits_inspect" {
+        if let Some(ref raw_dxf) = params.dxf_fallback_path {
+            let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+                AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(), e)
+            })?;
+            let report = cemp_dxf::inspect_dxf_extents_and_outliers(
+                &safe_dxf,
+                unit_override,
+                params.include_per_layer_extents.unwrap_or(false),
+                params.outlier_iqr_multiplier,
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+    }
+
     let contained = contain_document_lifecycle_path(workspace, params)?;
     execute_autocad_worker_json(
         workspace,
@@ -625,6 +782,17 @@ pub struct AutocadMeasureAndAnalyzeParams {
     pub reference_point: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerance: Option<f64>,
+    // CAD-X2 (#44) Block BOM / Attribute Extraction filters
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_filter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_nested_blocks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_by_attribute_tags: Option<Vec<String>>,
 }
 
 impl Default for AutocadMeasureAndAnalyzeParams {
@@ -641,6 +809,11 @@ impl Default for AutocadMeasureAndAnalyzeParams {
             osnap_kinds: None,
             reference_point: None,
             tolerance: None,
+            block_names: None,
+            layer_filter: None,
+            space: None,
+            include_nested_blocks: None,
+            group_by_attribute_tags: None,
         }
     }
 }
@@ -664,6 +837,16 @@ struct AutocadMeasureAndAnalyzeWorkerRequest<'a> {
     reference_point: Option<&'a Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tolerance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_names: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_filter: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_nested_blocks: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_by_attribute_tags: Option<&'a Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -694,6 +877,8 @@ pub struct AutocadQaAndCompareParams {
     pub check_annotation_collisions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_empty_only: Option<bool>,
 }
 
 impl Default for AutocadQaAndCompareParams {
@@ -711,6 +896,7 @@ impl Default for AutocadQaAndCompareParams {
             overshoot_max_length: None,
             check_annotation_collisions: None,
             limit: None,
+            include_empty_only: None,
         }
     }
 }
@@ -736,6 +922,8 @@ struct AutocadQaAndCompareWorkerRequest<'a> {
     check_annotation_collisions: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_empty_only: Option<bool>,
 }
 
 fn parse_extend_mode(raw: Option<&str>) -> Result<ExtendMode, AutocadWorkflowError> {
@@ -778,7 +966,10 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
     slot: &PersistentWorkerSlot,
     params: &AutocadMeasureAndAnalyzeParams,
 ) -> Result<serde_json::Value, AutocadWorkflowError> {
-    if params.action != "compute_intersections_and_osnaps" {
+    if !matches!(
+        params.action.as_str(),
+        "compute_intersections_and_osnaps" | "block_attribute_extract_bom"
+    ) {
         return Err(AutocadWorkflowError::OperationFailed(
             CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
             format!("Unsupported measure action '{}'", params.action),
@@ -786,6 +977,34 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
     }
 
     if let Some(ref raw_dxf) = params.dxf_fallback_path {
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(
+                CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                e,
+            )
+        })?;
+
+        if params.action == "block_attribute_extract_bom" {
+            let report = cemp_dxf::extract_dxf_block_attributes_bom(
+                &safe_dxf,
+                unit_override,
+                params.block_names.as_deref().unwrap_or(&[]),
+                params.layer_filter.as_deref().unwrap_or(&[]),
+                params.include_nested_blocks.unwrap_or(false),
+                params.group_by_attribute_tags.as_deref().unwrap_or(&[]),
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
         if let Some(ref hs) = params.handles {
             if hs.iter().any(|h| h.trim().is_empty()) {
                 return Err(AutocadWorkflowError::OperationFailed(
@@ -816,14 +1035,6 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
             ));
         }
 
-        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
-            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
-        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
-            AutocadWorkflowError::OperationFailed(
-                CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE.to_string(),
-                e,
-            )
-        })?;
         let report = cemp_dxf::analyze_dxf_intersections_and_osnaps(
             &safe_dxf,
             unit_override,
@@ -854,8 +1065,13 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
         osnap_kinds: params.osnap_kinds.as_ref(),
         reference_point: params.reference_point.as_ref(),
         tolerance: params.tolerance,
+        block_names: params.block_names.as_ref(),
+        layer_filter: params.layer_filter.as_ref(),
+        space: params.space.as_deref(),
+        include_nested_blocks: params.include_nested_blocks,
+        group_by_attribute_tags: params.group_by_attribute_tags.as_ref(),
     };
-    execute_autocad_worker_json(
+    let mut val = execute_autocad_worker_json(
         workspace,
         Some(slot),
         CAP_AUTOCAD_DRAWING_MEASURE_AND_ANALYZE,
@@ -867,7 +1083,31 @@ pub async fn measure_and_analyze_autocad_workflow_with_slot(
         30_000,
         &worker_payload,
     )
-    .await
+    .await?;
+
+    if params.action == "block_attribute_extract_bom" {
+        if let Some(raw_rows) = val.get("aggregated_bom_rows") {
+            if let Ok(bom_rows) =
+                serde_json::from_value::<Vec<cemp_dxf::DxfBomGroupRow>>(raw_rows.clone())
+            {
+                let doc_label = val
+                    .get("document_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("autocad");
+                let group_tags = params.group_by_attribute_tags.as_deref().unwrap_or(&[]);
+                if let Ok(table) =
+                    cemp_dxf::build_bom_engineering_table(doc_label, group_tags, &bom_rows)
+                {
+                    if let Ok(tval) = serde_json::to_value(table) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("engineering_table".to_string(), tval);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(val)
 }
 
 pub async fn qa_and_compare_autocad_workflow_with_slot(
@@ -875,7 +1115,10 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
     slot: &PersistentWorkerSlot,
     params: &AutocadQaAndCompareParams,
 ) -> Result<serde_json::Value, AutocadWorkflowError> {
-    if params.action != "topology_gaps_overlaps_and_collisions" {
+    if !matches!(
+        params.action.as_str(),
+        "topology_gaps_overlaps_and_collisions" | "layer_usage_and_orphan_audit"
+    ) {
         return Err(AutocadWorkflowError::OperationFailed(
             CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
             format!("Unsupported QA action '{}'", params.action),
@@ -890,6 +1133,29 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
                 format!("limit must be in 1..=2000, got {limit_i32}"),
             ));
         }
+        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
+            AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(), e)
+        })?;
+
+        if params.action == "layer_usage_and_orphan_audit" {
+            let report = cemp_dxf::audit_dxf_layer_usage_and_orphans(
+                &safe_dxf,
+                unit_override,
+                params.include_empty_only.unwrap_or(false),
+                limit_i32 as usize,
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
         let dup_tol = params.duplicate_tolerance.unwrap_or(1e-4);
         let gap_min = params.gap_min_tolerance.unwrap_or(1e-6);
         let gap_max = params.gap_max_threshold.unwrap_or(0.01);
@@ -919,11 +1185,6 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
             ));
         }
 
-        let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
-            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
-        let unit_override = parse_dxf_units(params.unit_override.as_deref()).map_err(|e| {
-            AutocadWorkflowError::OperationFailed(CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(), e)
-        })?;
         let report = cemp_dxf::audit_dxf_topology_gaps_overlaps_and_collisions(
             &safe_dxf,
             unit_override,
@@ -956,6 +1217,7 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
         overshoot_max_length: params.overshoot_max_length,
         check_annotation_collisions: params.check_annotation_collisions,
         limit: params.limit,
+        include_empty_only: params.include_empty_only,
     };
     execute_autocad_worker_json(
         workspace,
@@ -970,4 +1232,409 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
         &worker_payload,
     )
     .await
+}
+
+// =============================================================================
+// CAD-X2 Layer & Style Governance (#08-#11, #13-#15)
+// =============================================================================
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadLayerStyleOpParams {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_merged_layers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_locked_layers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make_current: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_flags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetypes_to_load: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lin_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_file_or_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_factor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oblique_angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_style_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overall_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_scale_factor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal_places: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recompute_referencing_dimensions: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadLayerStylePreviewParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub operations: Vec<AutocadLayerStyleOpParams>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadLayerStyleApplyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    pub document_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub expected_drawing_state_digest: String,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    pub operations: Vec<AutocadLayerStyleOpParams>,
+}
+
+fn contain_layer_style_ops(
+    workspace: &Path,
+    ops: &[AutocadLayerStyleOpParams],
+) -> Result<Vec<AutocadLayerStyleOpParams>, AutocadWorkflowError> {
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let mut cloned = op.clone();
+        if let Some(ref lin) = op.source_lin_file {
+            if lin.contains('\\') || lin.contains('/') || lin.contains("..") {
+                let safe = resolve_safe_workspace_path(workspace, lin)
+                    .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+                cloned.source_lin_file = Some(safe.to_string_lossy().into_owned());
+            }
+        }
+        out.push(cloned);
+    }
+    Ok(out)
+}
+
+pub async fn preview_autocad_layer_style_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadLayerStylePreviewParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    let mut contained = params.clone();
+    contained.operations = contain_layer_style_ops(workspace, &params.operations)?;
+    execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+        PermissionContext {
+            granted_scope: PermissionScope::MutationPreview,
+            approved: false,
+            approval_reference: None,
+        },
+        30_000,
+        &contained,
+    )
+    .await
+}
+
+pub async fn apply_autocad_layer_style_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadLayerStyleApplyParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approved=true is required for cemp_autocad_layer_style_apply".into(),
+        ));
+    }
+    if params.approval_reference.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty".into(),
+        ));
+    }
+    let mut contained = params.clone();
+    contained.operations = contain_layer_style_ops(workspace, &params.operations)?;
+    execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_LAYER_STYLE_APPLY,
+        PermissionContext {
+            granted_scope: PermissionScope::MutationApply,
+            approved: true,
+            approval_reference: Some(params.approval_reference.clone()),
+        },
+        60_000,
+        &contained,
+    )
+    .await
+}
+
+// =============================================================================
+// CAD-X2 Block, Attribute & XREF Governance (#41-#43, #45-#47)
+// =============================================================================
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadAttdefSpecParams {
+    pub tag: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub default_value: String,
+    #[serde(default)]
+    pub position: Option<Vec<f64>>,
+    #[serde(default)]
+    pub height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_constant: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_preset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadBlockAttributeUpdateParams {
+    pub handle: String,
+    pub attributes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadBlockXrefOpParams {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_point: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_entities: Option<Vec<AutocadEditOpParams>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribute_definitions: Option<Vec<AutocadAttdefSpecParams>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_entity_disposition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite_existing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_block_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_block_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_insert_handles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_old_block_if_unreferenced: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates: Option<Vec<AutocadBlockAttributeUpdateParams>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attsync_block_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_on_missing_tag: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insertion_point: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_relative_path: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_paths: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadBlockXrefPreviewParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub operations: Vec<AutocadBlockXrefOpParams>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadBlockXrefApplyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    pub document_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub expected_drawing_state_digest: String,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    pub operations: Vec<AutocadBlockXrefOpParams>,
+}
+
+fn contain_block_xref_ops(
+    workspace: &Path,
+    ops: &[AutocadBlockXrefOpParams],
+) -> Result<Vec<AutocadBlockXrefOpParams>, AutocadWorkflowError> {
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let mut cloned = op.clone();
+        if let Some(ref p) = op.target_file_path {
+            let safe = resolve_safe_workspace_path(workspace, p)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            cloned.target_file_path = Some(safe.to_string_lossy().into_owned());
+        }
+        if let Some(ref p) = op.xref_file_path {
+            let safe = resolve_safe_workspace_path(workspace, p)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            cloned.xref_file_path = Some(safe.to_string_lossy().into_owned());
+        }
+        if let Some(ref map) = op.new_paths {
+            let mut safe_map = BTreeMap::new();
+            for (k, v) in map {
+                let safe = resolve_safe_workspace_path(workspace, v)
+                    .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+                safe_map.insert(k.clone(), safe.to_string_lossy().into_owned());
+            }
+            cloned.new_paths = Some(safe_map);
+        }
+        out.push(cloned);
+    }
+    Ok(out)
+}
+
+pub async fn preview_autocad_block_xref_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadBlockXrefPreviewParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    let mut contained = params.clone();
+    contained.operations = contain_block_xref_ops(workspace, &params.operations)?;
+    execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_BLOCK_XREF_PREVIEW,
+        PermissionContext {
+            granted_scope: PermissionScope::MutationPreview,
+            approved: false,
+            approval_reference: None,
+        },
+        30_000,
+        &contained,
+    )
+    .await
+}
+
+pub async fn apply_autocad_block_xref_workflow_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &AutocadBlockXrefApplyParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approved=true is required for cemp_autocad_block_xref_apply".into(),
+        ));
+    }
+    if params.approval_reference.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty".into(),
+        ));
+    }
+    let mut contained = params.clone();
+    contained.operations = contain_block_xref_ops(workspace, &params.operations)?;
+    let value = execute_autocad_worker_json(
+        workspace,
+        Some(slot),
+        CAP_AUTOCAD_BLOCK_XREF_APPLY,
+        PermissionContext {
+            granted_scope: PermissionScope::MutationApply,
+            approved: true,
+            approval_reference: Some(params.approval_reference.clone()),
+        },
+        60_000,
+        &contained,
+    )
+    .await?;
+
+    if workspace.join("manifest.json").is_file() {
+        if let Some(paths) = value.get("exported_paths").and_then(|v| v.as_array()) {
+            for item in paths {
+                if let Some(out_path) = item.as_str() {
+                    let p = Path::new(out_path);
+                    if let Ok(rel) = p.strip_prefix(workspace) {
+                        let art_type = if out_path.to_ascii_lowercase().ends_with(".dxf") {
+                            ArtifactType::DrawingDxf
+                        } else {
+                            ArtifactType::DrawingDwg
+                        };
+                        let _ = ArtifactManifest::register_artifact_with_lock(
+                            workspace,
+                            &rel.to_string_lossy(),
+                            art_type,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(value)
 }

@@ -24,6 +24,10 @@ public static class BridgeProtocolConstants
     public const string CmdDocumentLifecycleApply = "autocad.document.apply";
     public const string CmdMeasureAndAnalyze = "autocad.drawing.measure_and_analyze";
     public const string CmdQaAndCompare = "autocad.drawing.qa_and_compare";
+    public const string CmdLayerStylePreview = "autocad.layer_style.preview";
+    public const string CmdLayerStyleApply = "autocad.layer_style.apply";
+    public const string CmdBlockXrefPreview = "autocad.block_xref.preview";
+    public const string CmdBlockXrefApply = "autocad.block_xref.apply";
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -325,7 +329,11 @@ public sealed class BridgeCommandRequest
             or BridgeProtocolConstants.CmdDocumentLifecyclePreview
             or BridgeProtocolConstants.CmdDocumentLifecycleApply
             or BridgeProtocolConstants.CmdMeasureAndAnalyze
-            or BridgeProtocolConstants.CmdQaAndCompare))
+            or BridgeProtocolConstants.CmdQaAndCompare
+            or BridgeProtocolConstants.CmdLayerStylePreview
+            or BridgeProtocolConstants.CmdLayerStyleApply
+            or BridgeProtocolConstants.CmdBlockXrefPreview
+            or BridgeProtocolConstants.CmdBlockXrefApply))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_BRIDGE_COMMAND", $"Unsupported or forbidden bridge command '{Command}'");
         }

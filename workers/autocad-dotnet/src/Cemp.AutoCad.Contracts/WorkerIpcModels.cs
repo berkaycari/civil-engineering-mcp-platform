@@ -29,6 +29,10 @@ public static class WorkerProtocolConstants
     public const string CapDocumentLifecycleApply = "autocad.document.apply";
     public const string CapDrawingMeasureAndAnalyze = "autocad.drawing.measure_and_analyze";
     public const string CapDrawingQaAndCompare = "autocad.drawing.qa_and_compare";
+    public const string CapLayerStylePreview = "autocad.layer_style.preview";
+    public const string CapLayerStyleApply = "autocad.layer_style.apply";
+    public const string CapBlockXrefPreview = "autocad.block_xref.preview";
+    public const string CapBlockXrefApply = "autocad.block_xref.apply";
 
     public static bool IsValidIdentifier(string? value)
     {

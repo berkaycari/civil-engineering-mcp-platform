@@ -28,8 +28,12 @@ pub mod workflow;
 pub mod writer;
 
 pub use analysis::{
-    analyze_dxf_intersections_and_osnaps, audit_dxf_topology_gaps_overlaps_and_collisions,
-    DxfCurveIntersection, DxfMeasureAndAnalyzeReport, DxfOsnapPoint, DxfTopologyQaReport,
+    analyze_dxf_intersections_and_osnaps, audit_dxf_layer_usage_and_orphans,
+    audit_dxf_topology_gaps_overlaps_and_collisions, build_bom_engineering_table,
+    extract_dxf_block_attributes_bom, inspect_dxf_extents_and_outliers, DxfBbox2,
+    DxfBlockAttributeBomReport, DxfBomGroupRow, DxfCurveIntersection, DxfExtentsAndOutliersReport,
+    DxfExtractedBlockInstance, DxfLayerUsageAuditReport, DxfLayerUsageRecord,
+    DxfMeasureAndAnalyzeReport, DxfOsnapPoint, DxfOutlierEntityRecord, DxfTopologyQaReport,
 };
 pub use cad_model::{
     convert_dxf_entity, convert_raw_hatch, expand_block_hierarchy_checked,
@@ -39,10 +43,11 @@ pub use cad_model::{
 };
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use mutation::{
-    apply_dxf_batch, compute_dxf_plan_sha256, preview_dxf_batch, DxfBatchApplyReport,
-    DxfBatchApplyRequest, DxfBatchPreviewRequest, DxfBatchPreviewResponse, DxfChunkExecutionRecord,
-    DxfMutationOp, DEFAULT_DXF_MUTATION_CHUNK_SIZE, DXF_BATCH_APPLY_TOKEN_DOMAIN,
-    MAX_DXF_BATCH_TOTAL_OPERATIONS, MAX_DXF_MUTATION_CHUNK_SIZE,
+    apply_dxf_batch, compute_dxf_plan_sha256, preview_dxf_batch, DxfAttdefSpec,
+    DxfBatchApplyReport, DxfBatchApplyRequest, DxfBatchPreviewRequest, DxfBatchPreviewResponse,
+    DxfBlockAttributeUpdate, DxfChunkExecutionRecord, DxfMutationOp, ALLOWED_DRAFTING_SYSVARS,
+    DEFAULT_DXF_MUTATION_CHUNK_SIZE, DXF_BATCH_APPLY_TOKEN_DOMAIN, MAX_DXF_BATCH_TOTAL_OPERATIONS,
+    MAX_DXF_MUTATION_CHUNK_SIZE,
 };
 pub use query::{
     inspect_dxf_blocks_and_text, load_dxf_document, query_dxf_entities, DxfBboxQuery,

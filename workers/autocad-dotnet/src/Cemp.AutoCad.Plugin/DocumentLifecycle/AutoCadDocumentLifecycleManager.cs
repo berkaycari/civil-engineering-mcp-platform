@@ -16,7 +16,7 @@ using Autodesk.AutoCAD.PlottingServices;
 
 namespace Cemp.AutoCad.Plugin.DocumentLifecycle;
 
-public static class AutoCadDocumentLifecycleManager
+public static partial class AutoCadDocumentLifecycleManager
 {
     private static readonly object AuditCoordinationLock = new();
 
@@ -29,6 +29,10 @@ public static class AutoCadDocumentLifecycleManager
         request.Validate();
 
 #if AUTOCAD_SDK_AVAILABLE
+        if (TryPreviewCadX2(instanceId, request, editCounters, signingKey, out var cadX2Preview))
+        {
+            return cadX2Preview!;
+        }
         string docId;
         string digest;
         int? purgeCandidates = null;
@@ -116,6 +120,11 @@ public static class AutoCadDocumentLifecycleManager
 
 #if AUTOCAD_SDK_AVAILABLE
         AutoCadDocumentLifecycleRequest inner = request.Request;
+        if (TryApplyStandaloneCadX2(instanceId, request, editCounters, signingKey, consumedNonces, out var cadX2StandaloneApply))
+        {
+            return cadX2StandaloneApply!;
+        }
+
         if (inner.Action == "open")
         {
             string docId = request.DocumentId;
@@ -320,6 +329,13 @@ public static class AutoCadDocumentLifecycleManager
                     Summary = $"Inspected {xrefs.Count} external reference(s)."
                 };
             }
+
+            case "summary_info_inspect":
+            case "summary_info_set":
+            case "units_and_limits_configure":
+            case "sysvars_inspect_and_set":
+            case "extents_and_limits_inspect":
+                return ApplyActiveDocCadX2(instanceId, targetDoc, db, targetDocId, inner);
 
             default:
                 throw new HostExecutionException("ERR_UNSUPPORTED_DOC_ACTION", $"Unsupported action '{inner.Action}'.");

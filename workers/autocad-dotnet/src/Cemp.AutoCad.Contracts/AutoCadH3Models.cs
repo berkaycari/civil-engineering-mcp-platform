@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Cemp.AutoCad.Contracts;
@@ -1618,9 +1619,129 @@ public sealed class AutoCadDocumentLifecycleRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? FixErrors { get; set; }
 
+    // CAD-X2 (#01-#07) extended document settings, sysvars, template & recovery fields
+    [JsonPropertyName("title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; set; }
+
+    [JsonPropertyName("subject")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Subject { get; set; }
+
+    [JsonPropertyName("author")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Author { get; set; }
+
+    [JsonPropertyName("keywords")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Keywords { get; set; }
+
+    [JsonPropertyName("comments")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Comments { get; set; }
+
+    [JsonPropertyName("last_saved_by")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastSavedBy { get; set; }
+
+    [JsonPropertyName("revision_number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RevisionNumber { get; set; }
+
+    [JsonPropertyName("hyperlink_base")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HyperlinkBase { get; set; }
+
+    [JsonPropertyName("custom_properties_upsert")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? CustomPropertiesUpsert { get; set; }
+
+    [JsonPropertyName("custom_properties_remove")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? CustomPropertiesRemove { get; set; }
+
+    [JsonPropertyName("insunits")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Insunits { get; set; }
+
+    [JsonPropertyName("measurement_system")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MeasurementSystem { get; set; }
+
+    [JsonPropertyName("linear_display_format")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LinearDisplayFormat { get; set; }
+
+    [JsonPropertyName("linear_precision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LinearPrecision { get; set; }
+
+    [JsonPropertyName("angular_display_format")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AngularDisplayFormat { get; set; }
+
+    [JsonPropertyName("angular_precision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AngularPrecision { get; set; }
+
+    [JsonPropertyName("limits_min")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? LimitsMin { get; set; }
+
+    [JsonPropertyName("limits_max")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double[]? LimitsMax { get; set; }
+
+    [JsonPropertyName("limcheck")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Limcheck { get; set; }
+
+    [JsonPropertyName("variable_names")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? VariableNames { get; set; }
+
+    [JsonPropertyName("sysvar_updates")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? SysvarUpdates { get; set; }
+
+    [JsonPropertyName("include_per_layer_extents")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludePerLayerExtents { get; set; }
+
+    [JsonPropertyName("outlier_iqr_multiplier")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? OutlierIqrMultiplier { get; set; }
+
+    [JsonPropertyName("template_file_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TemplateFilePath { get; set; }
+
+    [JsonPropertyName("source_file_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceFilePath { get; set; }
+
+    [JsonPropertyName("preset")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Preset { get; set; }
+
+    [JsonPropertyName("open_after_create")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? OpenAfterCreate { get; set; }
+
+    [JsonPropertyName("overwrite")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Overwrite { get; set; }
+
+    [JsonPropertyName("purge_unreferenced")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PurgeUnreferenced { get; set; }
+
     public static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
     {
-        "open", "save", "save_as", "configure_layout", "plot_pdf", "purge", "audit", "inspect_xrefs"
+        "open", "save", "save_as", "configure_layout", "plot_pdf", "purge", "audit", "inspect_xrefs",
+        "summary_info_inspect", "summary_info_set", "units_and_limits_configure",
+        "sysvars_inspect_and_set", "extents_and_limits_inspect",
+        "create_from_template", "recover_and_verify"
     };
 
     public void Validate()
@@ -1629,14 +1750,27 @@ public sealed class AutoCadDocumentLifecycleRequest
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_DOC_ACTION", $"Unsupported document action '{Action}'.");
         }
-        if (Action is "open" or "save_as" or "plot_pdf" && string.IsNullOrWhiteSpace(FilePath))
+        if (Action is "open" or "save_as" or "plot_pdf" or "create_from_template" or "recover_and_verify"
+            && string.IsNullOrWhiteSpace(FilePath))
         {
             throw new ProtocolValidationException("ERR_MISSING_FILE_PATH", $"Action '{Action}' requires file_path.");
+        }
+        if (Action == "recover_and_verify")
+        {
+            if (string.IsNullOrWhiteSpace(SourceFilePath))
+            {
+                throw new ProtocolValidationException("ERR_MISSING_SOURCE_PATH", "recover_and_verify requires source_file_path.");
+            }
+            if (string.Equals(SourceFilePath.Trim(), FilePath!.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ProtocolValidationException("ERR_PROTECTED_SOURCE_FILE", "recovered output file_path must differ from source_file_path.");
+            }
         }
         if (Action == "configure_layout" && (Layout is null || string.IsNullOrWhiteSpace(Layout.LayoutName)))
         {
             throw new ProtocolValidationException("ERR_MISSING_LAYOUT_CONFIG", "configure_layout requires layout.layout_name.");
         }
+        CadX2ValidationHelper.ValidateDocumentLifecycleCadX2(this);
     }
 }
 
@@ -1671,6 +1805,26 @@ public sealed class AutoCadDocumentPreviewResponse
     [JsonPropertyName("xrefs")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AutoCadXrefInfoDto>? Xrefs { get; set; }
+
+    [JsonPropertyName("summary_info")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadSummaryInfoDto? SummaryInfo { get; set; }
+
+    [JsonPropertyName("units_config")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadUnitsConfigDto? UnitsConfig { get; set; }
+
+    [JsonPropertyName("sysvars")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, AutoCadSysVarValueDto>? SysVars { get; set; }
+
+    [JsonPropertyName("extents_report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadExtentsReportDto? ExtentsReport { get; set; }
+
+    [JsonPropertyName("warnings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Warnings { get; set; }
 
     [JsonPropertyName("summary")]
     public string Summary { get; set; } = string.Empty;
@@ -1802,6 +1956,46 @@ public sealed class AutoCadDocumentApplyResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AutoCadXrefInfoDto>? Xrefs { get; set; }
 
+    [JsonPropertyName("summary_info")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadSummaryInfoDto? SummaryInfo { get; set; }
+
+    [JsonPropertyName("units_config")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadUnitsConfigDto? UnitsConfig { get; set; }
+
+    [JsonPropertyName("sysvars")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, AutoCadSysVarValueDto>? SysVars { get; set; }
+
+    [JsonPropertyName("extents_report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadExtentsReportDto? ExtentsReport { get; set; }
+
+    [JsonPropertyName("source_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceSha256 { get; set; }
+
+    [JsonPropertyName("source_file_untouched")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SourceFileUntouched { get; set; }
+
+    [JsonPropertyName("entities_recovered")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? EntitiesRecovered { get; set; }
+
+    [JsonPropertyName("updated_drawing_state_digest")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UpdatedDrawingStateDigest { get; set; }
+
+    [JsonPropertyName("readback_verified")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReadbackVerified { get; set; }
+
+    [JsonPropertyName("warnings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Warnings { get; set; }
+
     [JsonPropertyName("summary")]
     public string Summary { get; set; } = string.Empty;
 }
@@ -1848,9 +2042,30 @@ public sealed class AutoCadMeasureAndAnalyzeRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? Tolerance { get; set; }
 
+    // CAD-X2 (#44) Block BOM / Attribute Extraction fields
+    [JsonPropertyName("block_names")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? BlockNames { get; set; }
+
+    [JsonPropertyName("layer_filter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LayerFilter { get; set; }
+
+    [JsonPropertyName("include_nested_blocks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeNestedBlocks { get; set; }
+
+    [JsonPropertyName("group_by_attribute_tags")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? GroupByAttributeTags { get; set; }
+
+    [JsonPropertyName("space")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Space { get; set; }
+
     public void Validate()
     {
-        if (!string.Equals(Action, "compute_intersections_and_osnaps", StringComparison.Ordinal))
+        if (Action is not ("compute_intersections_and_osnaps" or "block_attribute_extract_bom"))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_MEASURE_ACTION", $"Unsupported measure action '{Action}'.");
         }
@@ -1869,6 +2084,10 @@ public sealed class AutoCadMeasureAndAnalyzeRequest
         if (Tolerance.HasValue && (!double.IsFinite(Tolerance.Value) || Tolerance.Value <= 0.0))
         {
             throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "tolerance must be finite and > 0.");
+        }
+        if (Space is not null && Space is not ("Model" or "PaperSpace" or "AllLayouts"))
+        {
+            throw new ProtocolValidationException("ERR_INVALID_SPACE", "space must be 'Model', 'PaperSpace', or 'AllLayouts'.");
         }
     }
 }
@@ -1946,6 +2165,19 @@ public sealed class AutoCadMeasureAndAnalyzeResponse
 
     [JsonPropertyName("warnings")]
     public List<string> Warnings { get; set; } = [];
+
+    // CAD-X2 (#44) Block BOM / Attribute Extraction outputs
+    [JsonPropertyName("total_instances")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalInstances { get; set; }
+
+    [JsonPropertyName("instances")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadExtractedBlockInstanceDto>? Instances { get; set; }
+
+    [JsonPropertyName("aggregated_bom_rows")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadBomGroupRowDto>? AggregatedBomRows { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -1990,9 +2222,14 @@ public sealed class AutoCadQaAndCompareRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Limit { get; set; }
 
+    // CAD-X2 (#12) Layer usage & orphan audit filter
+    [JsonPropertyName("include_empty_only")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeEmptyOnly { get; set; }
+
     public int Validate()
     {
-        if (!string.Equals(Action, "topology_gaps_overlaps_and_collisions", StringComparison.Ordinal))
+        if (Action is not ("topology_gaps_overlaps_and_collisions" or "layer_usage_and_orphan_audit"))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_QA_ACTION", $"Unsupported QA action '{Action}'.");
         }
@@ -2143,4 +2380,25 @@ public sealed class AutoCadQaAndCompareResponse
 
     [JsonPropertyName("warnings")]
     public List<string> Warnings { get; set; } = [];
+
+    // CAD-X2 (#12) Layer usage & orphan audit outputs
+    [JsonPropertyName("total_layers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalLayers { get; set; }
+
+    [JsonPropertyName("total_modelspace_entities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalModelspaceEntities { get; set; }
+
+    [JsonPropertyName("empty_purgeable_layers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? EmptyPurgeableLayers { get; set; }
+
+    [JsonPropertyName("empty_block_referenced_layers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, List<string>>? EmptyBlockReferencedLayers { get; set; }
+
+    [JsonPropertyName("layer_usage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadLayerUsageRecordDto>? LayerUsage { get; set; }
 }

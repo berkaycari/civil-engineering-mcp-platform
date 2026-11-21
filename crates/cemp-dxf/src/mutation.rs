@@ -16,16 +16,19 @@ use cemp_geometry::topology2d::{
     TopologyAuditEntity, TrimResult2d, Vertex2d,
 };
 use cemp_geometry::GeometricTolerance;
+use cemp_project::manifest::resolve_safe_workspace_path;
 use cemp_project::security::{
     write_file_atomically, SignedApprovalToken, DEFAULT_APPROVAL_TTL_SECONDS,
 };
 use dxf::entities::{
-    Arc, Attribute, Circle, Ellipse, Entity, EntityCommon, EntityType, Insert, Line, LwPolyline,
-    ModelPoint, RadialDimension, Ray, RotatedDimension, Solid, Spline, Text, XLine,
+    Arc, Attribute, AttributeDefinition, Circle, Ellipse, Entity, EntityCommon, EntityType, Insert,
+    Line, LwPolyline, ModelPoint, RadialDimension, Ray, RotatedDimension, Solid, Spline, Text,
+    XLine,
 };
-use dxf::enums::{AcadVersion, DimensionType};
-use dxf::tables::Layer;
-use dxf::{Color, Drawing, LwPolylineVertex, Point, Vector};
+use dxf::enums::{AcadVersion, AngleFormat, DimensionType, DrawingUnits, UnitFormat, Units};
+use dxf::objects::{Object, ObjectType, XRecordObject};
+use dxf::tables::{DimStyle, Layer, LineType, Style};
+use dxf::{Block, CodePair, Color, Drawing, LwPolylineVertex, Point, Vector};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +38,59 @@ pub const DXF_BATCH_APPLY_TOKEN_DOMAIN: &str = "cemp.dxf.batch.apply.v1";
 pub const DEFAULT_DXF_MUTATION_CHUNK_SIZE: usize = 500;
 pub const MAX_DXF_MUTATION_CHUNK_SIZE: usize = 1_000;
 pub const MAX_DXF_BATCH_TOTAL_OPERATIONS: usize = 25_000;
+
+/// Strict CAD-X2 drafting system variable whitelist shared across headless DXF & Rust MCP (`#04`).
+pub const ALLOWED_DRAFTING_SYSVARS: &[(&str, &str, Option<f64>, Option<f64>)] = &[
+    ("LTSCALE", "double", Some(1e-6), Some(1e6)),
+    ("CELTSCALE", "double", Some(1e-6), Some(1e6)),
+    ("PSLTSCALE", "int", Some(0.0), Some(1.0)),
+    ("MSLTSCALE", "int", Some(0.0), Some(1.0)),
+    ("DIMSCALE", "double", Some(0.0), Some(1e6)),
+    ("ANNOALLVISIBLE", "int", Some(0.0), Some(1.0)),
+    ("CANNOSCALE", "string", None, None),
+    ("TEXTSIZE", "double", Some(1e-6), Some(1e6)),
+    ("MIRRTEXT", "int", Some(0.0), Some(1.0)),
+    ("PDMODE", "int", Some(0.0), Some(100.0)),
+    ("PDSIZE", "double", Some(-1e6), Some(1e6)),
+    ("FILLMODE", "int", Some(0.0), Some(1.0)),
+    ("LWDISPLAY", "int", Some(0.0), Some(1.0)),
+    ("PLINEWID", "double", Some(0.0), Some(1e6)),
+    ("ORTHOMODE", "int", Some(0.0), Some(1.0)),
+    ("OSMODE", "int", Some(0.0), Some(32767.0)),
+];
+
+fn default_attdef_height() -> f64 {
+    0.25
+}
+
+/// Attribute definition descriptor inside [`DxfMutationOp::BlockDefine`] (`#41`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DxfAttdefSpec {
+    pub tag: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub default_value: String,
+    #[serde(default)]
+    pub position_m: [f64; 3],
+    #[serde(default = "default_attdef_height")]
+    pub height_m: f64,
+    #[serde(default)]
+    pub is_constant: Option<bool>,
+    #[serde(default)]
+    pub is_preset: Option<bool>,
+    #[serde(default)]
+    pub layer: Option<String>,
+}
+
+/// In-place block instance attribute update target (`#43`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DxfBlockAttributeUpdate {
+    pub handle: String,
+    pub attributes: BTreeMap<String, String>,
+}
 
 type ChunkOpHandles = (Vec<String>, Vec<String>, Vec<String>);
 
@@ -377,6 +433,154 @@ pub enum DxfMutationOp {
         snap_micro_gaps: Option<bool>,
         #[serde(default)]
         max_snap_gap_m: Option<f64>,
+    },
+    UnitsAndLimitsConfigure {
+        #[serde(default)]
+        insunits: Option<String>,
+        #[serde(default)]
+        measurement_system: Option<String>,
+        #[serde(default)]
+        linear_display_format: Option<i32>,
+        #[serde(default)]
+        linear_precision: Option<i16>,
+        #[serde(default)]
+        angular_display_format: Option<i32>,
+        #[serde(default)]
+        angular_precision: Option<i16>,
+        #[serde(default)]
+        limits_min_m: Option<[f64; 2]>,
+        #[serde(default)]
+        limits_max_m: Option<[f64; 2]>,
+        #[serde(default)]
+        limcheck: Option<bool>,
+    },
+    SysvarsSet {
+        updates: BTreeMap<String, serde_json::Value>,
+    },
+    LayerRename {
+        old_name: String,
+        new_name: String,
+    },
+    LayerMerge {
+        source_layers: Vec<String>,
+        target_layer: String,
+        #[serde(default)]
+        delete_merged_layers: Option<bool>,
+        #[serde(default)]
+        skip_locked_layers: Option<bool>,
+    },
+    LayerCloneAndSetCurrent {
+        sub_action: String,
+        target_layer: String,
+        #[serde(default)]
+        source_layer: Option<String>,
+        #[serde(default)]
+        make_current: Option<bool>,
+    },
+    LayerStateManage {
+        state_action: String,
+        #[serde(default)]
+        state_name: Option<String>,
+        #[serde(default)]
+        mask_flags: Option<Vec<String>>,
+    },
+    LinetypeLoadAndList {
+        #[serde(default)]
+        linetypes_to_load: Vec<String>,
+        #[serde(default)]
+        source_lin_file: Option<String>,
+        #[serde(default)]
+        list_only: Option<bool>,
+    },
+    TextstyleManage {
+        style_action: String,
+        #[serde(default)]
+        style_name: Option<String>,
+        #[serde(default)]
+        font_file_or_family: Option<String>,
+        #[serde(default)]
+        fixed_height_m: Option<f64>,
+        #[serde(default)]
+        width_factor: Option<f64>,
+        #[serde(default)]
+        oblique_angle_deg: Option<f64>,
+        #[serde(default)]
+        set_active: Option<bool>,
+    },
+    DimstyleAndTablestyleManage {
+        style_kind: String,
+        style_action: String,
+        #[serde(default)]
+        style_name: Option<String>,
+        #[serde(default)]
+        text_style_name: Option<String>,
+        #[serde(default)]
+        overall_scale: Option<f64>,
+        #[serde(default)]
+        text_height_m: Option<f64>,
+        #[serde(default)]
+        arrow_size_m: Option<f64>,
+        #[serde(default)]
+        linear_scale_factor: Option<f64>,
+        #[serde(default)]
+        decimal_places: Option<i16>,
+        #[serde(default)]
+        set_active: Option<bool>,
+    },
+    BlockDefine {
+        block_name: String,
+        #[serde(default)]
+        base_point_m: Option<[f64; 3]>,
+        #[serde(default)]
+        source_handles: Option<Vec<String>>,
+        #[serde(default)]
+        inline_entities: Option<Vec<DxfMutationOp>>,
+        #[serde(default)]
+        attribute_definitions: Option<Vec<DxfAttdefSpec>>,
+        #[serde(default)]
+        source_entity_disposition: Option<String>,
+        #[serde(default)]
+        overwrite_existing: Option<bool>,
+    },
+    BlockRenameOrReplace {
+        sub_action: String,
+        old_block_name: String,
+        new_block_name: String,
+        #[serde(default)]
+        target_insert_handles: Option<Vec<String>>,
+        #[serde(default)]
+        purge_old_block_if_unreferenced: Option<bool>,
+    },
+    BlockAttributeEditOrSync {
+        #[serde(default)]
+        updates: Option<Vec<DxfBlockAttributeUpdate>>,
+        #[serde(default)]
+        attsync_block_names: Option<Vec<String>>,
+        #[serde(default)]
+        fail_on_missing_tag: Option<bool>,
+    },
+    WblockExport {
+        #[serde(default)]
+        block_name: Option<String>,
+        #[serde(default)]
+        source_handles: Option<Vec<String>>,
+        #[serde(default)]
+        base_point_m: Option<[f64; 3]>,
+        target_file_path: String,
+        #[serde(default)]
+        overwrite: Option<bool>,
+    },
+    XrefAttachOrDetach {
+        sub_action: String,
+        xref_name: String,
+        #[serde(default)]
+        xref_file_path: Option<String>,
+    },
+    XrefReloadUnloadRepath {
+        sub_action: String,
+        xref_names: Vec<String>,
+        #[serde(default)]
+        new_paths: Option<BTreeMap<String, String>>,
     },
 }
 
@@ -1041,6 +1245,409 @@ impl DxfMutationOp {
                     ensure_positive_finite(*g, "OverkillAndSnapEndpoints.max_snap_gap_m")?;
                 }
             }
+            Self::UnitsAndLimitsConfigure {
+                insunits,
+                measurement_system,
+                linear_display_format,
+                linear_precision,
+                angular_display_format,
+                angular_precision,
+                limits_min_m,
+                limits_max_m,
+                ..
+            } => {
+                if let Some(ref u) = insunits {
+                    parse_insunits_str(u)?;
+                }
+                if let Some(ref m) = measurement_system {
+                    if !matches!(m.as_str(), "Metric" | "Imperial") {
+                        return Err(DxfError::MutationError(
+                            "measurement_system must be 'Metric' or 'Imperial'".into(),
+                        ));
+                    }
+                }
+                if let Some(f) = linear_display_format {
+                    if !(1..=5).contains(f) {
+                        return Err(DxfError::MutationError(
+                            "linear_display_format must be in 1..=5".into(),
+                        ));
+                    }
+                }
+                if let Some(p) = linear_precision {
+                    if !(0..=8).contains(p) {
+                        return Err(DxfError::MutationError(
+                            "linear_precision must be in 0..=8".into(),
+                        ));
+                    }
+                }
+                if let Some(f) = angular_display_format {
+                    if !(0..=4).contains(f) {
+                        return Err(DxfError::MutationError(
+                            "angular_display_format must be in 0..=4".into(),
+                        ));
+                    }
+                }
+                if let Some(p) = angular_precision {
+                    if !(0..=8).contains(p) {
+                        return Err(DxfError::MutationError(
+                            "angular_precision must be in 0..=8".into(),
+                        ));
+                    }
+                }
+                if let Some(mn) = limits_min_m {
+                    if mn.iter().any(|v| !v.is_finite()) {
+                        return Err(DxfError::MutationError(
+                            "limits_min_m must contain finite coordinates".into(),
+                        ));
+                    }
+                }
+                if let Some(mx) = limits_max_m {
+                    if mx.iter().any(|v| !v.is_finite()) {
+                        return Err(DxfError::MutationError(
+                            "limits_max_m must contain finite coordinates".into(),
+                        ));
+                    }
+                }
+                if let (Some(mn), Some(mx)) = (limits_min_m, limits_max_m) {
+                    if mn[0] >= mx[0] || mn[1] >= mx[1] {
+                        return Err(DxfError::MutationError(
+                            "limits_min_m must be strictly less than limits_max_m in X and Y"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            Self::SysvarsSet { updates } => {
+                if updates.is_empty() {
+                    return Err(DxfError::MutationError(
+                        "SysvarsSet requires at least one whitelisted sysvar update".into(),
+                    ));
+                }
+                for (k, v) in updates {
+                    validate_allowed_sysvar_update(k, v)?;
+                }
+            }
+            Self::LayerRename { old_name, new_name } => {
+                validate_symbol_name(old_name, "LayerRename.old_name")?;
+                validate_symbol_name(new_name, "LayerRename.new_name")?;
+                if is_protected_layer(old_name) {
+                    return Err(DxfError::MutationError(format!(
+                        "ERR_PROTECTED_LAYER: layer '{old_name}' cannot be renamed"
+                    )));
+                }
+                if old_name.eq_ignore_ascii_case(new_name) {
+                    return Err(DxfError::MutationError(
+                        "LayerRename old_name and new_name must differ".into(),
+                    ));
+                }
+            }
+            Self::LayerMerge {
+                source_layers,
+                target_layer,
+                ..
+            } => {
+                if source_layers.is_empty() {
+                    return Err(DxfError::MutationError(
+                        "LayerMerge requires non-empty source_layers".into(),
+                    ));
+                }
+                validate_symbol_name(target_layer, "LayerMerge.target_layer")?;
+                for src in source_layers {
+                    validate_symbol_name(src, "LayerMerge.source_layers[]")?;
+                    if is_protected_layer(src) {
+                        return Err(DxfError::MutationError(format!(
+                            "ERR_PROTECTED_LAYER: layer '{src}' cannot be merged"
+                        )));
+                    }
+                    if src.eq_ignore_ascii_case(target_layer) {
+                        return Err(DxfError::MutationError(
+                            "LayerMerge source_layers cannot contain target_layer".into(),
+                        ));
+                    }
+                }
+            }
+            Self::LayerCloneAndSetCurrent {
+                sub_action,
+                target_layer,
+                source_layer,
+                ..
+            } => {
+                if !matches!(
+                    sub_action.as_str(),
+                    "clone_layer" | "set_current" | "delete_empty"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "LayerCloneAndSetCurrent.sub_action must be clone_layer, set_current, or delete_empty; got '{sub_action}'"
+                    )));
+                }
+                validate_symbol_name(target_layer, "LayerCloneAndSetCurrent.target_layer")?;
+                if sub_action == "clone_layer" {
+                    validate_symbol_name(
+                        source_layer.as_deref().unwrap_or(""),
+                        "LayerCloneAndSetCurrent.source_layer",
+                    )?;
+                }
+                if sub_action == "delete_empty" && is_protected_layer(target_layer) {
+                    return Err(DxfError::MutationError(format!(
+                        "ERR_PROTECTED_LAYER: layer '{target_layer}' cannot be deleted"
+                    )));
+                }
+            }
+            Self::LayerStateManage {
+                state_action,
+                state_name,
+                ..
+            } => {
+                if !matches!(
+                    state_action.as_str(),
+                    "list" | "save" | "restore" | "delete"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "LayerStateManage.state_action must be list, save, restore, or delete; got '{state_action}'"
+                    )));
+                }
+                if state_action != "list" {
+                    validate_symbol_name(
+                        state_name.as_deref().unwrap_or(""),
+                        "LayerStateManage.state_name",
+                    )?;
+                }
+            }
+            Self::LinetypeLoadAndList {
+                linetypes_to_load,
+                list_only,
+                ..
+            } => {
+                if !list_only.unwrap_or(false) && linetypes_to_load.is_empty() {
+                    return Err(DxfError::MutationError(
+                        "LinetypeLoadAndList requires linetypes_to_load or list_only=true".into(),
+                    ));
+                }
+            }
+            Self::TextstyleManage {
+                style_action,
+                style_name,
+                fixed_height_m,
+                width_factor,
+                oblique_angle_deg,
+                ..
+            } => {
+                if !matches!(
+                    style_action.as_str(),
+                    "list" | "create_or_update" | "set_current"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "TextstyleManage.style_action must be list, create_or_update, or set_current; got '{style_action}'"
+                    )));
+                }
+                if style_action != "list" {
+                    validate_symbol_name(
+                        style_name.as_deref().unwrap_or(""),
+                        "TextstyleManage.style_name",
+                    )?;
+                }
+                if let Some(fh) = fixed_height_m {
+                    if !fh.is_finite() || *fh < 0.0 {
+                        return Err(DxfError::MutationError(
+                            "TextstyleManage.fixed_height_m must be finite and >= 0".into(),
+                        ));
+                    }
+                }
+                if let Some(wf) = width_factor {
+                    if !wf.is_finite() || !(0.1..=10.0).contains(wf) {
+                        return Err(DxfError::MutationError(
+                            "TextstyleManage.width_factor must be finite in 0.1..=10.0".into(),
+                        ));
+                    }
+                }
+                if let Some(oa) = oblique_angle_deg {
+                    if !oa.is_finite() {
+                        return Err(DxfError::MutationError(
+                            "TextstyleManage.oblique_angle_deg must be finite".into(),
+                        ));
+                    }
+                }
+            }
+            Self::DimstyleAndTablestyleManage {
+                style_kind,
+                style_action,
+                style_name,
+                overall_scale,
+                text_height_m,
+                arrow_size_m,
+                linear_scale_factor,
+                decimal_places,
+                ..
+            } => {
+                if !matches!(
+                    style_kind.as_str(),
+                    "dimstyle" | "mleaderstyle" | "tablestyle"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "DimstyleAndTablestyleManage.style_kind must be dimstyle, mleaderstyle, or tablestyle; got '{style_kind}'"
+                    )));
+                }
+                if !matches!(
+                    style_action.as_str(),
+                    "list" | "create_or_update" | "set_current"
+                ) {
+                    return Err(DxfError::MutationError(format!(
+                        "DimstyleAndTablestyleManage.style_action must be list, create_or_update, or set_current; got '{style_action}'"
+                    )));
+                }
+                if style_action != "list" {
+                    validate_symbol_name(
+                        style_name.as_deref().unwrap_or(""),
+                        "DimstyleAndTablestyleManage.style_name",
+                    )?;
+                }
+                if let Some(s) = overall_scale {
+                    ensure_positive_finite(*s, "DimstyleAndTablestyleManage.overall_scale")?;
+                }
+                if let Some(th) = text_height_m {
+                    ensure_positive_finite(*th, "DimstyleAndTablestyleManage.text_height_m")?;
+                }
+                if let Some(a) = arrow_size_m {
+                    if !a.is_finite() || *a < 0.0 {
+                        return Err(DxfError::MutationError(
+                            "DimstyleAndTablestyleManage.arrow_size_m must be finite and >= 0"
+                                .into(),
+                        ));
+                    }
+                }
+                if let Some(lsf) = linear_scale_factor {
+                    ensure_positive_finite(
+                        *lsf,
+                        "DimstyleAndTablestyleManage.linear_scale_factor",
+                    )?;
+                }
+                if let Some(dp) = decimal_places {
+                    if !(0..=8).contains(dp) {
+                        return Err(DxfError::MutationError(
+                            "DimstyleAndTablestyleManage.decimal_places must be in 0..=8".into(),
+                        ));
+                    }
+                }
+            }
+            Self::BlockDefine {
+                block_name,
+                base_point_m,
+                source_handles,
+                inline_entities,
+                attribute_definitions,
+                ..
+            } => {
+                validate_symbol_name(block_name, "BlockDefine.block_name")?;
+                if let Some(bp) = base_point_m {
+                    ensure_finite_pt3(bp, "BlockDefine.base_point_m")?;
+                }
+                let has_src = source_handles.as_ref().is_some_and(|v| !v.is_empty());
+                let has_inline = inline_entities.as_ref().is_some_and(|v| !v.is_empty());
+                let has_attdef = attribute_definitions
+                    .as_ref()
+                    .is_some_and(|v| !v.is_empty());
+                if !has_src && !has_inline && !has_attdef {
+                    return Err(DxfError::MutationError(
+                        "BlockDefine requires source_handles, inline_entities, or attribute_definitions".into(),
+                    ));
+                }
+                if let Some(ref hs) = source_handles {
+                    ensure_handles_non_empty(hs, "BlockDefine.source_handles")?;
+                }
+                if let Some(ref inlines) = inline_entities {
+                    for ie in inlines {
+                        if matches!(
+                            ie,
+                            Self::InsertBlock {
+                                block_name: child_b,
+                                ..
+                            } if child_b.eq_ignore_ascii_case(block_name)
+                        ) {
+                            return Err(DxfError::CyclicBlockReference {
+                                cycle_path: vec![block_name.clone(), block_name.clone()],
+                            });
+                        }
+                        ie.validate()?;
+                    }
+                }
+                if let Some(ref ads) = attribute_definitions {
+                    for ad in ads {
+                        validate_symbol_name(&ad.tag, "BlockDefine.attribute_definitions[].tag")?;
+                        ensure_finite_pt3(
+                            &ad.position_m,
+                            "BlockDefine.attribute_definitions[].position_m",
+                        )?;
+                        ensure_positive_finite(
+                            ad.height_m,
+                            "BlockDefine.attribute_definitions[].height_m",
+                        )?;
+                    }
+                }
+            }
+            Self::BlockRenameOrReplace {
+                sub_action,
+                old_block_name,
+                new_block_name,
+                ..
+            } => {
+                if !matches!(
+                    sub_action.as_str(),
+                    "rename_definition" | "replace_references"
+                ) {
+                    return Err(DxfError::MutationError(
+                        "BlockRenameOrReplace.sub_action must be rename_definition or replace_references".into(),
+                    ));
+                }
+                validate_symbol_name(old_block_name, "BlockRenameOrReplace.old_block_name")?;
+                validate_symbol_name(new_block_name, "BlockRenameOrReplace.new_block_name")?;
+            }
+            Self::BlockAttributeEditOrSync {
+                updates,
+                attsync_block_names,
+                ..
+            } => {
+                let has_updates = updates.as_ref().is_some_and(|v| !v.is_empty());
+                let has_sync = attsync_block_names.as_ref().is_some_and(|v| !v.is_empty());
+                if !has_updates && !has_sync {
+                    return Err(DxfError::MutationError(
+                        "BlockAttributeEditOrSync requires updates or attsync_block_names".into(),
+                    ));
+                }
+                if let Some(ref ups) = updates {
+                    for u in ups {
+                        ensure_non_empty(&u.handle, "BlockAttributeEditOrSync.updates[].handle")?;
+                    }
+                }
+            }
+            Self::WblockExport {
+                block_name,
+                source_handles,
+                base_point_m,
+                target_file_path,
+                ..
+            } => {
+                ensure_non_empty(target_file_path, "WblockExport.target_file_path")?;
+                if target_file_path.to_ascii_lowercase().ends_with(".dwg") {
+                    return Err(DxfError::MutationError(
+                        "wblock_export to binary .dwg requires LIVE_AUTOCAD_DOTNET; headless DXF supports .dxf targets only".into(),
+                    ));
+                }
+                let has_block = block_name.as_ref().is_some_and(|s| !s.trim().is_empty());
+                let has_handles = source_handles.as_ref().is_some_and(|v| !v.is_empty());
+                if !has_block && !has_handles {
+                    return Err(DxfError::MutationError(
+                        "WblockExport requires block_name or source_handles".into(),
+                    ));
+                }
+                if let Some(bp) = base_point_m {
+                    ensure_finite_pt3(bp, "WblockExport.base_point_m")?;
+                }
+            }
+            Self::XrefAttachOrDetach { .. } | Self::XrefReloadUnloadRepath { .. } => {
+                return Err(DxfError::MutationError(
+                    "external XREF operations require LIVE_AUTOCAD_DOTNET and cannot run in headless DXF".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1285,7 +1892,7 @@ pub fn preview_dxf_batch(
     }
     let (source_units, _scale) = resolve_drawing_units(&doc.drawing, request.unit_override)?;
 
-    let known_blocks: BTreeSet<String> = doc.drawing.blocks().map(|b| b.name.clone()).collect();
+    let mut known_blocks: BTreeSet<String> = doc.drawing.blocks().map(|b| b.name.clone()).collect();
     let mut known_handles: BTreeSet<String> = doc
         .drawing
         .entities()
@@ -1307,7 +1914,7 @@ pub fn preview_dxf_batch(
     let mut modified_est = 0usize;
     let mut erased_est = 0usize;
 
-    let known_linetypes: BTreeSet<String> = doc
+    let mut known_linetypes: BTreeSet<String> = doc
         .drawing
         .line_types()
         .map(|lt| lt.name.to_ascii_uppercase())
@@ -1317,7 +1924,7 @@ pub fn preview_dxf_batch(
                 .map(str::to_string),
         )
         .collect();
-    let known_layers: BTreeSet<String> = doc
+    let mut known_layers: BTreeSet<String> = doc
         .drawing
         .layers()
         .map(|l| l.name.to_ascii_uppercase())
@@ -1326,7 +1933,7 @@ pub fn preview_dxf_batch(
     let mut erased_in_plan: BTreeSet<String> = BTreeSet::new();
     for op in &request.operations {
         match op {
-            DxfMutationOp::CreateLayer { linetype, .. } => {
+            DxfMutationOp::CreateLayer { name, linetype, .. } => {
                 if let Some(ref lt) = linetype {
                     if !known_linetypes.contains(&lt.to_ascii_uppercase()) {
                         return Err(DxfError::MutationError(format!(
@@ -1334,6 +1941,7 @@ pub fn preview_dxf_batch(
                         )));
                     }
                 }
+                known_layers.insert(name.to_ascii_uppercase());
                 modified_est += 1;
             }
             DxfMutationOp::SetLayerProperties { name, linetype, .. } => {
@@ -1578,6 +2186,184 @@ pub fn preview_dxf_batch(
                 )?;
                 modified_est += handles.as_ref().map_or(1, Vec::len);
             }
+            DxfMutationOp::UnitsAndLimitsConfigure { .. } | DxfMutationOp::SysvarsSet { .. } => {
+                modified_est += 1;
+            }
+            DxfMutationOp::LinetypeLoadAndList {
+                linetypes_to_load, ..
+            } => {
+                for lt in linetypes_to_load {
+                    known_linetypes.insert(lt.trim().to_ascii_uppercase());
+                }
+                modified_est += 1;
+            }
+            DxfMutationOp::LayerRename { old_name, new_name } => {
+                if !known_layers.contains(&old_name.to_ascii_uppercase()) {
+                    return Err(DxfError::MutationError(format!(
+                        "LayerRename target layer '{old_name}' not found"
+                    )));
+                }
+                known_layers.remove(&old_name.to_ascii_uppercase());
+                known_layers.insert(new_name.to_ascii_uppercase());
+                modified_est += 1;
+            }
+            DxfMutationOp::LayerMerge {
+                source_layers,
+                target_layer,
+                delete_merged_layers,
+                ..
+            } => {
+                for src in source_layers {
+                    if !known_layers.contains(&src.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "LayerMerge source layer '{src}' not found"
+                        )));
+                    }
+                }
+                if !known_layers.contains(&target_layer.to_ascii_uppercase()) {
+                    return Err(DxfError::MutationError(format!(
+                        "LayerMerge target layer '{target_layer}' not found"
+                    )));
+                }
+                if delete_merged_layers.unwrap_or(true) {
+                    for src in source_layers {
+                        known_layers.remove(&src.to_ascii_uppercase());
+                    }
+                }
+                modified_est += source_layers.len();
+            }
+            DxfMutationOp::LayerCloneAndSetCurrent {
+                sub_action,
+                source_layer,
+                target_layer,
+                ..
+            } => {
+                if sub_action == "clone_layer" {
+                    let src = source_layer.as_deref().unwrap_or("");
+                    if !known_layers.contains(&src.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "LayerClone source layer '{src}' not found"
+                        )));
+                    }
+                    known_layers.insert(target_layer.to_ascii_uppercase());
+                } else if !known_layers.contains(&target_layer.to_ascii_uppercase()) {
+                    return Err(DxfError::MutationError(format!(
+                        "Layer '{target_layer}' not found"
+                    )));
+                } else if sub_action == "delete_empty" {
+                    known_layers.remove(&target_layer.to_ascii_uppercase());
+                }
+                modified_est += 1;
+            }
+            DxfMutationOp::LayerStateManage { .. }
+            | DxfMutationOp::TextstyleManage { .. }
+            | DxfMutationOp::DimstyleAndTablestyleManage { .. } => {
+                modified_est += 1;
+            }
+            DxfMutationOp::BlockDefine {
+                block_name,
+                source_handles,
+                source_entity_disposition,
+                ..
+            } => {
+                if let Some(ref hs) = source_handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, hs)?;
+                    if source_entity_disposition.as_deref() == Some("delete") {
+                        ensure_erase_safe_with_raw_order(
+                            &doc.raw_scan.model_hatches,
+                            &doc.raw_scan.model_unsupported,
+                        )?;
+                        for h in hs {
+                            erased_in_plan.insert(normalize_handle(h));
+                        }
+                        erased_est += hs.len();
+                    } else if source_entity_disposition.as_deref() == Some("replace_with_insert") {
+                        ensure_erase_safe_with_raw_order(
+                            &doc.raw_scan.model_hatches,
+                            &doc.raw_scan.model_unsupported,
+                        )?;
+                        for h in hs {
+                            erased_in_plan.insert(normalize_handle(h));
+                        }
+                        erased_est += hs.len();
+                        created_est += 1;
+                    }
+                }
+                known_blocks.insert(block_name.clone());
+                modified_est += 1;
+            }
+            DxfMutationOp::BlockRenameOrReplace {
+                sub_action,
+                old_block_name,
+                new_block_name,
+                target_insert_handles,
+                ..
+            } => {
+                let known_blocks_upper: BTreeSet<String> = known_blocks
+                    .iter()
+                    .map(|b| b.to_ascii_uppercase())
+                    .collect();
+                if !known_blocks_upper.contains(&old_block_name.to_ascii_uppercase()) {
+                    return Err(DxfError::MutationError(format!(
+                        "Block '{old_block_name}' not found"
+                    )));
+                }
+                if sub_action == "replace_references"
+                    && !known_blocks_upper.contains(&new_block_name.to_ascii_uppercase())
+                {
+                    return Err(DxfError::MutationError(format!(
+                        "Replacement block '{new_block_name}' not found"
+                    )));
+                }
+                if let Some(ref hs) = target_insert_handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, hs)?;
+                }
+                if sub_action == "rename_definition" {
+                    known_blocks.insert(new_block_name.clone());
+                }
+                modified_est += 1;
+            }
+            DxfMutationOp::BlockAttributeEditOrSync {
+                updates,
+                attsync_block_names,
+                ..
+            } => {
+                if let Some(ref ups) = updates {
+                    let hs: Vec<String> = ups.iter().map(|u| u.handle.clone()).collect();
+                    ensure_targets_exist(&known_handles, &erased_in_plan, &hs)?;
+                    modified_est += ups.len();
+                }
+                if let Some(ref bs) = attsync_block_names {
+                    modified_est += bs.len();
+                }
+            }
+            DxfMutationOp::WblockExport {
+                block_name,
+                source_handles,
+                ..
+            } => {
+                if let Some(ref bn) = block_name {
+                    let known_blocks_upper: BTreeSet<String> = known_blocks
+                        .iter()
+                        .map(|b| b.to_ascii_uppercase())
+                        .collect();
+                    if !known_blocks_upper.contains(&bn.to_ascii_uppercase()) {
+                        return Err(DxfError::MutationError(format!(
+                            "WblockExport block '{bn}' not found"
+                        )));
+                    }
+                }
+                if let Some(ref hs) = source_handles {
+                    ensure_targets_exist(&known_handles, &erased_in_plan, hs)?;
+                }
+                created_est += 1;
+            }
+            DxfMutationOp::XrefAttachOrDetach { .. }
+            | DxfMutationOp::XrefReloadUnloadRepath { .. } => {
+                return Err(DxfError::MutationError(
+                    "external XREF operations require LIVE_AUTOCAD_DOTNET and cannot run in headless DXF".into(),
+                ));
+            }
         }
     }
 
@@ -1744,16 +2530,19 @@ pub fn apply_dxf_batch(
         // this chunk's in-memory changes cleanly without falsifying previously committed chunks.
         let mut working_hatches = preserved_hatches.clone();
         let mut working_unsupported = preserved_unsupported.clone();
+        let mut working_block_hatches = block_hatches.clone();
+        let mut working_block_unsupported = block_unsupported.clone();
+        let mut working_block_order = block_order.clone();
         let mut working_layer_flags = layer_flags.clone();
         let bytes_before_chunk = serialize_drawing_with_preserved(
             &drawing,
             &PreservedSerializeContext {
                 raw_hatches: &working_hatches,
                 raw_unsupported: &working_unsupported,
-                block_hatches: &block_hatches,
-                block_unsupported: &block_unsupported,
+                block_hatches: &working_block_hatches,
+                block_unsupported: &working_block_unsupported,
                 model_order: &model_order,
-                block_order: &block_order,
+                block_order: &working_block_order,
                 layer_flags: &working_layer_flags,
             },
         )?;
@@ -1765,14 +2554,19 @@ pub fn apply_dxf_batch(
                     "injected chunk failure at chunk_index={chunk_idx}"
                 )));
             }
-            execute_chunk_ops(
-                &mut working_drawing,
-                &mut working_hatches,
-                &mut working_unsupported,
-                &mut working_layer_flags,
+            let mut exec_ctx = ChunkExecContext {
+                drawing: &mut working_drawing,
+                raw_hatches: &mut working_hatches,
+                raw_unsupported: &mut working_unsupported,
+                block_hatches: &mut working_block_hatches,
+                block_unsupported: &mut working_block_unsupported,
+                block_order: &mut working_block_order,
+                layer_flags: &mut working_layer_flags,
+                workspace,
+                scale,
                 inv_scale,
-                slice,
-            )
+            };
+            execute_chunk_ops(&mut exec_ctx, slice)
         })();
 
         match chunk_exec {
@@ -1782,10 +2576,10 @@ pub fn apply_dxf_batch(
                     &PreservedSerializeContext {
                         raw_hatches: &working_hatches,
                         raw_unsupported: &working_unsupported,
-                        block_hatches: &block_hatches,
-                        block_unsupported: &block_unsupported,
+                        block_hatches: &working_block_hatches,
+                        block_unsupported: &working_block_unsupported,
                         model_order: &model_order,
-                        block_order: &block_order,
+                        block_order: &working_block_order,
                         layer_flags: &working_layer_flags,
                     },
                 )?;
@@ -1799,7 +2593,7 @@ pub fn apply_dxf_batch(
                     &c_handles,
                     &e_handles,
                     &model_order,
-                    &block_order,
+                    &working_block_order,
                 )?;
 
                 drawing = working_drawing;
@@ -2048,19 +2842,34 @@ fn pt_raw(p: &[f64; 3], inv_scale: f64) -> Point {
     Point::new(p[0] * inv_scale, p[1] * inv_scale, p[2] * inv_scale)
 }
 
-fn execute_chunk_ops(
-    drawing: &mut Drawing,
-    raw_hatches: &mut Vec<RawHatchEntity>,
-    raw_unsupported: &mut Vec<RawPreservedEntity>,
-    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+struct ChunkExecContext<'a> {
+    drawing: &'a mut Drawing,
+    raw_hatches: &'a mut Vec<RawHatchEntity>,
+    raw_unsupported: &'a mut Vec<RawPreservedEntity>,
+    block_hatches: &'a mut BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &'a mut BTreeMap<String, Vec<RawPreservedEntity>>,
+    block_order: &'a mut BTreeMap<String, Vec<DxfOrderedEntityToken>>,
+    layer_flags: &'a mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    workspace: Option<&'a Path>,
+    scale: f64,
     inv_scale: f64,
+}
+
+fn execute_chunk_ops(
+    ctx: &mut ChunkExecContext<'_>,
     ops: &[DxfMutationOp],
 ) -> Result<ChunkOpHandles, DxfError> {
     let mut created = Vec::new();
     let mut modified = Vec::new();
     let mut erased = Vec::new();
 
-    let known_linetypes: BTreeSet<String> = drawing
+    let drawing = &mut *ctx.drawing;
+    let raw_hatches = &mut *ctx.raw_hatches;
+    let raw_unsupported = &mut *ctx.raw_unsupported;
+    let layer_flags = &mut *ctx.layer_flags;
+    let inv_scale = ctx.inv_scale;
+
+    let mut known_linetypes: BTreeSet<String> = drawing
         .line_types()
         .map(|lt| lt.name.to_ascii_uppercase())
         .chain(
@@ -3050,6 +3859,257 @@ fn execute_chunk_ops(
                     &mut modified,
                     &mut erased,
                 )?;
+            }
+            DxfMutationOp::UnitsAndLimitsConfigure {
+                insunits,
+                measurement_system,
+                linear_display_format,
+                linear_precision,
+                angular_display_format,
+                angular_precision,
+                limits_min_m,
+                limits_max_m,
+                limcheck,
+            } => {
+                exec_units_and_limits(
+                    drawing,
+                    inv_scale,
+                    insunits.as_deref(),
+                    measurement_system.as_deref(),
+                    *linear_display_format,
+                    *linear_precision,
+                    *angular_display_format,
+                    *angular_precision,
+                    *limits_min_m,
+                    *limits_max_m,
+                    *limcheck,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::SysvarsSet { updates } => {
+                exec_sysvars_set(drawing, updates, &mut modified)?;
+            }
+            DxfMutationOp::LayerRename { old_name, new_name } => {
+                exec_layer_rename(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    ctx.block_hatches,
+                    ctx.block_unsupported,
+                    layer_flags,
+                    old_name,
+                    new_name,
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::LayerMerge {
+                source_layers,
+                target_layer,
+                delete_merged_layers,
+                skip_locked_layers,
+            } => {
+                exec_layer_merge(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    ctx.block_hatches,
+                    ctx.block_unsupported,
+                    layer_flags,
+                    source_layers,
+                    target_layer,
+                    delete_merged_layers.unwrap_or(true),
+                    skip_locked_layers.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::LayerCloneAndSetCurrent {
+                sub_action,
+                target_layer,
+                source_layer,
+                make_current,
+            } => {
+                exec_layer_clone_or_set_current(
+                    drawing,
+                    raw_hatches,
+                    raw_unsupported,
+                    layer_flags,
+                    sub_action,
+                    target_layer,
+                    source_layer.as_deref(),
+                    make_current.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::LayerStateManage {
+                state_action,
+                state_name,
+                mask_flags,
+            } => {
+                exec_layer_state_manage(
+                    drawing,
+                    layer_flags,
+                    state_action,
+                    state_name.as_deref(),
+                    mask_flags.as_deref(),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::LinetypeLoadAndList {
+                linetypes_to_load,
+                source_lin_file: _,
+                list_only,
+            } => {
+                exec_linetype_load(
+                    drawing,
+                    linetypes_to_load,
+                    list_only.unwrap_or(false),
+                    &mut modified,
+                )?;
+                if !list_only.unwrap_or(false) {
+                    for lt in linetypes_to_load {
+                        known_linetypes.insert(lt.trim().to_ascii_uppercase());
+                    }
+                }
+            }
+            DxfMutationOp::TextstyleManage {
+                style_action,
+                style_name,
+                font_file_or_family,
+                fixed_height_m,
+                width_factor,
+                oblique_angle_deg,
+                set_active,
+            } => {
+                exec_textstyle_manage(
+                    drawing,
+                    inv_scale,
+                    style_action,
+                    style_name.as_deref(),
+                    font_file_or_family.as_deref(),
+                    *fixed_height_m,
+                    *width_factor,
+                    *oblique_angle_deg,
+                    set_active.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::DimstyleAndTablestyleManage {
+                style_kind,
+                style_action,
+                style_name,
+                text_style_name,
+                overall_scale,
+                text_height_m,
+                arrow_size_m,
+                linear_scale_factor,
+                decimal_places,
+                set_active,
+            } => {
+                exec_dimstyle_manage(
+                    drawing,
+                    inv_scale,
+                    style_kind,
+                    style_action,
+                    style_name.as_deref(),
+                    text_style_name.as_deref(),
+                    *overall_scale,
+                    *text_height_m,
+                    *arrow_size_m,
+                    *linear_scale_factor,
+                    *decimal_places,
+                    set_active.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::BlockDefine {
+                block_name,
+                base_point_m,
+                source_handles,
+                inline_entities,
+                attribute_definitions,
+                source_entity_disposition,
+                overwrite_existing,
+            } => {
+                exec_block_define(
+                    drawing,
+                    ctx.block_hatches,
+                    ctx.block_unsupported,
+                    ctx.block_order,
+                    layer_flags,
+                    ctx.scale,
+                    inv_scale,
+                    block_name,
+                    *base_point_m,
+                    source_handles.as_deref(),
+                    inline_entities.as_deref(),
+                    attribute_definitions.as_deref(),
+                    source_entity_disposition.as_deref().unwrap_or("retain"),
+                    overwrite_existing.unwrap_or(false),
+                    &mut created,
+                    &mut modified,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::BlockRenameOrReplace {
+                sub_action,
+                old_block_name,
+                new_block_name,
+                target_insert_handles,
+                purge_old_block_if_unreferenced,
+            } => {
+                exec_block_rename_or_replace(
+                    drawing,
+                    ctx.block_hatches,
+                    ctx.block_unsupported,
+                    ctx.block_order,
+                    sub_action,
+                    old_block_name,
+                    new_block_name,
+                    target_insert_handles.as_deref(),
+                    purge_old_block_if_unreferenced.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::BlockAttributeEditOrSync {
+                updates,
+                attsync_block_names,
+                fail_on_missing_tag,
+            } => {
+                exec_block_attribute_edit_or_sync(
+                    drawing,
+                    inv_scale,
+                    updates.as_deref(),
+                    attsync_block_names.as_deref(),
+                    fail_on_missing_tag.unwrap_or(true),
+                    &mut created,
+                    &mut modified,
+                    &mut erased,
+                )?;
+            }
+            DxfMutationOp::WblockExport {
+                block_name,
+                source_handles,
+                base_point_m,
+                target_file_path,
+                overwrite,
+            } => {
+                exec_wblock_export(
+                    drawing,
+                    ctx.workspace,
+                    inv_scale,
+                    block_name.as_deref(),
+                    source_handles.as_deref(),
+                    *base_point_m,
+                    target_file_path,
+                    overwrite.unwrap_or(false),
+                    &mut modified,
+                )?;
+            }
+            DxfMutationOp::XrefAttachOrDetach { .. }
+            | DxfMutationOp::XrefReloadUnloadRepath { .. } => {
+                return Err(DxfError::MutationError(
+                    "external XREF operations require LIVE_AUTOCAD_DOTNET and cannot run in headless DXF".into(),
+                ));
             }
         }
     }
@@ -5338,4 +6398,1334 @@ fn restore_layer_flags_in_dxf_text(
         joined.push('\n');
     }
     joined
+}
+
+fn is_protected_layer(name: &str) -> bool {
+    name.eq_ignore_ascii_case("0") || name.eq_ignore_ascii_case("DEFPOINTS")
+}
+
+fn validate_symbol_name(name: &str, field: &str) -> Result<(), DxfError> {
+    const FORBIDDEN: &[char] = &['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '='];
+    if name.trim().is_empty() || name.len() > 255 || name.chars().any(|c| FORBIDDEN.contains(&c)) {
+        return Err(DxfError::MutationError(format!(
+            "ERR_INVALID_SYMBOL_NAME: {field} ('{name}') must be 1..=255 chars and free of forbidden AutoCAD symbol characters"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_insunits_str(raw: &str) -> Result<Units, DxfError> {
+    match raw.to_ascii_lowercase().as_str() {
+        "unitless" => Ok(Units::Unitless),
+        "inches" => Ok(Units::Inches),
+        "feet" => Ok(Units::Feet),
+        "miles" => Ok(Units::Miles),
+        "millimeters" => Ok(Units::Millimeters),
+        "centimeters" => Ok(Units::Centimeters),
+        "meters" => Ok(Units::Meters),
+        "kilometers" => Ok(Units::Kilometers),
+        _ => Err(DxfError::MutationError(format!(
+            "ERR_INVALID_UNITS: unsupported insunits '{raw}'"
+        ))),
+    }
+}
+
+fn validate_allowed_sysvar_update(key: &str, val: &serde_json::Value) -> Result<(), DxfError> {
+    let Some((_, expected_type, min_v, max_v)) = ALLOWED_DRAFTING_SYSVARS
+        .iter()
+        .find(|(k, _, _, _)| k.eq_ignore_ascii_case(key))
+        .copied()
+    else {
+        return Err(DxfError::MutationError(format!(
+            "ERR_FORBIDDEN_SYSVAR: system variable '{key}' is not in ALLOWED_DRAFTING_SYSVARS"
+        )));
+    };
+    match expected_type {
+        "string" => {
+            if val.as_str().is_none_or(|s| s.trim().is_empty()) {
+                return Err(DxfError::MutationError(format!(
+                    "SysVar '{key}' requires a non-empty string value"
+                )));
+            }
+        }
+        "int" => {
+            let num = val.as_f64().ok_or_else(|| {
+                DxfError::MutationError(format!("SysVar '{key}' requires an integer value"))
+            })?;
+            if !num.is_finite() || (num - num.round()).abs() > 1e-9 {
+                return Err(DxfError::MutationError(format!(
+                    "SysVar '{key}' requires an integer value"
+                )));
+            }
+            if min_v.is_some_and(|mn| num < mn) || max_v.is_some_and(|mx| num > mx) {
+                return Err(DxfError::MutationError(format!(
+                    "SysVar '{key}' value {num} outside allowed bounds"
+                )));
+            }
+        }
+        _ => {
+            let num = val.as_f64().ok_or_else(|| {
+                DxfError::MutationError(format!("SysVar '{key}' requires a finite numeric value"))
+            })?;
+            if !num.is_finite()
+                || min_v.is_some_and(|mn| num < mn)
+                || max_v.is_some_and(|mx| num > mx)
+            {
+                return Err(DxfError::MutationError(format!(
+                    "SysVar '{key}' value {num} outside allowed bounds"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_units_and_limits(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    insunits: Option<&str>,
+    measurement_system: Option<&str>,
+    linear_display_format: Option<i32>,
+    linear_precision: Option<i16>,
+    angular_display_format: Option<i32>,
+    angular_precision: Option<i16>,
+    limits_min_m: Option<[f64; 2]>,
+    limits_max_m: Option<[f64; 2]>,
+    limcheck: Option<bool>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    if let Some(u) = insunits {
+        drawing.header.default_drawing_units = parse_insunits_str(u)?;
+    }
+    if let Some(ms) = measurement_system {
+        drawing.header.drawing_units = match ms {
+            "Metric" => DrawingUnits::Metric,
+            _ => DrawingUnits::English,
+        };
+    }
+    if let Some(lf) = linear_display_format {
+        drawing.header.unit_format = match lf {
+            1 => UnitFormat::Scientific,
+            2 => UnitFormat::Decimal,
+            3 => UnitFormat::Engineering,
+            4 => UnitFormat::Architectural,
+            _ => UnitFormat::Fractional,
+        };
+    }
+    if let Some(lp) = linear_precision {
+        drawing.header.unit_precision = lp;
+    }
+    if let Some(af) = angular_display_format {
+        drawing.header.angle_unit_format = match af {
+            1 => AngleFormat::DegreesMinutesSeconds,
+            2 => AngleFormat::Gradians,
+            3 => AngleFormat::Radians,
+            4 => AngleFormat::SurveyorsUnits,
+            _ => AngleFormat::DecimalDegrees,
+        };
+    }
+    if let Some(ap) = angular_precision {
+        drawing.header.angle_unit_precision = ap;
+    }
+    if let Some(mn) = limits_min_m {
+        drawing.header.minimum_drawing_limits =
+            Point::new(mn[0] * inv_scale, mn[1] * inv_scale, 0.0);
+    }
+    if let Some(mx) = limits_max_m {
+        drawing.header.maximum_drawing_limits =
+            Point::new(mx[0] * inv_scale, mx[1] * inv_scale, 0.0);
+    }
+    if let Some(lc) = limcheck {
+        drawing.header.use_limits_checking = lc;
+    }
+    modified.push("HEADER:UNITS_AND_LIMITS".to_string());
+    Ok(())
+}
+
+fn exec_sysvars_set(
+    drawing: &mut Drawing,
+    updates: &BTreeMap<String, serde_json::Value>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    for (k, v) in updates {
+        validate_allowed_sysvar_update(k, v)?;
+        match k.to_ascii_uppercase().as_str() {
+            "LTSCALE" => drawing.header.line_type_scale = v.as_f64().unwrap_or(1.0),
+            "CELTSCALE" => {
+                drawing.header.current_entity_line_type_scale = v.as_f64().unwrap_or(1.0)
+            }
+            "PSLTSCALE" => {
+                drawing.header.scale_line_types_in_paperspace = v.as_i64().unwrap_or(0) != 0;
+            }
+            "DIMSCALE" => drawing.header.dimensioning_scale_factor = v.as_f64().unwrap_or(1.0),
+            "TEXTSIZE" => drawing.header.default_text_height = v.as_f64().unwrap_or(2.5),
+            "MIRRTEXT" => drawing.header.mirror_text = v.as_i64().unwrap_or(0) != 0,
+            "PDMODE" => drawing.header.point_display_mode = v.as_i64().unwrap_or(0) as i32,
+            "PDSIZE" => drawing.header.point_display_size = v.as_f64().unwrap_or(0.0),
+            "FILLMODE" => drawing.header.fill_mode_on = v.as_i64().unwrap_or(1) != 0,
+            "PLINEWID" => drawing.header.default_polyline_width = v.as_f64().unwrap_or(0.0),
+            "ORTHOMODE" => drawing.header.draw_orthogonal_lines = v.as_i64().unwrap_or(0) != 0,
+            "OSMODE" => drawing.header.object_snap_flags = v.as_i64().unwrap_or(0) as i32,
+            "MSLTSCALE" | "ANNOALLVISIBLE" | "CANNOSCALE" => {
+                // Header extension sysvars supported cleanly without failure in DXF,
+                // natively enforced in AutoCAD .NET.
+            }
+            _ => {}
+        }
+        modified.push(format!("SYSVAR:{}", k.to_ascii_uppercase()));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_layer_rename(
+    drawing: &mut Drawing,
+    raw_hatches: &mut [RawHatchEntity],
+    raw_unsupported: &mut [RawPreservedEntity],
+    block_hatches: &mut BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &mut BTreeMap<String, Vec<RawPreservedEntity>>,
+    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    old_name: &str,
+    new_name: &str,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    if is_protected_layer(old_name) {
+        return Err(DxfError::MutationError(format!(
+            "ERR_PROTECTED_LAYER: layer '{old_name}' cannot be renamed"
+        )));
+    }
+    if drawing
+        .layers()
+        .any(|l| l.name.eq_ignore_ascii_case(new_name))
+    {
+        return Err(DxfError::MutationError(format!(
+            "LayerRename target '{new_name}' already exists"
+        )));
+    }
+    let layer = drawing
+        .layers_mut()
+        .find(|l| l.name.eq_ignore_ascii_case(old_name))
+        .ok_or_else(|| {
+            DxfError::MutationError(format!("LayerRename source '{old_name}' not found"))
+        })?;
+    let actual_old = layer.name.clone();
+    layer.name = new_name.to_string();
+
+    if drawing
+        .header
+        .current_layer
+        .eq_ignore_ascii_case(&actual_old)
+    {
+        drawing.header.current_layer = new_name.to_string();
+    }
+    if let Some(meta) = layer_flags.remove(&actual_old) {
+        layer_flags.insert(new_name.to_string(), meta);
+    }
+    for e in drawing.entities_mut() {
+        if e.common.layer.eq_ignore_ascii_case(&actual_old) {
+            e.common.layer = new_name.to_string();
+        }
+    }
+    for b in drawing.blocks_mut() {
+        for e in &mut b.entities {
+            if e.common.layer.eq_ignore_ascii_case(&actual_old) {
+                e.common.layer = new_name.to_string();
+            }
+        }
+    }
+    for h in raw_hatches.iter_mut() {
+        if h.layer.eq_ignore_ascii_case(&actual_old) {
+            h.layer = new_name.to_string();
+        }
+    }
+    for u in raw_unsupported.iter_mut() {
+        if u.layer.eq_ignore_ascii_case(&actual_old) {
+            u.layer = new_name.to_string();
+        }
+    }
+    for hs in block_hatches.values_mut() {
+        for h in hs {
+            if h.layer.eq_ignore_ascii_case(&actual_old) {
+                h.layer = new_name.to_string();
+            }
+        }
+    }
+    for us in block_unsupported.values_mut() {
+        for u in us {
+            if u.layer.eq_ignore_ascii_case(&actual_old) {
+                u.layer = new_name.to_string();
+            }
+        }
+    }
+    modified.push(format!("LAYER:{new_name}"));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_layer_merge(
+    drawing: &mut Drawing,
+    raw_hatches: &mut [RawHatchEntity],
+    raw_unsupported: &mut [RawPreservedEntity],
+    block_hatches: &mut BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &mut BTreeMap<String, Vec<RawPreservedEntity>>,
+    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    source_layers: &[String],
+    target_layer: &str,
+    delete_merged_layers: bool,
+    skip_locked_layers: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let canonical_target = drawing
+        .layers()
+        .find(|l| l.name.eq_ignore_ascii_case(target_layer))
+        .map(|l| l.name.clone())
+        .ok_or_else(|| {
+            DxfError::MutationError(format!("LayerMerge target '{target_layer}' not found"))
+        })?;
+
+    for src in source_layers {
+        if is_protected_layer(src) {
+            return Err(DxfError::MutationError(format!(
+                "ERR_PROTECTED_LAYER: layer '{src}' cannot be merged"
+            )));
+        }
+        let locked = layer_flags.get(src).is_some_and(|m| m.is_locked);
+        if locked && !skip_locked_layers {
+            return Err(DxfError::MutationError(format!(
+                "LayerMerge source '{src}' is locked and skip_locked_layers=false"
+            )));
+        }
+        if locked && skip_locked_layers {
+            continue;
+        }
+        if drawing.header.current_layer.eq_ignore_ascii_case(src) && delete_merged_layers {
+            drawing.header.current_layer = canonical_target.clone();
+        }
+        for e in drawing.entities_mut() {
+            if e.common.layer.eq_ignore_ascii_case(src) {
+                e.common.layer = canonical_target.clone();
+            }
+        }
+        for b in drawing.blocks_mut() {
+            for e in &mut b.entities {
+                if e.common.layer.eq_ignore_ascii_case(src) {
+                    e.common.layer = canonical_target.clone();
+                }
+            }
+        }
+        for h in raw_hatches.iter_mut() {
+            if h.layer.eq_ignore_ascii_case(src) {
+                h.layer = canonical_target.clone();
+            }
+        }
+        for u in raw_unsupported.iter_mut() {
+            if u.layer.eq_ignore_ascii_case(src) {
+                u.layer = canonical_target.clone();
+            }
+        }
+        for hs in block_hatches.values_mut() {
+            for h in hs {
+                if h.layer.eq_ignore_ascii_case(src) {
+                    h.layer = canonical_target.clone();
+                }
+            }
+        }
+        for us in block_unsupported.values_mut() {
+            for u in us {
+                if u.layer.eq_ignore_ascii_case(src) {
+                    u.layer = canonical_target.clone();
+                }
+            }
+        }
+        if delete_merged_layers {
+            let rem_idx = drawing
+                .layers()
+                .position(|l| l.name.eq_ignore_ascii_case(src));
+            if let Some(idx) = rem_idx {
+                if let Some(removed) = drawing.remove_layer(idx) {
+                    layer_flags.remove(&removed.name);
+                }
+            }
+        }
+        modified.push(format!("LAYER:{canonical_target}"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_layer_clone_or_set_current(
+    drawing: &mut Drawing,
+    raw_hatches: &[RawHatchEntity],
+    raw_unsupported: &[RawPreservedEntity],
+    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    sub_action: &str,
+    target_layer: &str,
+    source_layer: Option<&str>,
+    make_current: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    match sub_action {
+        "clone_layer" => {
+            let src = source_layer.ok_or_else(|| {
+                DxfError::MutationError("clone_layer requires source_layer".into())
+            })?;
+            let src_layer = drawing
+                .layers()
+                .find(|l| l.name.eq_ignore_ascii_case(src))
+                .cloned()
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("Source layer '{src}' not found"))
+                })?;
+            if drawing
+                .layers()
+                .any(|l| l.name.eq_ignore_ascii_case(target_layer))
+            {
+                return Err(DxfError::MutationError(format!(
+                    "Target layer '{target_layer}' already exists"
+                )));
+            }
+            let mut cloned = src_layer;
+            cloned.name = target_layer.to_string();
+            drawing.add_layer(cloned);
+            if let Some(meta) = layer_flags.get(src).cloned() {
+                layer_flags.insert(target_layer.to_string(), meta);
+            }
+            if make_current {
+                drawing.header.current_layer = target_layer.to_string();
+            }
+            modified.push(format!("LAYER:{target_layer}"));
+        }
+        "set_current" => {
+            let actual = drawing
+                .layers()
+                .find(|l| l.name.eq_ignore_ascii_case(target_layer))
+                .map(|l| l.name.clone())
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("Layer '{target_layer}' not found"))
+                })?;
+            drawing.header.current_layer = actual.clone();
+            modified.push(format!("CLAYER:{actual}"));
+        }
+        "delete_empty" => {
+            if is_protected_layer(target_layer) {
+                return Err(DxfError::MutationError(format!(
+                    "ERR_PROTECTED_LAYER: '{target_layer}' cannot be deleted"
+                )));
+            }
+            if drawing
+                .header
+                .current_layer
+                .eq_ignore_ascii_case(target_layer)
+            {
+                return Err(DxfError::MutationError(format!(
+                    "Cannot delete current layer '{target_layer}'"
+                )));
+            }
+            let used_model = drawing
+                .entities()
+                .any(|e| e.common.layer.eq_ignore_ascii_case(target_layer))
+                || raw_hatches
+                    .iter()
+                    .any(|h| h.layer.eq_ignore_ascii_case(target_layer))
+                || raw_unsupported
+                    .iter()
+                    .any(|u| u.layer.eq_ignore_ascii_case(target_layer));
+            let used_blocks = drawing.blocks().any(|b| {
+                b.entities
+                    .iter()
+                    .any(|e| e.common.layer.eq_ignore_ascii_case(target_layer))
+            });
+            if used_model || used_blocks {
+                return Err(DxfError::MutationError(format!(
+                    "Layer '{target_layer}' is referenced and not empty"
+                )));
+            }
+            let idx = drawing
+                .layers()
+                .position(|l| l.name.eq_ignore_ascii_case(target_layer))
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("Layer '{target_layer}' not found"))
+                })?;
+            if let Some(removed) = drawing.remove_layer(idx) {
+                layer_flags.remove(&removed.name);
+            }
+            modified.push(format!("LAYER_DELETED:{target_layer}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedDxfLayerSnapshotEntry {
+    name: String,
+    color_index: Option<u8>,
+    is_on: bool,
+    is_frozen: bool,
+    is_locked: bool,
+    line_type_name: String,
+}
+
+fn exec_layer_state_manage(
+    drawing: &mut Drawing,
+    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    state_action: &str,
+    state_name: Option<&str>,
+    _mask_flags: Option<&[String]>,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let prefix = "CEMP_LAYERSTATE:";
+    let find_idx = |d: &Drawing, target: &str| {
+        d.objects().position(|o| {
+            if let ObjectType::XRecordObject(ref xr) = o.specific {
+                xr.data_pairs
+                    .iter()
+                    .any(|p| p.code == 1 && p.value.to_string() == format!("{prefix}{target}"))
+            } else {
+                false
+            }
+        })
+    };
+
+    match state_action {
+        "list" => {
+            modified.push("LAYERSTATE:LIST".to_string());
+        }
+        "save" => {
+            let sname = state_name.unwrap_or_default();
+            if let Some(idx) = find_idx(drawing, sname) {
+                let _ = drawing.remove_object(idx);
+            }
+            let snap: Vec<SavedDxfLayerSnapshotEntry> = drawing
+                .layers()
+                .map(|l| {
+                    let meta = layer_flags.get(&l.name);
+                    SavedDxfLayerSnapshotEntry {
+                        name: l.name.clone(),
+                        color_index: l.color.index(),
+                        is_on: meta.map(|m| m.is_on).unwrap_or(l.is_layer_on),
+                        is_frozen: meta.is_some_and(|m| m.is_frozen),
+                        is_locked: meta.is_some_and(|m| m.is_locked),
+                        line_type_name: l.line_type_name.clone(),
+                    }
+                })
+                .collect();
+            let payload = serde_json::to_string(&snap).unwrap_or_else(|_| "[]".into());
+            let xr = XRecordObject {
+                data_pairs: vec![
+                    CodePair::new_str(1, &format!("{prefix}{sname}")),
+                    CodePair::new_str(300, &payload),
+                ],
+                ..Default::default()
+            };
+            drawing.add_object(Object::new(ObjectType::XRecordObject(xr)));
+            modified.push(format!("LAYERSTATE_SAVE:{sname}"));
+        }
+        "restore" => {
+            let sname = state_name.unwrap_or_default();
+            let idx = find_idx(drawing, sname).ok_or_else(|| {
+                DxfError::MutationError(format!("Layer state '{sname}' not found"))
+            })?;
+            let payload = match drawing.objects().nth(idx).map(|o| &o.specific) {
+                Some(ObjectType::XRecordObject(xr)) => xr
+                    .data_pairs
+                    .iter()
+                    .find(|p| p.code == 300)
+                    .map(|p| p.value.to_string())
+                    .unwrap_or_else(|| "[]".into()),
+                _ => "[]".into(),
+            };
+            let snap: Vec<SavedDxfLayerSnapshotEntry> =
+                serde_json::from_str(&payload).unwrap_or_default();
+            for entry in snap {
+                if let Some(layer) = drawing
+                    .layers_mut()
+                    .find(|l| l.name.eq_ignore_ascii_case(&entry.name))
+                {
+                    if let Some(c) = entry.color_index {
+                        layer.color = Color::from_index(c);
+                    }
+                    layer.is_layer_on = entry.is_on;
+                    layer.line_type_name = entry.line_type_name.clone();
+                    let meta = layer_flags.entry(layer.name.clone()).or_default();
+                    meta.is_on = entry.is_on;
+                    meta.is_frozen = entry.is_frozen;
+                    meta.is_locked = entry.is_locked;
+                    meta.flags = (meta.flags & !0b0101)
+                        | (if entry.is_frozen { 1 } else { 0 })
+                        | (if entry.is_locked { 4 } else { 0 });
+                }
+            }
+            modified.push(format!("LAYERSTATE_RESTORE:{sname}"));
+        }
+        "delete" => {
+            let sname = state_name.unwrap_or_default();
+            if let Some(idx) = find_idx(drawing, sname) {
+                let _ = drawing.remove_object(idx);
+            }
+            modified.push(format!("LAYERSTATE_DELETE:{sname}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn exec_linetype_load(
+    drawing: &mut Drawing,
+    linetypes_to_load: &[String],
+    list_only: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    if list_only {
+        modified.push("LINETYPE:LIST".to_string());
+        return Ok(());
+    }
+    for raw in linetypes_to_load {
+        let up = raw.trim().to_ascii_uppercase();
+        if up.is_empty() {
+            continue;
+        }
+        if drawing
+            .line_types()
+            .any(|lt| lt.name.eq_ignore_ascii_case(&up))
+        {
+            continue;
+        }
+        let (desc, dashes): (&str, &[f64]) = match up.as_str() {
+            "CENTER" => ("Center ____ _ ____ _ ____", &[31.75, -6.35, 6.35, -6.35]),
+            "CENTER2" => ("Center (.5x) ____ _ ____", &[19.05, -3.175, 3.175, -3.175]),
+            "DASHED" => ("Dashed __ __ __ __ __ __", &[12.7, -6.35]),
+            "DASHED2" => ("Dashed (.5x) _ _ _ _ _", &[6.35, -3.175]),
+            "HIDDEN" => ("Hidden __ __ __ __ __ __", &[6.35, -3.175]),
+            "HIDDEN2" => ("Hidden (.5x) _ _ _ _ _", &[3.175, -1.5875]),
+            "DOT" => ("Dot . . . . . . . . . .", &[0.0, -6.35]),
+            "DASHDOT" => ("Dash dot __ . __ . __", &[12.7, -6.35, 0.0, -6.35]),
+            "PHANTOM" => (
+                "Phantom ______  __  __  ______",
+                &[31.75, -6.35, 6.35, -6.35, 6.35, -6.35],
+            ),
+            "CONTINUOUS" => ("Solid line", &[]),
+            _ => {
+                return Err(DxfError::MutationError(format!(
+                    "Unsupported headless DXF linetype '{raw}'; standard ISO/acadiso linetypes or LIVE_AUTOCAD_DOTNET supported"
+                )));
+            }
+        };
+        let total: f64 = dashes.iter().map(|d| d.abs()).sum();
+        drawing.add_line_type(LineType {
+            name: up.clone(),
+            description: desc.to_string(),
+            element_count: dashes.len() as i32,
+            total_pattern_length: total,
+            dash_dot_space_lengths: dashes.to_vec(),
+            ..Default::default()
+        });
+        modified.push(format!("LINETYPE:{up}"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_textstyle_manage(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    style_action: &str,
+    style_name: Option<&str>,
+    font_file_or_family: Option<&str>,
+    fixed_height_m: Option<f64>,
+    width_factor: Option<f64>,
+    oblique_angle_deg: Option<f64>,
+    set_active: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    match style_action {
+        "list" => {
+            modified.push("TEXTSTYLE:LIST".to_string());
+        }
+        "create_or_update" => {
+            let sname = style_name.unwrap_or("STANDARD");
+            let updated_existing = drawing
+                .styles_mut()
+                .find(|s| s.name.eq_ignore_ascii_case(sname))
+                .map(|s| {
+                    if let Some(f) = font_file_or_family {
+                        s.primary_font_file_name = f.to_string();
+                    }
+                    if let Some(fh) = fixed_height_m {
+                        s.text_height = fh * inv_scale;
+                    }
+                    if let Some(wf) = width_factor {
+                        s.width_factor = wf;
+                    }
+                    if let Some(oa) = oblique_angle_deg {
+                        s.oblique_angle = oa;
+                    }
+                })
+                .is_some();
+            if !updated_existing {
+                drawing.add_style(Style {
+                    name: sname.to_string(),
+                    primary_font_file_name: font_file_or_family.unwrap_or("txt.shx").to_string(),
+                    text_height: fixed_height_m.map_or(0.0, |v| v * inv_scale),
+                    width_factor: width_factor.unwrap_or(1.0),
+                    oblique_angle: oblique_angle_deg.unwrap_or(0.0),
+                    ..Default::default()
+                });
+            }
+            if set_active {
+                drawing.header.text_style = sname.to_string();
+            }
+            modified.push(format!("TEXTSTYLE:{sname}"));
+        }
+        "set_current" => {
+            let sname = style_name.unwrap_or_default();
+            let actual = drawing
+                .styles()
+                .find(|s| s.name.eq_ignore_ascii_case(sname))
+                .map(|s| s.name.clone())
+                .ok_or_else(|| DxfError::MutationError(format!("TextStyle '{sname}' not found")))?;
+            drawing.header.text_style = actual.clone();
+            modified.push(format!("TEXTSTYLE:{actual}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_dimstyle_manage(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    style_kind: &str,
+    style_action: &str,
+    style_name: Option<&str>,
+    _text_style_name: Option<&str>,
+    overall_scale: Option<f64>,
+    text_height_m: Option<f64>,
+    arrow_size_m: Option<f64>,
+    linear_scale_factor: Option<f64>,
+    decimal_places: Option<i16>,
+    set_active: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    if style_kind != "dimstyle" {
+        if style_action == "list" {
+            modified.push(format!("{}:LIST", style_kind.to_ascii_uppercase()));
+            return Ok(());
+        }
+        return Err(DxfError::MutationError(format!(
+            "Creating/activating '{style_kind}' requires LIVE_AUTOCAD_DOTNET; headless DXF supports dimstyle and read-only mleaderstyle/tablestyle listing"
+        )));
+    }
+    match style_action {
+        "list" => {
+            modified.push("DIMSTYLE:LIST".to_string());
+        }
+        "create_or_update" => {
+            let sname = style_name.unwrap_or("STANDARD");
+            let updated = drawing
+                .dim_styles_mut()
+                .find(|d| d.name.eq_ignore_ascii_case(sname))
+                .map(|d| {
+                    if let Some(os) = overall_scale {
+                        d.dimensioning_scale_factor = os;
+                    }
+                    if let Some(th) = text_height_m {
+                        d.dimensioning_text_height = th * inv_scale;
+                    }
+                    if let Some(a) = arrow_size_m {
+                        d.dimensioning_arrow_size = a * inv_scale;
+                    }
+                    if let Some(lsf) = linear_scale_factor {
+                        d.dimension_linear_measurement_scale_factor = lsf;
+                    }
+                    if let Some(dp) = decimal_places {
+                        d.dimension_unit_tolerance_decimal_places = dp;
+                    }
+                })
+                .is_some();
+            if !updated {
+                drawing.add_dim_style(DimStyle {
+                    name: sname.to_string(),
+                    dimensioning_scale_factor: overall_scale.unwrap_or(1.0),
+                    dimensioning_text_height: text_height_m.map_or(2.5, |v| v * inv_scale),
+                    dimensioning_arrow_size: arrow_size_m.map_or(2.5, |v| v * inv_scale),
+                    dimension_linear_measurement_scale_factor: linear_scale_factor.unwrap_or(1.0),
+                    dimension_unit_tolerance_decimal_places: decimal_places.unwrap_or(2),
+                    ..Default::default()
+                });
+            }
+            if set_active {
+                drawing.header.dimension_style_name = sname.to_string();
+            }
+            modified.push(format!("DIMSTYLE:{sname}"));
+        }
+        "set_current" => {
+            let sname = style_name.unwrap_or_default();
+            let actual = drawing
+                .dim_styles()
+                .find(|d| d.name.eq_ignore_ascii_case(sname))
+                .map(|d| d.name.clone())
+                .ok_or_else(|| DxfError::MutationError(format!("DimStyle '{sname}' not found")))?;
+            drawing.header.dimension_style_name = actual.clone();
+            modified.push(format!("DIMSTYLE:{actual}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_block_define(
+    drawing: &mut Drawing,
+    block_hatches: &mut BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &mut BTreeMap<String, Vec<RawPreservedEntity>>,
+    block_order: &mut BTreeMap<String, Vec<DxfOrderedEntityToken>>,
+    layer_flags: &mut BTreeMap<String, crate::raw_scan::RawLayerMeta>,
+    scale: f64,
+    inv_scale: f64,
+    block_name: &str,
+    base_point_m: Option<[f64; 3]>,
+    source_handles: Option<&[String]>,
+    inline_entities: Option<&[DxfMutationOp]>,
+    attribute_definitions: Option<&[DxfAttdefSpec]>,
+    source_entity_disposition: &str,
+    overwrite_existing: bool,
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let existing_block_idx = drawing
+        .blocks()
+        .position(|b| b.name.eq_ignore_ascii_case(block_name));
+    if let Some(existing_idx) = existing_block_idx {
+        if !overwrite_existing {
+            return Err(DxfError::MutationError(format!(
+                "Block '{block_name}' already exists and overwrite_existing=false"
+            )));
+        }
+        let _ = drawing.remove_block(existing_idx);
+        block_hatches.remove(block_name);
+        block_unsupported.remove(block_name);
+        block_order.remove(block_name);
+    }
+
+    let bp = base_point_m.unwrap_or([0.0, 0.0, 0.0]);
+    let bp_raw = pt_raw(&bp, inv_scale);
+    let mut blk_entities: Vec<Entity> = Vec::new();
+    let mut source_norm_handles = Vec::new();
+    let mut next_block_ent_h = drawing
+        .entities()
+        .map(|e| e.common.handle.0)
+        .chain(
+            drawing
+                .blocks()
+                .flat_map(|b| b.entities.iter().map(|e| e.common.handle.0)),
+        )
+        .max()
+        .unwrap_or(0x400)
+        .saturating_add(1)
+        .max(0x400);
+
+    if let Some(hs) = source_handles {
+        for h in hs {
+            let nh = normalize_handle(h);
+            let found = drawing
+                .entities()
+                .find(|e| format!("{:X}", e.common.handle.0) == nh)
+                .ok_or_else(|| DxfError::MutationError(format!("Source handle '{h}' not found")))?;
+            let mut cloned = found.clone();
+            cloned.common.handle = dxf::Handle(next_block_ent_h);
+            next_block_ent_h = next_block_ent_h.saturating_add(1);
+            shift_entity_raw(&mut cloned, -bp_raw.x, -bp_raw.y, -bp_raw.z);
+            blk_entities.push(cloned);
+            source_norm_handles.push(nh);
+        }
+    }
+
+    if let Some(inlines) = inline_entities {
+        let mut temp_drawing = Drawing::new();
+        temp_drawing.header.default_drawing_units = drawing.header.default_drawing_units;
+        for l in drawing.layers() {
+            if !temp_drawing
+                .layers()
+                .any(|tl| tl.name.eq_ignore_ascii_case(&l.name))
+            {
+                temp_drawing.add_layer(l.clone());
+            }
+        }
+        for b in drawing.blocks() {
+            if !b.name.eq_ignore_ascii_case("*Model_Space")
+                && !b.name.eq_ignore_ascii_case("*Paper_Space")
+            {
+                temp_drawing.add_block(b.clone());
+            }
+        }
+        let mut dummy_hatches = Vec::new();
+        let mut dummy_unsup = Vec::new();
+        let mut dummy_bh = BTreeMap::new();
+        let mut dummy_bu = BTreeMap::new();
+        let mut dummy_bo = BTreeMap::new();
+        let mut dummy_lf = layer_flags.clone();
+        let mut temp_ctx = ChunkExecContext {
+            drawing: &mut temp_drawing,
+            raw_hatches: &mut dummy_hatches,
+            raw_unsupported: &mut dummy_unsup,
+            block_hatches: &mut dummy_bh,
+            block_unsupported: &mut dummy_bu,
+            block_order: &mut dummy_bo,
+            layer_flags: &mut dummy_lf,
+            workspace: None,
+            scale,
+            inv_scale,
+        };
+        let _ = execute_chunk_ops(&mut temp_ctx, inlines)?;
+        for mut e in temp_drawing.entities().cloned() {
+            e.common.handle = dxf::Handle(next_block_ent_h);
+            next_block_ent_h = next_block_ent_h.saturating_add(1);
+            shift_entity_raw(&mut e, -bp_raw.x, -bp_raw.y, -bp_raw.z);
+            blk_entities.push(e);
+        }
+    }
+
+    let mut defaults_for_insert = BTreeMap::new();
+    if let Some(attdefs) = attribute_definitions {
+        for ad in attdefs {
+            let mut flags = 0i32;
+            if ad.is_constant.unwrap_or(false) {
+                flags |= 2;
+            }
+            if ad.is_preset.unwrap_or(false) {
+                flags |= 8;
+            }
+            let attdef = AttributeDefinition {
+                text_tag: ad.tag.clone(),
+                prompt: ad.prompt.clone(),
+                value: ad.default_value.clone(),
+                location: Point::new(
+                    ad.position_m[0] * inv_scale - bp_raw.x,
+                    ad.position_m[1] * inv_scale - bp_raw.y,
+                    ad.position_m[2] * inv_scale - bp_raw.z,
+                ),
+                text_height: ad.height_m * inv_scale,
+                flags,
+                ..Default::default()
+            };
+            let mut ent = Entity::new(EntityType::AttributeDefinition(attdef));
+            ent.common = make_common(ad.layer.as_deref().unwrap_or("0"), None);
+            ent.common.handle = dxf::Handle(next_block_ent_h);
+            next_block_ent_h = next_block_ent_h.saturating_add(1);
+            blk_entities.push(ent);
+            defaults_for_insert.insert(ad.tag.clone(), ad.default_value.clone());
+        }
+    }
+
+    drawing.add_block(Block {
+        name: block_name.to_string(),
+        base_point: bp_raw.clone(),
+        entities: blk_entities,
+        ..Default::default()
+    });
+    modified.push(format!("BLOCK:{block_name}"));
+
+    if matches!(source_entity_disposition, "delete" | "replace_with_insert")
+        && !source_norm_handles.is_empty()
+    {
+        for nh in &source_norm_handles {
+            let ent_pos = drawing
+                .entities()
+                .position(|e| format!("{:X}", e.common.handle.0) == *nh);
+            if let Some(pos) = ent_pos {
+                let _ = drawing.remove_entity(pos);
+                erased.push(nh.clone());
+            }
+        }
+        if source_entity_disposition == "replace_with_insert" {
+            let mut ins = Insert {
+                name: block_name.to_string(),
+                location: bp_raw.clone(),
+                x_scale_factor: 1.0,
+                y_scale_factor: 1.0,
+                z_scale_factor: 1.0,
+                ..Default::default()
+            };
+            for (tag, val) in defaults_for_insert {
+                ins.add_attribute(
+                    drawing,
+                    Attribute {
+                        attribute_tag: tag,
+                        value: val,
+                        location: bp_raw.clone(),
+                        text_height: 0.25 * inv_scale,
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut ent = Entity::new(EntityType::Insert(ins));
+            ent.common = make_common("0", None);
+            created.push(ensure_unique_handles_on_add(drawing, ent));
+        }
+    }
+    Ok(())
+}
+
+fn shift_entity_raw(ent: &mut Entity, dx: f64, dy: f64, dz: f64) {
+    let shift_pt = |p: &mut Point| {
+        p.x += dx;
+        p.y += dy;
+        p.z += dz;
+    };
+    match &mut ent.specific {
+        EntityType::Line(l) => {
+            shift_pt(&mut l.p1);
+            shift_pt(&mut l.p2);
+        }
+        EntityType::Circle(c) => shift_pt(&mut c.center),
+        EntityType::Arc(a) => shift_pt(&mut a.center),
+        EntityType::LwPolyline(pl) => {
+            for v in &mut pl.vertices {
+                v.x += dx;
+                v.y += dy;
+            }
+        }
+        EntityType::Text(t) => shift_pt(&mut t.location),
+        EntityType::Insert(ins) => shift_pt(&mut ins.location),
+        EntityType::ModelPoint(p) => shift_pt(&mut p.location),
+        EntityType::AttributeDefinition(ad) => shift_pt(&mut ad.location),
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_block_rename_or_replace(
+    drawing: &mut Drawing,
+    block_hatches: &mut BTreeMap<String, Vec<RawHatchEntity>>,
+    block_unsupported: &mut BTreeMap<String, Vec<RawPreservedEntity>>,
+    block_order: &mut BTreeMap<String, Vec<DxfOrderedEntityToken>>,
+    sub_action: &str,
+    old_block_name: &str,
+    new_block_name: &str,
+    target_insert_handles: Option<&[String]>,
+    purge_old_block_if_unreferenced: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    match sub_action {
+        "rename_definition" => {
+            if drawing
+                .blocks()
+                .any(|b| b.name.eq_ignore_ascii_case(new_block_name))
+            {
+                return Err(DxfError::MutationError(format!(
+                    "Target block '{new_block_name}' already exists"
+                )));
+            }
+            let blk = drawing
+                .blocks_mut()
+                .find(|b| b.name.eq_ignore_ascii_case(old_block_name))
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!("Block '{old_block_name}' not found"))
+                })?;
+            let actual_old = blk.name.clone();
+            blk.name = new_block_name.to_string();
+
+            if let Some(v) = block_hatches.remove(&actual_old) {
+                block_hatches.insert(new_block_name.to_string(), v);
+            }
+            if let Some(v) = block_unsupported.remove(&actual_old) {
+                block_unsupported.insert(new_block_name.to_string(), v);
+            }
+            if let Some(v) = block_order.remove(&actual_old) {
+                block_order.insert(new_block_name.to_string(), v);
+            }
+
+            for e in drawing.entities_mut() {
+                if let EntityType::Insert(ref mut ins) = e.specific {
+                    if ins.name.eq_ignore_ascii_case(&actual_old) {
+                        ins.name = new_block_name.to_string();
+                    }
+                }
+            }
+            for b in drawing.blocks_mut() {
+                for e in &mut b.entities {
+                    if let EntityType::Insert(ref mut ins) = e.specific {
+                        if ins.name.eq_ignore_ascii_case(&actual_old) {
+                            ins.name = new_block_name.to_string();
+                        }
+                    }
+                }
+            }
+            modified.push(format!("BLOCK:{new_block_name}"));
+        }
+        "replace_references" => {
+            let canonical_new = drawing
+                .blocks()
+                .find(|b| b.name.eq_ignore_ascii_case(new_block_name))
+                .map(|b| b.name.clone())
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!(
+                        "Replacement block '{new_block_name}' not found"
+                    ))
+                })?;
+            let filter: Option<BTreeSet<String>> =
+                target_insert_handles.map(|hs| hs.iter().map(|h| normalize_handle(h)).collect());
+            for e in drawing.entities_mut() {
+                let h = format!("{:X}", e.common.handle.0);
+                if filter.as_ref().is_some_and(|f| !f.contains(&h)) {
+                    continue;
+                }
+                if let EntityType::Insert(ref mut ins) = e.specific {
+                    if ins.name.eq_ignore_ascii_case(old_block_name) {
+                        ins.name = canonical_new.clone();
+                        modified.push(h);
+                    }
+                }
+            }
+            if purge_old_block_if_unreferenced {
+                let still_used = drawing.entities().any(|e| {
+                    matches!(&e.specific, EntityType::Insert(ins) if ins.name.eq_ignore_ascii_case(old_block_name))
+                });
+                if !still_used {
+                    let rem_idx = drawing
+                        .blocks()
+                        .position(|b| b.name.eq_ignore_ascii_case(old_block_name));
+                    if let Some(idx) = rem_idx {
+                        if let Some(rem) = drawing.remove_block(idx) {
+                            block_hatches.remove(&rem.name);
+                            block_unsupported.remove(&rem.name);
+                            block_order.remove(&rem.name);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_block_attribute_edit_or_sync(
+    drawing: &mut Drawing,
+    inv_scale: f64,
+    updates: Option<&[DxfBlockAttributeUpdate]>,
+    attsync_block_names: Option<&[String]>,
+    fail_on_missing_tag: bool,
+    created: &mut Vec<String>,
+    modified: &mut Vec<String>,
+    erased: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    if let Some(ups) = updates {
+        for upd in ups {
+            let nh = normalize_handle(&upd.handle);
+            let ent = drawing
+                .entities_mut()
+                .find(|e| format!("{:X}", e.common.handle.0) == nh)
+                .ok_or_else(|| {
+                    DxfError::MutationError(format!(
+                        "BlockReference handle '{}' not found",
+                        upd.handle
+                    ))
+                })?;
+            let EntityType::Insert(ref mut ins) = ent.specific else {
+                return Err(DxfError::MutationError(format!(
+                    "Handle '{}' is not an INSERT block reference",
+                    upd.handle
+                )));
+            };
+            for (tag, val) in &upd.attributes {
+                if let Some(att) = ins
+                    .attributes_mut()
+                    .find(|a| a.attribute_tag.eq_ignore_ascii_case(tag))
+                {
+                    att.value = val.clone();
+                } else if fail_on_missing_tag {
+                    return Err(DxfError::MutationError(format!(
+                        "Attribute tag '{tag}' missing on INSERT '{}'",
+                        upd.handle
+                    )));
+                }
+            }
+            modified.push(nh);
+        }
+    }
+
+    if let Some(bnames) = attsync_block_names {
+        let block_attdefs: BTreeMap<String, Vec<AttributeDefinition>> = drawing
+            .blocks()
+            .filter(|b| bnames.iter().any(|n| n.eq_ignore_ascii_case(&b.name)))
+            .map(|b| {
+                let ads = b
+                    .entities
+                    .iter()
+                    .filter_map(|e| match &e.specific {
+                        EntityType::AttributeDefinition(ad) => Some(ad.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (b.name.to_ascii_uppercase(), ads)
+            })
+            .collect();
+
+        let indices_to_sync: Vec<usize> = drawing
+            .entities()
+            .enumerate()
+            .filter_map(|(i, e)| match &e.specific {
+                EntityType::Insert(ins)
+                    if block_attdefs.contains_key(&ins.name.to_ascii_uppercase()) =>
+                {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .collect();
+
+        for idx in indices_to_sync.into_iter().rev() {
+            let Some(orig_ent) = drawing.remove_entity(idx) else {
+                continue;
+            };
+            let old_h = format!("{:X}", orig_ent.common.handle.0);
+            let EntityType::Insert(orig_ins) = orig_ent.specific else {
+                continue;
+            };
+            let Some(ads) = block_attdefs.get(&orig_ins.name.to_ascii_uppercase()) else {
+                continue;
+            };
+            let existing_vals: BTreeMap<String, String> = orig_ins
+                .attributes()
+                .map(|a| (a.attribute_tag.to_ascii_uppercase(), a.value.clone()))
+                .collect();
+            let mut synced = Insert {
+                name: orig_ins.name.clone(),
+                location: orig_ins.location.clone(),
+                x_scale_factor: orig_ins.x_scale_factor,
+                y_scale_factor: orig_ins.y_scale_factor,
+                z_scale_factor: orig_ins.z_scale_factor,
+                rotation: orig_ins.rotation,
+                ..Default::default()
+            };
+            for ad in ads {
+                let preserved = existing_vals
+                    .get(&ad.text_tag.to_ascii_uppercase())
+                    .cloned()
+                    .unwrap_or_else(|| ad.value.clone());
+                synced.add_attribute(
+                    drawing,
+                    Attribute {
+                        attribute_tag: ad.text_tag.clone(),
+                        value: preserved,
+                        location: Point::new(
+                            orig_ins.location.x + ad.location.x,
+                            orig_ins.location.y + ad.location.y,
+                            orig_ins.location.z + ad.location.z,
+                        ),
+                        text_height: if ad.text_height > 0.0 {
+                            ad.text_height
+                        } else {
+                            0.25 * inv_scale
+                        },
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut replacement = Entity::new(EntityType::Insert(synced));
+            replacement.common = orig_ent.common;
+            replacement.common.handle = dxf::Handle(0);
+            let new_h = ensure_unique_handles_on_add(drawing, replacement);
+            erased.push(old_h);
+            created.push(new_h);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_wblock_export(
+    drawing: &Drawing,
+    workspace: Option<&Path>,
+    inv_scale: f64,
+    block_name: Option<&str>,
+    source_handles: Option<&[String]>,
+    base_point_m: Option<[f64; 3]>,
+    target_file_path: &str,
+    overwrite: bool,
+    modified: &mut Vec<String>,
+) -> Result<(), DxfError> {
+    let dest = if let Some(ws) = workspace {
+        resolve_safe_workspace_path(ws, target_file_path)
+            .map_err(|e| DxfError::MutationError(format!("Workspace path check failed: {e}")))?
+    } else {
+        let p = Path::new(target_file_path);
+        if p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(DxfError::MutationError(
+                "WblockExport target_file_path must be a clean relative workspace path".into(),
+            ));
+        }
+        p.to_path_buf()
+    };
+    if dest.exists() && !overwrite {
+        return Err(DxfError::MutationError(format!(
+            "WblockExport target '{}' already exists and overwrite=false",
+            dest.display()
+        )));
+    }
+
+    let mut out_doc = Drawing::new();
+    out_doc.header.version = AcadVersion::R2000;
+    out_doc.header.default_drawing_units = drawing.header.default_drawing_units;
+    for l in drawing.layers() {
+        if !out_doc
+            .layers()
+            .any(|el| el.name.eq_ignore_ascii_case(&l.name))
+        {
+            out_doc.add_layer(l.clone());
+        }
+    }
+
+    let bp = base_point_m.unwrap_or([0.0, 0.0, 0.0]);
+    let bp_raw = pt_raw(&bp, inv_scale);
+    if let Some(bn) = block_name {
+        let blk = drawing
+            .blocks()
+            .find(|b| b.name.eq_ignore_ascii_case(bn))
+            .ok_or_else(|| DxfError::MutationError(format!("Block '{bn}' not found")))?;
+        for e in &blk.entities {
+            let mut cloned = e.clone();
+            cloned.common.handle = dxf::Handle(0);
+            shift_entity_raw(
+                &mut cloned,
+                -blk.base_point.x - bp_raw.x,
+                -blk.base_point.y - bp_raw.y,
+                -blk.base_point.z - bp_raw.z,
+            );
+            let _ = ensure_unique_handles_on_add(&mut out_doc, cloned);
+        }
+    } else if let Some(hs) = source_handles {
+        for h in hs {
+            let nh = normalize_handle(h);
+            let ent = drawing
+                .entities()
+                .find(|e| format!("{:X}", e.common.handle.0) == nh)
+                .ok_or_else(|| DxfError::MutationError(format!("Source handle '{h}' not found")))?;
+            let mut cloned = ent.clone();
+            cloned.common.handle = dxf::Handle(0);
+            shift_entity_raw(&mut cloned, -bp_raw.x, -bp_raw.y, -bp_raw.z);
+            let _ = ensure_unique_handles_on_add(&mut out_doc, cloned);
+        }
+    }
+
+    let mut bytes = Vec::new();
+    out_doc.save(&mut bytes)?;
+    write_file_atomically(&dest, &bytes).map_err(|e| {
+        DxfError::ExportError(format!(
+            "Failed writing Wblock DXF '{}': {e}",
+            dest.display()
+        ))
+    })?;
+    let _ = load_dxf_document(&dest)?;
+    modified.push(format!("WBLOCK:{target_file_path}"));
+    Ok(())
 }

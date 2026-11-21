@@ -25,6 +25,10 @@ public static partial class AutoCadInspectorH3
         request.Validate();
 
 #if AUTOCAD_SDK_AVAILABLE
+        if (request.Action == "block_attribute_extract_bom")
+        {
+            return MeasureBlockAttributeExtractBom(instanceId, request, editCounters);
+        }
         Document targetDoc = ResolveTargetDocument(request.DocumentId, requireActive: false);
         Database db = targetDoc.Database;
         string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);
@@ -120,6 +124,10 @@ public static partial class AutoCadInspectorH3
         int limit = request.Validate();
 
 #if AUTOCAD_SDK_AVAILABLE
+        if (request.Action == "layer_usage_and_orphan_audit")
+        {
+            return QaLayerUsageAndOrphanAudit(instanceId, request, editCounters, limit);
+        }
         Document targetDoc = ResolveTargetDocument(request.DocumentId, requireActive: false);
         Database db = targetDoc.Database;
         string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);

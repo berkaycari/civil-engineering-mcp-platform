@@ -716,6 +716,22 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 return DispatchTypedBridgeCommand<AutoCadQaAndCompareRequest, AutoCadQaAndCompareResponse>(
                     request, threadId, _session.QaAndCompare);
 
+            case BridgeProtocolConstants.CmdLayerStylePreview:
+                return DispatchTypedBridgeCommand<AutoCadLayerStylePreviewRequest, AutoCadLayerStylePreviewResponse>(
+                    request, threadId, _session.PreviewLayerStyle);
+
+            case BridgeProtocolConstants.CmdLayerStyleApply:
+                return DispatchTypedBridgeCommand<AutoCadLayerStyleApplyRequest, AutoCadLayerStyleApplyResponse>(
+                    request, threadId, _session.ApplyLayerStyle);
+
+            case BridgeProtocolConstants.CmdBlockXrefPreview:
+                return DispatchTypedBridgeCommand<AutoCadBlockXrefPreviewRequest, AutoCadBlockXrefPreviewResponse>(
+                    request, threadId, _session.PreviewBlockXref);
+
+            case BridgeProtocolConstants.CmdBlockXrefApply:
+                return DispatchTypedBridgeCommand<AutoCadBlockXrefApplyRequest, AutoCadBlockXrefApplyResponse>(
+                    request, threadId, _session.ApplyBlockXref);
+
             default:
                 throw new HostExecutionException(
                     "ERR_UNSUPPORTED_BRIDGE_COMMAND",

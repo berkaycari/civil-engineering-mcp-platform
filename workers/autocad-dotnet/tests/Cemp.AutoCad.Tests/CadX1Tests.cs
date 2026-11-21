@@ -74,8 +74,8 @@ internal static class CadX1Tests
         var cleanVer = AutoCadPostconditionVerifier.Verify(cleanManifest, new DictReadback(pre), 6);
         Require(cleanVer.Verified && cleanVer.MissingFieldCount == 0 && cleanVer.CheckedPostconditions == 3, "Clean overkill verification passes");
 
-        // 4. WorkerHost end-to-end IPC dispatch & advertised capabilities == 14
-        Require(AutoCadWorkerHost.GetAdvertisedCapabilities().Count == 14, "Expected 14 advertised AutoCAD worker capabilities");
+        // 4. WorkerHost end-to-end IPC dispatch & advertised capabilities == 18
+        Require(AutoCadWorkerHost.GetAdvertisedCapabilities().Count == 18, "Expected 18 advertised AutoCAD worker capabilities");
         string tmpDir = Path.Combine(Path.GetTempPath(), $"cemp_cadx1_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tmpDir);
         try

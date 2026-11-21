@@ -246,6 +246,67 @@ internal sealed class FakeDrawingSession : IDrawingSession
             IsClean = true
         };
     }
+
+    public AutoCadLayerStylePreviewResponse PreviewLayerStyle(AutoCadLayerStylePreviewRequest request)
+    {
+        request.Validate();
+        return new AutoCadLayerStylePreviewResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DrawingStateDigest = "testdigest123456",
+            PlanSha256 = "0".PadRight(64, '0'),
+            PreviewToken = "ptok.v1.mock_ls.sig",
+            TokenExpiresUtc = DateTime.UtcNow.AddMinutes(5).ToString("O"),
+            PlannedOperations = request.Operations.Count,
+            DiffSummary = $"Fake preview {request.Operations.Count} layer/style op(s)"
+        };
+    }
+
+    public AutoCadLayerStyleApplyResponse ApplyLayerStyle(AutoCadLayerStyleApplyRequest request)
+    {
+        request.Validate();
+        return new AutoCadLayerStyleApplyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId,
+            TransactionState = "committed",
+            ReadbackVerified = true,
+            AffectedCount = request.Operations.Count,
+            UpdatedDrawingStateDigest = "testdigest123456_updated",
+            Results = request.Operations.Select(o => $"fake {o.Op}").ToList()
+        };
+    }
+
+    public AutoCadBlockXrefPreviewResponse PreviewBlockXref(AutoCadBlockXrefPreviewRequest request)
+    {
+        request.Validate();
+        return new AutoCadBlockXrefPreviewResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId ?? ActiveDocumentId ?? "doc-fake-1",
+            DrawingStateDigest = "testdigest123456",
+            PlanSha256 = "0".PadRight(64, '0'),
+            PreviewToken = "ptok.v1.mock_bx.sig",
+            TokenExpiresUtc = DateTime.UtcNow.AddMinutes(5).ToString("O"),
+            PlannedOperations = request.Operations.Count,
+            DiffSummary = $"Fake preview {request.Operations.Count} block/xref op(s)"
+        };
+    }
+
+    public AutoCadBlockXrefApplyResponse ApplyBlockXref(AutoCadBlockXrefApplyRequest request)
+    {
+        request.Validate();
+        return new AutoCadBlockXrefApplyResponse
+        {
+            InstanceId = InstanceId,
+            DocumentId = request.DocumentId,
+            TransactionState = "committed",
+            ReadbackVerified = true,
+            UpdatedDrawingStateDigest = "testdigest123456_updated",
+            Results = request.Operations.Select(o => $"fake {o.Op}").ToList()
+        };
+    }
 }
 
 internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
@@ -305,7 +366,8 @@ public static class Program
             ("H3Cf7BOffsetVerificationSuite", TestH3Cf7BOffsetVerificationAsync),
             ("H3Cf7CStrictMissingFieldReadbackSuite", TestH3Cf7CStrictMissingFieldReadbackAsync),
             ("H3Cf7EAuditFreshnessAndStaleProtectionSuite", TestH3Cf7EAuditFreshnessAndStaleProtectionAsync),
-            ("CadX1GeometrySolverPostconditionAndIpcSuite", CadX1Tests.RunAsync)
+            ("CadX1GeometrySolverPostconditionAndIpcSuite", CadX1Tests.RunAsync),
+            ("CadX2LayerStyleBlockXrefAndDocUtilitiesSuite", CadX2Tests.RunAsync)
         };
 
         int passed = 0;

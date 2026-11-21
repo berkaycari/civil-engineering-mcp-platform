@@ -62,4 +62,12 @@ public interface IDrawingSession
     AutoCadMeasureAndAnalyzeResponse MeasureAndAnalyze(AutoCadMeasureAndAnalyzeRequest request);
 
     AutoCadQaAndCompareResponse QaAndCompare(AutoCadQaAndCompareRequest request);
+
+    AutoCadLayerStylePreviewResponse PreviewLayerStyle(AutoCadLayerStylePreviewRequest request);
+
+    AutoCadLayerStyleApplyResponse ApplyLayerStyle(AutoCadLayerStyleApplyRequest request);
+
+    AutoCadBlockXrefPreviewResponse PreviewBlockXref(AutoCadBlockXrefPreviewRequest request);
+
+    AutoCadBlockXrefApplyResponse ApplyBlockXref(AutoCadBlockXrefApplyRequest request);
 }
