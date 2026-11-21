@@ -34,8 +34,9 @@ internal static class CadX4Tests
         Require(caps.Count == 21, $"Expected 21 worker capabilities, got {caps.Count}");
         Require(caps.Any(c => c.Id == WorkerProtocolConstants.CapLayoutViewportPreview && !c.RequiresApproval), "CapLayoutViewportPreview advertised read-only");
         Require(caps.Any(c => c.Id == WorkerProtocolConstants.CapLayoutViewportApply && c.RequiresApproval), "CapLayoutViewportApply advertised approval-gated");
-        Require(AutoCadDocumentLifecycleRequest.AllowedActions.Count == 16, $"Expected 16 doc actions, got {AutoCadDocumentLifecycleRequest.AllowedActions.Count}");
+        Require(AutoCadDocumentLifecycleRequest.AllowedActions.Count == 17, $"Expected 17 doc actions, got {AutoCadDocumentLifecycleRequest.AllowedActions.Count}");
         Require(AutoCadDocumentLifecycleRequest.AllowedActions.Contains("named_view_manage"), "named_view_manage present in AllowedActions");
+        Require(AutoCadDocumentLifecycleRequest.AllowedActions.Contains("checkpoint_manage"), "checkpoint_manage present in AllowedActions");
 
         // 2. Scale ratio & viewport model bbox math
         var (csMeters, lblM) = CadX4ValidationHelper.ParseScaleRatio("1:50", null, 6);

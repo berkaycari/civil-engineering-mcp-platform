@@ -574,6 +574,21 @@ pub struct AutocadDocumentLifecycleParams {
     pub view_bbox: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub associated_layer_state: Option<String>,
+    // CAD-X6 (#84) checkpoint_manage fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_target_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     /// Optional workspace DXF fallback path (never forwarded to C# worker).
     #[serde(default, skip_serializing)]
     pub dxf_fallback_path: Option<String>,
@@ -776,6 +791,14 @@ fn contain_document_lifecycle_path(
             .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
         resolved.file_path = Some(safe.to_string_lossy().into_owned());
     }
+    if req.action == "checkpoint_manage" {
+        resolved.workspace_root = Some(workspace.display().to_string());
+        if let Some(ref raw_restore) = req.restore_target_path {
+            let safe_restore = resolve_safe_workspace_path(workspace, raw_restore)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            resolved.restore_target_path = Some(safe_restore.to_string_lossy().into_owned());
+        }
+    }
     if let Some(ref raw_tpl) = req.template_file_path {
         let safe = resolve_safe_workspace_path(workspace, raw_tpl)
             .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
@@ -892,6 +915,60 @@ pub async fn preview_autocad_document_workflow_with_slot(
         }
     }
 
+    if params.action == "checkpoint_manage" {
+        if let Some(ref raw_dxf) = params.dxf_fallback_path {
+            let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            let cp_action = params.checkpoint_action.clone().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    "ERR_INVALID_CHECKPOINT_ACTION: checkpoint_manage requires checkpoint_action"
+                        .into(),
+                )
+            })?;
+            let preview = cemp_dxf::preview_dxf_checkpoint_manage(
+                &safe_dxf,
+                Some(workspace),
+                &cemp_dxf::DxfCheckpointManagePreviewRequest {
+                    checkpoint_action: cp_action,
+                    doc_id: params.doc_id.clone(),
+                    checkpoint_id: params.checkpoint_id.clone(),
+                    label: params.label.clone(),
+                    note: params.note.clone(),
+                    restore_target_path: params.restore_target_path.clone(),
+                    overwrite: params.overwrite.unwrap_or(false),
+                    expected_source_fingerprint: None,
+                    project_id: params.project_id.clone(),
+                    project_revision: params
+                        .project_revision
+                        .as_deref()
+                        .and_then(|s| s.parse::<u64>().ok()),
+                },
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_PREVIEW.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return Ok(serde_json::json!({
+                "mode": "dxf_fallback",
+                "action": "checkpoint_manage",
+                "drawing_fingerprint": preview.source_fingerprint,
+                "preview_token": preview.preview_token,
+                "plan_sha256": preview.plan_sha256,
+                "doc_id": preview.doc_id,
+                "checkpoint_root_dir": preview.checkpoint_root_dir,
+                "resolved_checkpoint_id": preview.resolved_checkpoint_id,
+                "snapshot_sha256": preview.snapshot_sha256,
+                "restore_target_path": preview.restore_target_path,
+                "checkpoints": preview.checkpoints,
+                "diff_summary": preview.diff_summary,
+                "warnings": preview.warnings,
+            }));
+        }
+    }
+
     let contained = contain_document_lifecycle_path(workspace, params)?;
     execute_autocad_worker_json(
         workspace,
@@ -974,6 +1051,65 @@ pub async fn apply_autocad_document_workflow_with_slot(
                 "readback_verified": apply_report.readback_verified,
                 "updated_drawing_fingerprint": apply_report.final_fingerprint.unwrap_or(apply_report.source_fingerprint),
                 "named_views": named_views,
+            }));
+        }
+    }
+
+    if params.request.action == "checkpoint_manage" {
+        if let Some(ref raw_dxf) = params.request.dxf_fallback_path {
+            let safe_dxf = resolve_safe_workspace_path(workspace, raw_dxf)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+            let cp_action = params.request.checkpoint_action.clone().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_APPLY.to_string(),
+                    "ERR_INVALID_CHECKPOINT_ACTION: checkpoint_manage requires checkpoint_action"
+                        .into(),
+                )
+            })?;
+            let applied = cemp_dxf::apply_dxf_checkpoint_manage(
+                &safe_dxf,
+                Some(workspace),
+                &cemp_dxf::DxfCheckpointManageApplyRequest {
+                    checkpoint_action: cp_action,
+                    doc_id: params.request.doc_id.clone(),
+                    checkpoint_id: params.request.checkpoint_id.clone(),
+                    label: params.request.label.clone(),
+                    note: params.request.note.clone(),
+                    restore_target_path: params.request.restore_target_path.clone(),
+                    overwrite: params.request.overwrite.unwrap_or(false),
+                    expected_source_fingerprint: params.expected_drawing_state_digest.clone(),
+                    preview_token: params.preview_token.clone(),
+                    approved: params.approved,
+                    approval_reference: params.approval_reference.clone(),
+                    project_id: params.request.project_id.clone(),
+                    project_revision: params
+                        .request
+                        .project_revision
+                        .as_deref()
+                        .and_then(|s| s.parse::<u64>().ok()),
+                },
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DOCUMENT_APPLY.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return Ok(serde_json::json!({
+                "mode": "dxf_fallback",
+                "action": "checkpoint_manage",
+                "succeeded": applied.committed,
+                "doc_id": applied.doc_id,
+                "checkpoint_action": applied.checkpoint_action,
+                "checkpoint_id": applied.checkpoint_id,
+                "snapshot_file_path": applied.snapshot_file_path,
+                "snapshot_sha256": applied.snapshot_sha256,
+                "pre_restore_backup_checkpoint_id": applied.pre_restore_backup_checkpoint_id,
+                "pre_restore_backup_sha256": applied.pre_restore_backup_sha256,
+                "restored_target_path": applied.restored_target_path,
+                "updated_drawing_fingerprint": applied.post_operation_fingerprint,
+                "checkpoints": applied.checkpoints,
+                "summary": applied.verification_summary,
             }));
         }
     }
@@ -1299,6 +1435,41 @@ pub struct AutocadQaAndCompareParams {
     pub layer_filter: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_gap_search_distance: Option<f64>,
+    // CAD-X6 (#79, #80, #81, #83)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_titleblock_tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titleblock_block_pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_layer_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_bylayer_color: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_bylayer_linetype: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_bylayer_lineweight: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_text_styles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_dim_styles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_text_heights: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag_layer_zero_geometry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag_defpoints_geometry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_dimlfac: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement_tolerance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag_any_text_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unchanged: Option<bool>,
 }
 
 impl Default for AutocadQaAndCompareParams {
@@ -1321,6 +1492,23 @@ impl Default for AutocadQaAndCompareParams {
             inner_island_handles: None,
             layer_filter: None,
             max_gap_search_distance: None,
+            required_titleblock_tags: None,
+            titleblock_block_pattern: None,
+            allowed_layer_regex: None,
+            require_bylayer_color: None,
+            require_bylayer_linetype: None,
+            require_bylayer_lineweight: None,
+            allowed_text_styles: None,
+            allowed_dim_styles: None,
+            allowed_text_heights: None,
+            flag_layer_zero_geometry: None,
+            flag_defpoints_geometry: None,
+            expected_dimlfac: None,
+            measurement_tolerance: None,
+            flag_any_text_override: None,
+            baseline_file_path: None,
+            target_file_path: None,
+            include_unchanged: None,
         }
     }
 }
@@ -1356,6 +1544,40 @@ struct AutocadQaAndCompareWorkerRequest<'a> {
     layer_filter: Option<&'a Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_gap_search_distance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required_titleblock_tags: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    titleblock_block_pattern: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_layer_regex: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    require_bylayer_color: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    require_bylayer_linetype: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    require_bylayer_lineweight: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_text_styles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_dim_styles: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_text_heights: Option<&'a Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flag_layer_zero_geometry: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flag_defpoints_geometry: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_dimlfac: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    measurement_tolerance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flag_any_text_override: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_file_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_file_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_unchanged: Option<bool>,
 }
 
 fn parse_extend_mode(raw: Option<&str>) -> Result<ExtendMode, AutocadWorkflowError> {
@@ -1902,10 +2124,38 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
         "topology_gaps_overlaps_and_collisions"
             | "layer_usage_and_orphan_audit"
             | "boundary_validate_closure_and_islands"
+            | "drawing_preflight_and_completeness"
+            | "standards_and_bylayer_audit"
+            | "dimension_measurement_truth_audit"
+            | "drawing_diff_revisions"
     ) {
         return Err(AutocadWorkflowError::OperationFailed(
             CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
             format!("Unsupported QA action '{}'", params.action),
+        ));
+    }
+
+    let safe_baseline = if let Some(ref bp) = params.baseline_file_path {
+        Some(
+            resolve_safe_workspace_path(workspace, bp)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let safe_target = if let Some(ref tp) = params.target_file_path {
+        Some(
+            resolve_safe_workspace_path(workspace, tp)
+                .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+
+    if params.action == "drawing_diff_revisions" && safe_baseline.is_none() {
+        return Err(AutocadWorkflowError::OperationFailed(
+            CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+            "drawing_diff_revisions requires workspace-contained baseline_file_path.".into(),
         ));
     }
 
@@ -1950,6 +2200,98 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
                 &safe_dxf,
                 unit_override,
                 params.include_empty_only.unwrap_or(false),
+                limit_i32 as usize,
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
+        if params.action == "drawing_preflight_and_completeness" {
+            let report = cemp_dxf::audit_dxf_drawing_preflight_and_completeness(
+                &safe_dxf,
+                unit_override,
+                params.required_titleblock_tags.as_deref().unwrap_or(&[]),
+                params.titleblock_block_pattern.as_deref(),
+                limit_i32 as usize,
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
+        if params.action == "standards_and_bylayer_audit" {
+            let opts = cemp_dxf::DxfStandardsAuditOptions {
+                layer_filters: params
+                    .layer_filter
+                    .clone()
+                    .unwrap_or_else(|| params.layer.iter().cloned().collect()),
+                allowed_layer_regex: params.allowed_layer_regex.clone(),
+                require_bylayer_color: params.require_bylayer_color.unwrap_or(true),
+                require_bylayer_linetype: params.require_bylayer_linetype.unwrap_or(true),
+                require_bylayer_lineweight: params.require_bylayer_lineweight.unwrap_or(true),
+                allowed_text_styles: params.allowed_text_styles.clone().unwrap_or_default(),
+                allowed_dim_styles: params.allowed_dim_styles.clone().unwrap_or_default(),
+                allowed_text_heights_m: params.allowed_text_heights.clone().unwrap_or_default(),
+                flag_layer_zero_geometry: params.flag_layer_zero_geometry.unwrap_or(true),
+                flag_defpoints_geometry: params.flag_defpoints_geometry.unwrap_or(true),
+                limit: limit_i32 as usize,
+            };
+            let report = cemp_dxf::audit_dxf_standards_and_bylayer(&safe_dxf, unit_override, &opts)
+                .map_err(|e| {
+                    AutocadWorkflowError::OperationFailed(
+                        CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                        e.to_string(),
+                    )
+                })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
+        if params.action == "dimension_measurement_truth_audit" {
+            let report = cemp_dxf::audit_dxf_dimension_measurement_truth(
+                &safe_dxf,
+                unit_override,
+                params.expected_dimlfac.unwrap_or(1.0),
+                params.measurement_tolerance.unwrap_or(1e-3),
+                params.flag_any_text_override.unwrap_or(true),
+                limit_i32 as usize,
+            )
+            .map_err(|e| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                    e.to_string(),
+                )
+            })?;
+            return serde_json::to_value(report)
+                .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
+        }
+
+        if params.action == "drawing_diff_revisions" {
+            let base_p = safe_baseline.as_deref().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.to_string(),
+                    "drawing_diff_revisions requires baseline_file_path.".into(),
+                )
+            })?;
+            let targ_p = safe_target.as_deref().unwrap_or(&safe_dxf);
+            let report = cemp_dxf::diff_dxf_drawings(
+                base_p,
+                unit_override,
+                targ_p,
+                unit_override,
+                params.measurement_tolerance.unwrap_or(1e-4),
+                params.include_unchanged.unwrap_or(false),
                 limit_i32 as usize,
             )
             .map_err(|e| {
@@ -2012,6 +2354,13 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
             .map_err(|e| AutocadWorkflowError::Serialization(e.to_string()));
     }
 
+    let safe_baseline_str = safe_baseline
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let safe_target_str = safe_target
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+
     let worker_payload = AutocadQaAndCompareWorkerRequest {
         instance_id: params.instance_id.as_deref(),
         document_id: params.document_id.as_deref(),
@@ -2028,6 +2377,23 @@ pub async fn qa_and_compare_autocad_workflow_with_slot(
         inner_island_handles: params.inner_island_handles.as_ref(),
         layer_filter: params.layer_filter.as_ref(),
         max_gap_search_distance: params.max_gap_search_distance,
+        required_titleblock_tags: params.required_titleblock_tags.as_ref(),
+        titleblock_block_pattern: params.titleblock_block_pattern.as_deref(),
+        allowed_layer_regex: params.allowed_layer_regex.as_deref(),
+        require_bylayer_color: params.require_bylayer_color,
+        require_bylayer_linetype: params.require_bylayer_linetype,
+        require_bylayer_lineweight: params.require_bylayer_lineweight,
+        allowed_text_styles: params.allowed_text_styles.as_ref(),
+        allowed_dim_styles: params.allowed_dim_styles.as_ref(),
+        allowed_text_heights: params.allowed_text_heights.as_ref(),
+        flag_layer_zero_geometry: params.flag_layer_zero_geometry,
+        flag_defpoints_geometry: params.flag_defpoints_geometry,
+        expected_dimlfac: params.expected_dimlfac,
+        measurement_tolerance: params.measurement_tolerance,
+        flag_any_text_override: params.flag_any_text_override,
+        baseline_file_path: safe_baseline_str.as_deref(),
+        target_file_path: safe_target_str.as_deref(),
+        include_unchanged: params.include_unchanged,
     };
     execute_autocad_worker_json(
         workspace,

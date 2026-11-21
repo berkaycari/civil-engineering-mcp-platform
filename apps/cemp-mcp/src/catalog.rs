@@ -1303,7 +1303,7 @@ const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 50] = [
     ),
 ];
 
-const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 16] = [
+const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 17] = [
     (
         "open",
         "action=open",
@@ -1383,6 +1383,11 @@ const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 16] = [
         "named_view_manage",
         "action=named_view_manage",
         "List, save, restore to active ModelSpace view, or delete 2D WCS named views in ViewTable with optional LayerState",
+    ),
+    (
+        "checkpoint_manage",
+        "action=checkpoint_manage",
+        "Create, list, and restore (restore_as_copy or restore_in_place with mandatory pre-restore backup) SHA-256-verified drawing checkpoints",
     ),
 ];
 
@@ -2243,13 +2248,17 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_autocad_measure_and_analyze"),
-        summary: "Read-only 2D topology QA audit, layer usage/orphan audit, and closed boundary/island validation in live AutoCAD 2027 or workspace DXF fallback.",
+        summary: "Read-only 2D topology QA, layer usage/orphan audit, boundary closure validation, drawing preflight completeness, standards/ByLayer compliance, dimension truth audit, and revision diff in live AutoCAD 2027 or workspace DXF fallback.",
         preconditions: &["Provide live AutoCAD context (`instance_id`/`document_id`) or a workspace-contained `dxf_fallback_path`."],
-        tags: &["cad", "autocad", "dxf", "qa", "topology", "layer", "orphan", "boundary", "cad-x1", "cad-x2", "cad-x3"],
+        tags: &["cad", "autocad", "dxf", "qa", "topology", "layer", "orphan", "boundary", "preflight", "standards", "bylayer", "dimension", "diff", "cad-x1", "cad-x2", "cad-x3", "cad-x6"],
         operations: op_list("cemp_autocad_qa_and_compare", ToolRiskClass::ReadOnly, &[
             ("autocad.drawing.qa_and_compare.topology_gaps_overlaps_and_collisions", "action=topology_gaps_overlaps_and_collisions", "Audit 2D geometry for exact/reversed duplicates, collinear overlaps, near-gaps, dangling overshoots, and text/dimension collisions", &["qa", "topology", "gap", "overlap", "collision"]),
             ("autocad.drawing.qa_and_compare.layer_usage_and_orphan_audit", "action=layer_usage_and_orphan_audit", "Audit per-layer ModelSpace/PaperSpace/Block counts, purgeable empty layers, block-referenced layers, and DEFPOINTS/layer 0 hygiene", &["qa", "layer", "orphan", "purge", "cad-x2"]),
             ("autocad.drawing.qa_and_compare.boundary_validate_closure_and_islands", "action=boundary_validate_closure_and_islands", "Validate boundary loop watertightness, open gap locations, self-intersections, island containment, and net area", &["qa", "boundary", "watertight", "hatch", "cad-x3"]),
+            ("autocad.drawing.qa_and_compare.drawing_preflight_and_completeness", "action=drawing_preflight_and_completeness", "Comprehensive non-mutating drawing preflight audit with explicit qa_coverage ledger across units, XREFs, block cycles, proxies/unsupported entities, viewports, spatial outliers, and titleblock attributes", &["qa", "preflight", "completeness", "coverage", "xref", "cad-x6"]),
+            ("autocad.drawing.qa_and_compare.standards_and_bylayer_audit", "action=standards_and_bylayer_audit", "Audit layer naming regex, layer 0/DEFPOINTS placement, ByLayer Color/Linetype/LineWeight (-1 vs -2/-3/explicit), text styles/heights, and dimstyles", &["qa", "standards", "bylayer", "lineweight", "layer", "cad-x6"]),
+            ("autocad.drawing.qa_and_compare.dimension_measurement_truth_audit", "action=dimension_measurement_truth_audit", "Audit dimension definition-point geometric truth vs actual measurement, DIMLFAC tampering, manual text overrides, and numeric disagreements", &["qa", "dimension", "truth", "dimlfac", "override", "cad-x6"]),
+            ("autocad.drawing.qa_and_compare.drawing_diff_revisions", "action=drawing_diff_revisions", "Compare two drawing revisions (DWG/DXF vs baseline) by SHA-256, handle matching, and spatial signature reconciliation", &["qa", "diff", "revisions", "compare", "cad-x6"]),
         ]),
     }));
 

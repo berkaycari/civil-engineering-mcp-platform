@@ -417,7 +417,8 @@ public static class Program
             ("CadX2LayerStyleBlockXrefAndDocUtilitiesSuite", CadX2Tests.RunAsync),
             ("CadX3SelectionAnnotationsTablesHatchesSuite", CadX3Tests.RunAsync),
             ("CadX4LayoutViewportPlotAndNamedViewsSuite", CadX4Tests.RunAsync),
-            ("CadX5MeasurementsSectionPropsAndCrosscheckSuite", CadX5Tests.RunAsync)
+            ("CadX5MeasurementsSectionPropsAndCrosscheckSuite", CadX5Tests.RunAsync),
+            ("CadX6QaStandardsDimensionTruthDiffAndCheckpointsSuite", CadX6Tests.RunAsync)
         };
 
         int passed = 0;

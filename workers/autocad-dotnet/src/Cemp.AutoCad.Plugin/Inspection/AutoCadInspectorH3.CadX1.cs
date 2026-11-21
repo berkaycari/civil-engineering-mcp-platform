@@ -146,6 +146,13 @@ public static partial class AutoCadInspectorH3
         {
             return QaBoundaryValidateClosureAndIslands(instanceId, request, editCounters, limit);
         }
+        if (request.Action is "drawing_preflight_and_completeness"
+            or "standards_and_bylayer_audit"
+            or "dimension_measurement_truth_audit"
+            or "drawing_diff_revisions")
+        {
+            return QaCadX6Dispatch(instanceId, request, editCounters, limit);
+        }
         Document targetDoc = ResolveTargetDocument(request.DocumentId, requireActive: false);
         Database db = targetDoc.Database;
         string docId = AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);

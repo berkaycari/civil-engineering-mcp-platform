@@ -2928,3 +2928,342 @@ fn cad_x5_dxf_measurements_section_properties_quantity_summary_and_crosscheck() 
     assert!(!xc.is_clean);
     let _ = query_dxf_entities(&dxf_path, &DxfQueryRequest::default()).unwrap();
 }
+
+#[test]
+fn cad_x6_dxf_preflight_standards_dimension_truth_revision_diff_and_checkpoints() {
+    use cemp_dxf::{
+        apply_dxf_checkpoint_manage, audit_dxf_dimension_measurement_truth,
+        audit_dxf_drawing_preflight_and_completeness, audit_dxf_standards_and_bylayer,
+        diff_dxf_drawings, list_dxf_checkpoints, preview_dxf_checkpoint_manage,
+        DxfCheckpointManageApplyRequest, DxfCheckpointManagePreviewRequest,
+        DxfStandardsAuditOptions, QaCoverageStatus,
+    };
+
+    ensure_test_key();
+    let dir = tempdir().unwrap();
+
+    // 1. #79 Preflight test: cyclic block + ACAD_PROXY_ENTITY + missing titleblock tag + NotChecked when omitted
+    let preflight_dxf = dir.path().join("preflight.dxf");
+    let preflight_src = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nA-WALL\n70\n0\n62\n1\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n8\n0\n2\nBLK_A\n70\n0\n10\n0\n20\n0\n30\n0\n\
+0\nINSERT\n8\n0\n2\nBLK_B\n10\n0\n20\n0\n30\n0\n\
+0\nENDBLK\n\
+0\nBLOCK\n8\n0\n2\nBLK_B\n70\n0\n10\n0\n20\n0\n30\n0\n\
+0\nINSERT\n8\n0\n2\nBLK_A\n10\n0\n20\n0\n30\n0\n\
+0\nENDBLK\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n5\n200\n8\nA-WALL\n10\n0.0\n20\n0.0\n30\n0.0\n11\n5.0\n21\n0.0\n31\n0.0\n\
+0\nACAD_PROXY_ENTITY\n5\n201\n8\nA-WALL\n90\n498\n91\n1\n\
+0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&preflight_dxf, preflight_src).unwrap();
+
+    let pf_untagged =
+        audit_dxf_drawing_preflight_and_completeness(&preflight_dxf, None, &[], None, 100).unwrap();
+    assert!(!pf_untagged.is_ready);
+    assert!(pf_untagged.cyclic_block_count >= 1);
+    assert!(pf_untagged.proxy_or_raw_preserved_count >= 1);
+    let tb_lane = pf_untagged
+        .qa_coverage
+        .iter()
+        .find(|l| l.lane == "titleblock_attributes")
+        .unwrap();
+    assert_eq!(tb_lane.status, QaCoverageStatus::NotChecked);
+    assert!(tb_lane.reason.is_some());
+
+    let pf_tagged = audit_dxf_drawing_preflight_and_completeness(
+        &preflight_dxf,
+        None,
+        &["DWG_NO".into(), "REV".into()],
+        None,
+        100,
+    )
+    .unwrap();
+    assert_eq!(pf_tagged.missing_titleblock_tags.len(), 2);
+    assert_eq!(
+        pf_tagged
+            .qa_coverage
+            .iter()
+            .find(|l| l.lane == "titleblock_attributes")
+            .unwrap()
+            .status,
+        QaCoverageStatus::CheckedFailed
+    );
+
+    // 2. #80 Standards & ByLayer audit (Color/Linetype/Lineweight including -1 vs -2 vs -3 vs 25 + Layer regex + Layer 0/DEFPOINTS)
+    let std_dxf = dir.path().join("standards.dxf");
+    let std_src = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n4\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nDEFPOINTS\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nA-WALL\n70\n0\n62\n1\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nBADLAYER\n70\n0\n62\n2\n6\nCONTINUOUS\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n5\n300\n8\nA-WALL\n370\n-1\n10\n0.0\n20\n0.0\n30\n0.0\n11\n4.0\n21\n0.0\n31\n0.0\n\
+0\nLINE\n5\n301\n8\nA-WALL\n62\n1\n6\nDASHED\n370\n25\n10\n0.0\n20\n1.0\n30\n0.0\n11\n4.0\n21\n1.0\n31\n0.0\n\
+0\nLINE\n5\n302\n8\nA-WALL\n370\n-2\n10\n0.0\n20\n2.0\n30\n0.0\n11\n4.0\n21\n2.0\n31\n0.0\n\
+0\nLINE\n5\n303\n8\n0\n10\n0.0\n20\n3.0\n30\n0.0\n11\n4.0\n21\n3.0\n31\n0.0\n\
+0\nLINE\n5\n304\n8\nDEFPOINTS\n10\n0.0\n20\n4.0\n30\n0.0\n11\n4.0\n21\n4.0\n31\n0.0\n\
+0\nTEXT\n5\n305\n8\nBADLAYER\n10\n1.0\n20\n1.0\n30\n0.0\n40\n0.30\n1\nNOTE\n7\nCUSTOM_STYLE\n\
+0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&std_dxf, std_src).unwrap();
+
+    let std_rep = audit_dxf_standards_and_bylayer(
+        &std_dxf,
+        None,
+        &DxfStandardsAuditOptions {
+            allowed_layer_regex: Some("^[AS]-[A-Z0-9_]+$".into()),
+            allowed_text_styles: vec!["STANDARD".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!std_rep.is_clean);
+    assert_eq!(
+        std_rep.noncompliant_layer_names,
+        vec!["BADLAYER".to_string()]
+    );
+    assert_eq!(std_rep.layer_zero_geometry_handles, vec!["303".to_string()]);
+    assert_eq!(std_rep.defpoints_violation_handles, vec!["304".to_string()]);
+    assert_eq!(std_rep.bylayer_color_violation_count, 1);
+    assert_eq!(std_rep.bylayer_linetype_violation_count, 1);
+    // 300 has lineweight -1 (ByLayer -> OK); 301 has 25 (violation); 302 has -2 ByBlock (violation)
+    assert_eq!(std_rep.bylayer_lineweight_violation_count, 2);
+    assert_eq!(std_rep.text_style_or_height_violation_count, 1);
+
+    // 3. #81 Dimension Measurement Truth Audit (stale block + DIMLFAC tamper + manual fake override)
+    let dim_dxf = dir.path().join("dims.dxf");
+    let dim_src = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n\
+0\nTABLE\n2\nDIMSTYLE\n70\n2\n\
+0\nDIMSTYLE\n2\nSTANDARD\n144\n1.0\n\
+0\nDIMSTYLE\n2\nTAMPERED_2X\n144\n2.0\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nDIMENSION\n5\n400\n100\nAcDbEntity\n8\n0\n100\nAcDbDimension\n3\nSTANDARD\n1\n<>\n42\n5.0\n70\n32\n10\n5.0\n20\n1.0\n30\n0.0\n100\nAcDbAlignedDimension\n13\n0.0\n23\n0.0\n33\n0.0\n14\n5.0\n24\n0.0\n34\n0.0\n50\n0.0\n100\nAcDbRotatedDimension\n\
+0\nDIMENSION\n5\n401\n100\nAcDbEntity\n8\n0\n100\nAcDbDimension\n3\nTAMPERED_2X\n1\n9999.00\n42\n10.0\n70\n32\n10\n5.0\n20\n2.0\n30\n0.0\n100\nAcDbAlignedDimension\n13\n0.0\n23\n0.0\n33\n0.0\n14\n5.0\n24\n0.0\n34\n0.0\n50\n0.0\n100\nAcDbRotatedDimension\n\
+0\nDIMENSION\n5\n402\n100\nAcDbEntity\n8\n0\n100\nAcDbDimension\n3\nSTANDARD\n1\n<>\n42\n5.0\n70\n32\n10\n5.0\n20\n3.0\n30\n0.0\n100\nAcDbAlignedDimension\n13\n0.0\n23\n0.0\n33\n0.0\n14\n5.0\n24\n0.0\n34\n0.0\n50\n0.0\n100\nAcDbRotatedDimension\n1001\nACAD\n1000\nDSTYLE\n1002\n{\n1070\n144\n1040\n2.5\n1002\n}\n\
+0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&dim_dxf, dim_src).unwrap();
+
+    let dim_rep =
+        audit_dxf_dimension_measurement_truth(&dim_dxf, None, 1.0, 1e-3, true, 50).unwrap();
+    assert_eq!(dim_rep.total_dimensions_checked, 3);
+    assert!(!dim_rep.is_clean);
+    assert_eq!(dim_rep.dimlfac_tampered_count, 2);
+    assert_eq!(dim_rep.stale_block_count, 1);
+    assert_eq!(dim_rep.overridden_text_count, 1);
+    assert_eq!(dim_rep.numeric_disagreement_count, 1);
+    assert_eq!(dim_rep.findings.len(), 2);
+    assert_eq!(dim_rep.findings[0].handle, "401");
+    assert_eq!(dim_rep.findings[1].handle, "402");
+
+    // 4. #84 Checkpoints + #83 Revision Diff
+    let rev_dxf = dir.path().join("rev_work.dxf");
+    std::fs::copy(&std_dxf, &rev_dxf).unwrap();
+    let cp_prev = preview_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManagePreviewRequest {
+            checkpoint_action: "create".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: Some("v1_baseline".into()),
+            label: Some("V1 Baseline".into()),
+            note: None,
+            restore_target_path: None,
+            overwrite: false,
+            expected_source_fingerprint: None,
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .unwrap();
+    let cp_apply = apply_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManageApplyRequest {
+            checkpoint_action: "create".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: cp_prev.resolved_checkpoint_id.clone(),
+            label: Some("V1 Baseline".into()),
+            note: None,
+            restore_target_path: None,
+            overwrite: false,
+            expected_source_fingerprint: cp_prev.source_fingerprint.clone(),
+            preview_token: cp_prev.preview_token.unwrap(),
+            approved: true,
+            approval_reference: "CAD-X6-CP".into(),
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .unwrap();
+    assert!(cp_apply.committed);
+    let baseline_sha = cp_apply.snapshot_sha256.clone().unwrap();
+
+    // Mutate rev_work.dxf (translate entity 300 by dx=2.0 and modify text 305)
+    let mut modified_src = std_src.replace(
+        "0\nLINE\n5\n300\n8\nA-WALL\n370\n-1\n10\n0.0\n20\n0.0\n30\n0.0\n11\n4.0",
+        "0\nLINE\n5\n300\n8\nA-WALL\n370\n-1\n10\n2.0\n20\n0.0\n30\n0.0\n11\n6.0",
+    );
+    modified_src = modified_src.replace("1\nNOTE\n", "1\nREVISED NOTE\n");
+    std::fs::write(&rev_dxf, modified_src).unwrap();
+
+    // Diff checkpoint snapshot vs mutated rev_work.dxf
+    let diff = diff_dxf_drawings(
+        cp_apply.snapshot_file_path.as_ref().unwrap(),
+        None,
+        &rev_dxf,
+        None,
+        1e-4,
+        false,
+        100,
+    )
+    .unwrap();
+    assert!(!diff.identical);
+    assert_eq!(diff.geometry_modified_count, 1);
+    assert_eq!(diff.property_modified_count, 1);
+    assert_eq!(diff.text_changes.len(), 1);
+    assert_eq!(diff.text_changes[0].handle, "305");
+    assert_eq!(diff.text_changes[0].before_text, "NOTE");
+    assert_eq!(diff.text_changes[0].after_text, "REVISED NOTE");
+
+    // Restore as copy + path traversal rejection
+    assert!(preview_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManagePreviewRequest {
+            checkpoint_action: "restore_as_copy".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: Some("v1_baseline".into()),
+            label: None,
+            note: None,
+            restore_target_path: Some("../escape.dxf".into()),
+            overwrite: true,
+            expected_source_fingerprint: None,
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .is_err());
+
+    let copy_prev = preview_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManagePreviewRequest {
+            checkpoint_action: "restore_as_copy".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: Some("v1_baseline".into()),
+            label: None,
+            note: None,
+            restore_target_path: Some("restored_copy.dxf".into()),
+            overwrite: true,
+            expected_source_fingerprint: None,
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .unwrap();
+    let copy_res = apply_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManageApplyRequest {
+            checkpoint_action: "restore_as_copy".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: Some("v1_baseline".into()),
+            label: None,
+            note: None,
+            restore_target_path: Some("restored_copy.dxf".into()),
+            overwrite: true,
+            expected_source_fingerprint: copy_prev.source_fingerprint,
+            preview_token: copy_prev.preview_token.unwrap(),
+            approved: true,
+            approval_reference: "CAD-X6-RESTORE-COPY".into(),
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(copy_res.post_operation_fingerprint, baseline_sha);
+
+    // Restore in place (creates mandatory pre-restore backup checkpoint)
+    let ip_prev = preview_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManagePreviewRequest {
+            checkpoint_action: "restore_in_place".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: Some("v1_baseline".into()),
+            label: None,
+            note: None,
+            restore_target_path: None,
+            overwrite: false,
+            expected_source_fingerprint: None,
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .unwrap();
+    let ip_res = apply_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManageApplyRequest {
+            checkpoint_action: "restore_in_place".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: Some("v1_baseline".into()),
+            label: None,
+            note: None,
+            restore_target_path: None,
+            overwrite: false,
+            expected_source_fingerprint: ip_prev.source_fingerprint,
+            preview_token: ip_prev.preview_token.unwrap(),
+            approved: true,
+            approval_reference: "CAD-X6-RESTORE-IP".into(),
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(ip_res.post_operation_fingerprint, baseline_sha);
+    assert!(ip_res.pre_restore_backup_checkpoint_id.is_some());
+    let listed = list_dxf_checkpoints(&rev_dxf, Some(dir.path()), Some("proj_main")).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|c| c.integrity_verified));
+
+    // Tamper check: corrupting backup snapshot causes integrity failure on restore
+    let backup_snap = dir
+        .path()
+        .join(".cemp/cad_checkpoints/proj_main")
+        .join(ip_res.pre_restore_backup_checkpoint_id.as_ref().unwrap())
+        .join("snapshot.dxf");
+    std::fs::write(&backup_snap, b"CORRUPTED").unwrap();
+    assert!(preview_dxf_checkpoint_manage(
+        &rev_dxf,
+        Some(dir.path()),
+        &DxfCheckpointManagePreviewRequest {
+            checkpoint_action: "restore_in_place".into(),
+            doc_id: Some("proj_main".into()),
+            checkpoint_id: ip_res.pre_restore_backup_checkpoint_id.clone(),
+            label: None,
+            note: None,
+            restore_target_path: None,
+            overwrite: false,
+            expected_source_fingerprint: None,
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .is_err());
+}

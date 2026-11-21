@@ -11976,3 +11976,757 @@ fn exec_change_space_dxf(
     }
     Ok(())
 }
+
+// ============================================================================
+// CAD-X6 (#84): Drawing Checkpoints / Rollback Snapshots
+// ============================================================================
+
+pub const DXF_CHECKPOINT_TOKEN_DOMAIN: &str = "cemp.dxf.checkpoint.v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfCheckpointEntry {
+    pub checkpoint_id: String,
+    pub doc_id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub created_unix_ms: u64,
+    pub source_file_path: String,
+    pub snapshot_file_path: String,
+    pub snapshot_sha256: String,
+    pub byte_size: usize,
+    pub is_pre_restore_backup: bool,
+    pub integrity_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfCheckpointManagePreviewRequest {
+    pub checkpoint_action: String,
+    #[serde(default)]
+    pub doc_id: Option<String>,
+    #[serde(default)]
+    pub checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub restore_target_path: Option<String>,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub expected_source_fingerprint: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfCheckpointManagePreviewResponse {
+    pub checkpoint_action: String,
+    pub doc_id: String,
+    pub checkpoint_root_dir: String,
+    pub source_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_target_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_token: Option<String>,
+    pub checkpoints: Vec<DxfCheckpointEntry>,
+    pub diff_summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfCheckpointManageApplyRequest {
+    pub checkpoint_action: String,
+    #[serde(default)]
+    pub doc_id: Option<String>,
+    #[serde(default)]
+    pub checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub restore_target_path: Option<String>,
+    #[serde(default)]
+    pub overwrite: bool,
+    pub expected_source_fingerprint: String,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DxfCheckpointManageApplyResponse {
+    pub committed: bool,
+    pub checkpoint_action: String,
+    pub doc_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_restore_backup_checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_restore_backup_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_target_path: Option<String>,
+    pub post_operation_fingerprint: String,
+    pub checkpoints: Vec<DxfCheckpointEntry>,
+    pub verification_summary: String,
+}
+
+fn unix_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn sanitize_checkpoint_slug(raw: &str, field_name: &str) -> Result<String, DxfError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+    {
+        return Err(DxfError::MutationError(format!(
+            "ERR_UNSAFE_PATH_SEGMENT: invalid {field_name} '{raw}'"
+        )));
+    }
+    let slug: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if slug.trim_matches('_').is_empty() {
+        return Err(DxfError::MutationError(format!(
+            "ERR_INVALID_SEGMENT: {field_name} '{raw}' produces an empty identifier"
+        )));
+    }
+    Ok(slug)
+}
+
+fn resolve_checkpoint_doc_id(file_path: &Path, doc_id: Option<&str>) -> Result<String, DxfError> {
+    if let Some(explicit) = doc_id {
+        if !explicit.trim().is_empty() {
+            return sanitize_checkpoint_slug(explicit, "doc_id");
+        }
+    }
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("drawing");
+    sanitize_checkpoint_slug(stem, "doc_id")
+}
+
+fn resolve_checkpoint_root(
+    input_path: &Path,
+    workspace: Option<&Path>,
+    doc_id: &str,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), DxfError> {
+    let base_root = match workspace {
+        Some(ws) => ws.to_path_buf(),
+        None => input_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from(".")),
+    };
+    let rel = format!(".cemp/cad_checkpoints/{doc_id}");
+    let dir = resolve_safe_workspace_path(&base_root, &rel).map_err(|e| {
+        DxfError::MutationError(format!(
+            "ERR_WORKSPACE_PATH: checkpoint directory outside workspace: {e}"
+        ))
+    })?;
+    Ok((base_root, dir))
+}
+
+fn verify_and_list_checkpoints(
+    doc_dir: &Path,
+) -> Result<(Vec<DxfCheckpointEntry>, Vec<String>), DxfError> {
+    let mut entries = Vec::new();
+    let mut warnings = Vec::new();
+    if !doc_dir.exists() {
+        return Ok((entries, warnings));
+    }
+    for item in std::fs::read_dir(doc_dir).map_err(|e| DxfError::ParseError(e.to_string()))? {
+        let entry = item.map_err(|e| DxfError::ParseError(e.to_string()))?;
+        let subdir = entry.path();
+        if !subdir.is_dir() {
+            continue;
+        }
+        let meta_path = subdir.join("meta.json");
+        if !meta_path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&meta_path).map_err(|e| {
+            DxfError::ParseError(format!("Failed reading {}: {e}", meta_path.display()))
+        })?;
+        let mut meta: DxfCheckpointEntry = serde_json::from_str(&raw).map_err(|e| {
+            DxfError::ParseError(format!(
+                "Invalid checkpoint metadata {}: {e}",
+                meta_path.display()
+            ))
+        })?;
+        let snap_path = Path::new(&meta.snapshot_file_path);
+        let verified = if snap_path.is_file() {
+            match std::fs::read(snap_path) {
+                Ok(bytes) => {
+                    let actual_sha = compute_bytes_sha256(&bytes);
+                    let ok = actual_sha.eq_ignore_ascii_case(&meta.snapshot_sha256);
+                    if !ok {
+                        warnings.push(format!(
+                            "Checkpoint '{}' failed SHA-256 integrity verification (expected {}, got {}).",
+                            meta.checkpoint_id, meta.snapshot_sha256, actual_sha
+                        ));
+                    }
+                    ok
+                }
+                Err(_) => false,
+            }
+        } else {
+            warnings.push(format!(
+                "Checkpoint '{}' snapshot file '{}' is missing.",
+                meta.checkpoint_id, meta.snapshot_file_path
+            ));
+            false
+        };
+        meta.integrity_verified = verified;
+        entries.push(meta);
+    }
+    entries.sort_by(|a, b| {
+        b.created_unix_ms
+            .cmp(&a.created_unix_ms)
+            .then_with(|| a.checkpoint_id.cmp(&b.checkpoint_id))
+    });
+    Ok((entries, warnings))
+}
+
+fn load_verified_checkpoint(
+    doc_dir: &Path,
+    checkpoint_id: &str,
+) -> Result<(DxfCheckpointEntry, Vec<u8>), DxfError> {
+    let clean_id = sanitize_checkpoint_slug(checkpoint_id, "checkpoint_id")?;
+    let cp_dir = doc_dir.join(&clean_id);
+    let meta_path = cp_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Err(DxfError::MutationError(format!(
+            "CHECKPOINT_NOT_FOUND: checkpoint '{clean_id}' does not exist"
+        )));
+    }
+    let raw = std::fs::read_to_string(&meta_path).map_err(|e| {
+        DxfError::ParseError(format!("Failed reading '{}': {e}", meta_path.display()))
+    })?;
+    let mut meta: DxfCheckpointEntry = serde_json::from_str(&raw).map_err(|e| {
+        DxfError::ParseError(format!("Invalid metadata '{}': {e}", meta_path.display()))
+    })?;
+    let snap_path = cp_dir.join("snapshot.dxf");
+    let bytes = std::fs::read(&snap_path).map_err(|e| {
+        DxfError::MutationError(format!(
+            "CHECKPOINT_INTEGRITY_FAILED: missing snapshot '{}': {e}",
+            snap_path.display()
+        ))
+    })?;
+    let actual_sha = compute_bytes_sha256(&bytes);
+    if !actual_sha.eq_ignore_ascii_case(&meta.snapshot_sha256) {
+        return Err(DxfError::MutationError(format!(
+            "CHECKPOINT_INTEGRITY_FAILED: SHA-256 mismatch for checkpoint '{clean_id}' (expected {}, got {actual_sha})",
+            meta.snapshot_sha256
+        )));
+    }
+    meta.integrity_verified = true;
+    Ok((meta, bytes))
+}
+
+fn compute_checkpoint_plan_sha256(
+    checkpoint_action: &str,
+    doc_id: &str,
+    checkpoint_id: Option<&str>,
+    source_fingerprint: &str,
+    snapshot_sha256: Option<&str>,
+    restore_target_path: Option<&str>,
+    overwrite: bool,
+) -> Result<String, DxfError> {
+    let payload = serde_json::json!({
+        "domain": DXF_CHECKPOINT_TOKEN_DOMAIN,
+        "checkpoint_action": checkpoint_action,
+        "doc_id": doc_id,
+        "checkpoint_id": checkpoint_id,
+        "source_fingerprint": source_fingerprint,
+        "snapshot_sha256": snapshot_sha256,
+        "restore_target_path": restore_target_path,
+        "overwrite": overwrite,
+    });
+    let serialized = serde_json::to_vec(&payload).map_err(|e| {
+        DxfError::MutationError(format!("Checkpoint plan serialization error: {e}"))
+    })?;
+    Ok(compute_bytes_sha256(&serialized))
+}
+
+pub fn list_dxf_checkpoints(
+    input_path: impl AsRef<Path>,
+    workspace: Option<&Path>,
+    doc_id: Option<&str>,
+) -> Result<Vec<DxfCheckpointEntry>, DxfError> {
+    let doc_id = resolve_checkpoint_doc_id(input_path.as_ref(), doc_id)?;
+    let (_, doc_dir) = resolve_checkpoint_root(input_path.as_ref(), workspace, &doc_id)?;
+    let (entries, _) = verify_and_list_checkpoints(&doc_dir)?;
+    Ok(entries)
+}
+
+pub fn preview_dxf_checkpoint_manage(
+    input_path: impl AsRef<Path>,
+    workspace: Option<&Path>,
+    request: &DxfCheckpointManagePreviewRequest,
+) -> Result<DxfCheckpointManagePreviewResponse, DxfError> {
+    let action = request.checkpoint_action.trim();
+    if !matches!(
+        action,
+        "create" | "list" | "restore_as_copy" | "restore_in_place"
+    ) {
+        return Err(DxfError::MutationError(format!(
+            "Unsupported checkpoint_action '{action}'. Expected create, list, restore_as_copy, or restore_in_place."
+        )));
+    }
+    let doc = load_dxf_document(input_path.as_ref())?;
+    if let Some(ref expected) = request.expected_source_fingerprint {
+        if !expected.trim().is_empty() && !doc.fingerprint.eq_ignore_ascii_case(expected.trim()) {
+            return Err(DxfError::StaleDrawingRevision {
+                expected: expected.clone(),
+                actual: doc.fingerprint,
+            });
+        }
+    }
+
+    let doc_id = resolve_checkpoint_doc_id(input_path.as_ref(), request.doc_id.as_deref())?;
+    let (base_root, doc_dir) = resolve_checkpoint_root(input_path.as_ref(), workspace, &doc_id)?;
+    let (existing, mut warnings) = verify_and_list_checkpoints(&doc_dir)?;
+
+    if action == "list" {
+        return Ok(DxfCheckpointManagePreviewResponse {
+            checkpoint_action: action.to_string(),
+            doc_id,
+            checkpoint_root_dir: doc_dir.display().to_string(),
+            source_fingerprint: doc.fingerprint,
+            resolved_checkpoint_id: None,
+            snapshot_sha256: None,
+            restore_target_path: None,
+            plan_sha256: None,
+            preview_token: None,
+            diff_summary: format!("Listed {} checkpoint(s)", existing.len()),
+            checkpoints: existing,
+            warnings,
+        });
+    }
+
+    let (resolved_cp_id, target_snapshot_sha, resolved_restore_rel) = match action {
+        "create" => {
+            let cp_id = match request.checkpoint_id.as_deref() {
+                Some(id) if !id.trim().is_empty() => sanitize_checkpoint_slug(id, "checkpoint_id")?,
+                _ => {
+                    let ts = unix_ms_now();
+                    let short = &doc.fingerprint[..doc.fingerprint.len().min(8)];
+                    format!("cp-{ts}-{short}")
+                }
+            };
+            if doc_dir.join(&cp_id).exists() {
+                return Err(DxfError::MutationError(format!(
+                    "Checkpoint '{cp_id}' already exists for doc_id '{doc_id}'"
+                )));
+            }
+            (cp_id, doc.fingerprint.clone(), None)
+        }
+        "restore_as_copy" => {
+            let cp_id = request.checkpoint_id.as_deref().ok_or_else(|| {
+                DxfError::MutationError("restore_as_copy requires checkpoint_id".into())
+            })?;
+            let (meta, _) = load_verified_checkpoint(&doc_dir, cp_id)?;
+            let target_rel = request
+                .restore_target_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    DxfError::MutationError("restore_as_copy requires restore_target_path".into())
+                })?;
+            let dest = resolve_safe_workspace_path(&base_root, target_rel).map_err(|e| {
+                DxfError::MutationError(format!("ERR_WORKSPACE_PATH: restore_target_path: {e}"))
+            })?;
+            if dest.exists() && !request.overwrite {
+                return Err(DxfError::MutationError(format!(
+                    "Restore target '{}' already exists and overwrite=false",
+                    dest.display()
+                )));
+            }
+            (
+                meta.checkpoint_id,
+                meta.snapshot_sha256,
+                Some(target_rel.to_string()),
+            )
+        }
+        "restore_in_place" => {
+            let cp_id = request.checkpoint_id.as_deref().ok_or_else(|| {
+                DxfError::MutationError("restore_in_place requires checkpoint_id".into())
+            })?;
+            let (meta, _) = load_verified_checkpoint(&doc_dir, cp_id)?;
+            warnings.push(
+                "restore_in_place will create a mandatory pre-restore backup checkpoint before overwriting the active DXF."
+                    .into(),
+            );
+            (meta.checkpoint_id, meta.snapshot_sha256, None)
+        }
+        _ => unreachable!(),
+    };
+
+    let plan_sha256 = compute_checkpoint_plan_sha256(
+        action,
+        &doc_id,
+        Some(&resolved_cp_id),
+        &doc.fingerprint,
+        Some(&target_snapshot_sha),
+        resolved_restore_rel.as_deref(),
+        request.overwrite,
+    )?;
+    let preview_token = SignedApprovalToken::issue(
+        DXF_CHECKPOINT_TOKEN_DOMAIN,
+        &plan_sha256,
+        request.project_id.as_deref(),
+        request.project_revision,
+        DEFAULT_APPROVAL_TTL_SECONDS,
+    )
+    .map_err(DxfError::MutationError)?;
+
+    let summary = format!(
+        "Checkpoint action='{action}' doc_id='{doc_id}' checkpoint_id='{resolved_cp_id}' sha256={target_snapshot_sha}"
+    );
+    Ok(DxfCheckpointManagePreviewResponse {
+        checkpoint_action: action.to_string(),
+        doc_id,
+        checkpoint_root_dir: doc_dir.display().to_string(),
+        source_fingerprint: doc.fingerprint,
+        resolved_checkpoint_id: Some(resolved_cp_id),
+        snapshot_sha256: Some(target_snapshot_sha),
+        restore_target_path: resolved_restore_rel,
+        plan_sha256: Some(plan_sha256),
+        preview_token: Some(preview_token),
+        checkpoints: existing,
+        diff_summary: summary,
+        warnings,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_verified_checkpoint_entry(
+    doc_dir: &Path,
+    cp_id: &str,
+    doc_id: &str,
+    label: &str,
+    note: Option<String>,
+    source_file_path: &Path,
+    bytes: &[u8],
+    is_pre_restore_backup: bool,
+) -> Result<DxfCheckpointEntry, DxfError> {
+    let cp_dir = doc_dir.join(cp_id);
+    std::fs::create_dir_all(&cp_dir).map_err(|e| DxfError::ParseError(e.to_string()))?;
+    let snap_path = cp_dir.join("snapshot.dxf");
+    let sha = compute_bytes_sha256(bytes);
+    write_file_atomically(&snap_path, bytes)
+        .map_err(|e| DxfError::ExportError(format!("Failed writing checkpoint snapshot: {e}")))?;
+    let readback = std::fs::read(&snap_path)
+        .map_err(|e| DxfError::ExportVerificationFailed(format!("Readback failed: {e}")))?;
+    if !compute_bytes_sha256(&readback).eq_ignore_ascii_case(&sha) {
+        return Err(DxfError::ExportVerificationFailed(format!(
+            "Checkpoint snapshot readback SHA-256 mismatch at {}",
+            snap_path.display()
+        )));
+    }
+    let meta = DxfCheckpointEntry {
+        checkpoint_id: cp_id.to_string(),
+        doc_id: doc_id.to_string(),
+        label: label.to_string(),
+        note,
+        created_unix_ms: unix_ms_now(),
+        source_file_path: source_file_path.display().to_string(),
+        snapshot_file_path: snap_path.display().to_string(),
+        snapshot_sha256: sha,
+        byte_size: bytes.len(),
+        is_pre_restore_backup,
+        integrity_verified: true,
+    };
+    let meta_json = serde_json::to_vec_pretty(&meta)
+        .map_err(|e| DxfError::ExportError(format!("Metadata serialization error: {e}")))?;
+    write_file_atomically(&cp_dir.join("meta.json"), &meta_json)
+        .map_err(|e| DxfError::ExportError(format!("Failed writing checkpoint metadata: {e}")))?;
+    Ok(meta)
+}
+
+pub fn apply_dxf_checkpoint_manage(
+    input_path: impl AsRef<Path>,
+    workspace: Option<&Path>,
+    request: &DxfCheckpointManageApplyRequest,
+) -> Result<DxfCheckpointManageApplyResponse, DxfError> {
+    if !request.approved {
+        return Err(DxfError::MutationError(
+            "Checkpoint apply requires approved=true".into(),
+        ));
+    }
+    if request.approval_reference.trim().is_empty() {
+        return Err(DxfError::MutationError(
+            "Checkpoint apply requires non-empty approval_reference".into(),
+        ));
+    }
+    let action = request.checkpoint_action.trim();
+    if !matches!(action, "create" | "restore_as_copy" | "restore_in_place") {
+        return Err(DxfError::MutationError(format!(
+            "Unsupported apply checkpoint_action '{action}'"
+        )));
+    }
+
+    let doc = load_dxf_document(input_path.as_ref())?;
+    if !doc
+        .fingerprint
+        .eq_ignore_ascii_case(request.expected_source_fingerprint.trim())
+    {
+        return Err(DxfError::StaleDrawingRevision {
+            expected: request.expected_source_fingerprint.clone(),
+            actual: doc.fingerprint,
+        });
+    }
+
+    let doc_id = resolve_checkpoint_doc_id(input_path.as_ref(), request.doc_id.as_deref())?;
+    let (base_root, doc_dir) = resolve_checkpoint_root(input_path.as_ref(), workspace, &doc_id)?;
+
+    match action {
+        "create" => {
+            let cp_id = match request.checkpoint_id.as_deref() {
+                Some(id) if !id.trim().is_empty() => sanitize_checkpoint_slug(id, "checkpoint_id")?,
+                _ => {
+                    return Err(DxfError::MutationError(
+                        "create apply requires resolved checkpoint_id from preview".into(),
+                    ))
+                }
+            };
+            let plan_sha256 = compute_checkpoint_plan_sha256(
+                action,
+                &doc_id,
+                Some(&cp_id),
+                &doc.fingerprint,
+                Some(&doc.fingerprint),
+                None,
+                request.overwrite,
+            )?;
+            SignedApprovalToken::verify_and_consume(
+                workspace,
+                &request.preview_token,
+                DXF_CHECKPOINT_TOKEN_DOMAIN,
+                &plan_sha256,
+                request.project_id.as_deref(),
+                request.project_revision,
+            )
+            .map_err(DxfError::MutationError)?;
+            if doc_dir.join(&cp_id).exists() {
+                return Err(DxfError::MutationError(format!(
+                    "Checkpoint '{cp_id}' already exists"
+                )));
+            }
+            let meta = write_verified_checkpoint_entry(
+                &doc_dir,
+                &cp_id,
+                &doc_id,
+                request.label.as_deref().unwrap_or(&cp_id),
+                request.note.clone(),
+                input_path.as_ref(),
+                &doc.bytes,
+                false,
+            )?;
+            let (all, _) = verify_and_list_checkpoints(&doc_dir)?;
+            Ok(DxfCheckpointManageApplyResponse {
+                committed: true,
+                checkpoint_action: action.to_string(),
+                doc_id,
+                checkpoint_id: Some(meta.checkpoint_id),
+                snapshot_file_path: Some(meta.snapshot_file_path),
+                snapshot_sha256: Some(meta.snapshot_sha256.clone()),
+                pre_restore_backup_checkpoint_id: None,
+                pre_restore_backup_sha256: None,
+                restored_target_path: None,
+                post_operation_fingerprint: doc.fingerprint,
+                checkpoints: all,
+                verification_summary: format!(
+                    "Created verified checkpoint sha256={}",
+                    meta.snapshot_sha256
+                ),
+            })
+        }
+        "restore_as_copy" => {
+            let cp_id = request.checkpoint_id.as_deref().ok_or_else(|| {
+                DxfError::MutationError("restore_as_copy requires checkpoint_id".into())
+            })?;
+            let (meta, snap_bytes) = load_verified_checkpoint(&doc_dir, cp_id)?;
+            let target_rel = request
+                .restore_target_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    DxfError::MutationError("restore_as_copy requires restore_target_path".into())
+                })?;
+            let dest = resolve_safe_workspace_path(&base_root, target_rel).map_err(|e| {
+                DxfError::MutationError(format!("ERR_WORKSPACE_PATH: restore_target_path: {e}"))
+            })?;
+            if dest.exists() && !request.overwrite {
+                return Err(DxfError::MutationError(format!(
+                    "Restore target '{}' already exists and overwrite=false",
+                    dest.display()
+                )));
+            }
+            let plan_sha256 = compute_checkpoint_plan_sha256(
+                action,
+                &doc_id,
+                Some(&meta.checkpoint_id),
+                &doc.fingerprint,
+                Some(&meta.snapshot_sha256),
+                Some(target_rel),
+                request.overwrite,
+            )?;
+            SignedApprovalToken::verify_and_consume(
+                workspace,
+                &request.preview_token,
+                DXF_CHECKPOINT_TOKEN_DOMAIN,
+                &plan_sha256,
+                request.project_id.as_deref(),
+                request.project_revision,
+            )
+            .map_err(DxfError::MutationError)?;
+            write_file_atomically(&dest, &snap_bytes).map_err(|e| {
+                DxfError::ExportError(format!(
+                    "Failed writing restore copy '{}': {e}",
+                    dest.display()
+                ))
+            })?;
+            let readback = load_dxf_document(&dest)?;
+            if !readback
+                .fingerprint
+                .eq_ignore_ascii_case(&meta.snapshot_sha256)
+            {
+                return Err(DxfError::ExportVerificationFailed(format!(
+                    "Restored copy SHA-256 mismatch (expected {}, got {})",
+                    meta.snapshot_sha256, readback.fingerprint
+                )));
+            }
+            let (all, _) = verify_and_list_checkpoints(&doc_dir)?;
+            Ok(DxfCheckpointManageApplyResponse {
+                committed: true,
+                checkpoint_action: action.to_string(),
+                doc_id,
+                checkpoint_id: Some(meta.checkpoint_id),
+                snapshot_file_path: Some(meta.snapshot_file_path),
+                snapshot_sha256: Some(meta.snapshot_sha256),
+                pre_restore_backup_checkpoint_id: None,
+                pre_restore_backup_sha256: None,
+                restored_target_path: Some(dest.display().to_string()),
+                post_operation_fingerprint: readback.fingerprint,
+                checkpoints: all,
+                verification_summary: format!("Restored verified copy to '{}'", dest.display()),
+            })
+        }
+        "restore_in_place" => {
+            let cp_id = request.checkpoint_id.as_deref().ok_or_else(|| {
+                DxfError::MutationError("restore_in_place requires checkpoint_id".into())
+            })?;
+            let (meta, snap_bytes) = load_verified_checkpoint(&doc_dir, cp_id)?;
+            let plan_sha256 = compute_checkpoint_plan_sha256(
+                action,
+                &doc_id,
+                Some(&meta.checkpoint_id),
+                &doc.fingerprint,
+                Some(&meta.snapshot_sha256),
+                None,
+                request.overwrite,
+            )?;
+            SignedApprovalToken::verify_and_consume(
+                workspace,
+                &request.preview_token,
+                DXF_CHECKPOINT_TOKEN_DOMAIN,
+                &plan_sha256,
+                request.project_id.as_deref(),
+                request.project_revision,
+            )
+            .map_err(DxfError::MutationError)?;
+
+            let backup_id = format!(
+                "pre-restore-{}-{}",
+                unix_ms_now(),
+                &doc.fingerprint[..doc.fingerprint.len().min(8)]
+            );
+            let backup_meta = write_verified_checkpoint_entry(
+                &doc_dir,
+                &backup_id,
+                &doc_id,
+                &format!("Pre-restore backup before {}", meta.checkpoint_id),
+                Some(format!(
+                    "Automatic backup before restoring {}",
+                    meta.checkpoint_id
+                )),
+                input_path.as_ref(),
+                &doc.bytes,
+                true,
+            )?;
+
+            write_file_atomically(input_path.as_ref(), &snap_bytes).map_err(|e| {
+                DxfError::ExportError(format!(
+                    "Failed overwriting active DXF during restore_in_place: {e}"
+                ))
+            })?;
+            let readback = load_dxf_document(input_path.as_ref())?;
+            if !readback
+                .fingerprint
+                .eq_ignore_ascii_case(&meta.snapshot_sha256)
+            {
+                return Err(DxfError::ExportVerificationFailed(format!(
+                    "In-place restore SHA-256 mismatch (expected {}, got {})",
+                    meta.snapshot_sha256, readback.fingerprint
+                )));
+            }
+            let (all, _) = verify_and_list_checkpoints(&doc_dir)?;
+            Ok(DxfCheckpointManageApplyResponse {
+                committed: true,
+                checkpoint_action: action.to_string(),
+                doc_id,
+                checkpoint_id: Some(meta.checkpoint_id),
+                snapshot_file_path: Some(meta.snapshot_file_path),
+                snapshot_sha256: Some(meta.snapshot_sha256),
+                pre_restore_backup_checkpoint_id: Some(backup_meta.checkpoint_id),
+                pre_restore_backup_sha256: Some(backup_meta.snapshot_sha256),
+                restored_target_path: Some(input_path.as_ref().display().to_string()),
+                post_operation_fingerprint: readback.fingerprint,
+                checkpoints: all,
+                verification_summary: format!(
+                    "Created pre-restore backup '{}' and restored active DXF in-place.",
+                    backup_id
+                ),
+            })
+        }
+        _ => unreachable!(),
+    }
+}

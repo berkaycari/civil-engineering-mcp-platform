@@ -2069,12 +2069,40 @@ public sealed class AutoCadDocumentLifecycleRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AssociatedLayerState { get; set; }
 
+    [JsonPropertyName("checkpoint_action")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckpointAction { get; set; }
+
+    [JsonPropertyName("doc_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DocId { get; set; }
+
+    [JsonPropertyName("checkpoint_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckpointId { get; set; }
+
+    [JsonPropertyName("label")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Label { get; set; }
+
+    [JsonPropertyName("note")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Note { get; set; }
+
+    [JsonPropertyName("restore_target_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RestoreTargetPath { get; set; }
+
+    [JsonPropertyName("workspace_root")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkspaceRoot { get; set; }
+
     public static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
     {
         "open", "save", "save_as", "configure_layout", "plot_pdf", "purge", "audit", "inspect_xrefs",
         "summary_info_inspect", "summary_info_set", "units_and_limits_configure",
         "sysvars_inspect_and_set", "extents_and_limits_inspect",
-        "create_from_template", "recover_and_verify", "named_view_manage"
+        "create_from_template", "recover_and_verify", "named_view_manage", "checkpoint_manage"
     };
 
     public void Validate()
@@ -2136,6 +2164,7 @@ public sealed class AutoCadDocumentLifecycleRequest
             }
         }
         CadX2ValidationHelper.ValidateDocumentLifecycleCadX2(this);
+        CadX6ValidationHelper.ValidateDocumentCheckpointManage(this);
     }
 }
 
@@ -2194,6 +2223,14 @@ public sealed class AutoCadDocumentPreviewResponse
     [JsonPropertyName("target_view_name")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetViewName { get; set; }
+
+    [JsonPropertyName("checkpoint_manage_result")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadCheckpointManageResultDto? CheckpointManageResult { get; set; }
+
+    [JsonPropertyName("checkpoints")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadCheckpointEntryDto>? Checkpoints { get; set; }
 
     [JsonPropertyName("warnings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2372,6 +2409,14 @@ public sealed class AutoCadDocumentApplyResponse
     [JsonPropertyName("target_view_name")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetViewName { get; set; }
+
+    [JsonPropertyName("checkpoint_manage_result")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadCheckpointManageResultDto? CheckpointManageResult { get; set; }
+
+    [JsonPropertyName("checkpoints")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AutoCadCheckpointEntryDto>? Checkpoints { get; set; }
 
     [JsonPropertyName("warnings")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2911,14 +2956,110 @@ public sealed class AutoCadQaAndCompareRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? MaxGapSearchDistance { get; set; }
 
+    [JsonPropertyName("required_titleblock_tags")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RequiredTitleblockTags { get; set; }
+
+    [JsonPropertyName("titleblock_block_pattern")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TitleblockBlockPattern { get; set; }
+
+    [JsonPropertyName("allowed_layer_regex")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AllowedLayerRegex { get; set; }
+
+    [JsonPropertyName("require_bylayer_color")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireBylayerColor { get; set; }
+
+    [JsonPropertyName("require_bylayer_linetype")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireBylayerLinetype { get; set; }
+
+    [JsonPropertyName("require_bylayer_lineweight")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireBylayerLineweight { get; set; }
+
+    [JsonPropertyName("allowed_text_styles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AllowedTextStyles { get; set; }
+
+    [JsonPropertyName("allowed_dim_styles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AllowedDimStyles { get; set; }
+
+    [JsonPropertyName("allowed_text_heights")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<double>? AllowedTextHeights { get; set; }
+
+    [JsonPropertyName("flag_layer_zero_geometry")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FlagLayerZeroGeometry { get; set; }
+
+    [JsonPropertyName("flag_defpoints_geometry")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FlagDefpointsGeometry { get; set; }
+
+    [JsonPropertyName("expected_dimlfac")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ExpectedDimlfac { get; set; }
+
+    [JsonPropertyName("measurement_tolerance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? MeasurementTolerance { get; set; }
+
+    [JsonPropertyName("flag_any_text_override")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FlagAnyTextOverride { get; set; }
+
+    [JsonPropertyName("baseline_file_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BaselineFilePath { get; set; }
+
+    [JsonPropertyName("target_file_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetFilePath { get; set; }
+
+    [JsonPropertyName("include_unchanged")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeUnchanged { get; set; }
+
     public int Validate()
     {
-        if (Action is not ("topology_gaps_overlaps_and_collisions" or "layer_usage_and_orphan_audit" or "boundary_validate_closure_and_islands"))
+        if (Action is not (
+            "topology_gaps_overlaps_and_collisions"
+            or "layer_usage_and_orphan_audit"
+            or "boundary_validate_closure_and_islands"
+            or "drawing_preflight_and_completeness"
+            or "standards_and_bylayer_audit"
+            or "dimension_measurement_truth_audit"
+            or "drawing_diff_revisions"))
         {
             throw new ProtocolValidationException("ERR_UNSUPPORTED_QA_ACTION", $"Unsupported QA action '{Action}'.");
         }
         if (MaxGapSearchDistance.HasValue && (!double.IsFinite(MaxGapSearchDistance.Value) || MaxGapSearchDistance.Value <= 0.0))
             throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "max_gap_search_distance must be finite and > 0.");
+        if (!string.IsNullOrWhiteSpace(AllowedLayerRegex))
+        {
+            try { _ = new System.Text.RegularExpressions.Regex(AllowedLayerRegex); }
+            catch (ArgumentException ex)
+            {
+                throw new ProtocolValidationException("ERR_INVALID_REGEX", $"Invalid allowed_layer_regex '{AllowedLayerRegex}': {ex.Message}");
+            }
+        }
+        if (ExpectedDimlfac.HasValue && (!double.IsFinite(ExpectedDimlfac.Value) || ExpectedDimlfac.Value <= 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "expected_dimlfac must be finite and > 0.");
+        if (MeasurementTolerance.HasValue && (!double.IsFinite(MeasurementTolerance.Value) || MeasurementTolerance.Value <= 0.0))
+            throw new ProtocolValidationException("ERR_INVALID_GEOMETRY", "measurement_tolerance must be finite and > 0.");
+        if (Action == "drawing_diff_revisions")
+        {
+            if (string.IsNullOrWhiteSpace(BaselineFilePath))
+                throw new ProtocolValidationException("ERR_MISSING_BASELINE_PATH", "drawing_diff_revisions requires baseline_file_path.");
+            if (BaselineFilePath.Split(['/', '\\']).Any(s => s == ".."))
+                throw new ProtocolValidationException("ERR_WORKSPACE_PATH", "baseline_file_path cannot contain '..' segments.");
+            if (!string.IsNullOrWhiteSpace(TargetFilePath) && TargetFilePath.Split(['/', '\\']).Any(s => s == ".."))
+                throw new ProtocolValidationException("ERR_WORKSPACE_PATH", "target_file_path cannot contain '..' segments.");
+        }
         int limit = Limit.GetValueOrDefault(200);
         if (limit <= 0 || limit > InspectionConstants.MaxPageSize)
         {
@@ -3112,4 +3253,20 @@ public sealed class AutoCadQaAndCompareResponse
     [JsonPropertyName("net_valid_area")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? NetValidArea { get; set; }
+
+    [JsonPropertyName("preflight_report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadPreflightReportDto? PreflightReport { get; set; }
+
+    [JsonPropertyName("standards_audit_report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadStandardsAuditReportDto? StandardsAuditReport { get; set; }
+
+    [JsonPropertyName("dimension_truth_report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadDimensionTruthAuditReportDto? DimensionTruthReport { get; set; }
+
+    [JsonPropertyName("revision_diff_report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutoCadRevisionDiffReportDto? RevisionDiffReport { get; set; }
 }

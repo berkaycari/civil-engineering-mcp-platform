@@ -37,6 +37,10 @@ public static partial class AutoCadDocumentLifecycleManager
         {
             return cadX4Preview!;
         }
+        if (TryPreviewCadX6(instanceId, request, editCounters, signingKey, out var cadX6Preview))
+        {
+            return cadX6Preview!;
+        }
         string docId;
         string digest;
         int? purgeCandidates = null;
@@ -195,6 +199,10 @@ public static partial class AutoCadDocumentLifecycleManager
         if (inner.Action == "named_view_manage")
         {
             return ApplyNamedViewCadX4(instanceId, targetDoc, db, targetDocId, inner, editCounters);
+        }
+        if (inner.Action == "checkpoint_manage")
+        {
+            return ApplyCheckpointManageCadX6(instanceId, targetDoc, db, targetDocId, inner, editCounters);
         }
 
         switch (inner.Action)

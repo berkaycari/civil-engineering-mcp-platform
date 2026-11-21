@@ -1,10 +1,12 @@
 //! 2D Intersection, OSNAP Extraction (`#76`) and Spatial Topology QA (`#82`) on DXF documents.
 
 use crate::cad_model::{
-    convert_dxf_entity, convert_raw_hatch, extract_block_definitions, extract_layer_records,
-    resolve_drawing_units, strip_mtext_formatting, DxfCadEntity, DxfCadEntityKind,
+    convert_dxf_entity, convert_raw_hatch, expand_block_hierarchy_checked,
+    extract_block_definitions, extract_layer_records, resolve_drawing_units,
+    strip_mtext_formatting, DxfCadEntity, DxfCadEntityKind, DxfDimensionSubtype,
 };
 use crate::error::DxfError;
+use crate::mutation::{list_dxf_viewports, DxfViewportRecord};
 use crate::query::load_dxf_document;
 use crate::raw_scan::DxfRawCodePair;
 use crate::units::DxfDrawingUnits;
@@ -4746,5 +4748,1877 @@ pub fn crosscheck_dxf_annotations_and_quantities(
         discrepancies,
         unbound_annotations: unbound,
         is_clean,
+    })
+}
+
+// ============================================================================
+// CAD-X6 (#79, #80, #81, #83): Preflight QA, Standards/ByLayer, Dimension Truth & Revision Diff
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaCoverageStatus {
+    CheckedPassed,
+    CheckedFailed,
+    NotChecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QaCoverageLane {
+    pub lane: String,
+    pub status: QaCoverageStatus,
+    pub inspected_count: usize,
+    pub issue_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QaPreflightIssue {
+    pub lane: String,
+    pub severity: String,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfPreflightReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub insunits_raw: String,
+    pub total_modelspace_entities: usize,
+    pub total_paperspace_entities: usize,
+    pub block_definition_count: usize,
+    pub unresolved_xref_count: usize,
+    pub cyclic_block_count: usize,
+    pub unsupported_blocking_count: usize,
+    pub proxy_or_raw_preserved_count: usize,
+    pub unlocked_viewport_count: usize,
+    pub empty_viewport_count: usize,
+    pub spatial_outlier_count: usize,
+    pub missing_titleblock_tags: Vec<String>,
+    pub qa_coverage: Vec<QaCoverageLane>,
+    pub issues: Vec<QaPreflightIssue>,
+    pub is_ready: bool,
+    pub warnings: Vec<String>,
+}
+
+fn preflight_sorted_median(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut s = values.to_vec();
+    s.sort_by(|a, b| a.total_cmp(b));
+    let mid = s.len() / 2;
+    if s.len().is_multiple_of(2) {
+        0.5 * (s[mid - 1] + s[mid])
+    } else {
+        s[mid]
+    }
+}
+
+/// #79: Comprehensive non-mutating drawing preflight & completeness audit with explicit `qa_coverage`.
+pub fn audit_dxf_drawing_preflight_and_completeness(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    required_titleblock_tags: &[String],
+    titleblock_block_pattern: Option<&str>,
+    limit: usize,
+) -> Result<DxfPreflightReport, DxfError> {
+    let path_ref = path.as_ref();
+    let doc = load_dxf_document(path_ref)?;
+    let insunits_raw = format!("{:?}", doc.drawing.header.default_drawing_units);
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let mut issues: Vec<QaPreflightIssue> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut coverage: Vec<QaCoverageLane> = Vec::new();
+
+    // 1. Units lane (never aborts preflight if unitless; records issue cleanly).
+    let (source_units, scale, units_status, units_reason) =
+        match resolve_drawing_units(&doc.drawing, unit_override) {
+            Ok((u, s)) => {
+                if matches!(
+                    doc.drawing.header.default_drawing_units,
+                    dxf::enums::Units::Unitless
+                ) {
+                    let msg = format!(
+                        "$INSUNITS is Unitless; caller provided explicit unit_override={u:?}"
+                    );
+                    warnings.push(msg.clone());
+                    issues.push(QaPreflightIssue {
+                        lane: "drawing_units".into(),
+                        severity: "warning".into(),
+                        code: "UNITLESS_INSUNITS_OVERRIDDEN".into(),
+                        handle: None,
+                        layer: None,
+                        message: msg.clone(),
+                    });
+                }
+                (u, s, QaCoverageStatus::CheckedPassed, None)
+            }
+            Err(DxfError::UnitlessDrawingWithoutOverride) => {
+                let msg =
+                    "Drawing header $INSUNITS is Unitless (0) and no unit_override was specified"
+                        .to_string();
+                issues.push(QaPreflightIssue {
+                    lane: "drawing_units".into(),
+                    severity: "error".into(),
+                    code: "UNITLESS_INSUNITS_UNSET".into(),
+                    handle: None,
+                    layer: None,
+                    message: msg.clone(),
+                });
+                (
+                    DxfDrawingUnits::Unitless,
+                    1.0,
+                    QaCoverageStatus::CheckedFailed,
+                    Some(msg),
+                )
+            }
+            Err(e) => return Err(e),
+        };
+    coverage.push(QaCoverageLane {
+        lane: "drawing_units".into(),
+        status: units_status,
+        inspected_count: 1,
+        issue_count: if units_status == QaCoverageStatus::CheckedFailed {
+            1
+        } else {
+            0
+        },
+        reason: units_reason,
+    });
+
+    // 2 & 3. XREFs and Cyclic block definitions.
+    let all_blocks = extract_block_definitions(&doc.drawing, &doc.raw_scan, scale, &tol, true)?;
+    let mut unresolved_xref_count = 0usize;
+    let mut xref_inspected = 0usize;
+    let base_dir = path_ref.parent();
+    for b in &all_blocks {
+        if !b.is_xref {
+            continue;
+        }
+        xref_inspected += 1;
+        let resolved_ok = if let Some(ref xp) = b.xref_path {
+            let trimmed = xp.trim();
+            if trimmed.is_empty() {
+                false
+            } else {
+                let p = Path::new(trimmed);
+                if p.is_absolute() {
+                    p.is_file()
+                } else {
+                    !p.components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                        && base_dir.is_some_and(|dir| dir.join(p).is_file())
+                }
+            }
+        } else {
+            false
+        };
+        if !resolved_ok {
+            unresolved_xref_count += 1;
+            issues.push(QaPreflightIssue {
+                lane: "external_references_xrefs".into(),
+                severity: "error".into(),
+                code: "UNRESOLVED_XREF".into(),
+                handle: None,
+                layer: Some(b.layer.clone()),
+                message: format!(
+                    "Block '{}' is an XREF with unresolved or missing external path '{}'.",
+                    b.name,
+                    b.xref_path.as_deref().unwrap_or("<empty>")
+                ),
+            });
+        }
+    }
+    coverage.push(QaCoverageLane {
+        lane: "external_references_xrefs".into(),
+        status: if unresolved_xref_count > 0 {
+            QaCoverageStatus::CheckedFailed
+        } else {
+            QaCoverageStatus::CheckedPassed
+        },
+        inspected_count: xref_inspected,
+        issue_count: unresolved_xref_count,
+        reason: None,
+    });
+
+    let mut cyclic_chains: Vec<Vec<String>> = Vec::new();
+    for b in &all_blocks {
+        if let Err(DxfError::CyclicBlockReference { cycle_path }) =
+            expand_block_hierarchy_checked(&all_blocks, &b.name, 64)
+        {
+            if !cyclic_chains.contains(&cycle_path) {
+                cyclic_chains.push(cycle_path.clone());
+                issues.push(QaPreflightIssue {
+                    lane: "block_definition_cycles".into(),
+                    severity: "error".into(),
+                    code: "CYCLIC_BLOCK_REFERENCE".into(),
+                    handle: None,
+                    layer: Some(b.layer.clone()),
+                    message: format!("Cyclic block definition chain detected: {cycle_path:?}"),
+                });
+            }
+        }
+    }
+    let cyclic_block_count = cyclic_chains.len();
+    coverage.push(QaCoverageLane {
+        lane: "block_definition_cycles".into(),
+        status: if cyclic_block_count > 0 {
+            QaCoverageStatus::CheckedFailed
+        } else {
+            QaCoverageStatus::CheckedPassed
+        },
+        inspected_count: all_blocks.len(),
+        issue_count: cyclic_block_count,
+        reason: None,
+    });
+
+    // 4. Unsupported / Proxy entities.
+    let unsupported_blocking_count = doc.raw_scan.preservation.unsupported_blocking_count;
+    let mut proxy_or_raw_preserved_count = 0usize;
+    let mut unsupported_issues = 0usize;
+    for raw in doc
+        .raw_scan
+        .model_unsupported
+        .iter()
+        .chain(doc.raw_scan.block_unsupported.values().flatten())
+    {
+        if raw.entity_type.eq_ignore_ascii_case("HATCH") {
+            continue;
+        }
+        proxy_or_raw_preserved_count += 1;
+        let upper = raw.entity_type.to_ascii_uppercase();
+        let is_proxy = upper.contains("PROXY")
+            || upper.contains("ZOMBIE")
+            || upper.contains("3DSOLID")
+            || upper.contains("BODY")
+            || upper.contains("SURFACE");
+        let sev = if is_proxy || unsupported_blocking_count > 0 {
+            "error"
+        } else {
+            "warning"
+        };
+        unsupported_issues += 1;
+        issues.push(QaPreflightIssue {
+            lane: "unsupported_or_proxy_entities".into(),
+            severity: sev.into(),
+            code: if upper.contains("PROXY") {
+                "PROXY_ENTITY_DETECTED".into()
+            } else {
+                "UNSUPPORTED_RAW_ENTITY".into()
+            },
+            handle: raw.handle.clone(),
+            layer: Some(raw.layer.clone()),
+            message: format!(
+                "Encountered '{}' entity (handle={}, layer='{}') outside structured CAD schema.",
+                raw.entity_type,
+                raw.handle.as_deref().unwrap_or("<none>"),
+                raw.layer
+            ),
+        });
+    }
+    coverage.push(QaCoverageLane {
+        lane: "unsupported_or_proxy_entities".into(),
+        status: if unsupported_issues > 0 || unsupported_blocking_count > 0 {
+            QaCoverageStatus::CheckedFailed
+        } else {
+            QaCoverageStatus::CheckedPassed
+        },
+        inspected_count: doc.raw_scan.preservation.total_encountered_entities,
+        issue_count: unsupported_issues.max(unsupported_blocking_count),
+        reason: None,
+    });
+
+    // 5. PaperSpace Viewports + entity counts + 6. Spatial Extents + Outliers + 7. Titleblock tags.
+    let mut total_modelspace_entities = 0usize;
+    let mut total_paperspace_entities = 0usize;
+    struct PreflightEntGeom {
+        handle: String,
+        entity_type: String,
+        layer: String,
+        bbox: DxfBbox2,
+        centroid: [f64; 2],
+    }
+    struct PreflightInsertRecord {
+        block_name: String,
+        attrs: Vec<(String, String)>,
+    }
+    let mut geom_records: Vec<PreflightEntGeom> = Vec::new();
+    let mut extreme_outliers = 0usize;
+    let mut insert_records: Vec<PreflightInsertRecord> = Vec::new();
+
+    for e in doc.drawing.entities() {
+        if e.common.is_in_paper_space {
+            total_paperspace_entities += 1;
+        } else {
+            total_modelspace_entities += 1;
+        }
+        let cad = convert_dxf_entity(e, scale, &tol)?;
+        let handle_str = cad.handle.clone().unwrap_or_default();
+        if let DxfCadEntityKind::Insert {
+            ref block_name,
+            ref attributes,
+            ..
+        } = cad.kind
+        {
+            let attrs = attributes
+                .iter()
+                .map(|a| (a.tag.clone(), a.value.clone()))
+                .collect();
+            insert_records.push(PreflightInsertRecord {
+                block_name: block_name.clone(),
+                attrs,
+            });
+        }
+        if !e.common.is_in_paper_space {
+            if let Some(b) = cad.bbox {
+                let coords = [
+                    b.min.x.value(),
+                    b.min.y.value(),
+                    b.max.x.value(),
+                    b.max.y.value(),
+                ];
+                let extreme = coords.iter().any(|c| !c.is_finite() || c.abs() > 1e7);
+                if extreme {
+                    extreme_outliers += 1;
+                    issues.push(QaPreflightIssue {
+                        lane: "spatial_extents_outliers".into(),
+                        severity: "error".into(),
+                        code: "EXTREME_COORDINATE_OUTLIER".into(),
+                        handle: cad.handle.clone(),
+                        layer: Some(cad.layer.clone()),
+                        message: format!(
+                            "Entity '{}' has non-finite or extreme coordinate (> 1e7 m).",
+                            handle_str
+                        ),
+                    });
+                }
+                let bbox = DxfBbox2 {
+                    min_x: coords[0],
+                    min_y: coords[1],
+                    max_x: coords[2],
+                    max_y: coords[3],
+                };
+                geom_records.push(PreflightEntGeom {
+                    handle: handle_str,
+                    entity_type: cad.entity_type,
+                    layer: cad.layer,
+                    bbox,
+                    centroid: bbox.center(),
+                });
+            }
+        }
+    }
+
+    // Viewports check (CEMP viewport XRecords).
+    let viewports: Vec<DxfViewportRecord> = list_dxf_viewports(path_ref, None)?;
+    let mut unlocked_viewport_count = 0usize;
+    let mut empty_viewport_count = 0usize;
+    for vp in &viewports {
+        if !vp.locked {
+            unlocked_viewport_count += 1;
+            issues.push(QaPreflightIssue {
+                lane: "paperspace_viewports".into(),
+                severity: "warning".into(),
+                code: "UNLOCKED_VIEWPORT".into(),
+                handle: Some(vp.handle.clone()),
+                layer: Some(vp.layer.clone()),
+                message: format!(
+                    "PaperSpace viewport '{}' on layout '{}' is not display-locked.",
+                    vp.handle, vp.layout_name
+                ),
+            });
+        }
+        let has_model_entity = geom_records.iter().any(|r| {
+            r.bbox.max_x >= vp.model_bbox_m[0] - 1e-6
+                && r.bbox.min_x <= vp.model_bbox_m[2] + 1e-6
+                && r.bbox.max_y >= vp.model_bbox_m[1] - 1e-6
+                && r.bbox.min_y <= vp.model_bbox_m[3] + 1e-6
+        });
+        if !has_model_entity {
+            empty_viewport_count += 1;
+            issues.push(QaPreflightIssue {
+                lane: "paperspace_viewports".into(),
+                severity: "warning".into(),
+                code: "EMPTY_VIEWPORT".into(),
+                handle: Some(vp.handle.clone()),
+                layer: Some(vp.layer.clone()),
+                message: format!(
+                    "PaperSpace viewport '{}' on layout '{}' covers no ModelSpace geometry.",
+                    vp.handle, vp.layout_name
+                ),
+            });
+        }
+    }
+    coverage.push(QaCoverageLane {
+        lane: "paperspace_viewports".into(),
+        status: if unlocked_viewport_count > 0 || empty_viewport_count > 0 {
+            QaCoverageStatus::CheckedFailed
+        } else {
+            QaCoverageStatus::CheckedPassed
+        },
+        inspected_count: viewports.len(),
+        issue_count: unlocked_viewport_count + empty_viewport_count,
+        reason: None,
+    });
+
+    // Statistical spatial outlier check (IQR k=3.0 when >=5 geometric entities).
+    let mut iqr_outliers = 0usize;
+    if geom_records.len() >= 5 {
+        let xs: Vec<f64> = geom_records.iter().map(|r| r.centroid[0]).collect();
+        let ys: Vec<f64> = geom_records.iter().map(|r| r.centroid[1]).collect();
+        let mx = preflight_sorted_median(&xs);
+        let my = preflight_sorted_median(&ys);
+        let mut dists: Vec<(usize, f64)> = geom_records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, (r.centroid[0] - mx).hypot(r.centroid[1] - my)))
+            .collect();
+        dists.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let q1 = dists[dists.len() / 4].1;
+        let q3 = dists[(dists.len() * 3) / 4].1;
+        let iqr = q3 - q1;
+        if iqr > 1e-6 {
+            let threshold = q3 + 3.0 * iqr;
+            for (idx, d) in dists {
+                if d > threshold {
+                    iqr_outliers += 1;
+                    let r = &geom_records[idx];
+                    issues.push(QaPreflightIssue {
+                        lane: "spatial_extents_outliers".into(),
+                        severity: "warning".into(),
+                        code: "SPATIAL_STATISTICAL_OUTLIER".into(),
+                        handle: if r.handle.is_empty() {
+                            None
+                        } else {
+                            Some(r.handle.clone())
+                        },
+                        layer: Some(r.layer.clone()),
+                        message: format!(
+                            "{} '{}' centroid is {:.3} m from drawing core cluster (threshold {:.3} m).",
+                            r.entity_type, r.handle, d, threshold
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    let spatial_outlier_count = extreme_outliers + iqr_outliers;
+    coverage.push(QaCoverageLane {
+        lane: "spatial_extents_outliers".into(),
+        status: if geom_records.is_empty() {
+            QaCoverageStatus::NotChecked
+        } else if spatial_outlier_count > 0 {
+            QaCoverageStatus::CheckedFailed
+        } else {
+            QaCoverageStatus::CheckedPassed
+        },
+        inspected_count: geom_records.len(),
+        issue_count: spatial_outlier_count,
+        reason: if geom_records.is_empty() {
+            Some("No bounded ModelSpace entities present for extents check".into())
+        } else if geom_records.len() < 5 {
+            Some(
+                "<5 entities: checked extreme coordinates; skipped statistical IQR outlier test"
+                    .into(),
+            )
+        } else {
+            None
+        },
+    });
+
+    // 7. Titleblock attribute completeness lane (explicitly NotChecked if no tags/pattern requested).
+    let mut missing_titleblock_tags = Vec::new();
+    let mut tb_inspected = 0usize;
+    let tb_lane = if required_titleblock_tags.is_empty() && titleblock_block_pattern.is_none() {
+        QaCoverageLane {
+            lane: "titleblock_attributes".into(),
+            status: QaCoverageStatus::NotChecked,
+            inspected_count: 0,
+            issue_count: 0,
+            reason: Some(
+                "No required_titleblock_tags or titleblock_block_pattern configured by caller"
+                    .into(),
+            ),
+        }
+    } else {
+        // Also inspect block definitions/inserts matched by pattern.
+        let mut present_tags: BTreeSet<String> = BTreeSet::new();
+        for rec in &insert_records {
+            if let Some(pat) = titleblock_block_pattern {
+                if !glob_match(pat, &rec.block_name) {
+                    continue;
+                }
+            }
+            tb_inspected += 1;
+            for (tag, val) in &rec.attrs {
+                if !val.trim().is_empty() {
+                    present_tags.insert(tag.trim().to_ascii_uppercase());
+                }
+            }
+        }
+        for req_tag in required_titleblock_tags {
+            let key = req_tag.trim().to_ascii_uppercase();
+            if !present_tags.contains(&key) {
+                missing_titleblock_tags.push(req_tag.clone());
+                issues.push(QaPreflightIssue {
+                    lane: "titleblock_attributes".into(),
+                    severity: "error".into(),
+                    code: "MISSING_TITLEBLOCK_TAG".into(),
+                    handle: None,
+                    layer: None,
+                    message: format!(
+                        "Required titleblock attribute '{}' is missing or empty.",
+                        req_tag
+                    ),
+                });
+            }
+        }
+        if tb_inspected == 0 && titleblock_block_pattern.is_some() {
+            issues.push(QaPreflightIssue {
+                lane: "titleblock_attributes".into(),
+                severity: "error".into(),
+                code: "TITLEBLOCK_INSERT_NOT_FOUND".into(),
+                handle: None,
+                layer: None,
+                message: format!(
+                    "No INSERT matched titleblock_block_pattern '{}'.",
+                    titleblock_block_pattern.unwrap_or_default()
+                ),
+            });
+        }
+        let tb_issues = missing_titleblock_tags.len()
+            + usize::from(tb_inspected == 0 && titleblock_block_pattern.is_some());
+        QaCoverageLane {
+            lane: "titleblock_attributes".into(),
+            status: if tb_issues > 0 {
+                QaCoverageStatus::CheckedFailed
+            } else {
+                QaCoverageStatus::CheckedPassed
+            },
+            inspected_count: tb_inspected,
+            issue_count: tb_issues,
+            reason: None,
+        }
+    };
+    coverage.push(tb_lane);
+
+    if limit > 0 && issues.len() > limit {
+        issues.truncate(limit);
+    }
+    let is_ready = !issues.iter().any(|i| i.severity == "error");
+    Ok(DxfPreflightReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        insunits_raw,
+        total_modelspace_entities,
+        total_paperspace_entities,
+        block_definition_count: all_blocks.len(),
+        unresolved_xref_count,
+        cyclic_block_count,
+        unsupported_blocking_count,
+        proxy_or_raw_preserved_count,
+        unlocked_viewport_count,
+        empty_viewport_count,
+        spatial_outlier_count,
+        missing_titleblock_tags,
+        qa_coverage: coverage,
+        issues,
+        is_ready,
+        warnings,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DxfStandardsAuditOptions {
+    #[serde(default)]
+    pub layer_filters: Vec<String>,
+    #[serde(default)]
+    pub allowed_layer_regex: Option<String>,
+    #[serde(default = "default_true_cadx6")]
+    pub require_bylayer_color: bool,
+    #[serde(default = "default_true_cadx6")]
+    pub require_bylayer_linetype: bool,
+    #[serde(default = "default_true_cadx6")]
+    pub require_bylayer_lineweight: bool,
+    #[serde(default)]
+    pub allowed_text_styles: Vec<String>,
+    #[serde(default)]
+    pub allowed_dim_styles: Vec<String>,
+    #[serde(default)]
+    pub allowed_text_heights_m: Vec<f64>,
+    #[serde(default = "default_true_cadx6")]
+    pub flag_layer_zero_geometry: bool,
+    #[serde(default = "default_true_cadx6")]
+    pub flag_defpoints_geometry: bool,
+    #[serde(default = "default_limit_cadx6")]
+    pub limit: usize,
+}
+
+fn default_true_cadx6() -> bool {
+    true
+}
+
+fn default_limit_cadx6() -> usize {
+    200
+}
+
+impl Default for DxfStandardsAuditOptions {
+    fn default() -> Self {
+        Self {
+            layer_filters: Vec::new(),
+            allowed_layer_regex: None,
+            require_bylayer_color: true,
+            require_bylayer_linetype: true,
+            require_bylayer_lineweight: true,
+            allowed_text_styles: Vec::new(),
+            allowed_dim_styles: Vec::new(),
+            allowed_text_heights_m: Vec::new(),
+            flag_layer_zero_geometry: true,
+            flag_defpoints_geometry: true,
+            limit: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DxfByLayerViolation {
+    pub handle: String,
+    pub entity_type: String,
+    pub layer: String,
+    pub rule: String,
+    pub actual_value: String,
+    pub expected_value: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfStandardsAuditReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub checked_layer_count: usize,
+    pub checked_entity_count: usize,
+    pub noncompliant_layer_names: Vec<String>,
+    pub layer_zero_geometry_handles: Vec<String>,
+    pub defpoints_violation_handles: Vec<String>,
+    pub bylayer_color_violation_count: usize,
+    pub bylayer_linetype_violation_count: usize,
+    pub bylayer_lineweight_violation_count: usize,
+    pub text_style_or_height_violation_count: usize,
+    pub dim_style_violation_count: usize,
+    pub violations: Vec<DxfByLayerViolation>,
+    pub qa_coverage: Vec<QaCoverageLane>,
+    pub is_clean: bool,
+    pub warnings: Vec<String>,
+}
+
+fn layer_matches_any_glob(layer: &str, patterns: &[String]) -> bool {
+    patterns.is_empty() || patterns.iter().any(|p| glob_match(p, layer))
+}
+
+fn matches_full_regex(text: &str, pattern: &str) -> Result<bool, DxfError> {
+    let spans = find_text_pattern_spans(text, pattern, true, true, false)?;
+    Ok(spans.iter().any(|&(s, e)| s == 0 && e == text.len()))
+}
+
+/// #80: Audits layer naming convention, layer `"0"`/`"DEFPOINTS"` discipline, `ByLayer` compliance
+/// (`Color`, `Linetype`, and `LineWeight` `-1`/`0` vs `-2`/`-3`/explicit), text styles/heights, and dimstyles.
+pub fn audit_dxf_standards_and_bylayer(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    options: &DxfStandardsAuditOptions,
+) -> Result<DxfStandardsAuditReport, DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    // Validate regex upfront so invalid syntax fails fast explicitly.
+    if let Some(ref re) = options.allowed_layer_regex {
+        let _ = find_text_pattern_spans("0", re, true, true, false)?;
+    }
+
+    let layers = extract_layer_records(&doc.drawing, &doc.raw_scan);
+    let mut noncompliant_layer_names = Vec::new();
+    let mut checked_layer_count = 0usize;
+    let mut violations = Vec::new();
+
+    for l in &layers {
+        if !layer_matches_any_glob(&l.name, &options.layer_filters) {
+            continue;
+        }
+        checked_layer_count += 1;
+        if let Some(ref re) = options.allowed_layer_regex {
+            let exempt = l.name == "0" || l.name.eq_ignore_ascii_case("DEFPOINTS");
+            if !exempt && !matches_full_regex(&l.name, re)? {
+                noncompliant_layer_names.push(l.name.clone());
+                violations.push(DxfByLayerViolation {
+                    handle: String::new(),
+                    entity_type: "LAYER".into(),
+                    layer: l.name.clone(),
+                    rule: "LAYER_NAMING_REGEX".into(),
+                    actual_value: l.name.clone(),
+                    expected_value: re.clone(),
+                    message: format!("Layer '{}' violates naming regex '{}'.", l.name, re),
+                });
+            }
+        }
+    }
+
+    let mut checked_entity_count = 0usize;
+    let mut layer_zero_geometry_handles = Vec::new();
+    let mut defpoints_violation_handles = Vec::new();
+    let mut bylayer_color_violation_count = 0usize;
+    let mut bylayer_linetype_violation_count = 0usize;
+    let mut bylayer_lineweight_violation_count = 0usize;
+    let mut text_style_or_height_violation_count = 0usize;
+    let mut dim_style_violation_count = 0usize;
+
+    for e in doc.drawing.entities() {
+        if !layer_matches_any_glob(&e.common.layer, &options.layer_filters) {
+            continue;
+        }
+        checked_entity_count += 1;
+        let handle = if e.common.handle.0 != 0 {
+            format!("{:X}", e.common.handle.0)
+        } else {
+            String::new()
+        };
+        let cad = convert_dxf_entity(e, scale, &tol)?;
+        let etype = cad.entity_type.as_str();
+        let layer = e.common.layer.as_str();
+
+        // Layer 0 / DEFPOINTS rules
+        if options.flag_layer_zero_geometry
+            && layer == "0"
+            && !matches!(cad.kind, DxfCadEntityKind::Insert { .. })
+        {
+            layer_zero_geometry_handles.push(handle.clone());
+            violations.push(DxfByLayerViolation {
+                handle: handle.clone(),
+                entity_type: etype.into(),
+                layer: layer.into(),
+                rule: "LAYER_ZERO_NON_BLOCK_GEOMETRY".into(),
+                actual_value: "0".into(),
+                expected_value: "named discipline layer".into(),
+                message: format!("{etype} '{handle}' placed directly on Layer '0'."),
+            });
+        }
+        if options.flag_defpoints_geometry && layer.eq_ignore_ascii_case("DEFPOINTS") {
+            defpoints_violation_handles.push(handle.clone());
+            violations.push(DxfByLayerViolation {
+                handle: handle.clone(),
+                entity_type: etype.into(),
+                layer: layer.into(),
+                rule: "DEFPOINTS_DISCIPLINE_VIOLATION".into(),
+                actual_value: layer.into(),
+                expected_value: "non-DEFPOINTS layer".into(),
+                message: format!("{etype} '{handle}' placed on non-plotting 'DEFPOINTS' layer."),
+            });
+        }
+
+        // ByLayer Color / Linetype / LineWeight
+        if options.require_bylayer_color && !e.common.color.is_by_layer() {
+            bylayer_color_violation_count += 1;
+            let actual = if e.common.color.is_by_block() {
+                "ByBlock (0)".to_string()
+            } else if e.common.color_24_bit != 0 {
+                format!("RGB(0x{:06X})", e.common.color_24_bit)
+            } else {
+                format!("ACI({})", e.common.color.index().unwrap_or(255))
+            };
+            violations.push(DxfByLayerViolation {
+                handle: handle.clone(),
+                entity_type: etype.into(),
+                layer: layer.into(),
+                rule: "BYLAYER_COLOR".into(),
+                actual_value: actual.clone(),
+                expected_value: "ByLayer (256)".into(),
+                message: format!(
+                    "{etype} '{handle}' has explicit color {actual} instead of ByLayer."
+                ),
+            });
+        }
+
+        if options.require_bylayer_linetype {
+            let lt = e.common.line_type_name.trim();
+            let lt_ok = lt.is_empty() || lt.eq_ignore_ascii_case("BYLAYER");
+            if !lt_ok {
+                bylayer_linetype_violation_count += 1;
+                violations.push(DxfByLayerViolation {
+                    handle: handle.clone(),
+                    entity_type: etype.into(),
+                    layer: layer.into(),
+                    rule: "BYLAYER_LINETYPE".into(),
+                    actual_value: lt.into(),
+                    expected_value: "ByLayer".into(),
+                    message: format!("{etype} '{handle}' uses explicit linetype '{lt}'."),
+                });
+            }
+        }
+
+        if options.require_bylayer_lineweight {
+            // In DXF: -1 = ByLayer, 0 = omitted group 370 (inherits ByLayer), -2 = ByBlock, -3 = ByLineWeightDefault, >0 = explicit mm*100.
+            let lw = e.common.lineweight_enum_value;
+            let lw_ok = lw == -1 || lw == 0;
+            if !lw_ok {
+                bylayer_lineweight_violation_count += 1;
+                let desc = match lw {
+                    -2 => "ByBlock (-2)".to_string(),
+                    -3 => "ByLineWeightDefault (-3)".to_string(),
+                    v => format!("{:.2} mm (enum={v})", f64::from(v) / 100.0),
+                };
+                violations.push(DxfByLayerViolation {
+                    handle: handle.clone(),
+                    entity_type: etype.into(),
+                    layer: layer.into(),
+                    rule: "BYLAYER_LINEWEIGHT".into(),
+                    actual_value: desc.clone(),
+                    expected_value: "ByLayer (-1)".into(),
+                    message: format!(
+                        "{etype} '{handle}' uses explicit lineweight {desc} instead of ByLayer."
+                    ),
+                });
+            }
+        }
+
+        // Text styles & heights + DimStyles
+        match &cad.kind {
+            DxfCadEntityKind::Text {
+                style, height_m, ..
+            }
+            | DxfCadEntityKind::MText {
+                style, height_m, ..
+            } => {
+                if !options.allowed_text_styles.is_empty()
+                    && !options
+                        .allowed_text_styles
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(style))
+                {
+                    text_style_or_height_violation_count += 1;
+                    violations.push(DxfByLayerViolation {
+                        handle: handle.clone(),
+                        entity_type: etype.into(),
+                        layer: layer.into(),
+                        rule: "TEXT_STYLE_WHITELIST".into(),
+                        actual_value: style.clone(),
+                        expected_value: options.allowed_text_styles.join(", "),
+                        message: format!(
+                            "{etype} '{handle}' uses non-standard text style '{style}'."
+                        ),
+                    });
+                }
+                if !height_m.is_finite() || *height_m <= 0.0 {
+                    text_style_or_height_violation_count += 1;
+                    violations.push(DxfByLayerViolation {
+                        handle: handle.clone(),
+                        entity_type: etype.into(),
+                        layer: layer.into(),
+                        rule: "TEXT_HEIGHT_NON_POSITIVE".into(),
+                        actual_value: format!("{height_m:.6}"),
+                        expected_value: "> 0".into(),
+                        message: format!("{etype} '{handle}' has invalid height {height_m} m."),
+                    });
+                } else if !options.allowed_text_heights_m.is_empty()
+                    && !options
+                        .allowed_text_heights_m
+                        .iter()
+                        .any(|h| (h - *height_m).abs() <= 1e-4)
+                {
+                    text_style_or_height_violation_count += 1;
+                    violations.push(DxfByLayerViolation {
+                        handle: handle.clone(),
+                        entity_type: etype.into(),
+                        layer: layer.into(),
+                        rule: "TEXT_HEIGHT_WHITELIST".into(),
+                        actual_value: format!("{height_m:.4} m"),
+                        expected_value: options
+                            .allowed_text_heights_m
+                            .iter()
+                            .map(|h| format!("{h:.4}"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        message: format!(
+                            "{etype} '{handle}' height {height_m:.4} m not in allowed whitelist."
+                        ),
+                    });
+                }
+            }
+            DxfCadEntityKind::Dimension {
+                dimension_style, ..
+            } if !options.allowed_dim_styles.is_empty()
+                && !options
+                    .allowed_dim_styles
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(dimension_style)) =>
+            {
+                dim_style_violation_count += 1;
+                violations.push(DxfByLayerViolation {
+                    handle: handle.clone(),
+                    entity_type: etype.into(),
+                    layer: layer.into(),
+                    rule: "DIM_STYLE_WHITELIST".into(),
+                    actual_value: dimension_style.clone(),
+                    expected_value: options.allowed_dim_styles.join(", "),
+                    message: format!(
+                        "DIMENSION '{handle}' uses non-standard dimstyle '{dimension_style}'."
+                    ),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let mut coverage = Vec::new();
+    coverage.push(QaCoverageLane {
+        lane: "layer_naming".into(),
+        status: if options.allowed_layer_regex.is_none() {
+            QaCoverageStatus::NotChecked
+        } else if noncompliant_layer_names.is_empty() {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_layer_count,
+        issue_count: noncompliant_layer_names.len(),
+        reason: if options.allowed_layer_regex.is_none() {
+            Some("allowed_layer_regex not configured".into())
+        } else {
+            None
+        },
+    });
+    coverage.push(QaCoverageLane {
+        lane: "layer_zero_and_defpoints".into(),
+        status: if !options.flag_layer_zero_geometry && !options.flag_defpoints_geometry {
+            QaCoverageStatus::NotChecked
+        } else if layer_zero_geometry_handles.is_empty() && defpoints_violation_handles.is_empty() {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_entity_count,
+        issue_count: layer_zero_geometry_handles.len() + defpoints_violation_handles.len(),
+        reason: None,
+    });
+    coverage.push(QaCoverageLane {
+        lane: "bylayer_color".into(),
+        status: if !options.require_bylayer_color {
+            QaCoverageStatus::NotChecked
+        } else if bylayer_color_violation_count == 0 {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_entity_count,
+        issue_count: bylayer_color_violation_count,
+        reason: None,
+    });
+    coverage.push(QaCoverageLane {
+        lane: "bylayer_linetype".into(),
+        status: if !options.require_bylayer_linetype {
+            QaCoverageStatus::NotChecked
+        } else if bylayer_linetype_violation_count == 0 {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_entity_count,
+        issue_count: bylayer_linetype_violation_count,
+        reason: None,
+    });
+    coverage.push(QaCoverageLane {
+        lane: "bylayer_lineweight".into(),
+        status: if !options.require_bylayer_lineweight {
+            QaCoverageStatus::NotChecked
+        } else if bylayer_lineweight_violation_count == 0 {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_entity_count,
+        issue_count: bylayer_lineweight_violation_count,
+        reason: None,
+    });
+    coverage.push(QaCoverageLane {
+        lane: "text_styles_and_heights".into(),
+        status: if text_style_or_height_violation_count == 0 {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_entity_count,
+        issue_count: text_style_or_height_violation_count,
+        reason: None,
+    });
+    coverage.push(QaCoverageLane {
+        lane: "dim_styles".into(),
+        status: if options.allowed_dim_styles.is_empty() {
+            QaCoverageStatus::NotChecked
+        } else if dim_style_violation_count == 0 {
+            QaCoverageStatus::CheckedPassed
+        } else {
+            QaCoverageStatus::CheckedFailed
+        },
+        inspected_count: checked_entity_count,
+        issue_count: dim_style_violation_count,
+        reason: if options.allowed_dim_styles.is_empty() {
+            Some("allowed_dim_styles whitelist not configured".into())
+        } else {
+            None
+        },
+    });
+
+    let is_clean = violations.is_empty();
+    let cap = options.limit.max(1);
+    if violations.len() > cap {
+        violations.truncate(cap);
+    }
+
+    Ok(DxfStandardsAuditReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        checked_layer_count,
+        checked_entity_count,
+        noncompliant_layer_names,
+        layer_zero_geometry_handles,
+        defpoints_violation_handles,
+        bylayer_color_violation_count,
+        bylayer_linetype_violation_count,
+        bylayer_lineweight_violation_count,
+        text_style_or_height_violation_count,
+        dim_style_violation_count,
+        violations,
+        qa_coverage: coverage,
+        is_clean,
+        warnings: Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfDimensionTruthFinding {
+    pub handle: String,
+    pub layer: String,
+    pub dimension_style: String,
+    pub subtype: DxfDimensionSubtype,
+    pub measurement_unit: String,
+    pub actual_measurement: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_measurement: Option<f64>,
+    pub effective_dimlfac: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed_override_number: Option<f64>,
+    pub issues: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfDimensionTruthAuditReport {
+    pub drawing_fingerprint: String,
+    pub source_units: DxfDrawingUnits,
+    pub expected_dimlfac: f64,
+    pub total_dimensions_checked: usize,
+    pub stale_block_count: usize,
+    pub dimlfac_tampered_count: usize,
+    pub overridden_text_count: usize,
+    pub numeric_disagreement_count: usize,
+    pub findings: Vec<DxfDimensionTruthFinding>,
+    pub is_clean: bool,
+    pub warnings: Vec<String>,
+}
+
+fn scan_raw_dimlfac_metadata(
+    bytes: &[u8],
+) -> (Option<f64>, BTreeMap<String, f64>, BTreeMap<String, f64>) {
+    let mut header_dimlfac = None;
+    let mut style_dimlfac = BTreeMap::new();
+    let mut entity_dimlfac = BTreeMap::new();
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return (header_dimlfac, style_dimlfac, entity_dimlfac);
+    };
+    let mut lines = text.lines();
+    let mut section = String::new();
+    let mut cur_header_var = String::new();
+    let mut in_dimstyle = false;
+    let mut cur_style_name = String::new();
+    let mut cur_ent_handle = String::new();
+    let mut cur_ent_type = String::new();
+    let mut awaiting_144_val = false;
+    let mut in_acad_xdata = false;
+    let mut expecting_section = false;
+    let mut expecting_table = false;
+
+    while let (Some(c_line), Some(v_line)) = (lines.next(), lines.next()) {
+        let Ok(code) = c_line.trim().parse::<i32>() else {
+            continue;
+        };
+        let val = v_line.trim();
+        if code == 0 {
+            in_acad_xdata = false;
+            awaiting_144_val = false;
+            cur_ent_type = val.to_ascii_uppercase();
+            cur_ent_handle.clear();
+            cur_style_name.clear();
+            expecting_section = val.eq_ignore_ascii_case("SECTION");
+            if val.eq_ignore_ascii_case("ENDSEC") {
+                section.clear();
+                in_dimstyle = false;
+            } else if val.eq_ignore_ascii_case("TABLE") {
+                expecting_table = true;
+            } else if val.eq_ignore_ascii_case("ENDTAB") {
+                in_dimstyle = false;
+            }
+            continue;
+        }
+        if code == 2 && expecting_section {
+            section = val.to_ascii_uppercase();
+            expecting_section = false;
+            continue;
+        }
+        if code == 2 && expecting_table {
+            in_dimstyle = val.eq_ignore_ascii_case("DIMSTYLE");
+            expecting_table = false;
+            continue;
+        }
+        match section.as_str() {
+            "HEADER" => {
+                if code == 9 {
+                    cur_header_var = val.to_string();
+                } else if code == 40 && cur_header_var.eq_ignore_ascii_case("$DIMLFAC") {
+                    if let Ok(v) = val.parse::<f64>() {
+                        if v.is_finite() {
+                            header_dimlfac = Some(v);
+                        }
+                    }
+                }
+            }
+            "TABLES" if in_dimstyle && cur_ent_type == "DIMSTYLE" => {
+                if code == 2 {
+                    cur_style_name = val.to_ascii_uppercase();
+                } else if code == 144 && !cur_style_name.is_empty() {
+                    if let Ok(v) = val.parse::<f64>() {
+                        if v.is_finite() {
+                            style_dimlfac.insert(cur_style_name.clone(), v);
+                        }
+                    }
+                }
+            }
+            "ENTITIES" if cur_ent_type == "DIMENSION" => {
+                if code == 5 {
+                    let norm = val.trim_start_matches('0');
+                    cur_ent_handle = if norm.is_empty() {
+                        "0".into()
+                    } else {
+                        norm.to_ascii_uppercase()
+                    };
+                } else if code == 1001 {
+                    in_acad_xdata = val.eq_ignore_ascii_case("ACAD");
+                    awaiting_144_val = false;
+                } else if in_acad_xdata && code == 1070 {
+                    awaiting_144_val = val.parse::<i32>().ok() == Some(144);
+                } else if in_acad_xdata && awaiting_144_val && code == 1040 {
+                    awaiting_144_val = false;
+                    if let Ok(v) = val.parse::<f64>() {
+                        if v.is_finite() && !cur_ent_handle.is_empty() {
+                            entity_dimlfac.insert(cur_ent_handle.clone(), v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (header_dimlfac, style_dimlfac, entity_dimlfac)
+}
+
+fn extract_dimension_override_number(raw: &str) -> Option<f64> {
+    let clean = normalize_decimal_commas(&strip_mtext_formatting(raw));
+    let bytes = clean.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            if let Some((v, _)) = read_leading_number(&clean[i..]) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// #81: Verifies every dimension's analytical definition-point measurement against cached `actual_measurement`,
+/// checks `DIMLFAC` tampering, detects manual text overrides (`<>` absence/modification), and flags numeric disagreements.
+pub fn audit_dxf_dimension_measurement_truth(
+    path: impl AsRef<Path>,
+    unit_override: Option<DxfDrawingUnits>,
+    expected_dimlfac: f64,
+    measurement_tolerance_m: f64,
+    flag_any_text_override: bool,
+    limit: usize,
+) -> Result<DxfDimensionTruthAuditReport, DxfError> {
+    if !expected_dimlfac.is_finite() || expected_dimlfac <= 0.0 {
+        return Err(DxfError::InvalidQuery(
+            "expected_dimlfac must be finite and > 0".into(),
+        ));
+    }
+    if !measurement_tolerance_m.is_finite() || measurement_tolerance_m <= 0.0 {
+        return Err(DxfError::InvalidQuery(
+            "measurement_tolerance_m must be finite and > 0".into(),
+        ));
+    }
+    let doc = load_dxf_document(path)?;
+    let (source_units, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+
+    let (header_dimlfac, raw_style_dimlfac, raw_entity_dimlfac) =
+        scan_raw_dimlfac_metadata(&doc.bytes);
+    let mut dimstyle_lfac_map: BTreeMap<String, f64> = BTreeMap::new();
+    for ds in doc.drawing.dim_styles() {
+        let lfac = if (ds.dimension_linear_measurement_scale_factor - 1.0).abs() > 1e-9
+            || !raw_style_dimlfac.contains_key(&ds.name.to_ascii_uppercase())
+        {
+            ds.dimension_linear_measurement_scale_factor
+        } else {
+            raw_style_dimlfac[&ds.name.to_ascii_uppercase()]
+        };
+        dimstyle_lfac_map.insert(ds.name.to_ascii_uppercase(), lfac);
+    }
+    for (k, v) in raw_style_dimlfac {
+        dimstyle_lfac_map.entry(k).or_insert(v);
+    }
+
+    let mut total_dimensions_checked = 0usize;
+    let mut stale_block_count = 0usize;
+    let mut dimlfac_tampered_count = 0usize;
+    let mut overridden_text_count = 0usize;
+    let mut numeric_disagreement_count = 0usize;
+    let mut findings = Vec::new();
+
+    for e in doc.drawing.entities() {
+        let cad = convert_dxf_entity(e, scale, &tol)?;
+        let DxfCadEntityKind::Dimension {
+            subtype,
+            actual_measurement,
+            measurement_unit,
+            computed_measurement,
+            override_text,
+            is_text_overridden,
+            dimension_style,
+            ..
+        } = &cad.kind
+        else {
+            continue;
+        };
+        total_dimensions_checked += 1;
+        let handle = cad.handle.clone().unwrap_or_default();
+        let mut issue_tags = Vec::new();
+        let mut details = Vec::new();
+
+        // 1. DIMLFAC check
+        let style_key = dimension_style.trim().to_ascii_uppercase();
+        let effective_dimlfac = raw_entity_dimlfac
+            .get(&handle)
+            .copied()
+            .or_else(|| dimstyle_lfac_map.get(&style_key).copied())
+            .or(header_dimlfac)
+            .unwrap_or(1.0);
+        if !matches!(subtype, DxfDimensionSubtype::Angular3Point)
+            && (effective_dimlfac - expected_dimlfac).abs() > 1e-6
+        {
+            dimlfac_tampered_count += 1;
+            issue_tags.push("dimlfac_tampered".to_string());
+            details.push(format!(
+                "effective DIMLFAC={effective_dimlfac:.4} != expected {expected_dimlfac:.4}"
+            ));
+        }
+
+        // 2. Stale dimension block check
+        let cmp_tol = if matches!(subtype, DxfDimensionSubtype::Angular3Point) {
+            1e-4
+        } else {
+            measurement_tolerance_m
+        };
+        if let Some(comp) = computed_measurement {
+            if (comp - *actual_measurement).abs() > cmp_tol {
+                stale_block_count += 1;
+                issue_tags.push("stale_dimension_block".to_string());
+                details.push(format!(
+                    "computed={comp:.4} {measurement_unit} != actual={actual_measurement:.4} {measurement_unit}"
+                ));
+            }
+        }
+
+        // 3. Text override & 4. Numeric disagreement
+        let mut parsed_num = None;
+        let raw_ov = override_text.as_deref().unwrap_or("");
+        let trimmed_ov = raw_ov.trim();
+        let has_manual_override =
+            *is_text_overridden && !trimmed_ov.is_empty() && trimmed_ov != "<>"
+                || (!raw_ov.is_empty() && trimmed_ov.is_empty());
+        if has_manual_override {
+            overridden_text_count += 1;
+            if flag_any_text_override {
+                issue_tags.push("manual_text_override".to_string());
+                details.push(format!("manual text override='{raw_ov}'"));
+            }
+            if !trimmed_ov.contains("<>") {
+                if let Some(num) = extract_dimension_override_number(raw_ov) {
+                    parsed_num = Some(num);
+                    let ref_val = computed_measurement.unwrap_or(*actual_measurement);
+                    let disagrees = if matches!(subtype, DxfDimensionSubtype::Angular3Point) {
+                        let ref_deg = ref_val.to_degrees();
+                        (num - ref_deg).abs() > 0.05 && (num - ref_val).abs() > cmp_tol
+                    } else {
+                        let ref_drawing_units = if scale > 0.0 {
+                            ref_val / scale
+                        } else {
+                            ref_val
+                        };
+                        (num - ref_val).abs() > measurement_tolerance_m
+                            && (num - ref_drawing_units).abs()
+                                > (measurement_tolerance_m / scale.max(1e-9)).max(1e-4)
+                    };
+                    if disagrees {
+                        numeric_disagreement_count += 1;
+                        issue_tags.push("numeric_disagreement".to_string());
+                        details.push(format!(
+                            "override numeric {num} disagrees with true geometry {ref_val:.4} {measurement_unit}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        if !issue_tags.is_empty() {
+            findings.push(DxfDimensionTruthFinding {
+                handle: handle.clone(),
+                layer: cad.layer.clone(),
+                dimension_style: dimension_style.clone(),
+                subtype: *subtype,
+                measurement_unit: measurement_unit.clone(),
+                actual_measurement: *actual_measurement,
+                computed_measurement: *computed_measurement,
+                effective_dimlfac,
+                override_text: override_text.clone(),
+                parsed_override_number: parsed_num,
+                issues: issue_tags,
+                message: format!("DIMENSION '{handle}': {}", details.join("; ")),
+            });
+        }
+    }
+
+    let is_clean = stale_block_count == 0
+        && dimlfac_tampered_count == 0
+        && numeric_disagreement_count == 0
+        && (!flag_any_text_override || overridden_text_count == 0);
+
+    let cap = limit.max(1);
+    if findings.len() > cap {
+        findings.truncate(cap);
+    }
+
+    Ok(DxfDimensionTruthAuditReport {
+        drawing_fingerprint: doc.fingerprint,
+        source_units,
+        expected_dimlfac,
+        total_dimensions_checked,
+        stale_block_count,
+        dimlfac_tampered_count,
+        overridden_text_count,
+        numeric_disagreement_count,
+        findings,
+        is_clean,
+        warnings: Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfTextDiffEntry {
+    pub handle: String,
+    pub entity_type: String,
+    pub before_text: String,
+    pub after_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfDimensionDelta {
+    pub handle: String,
+    pub measurement_unit: String,
+    pub before_measurement: f64,
+    pub after_measurement: f64,
+    pub delta: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfEntityRevisionDiff {
+    pub status: String,
+    pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_target_handle: Option<String>,
+    pub entity_type: String,
+    pub before_layer: Option<String>,
+    pub after_layer: Option<String>,
+    pub changed_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_bbox_m: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_bbox_m: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfRevisionDiffReport {
+    pub baseline_sha256: String,
+    pub target_sha256: String,
+    pub identical: bool,
+    pub baseline_entity_count: usize,
+    pub target_entity_count: usize,
+    pub added_count: usize,
+    pub removed_count: usize,
+    pub geometry_modified_count: usize,
+    pub property_modified_count: usize,
+    pub unchanged_count: usize,
+    pub text_changes: Vec<DxfTextDiffEntry>,
+    pub dimension_measurement_deltas: Vec<DxfDimensionDelta>,
+    pub changed_bounding_boxes_m: Vec<[f64; 4]>,
+    pub entity_diffs: Vec<DxfEntityRevisionDiff>,
+    pub warnings: Vec<String>,
+}
+
+struct DiffSnapshot {
+    handle: String,
+    entity_type: String,
+    layer: String,
+    color_sig: String,
+    linetype: String,
+    lineweight: i16,
+    text: Option<String>,
+    dim_measurement: Option<(String, f64)>,
+    geom_tokens: Vec<f64>,
+    bbox: Option<[f64; 4]>,
+}
+
+fn push_pt(out: &mut Vec<f64>, p: &cemp_geometry::Point3) {
+    out.push(p.x.value());
+    out.push(p.y.value());
+    out.push(p.z.value());
+}
+
+fn build_diff_snapshots(
+    path: &Path,
+    unit_override: Option<DxfDrawingUnits>,
+) -> Result<(String, Vec<DiffSnapshot>), DxfError> {
+    let doc = load_dxf_document(path)?;
+    let (_, scale) = resolve_drawing_units(&doc.drawing, unit_override)?;
+    let tol = cemp_geometry::GeometricTolerance::default();
+    let mut out = Vec::new();
+    for (idx, e) in doc.drawing.entities().enumerate() {
+        let cad = convert_dxf_entity(e, scale, &tol)?;
+        let handle = cad
+            .handle
+            .clone()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| format!("IDX_{idx}"));
+        let color_sig = if e.common.color.is_by_layer() {
+            "ByLayer".to_string()
+        } else if e.common.color.is_by_block() {
+            "ByBlock".to_string()
+        } else if e.common.color_24_bit != 0 {
+            format!("RGB:{:06X}", e.common.color_24_bit)
+        } else {
+            format!("ACI:{}", e.common.color.index().unwrap_or(255))
+        };
+        let linetype = if e.common.line_type_name.trim().is_empty() {
+            "ByLayer".to_string()
+        } else {
+            e.common.line_type_name.to_ascii_uppercase()
+        };
+        let mut geom_tokens = Vec::new();
+        let mut text = None;
+        let mut dim_measurement = None;
+        match &cad.kind {
+            DxfCadEntityKind::Line { start, end, .. } => {
+                push_pt(&mut geom_tokens, start);
+                push_pt(&mut geom_tokens, end);
+            }
+            DxfCadEntityKind::Circle {
+                center, radius_m, ..
+            } => {
+                push_pt(&mut geom_tokens, center);
+                geom_tokens.push(*radius_m);
+            }
+            DxfCadEntityKind::Arc {
+                center,
+                radius_m,
+                start_angle_rad,
+                end_angle_rad,
+                ..
+            } => {
+                push_pt(&mut geom_tokens, center);
+                geom_tokens.push(*radius_m);
+                geom_tokens.push(*start_angle_rad);
+                geom_tokens.push(*end_angle_rad);
+            }
+            DxfCadEntityKind::LwPolyline {
+                vertices,
+                is_closed,
+                elevation_m,
+                ..
+            } => {
+                geom_tokens.push(if *is_closed { 1.0 } else { 0.0 });
+                geom_tokens.push(*elevation_m);
+                for v in vertices {
+                    geom_tokens.push(v.x_m);
+                    geom_tokens.push(v.y_m);
+                    geom_tokens.push(v.bulge);
+                }
+            }
+            DxfCadEntityKind::Polyline {
+                vertices,
+                is_closed,
+                ..
+            } => {
+                geom_tokens.push(if *is_closed { 1.0 } else { 0.0 });
+                for v in vertices {
+                    geom_tokens.push(v.x_m);
+                    geom_tokens.push(v.y_m);
+                    geom_tokens.push(v.z_m);
+                    geom_tokens.push(v.bulge);
+                }
+            }
+            DxfCadEntityKind::Text {
+                value,
+                location,
+                height_m,
+                rotation_deg,
+                ..
+            } => {
+                push_pt(&mut geom_tokens, location);
+                geom_tokens.push(*height_m);
+                geom_tokens.push(*rotation_deg);
+                text = Some(value.clone());
+            }
+            DxfCadEntityKind::MText {
+                plain_text,
+                insertion_point,
+                height_m,
+                rotation_rad,
+                ..
+            } => {
+                push_pt(&mut geom_tokens, insertion_point);
+                geom_tokens.push(*height_m);
+                geom_tokens.push(*rotation_rad);
+                text = Some(plain_text.clone());
+            }
+            DxfCadEntityKind::Insert {
+                insertion_point,
+                scale: isc,
+                rotation_deg,
+                attributes,
+                ..
+            } => {
+                push_pt(&mut geom_tokens, insertion_point);
+                geom_tokens.extend_from_slice(isc);
+                geom_tokens.push(*rotation_deg);
+                if !attributes.is_empty() {
+                    text = Some(
+                        attributes
+                            .iter()
+                            .map(|a| format!("{}={}", a.tag, a.value))
+                            .collect::<Vec<_>>()
+                            .join(";"),
+                    );
+                }
+            }
+            DxfCadEntityKind::Dimension {
+                actual_measurement,
+                measurement_unit,
+                override_text,
+                definition_point_1,
+                definition_points,
+                text_mid_point,
+                ..
+            } => {
+                push_pt(&mut geom_tokens, definition_point_1);
+                push_pt(&mut geom_tokens, text_mid_point);
+                for dp in definition_points {
+                    push_pt(&mut geom_tokens, dp);
+                }
+                text = override_text.clone();
+                dim_measurement = Some((measurement_unit.clone(), *actual_measurement));
+            }
+            DxfCadEntityKind::PointEntity { location, .. } => {
+                push_pt(&mut geom_tokens, location);
+            }
+            _ => {
+                if let Some(ref b) = cad.bbox {
+                    geom_tokens.extend_from_slice(&[
+                        b.min.x.value(),
+                        b.min.y.value(),
+                        b.max.x.value(),
+                        b.max.y.value(),
+                    ]);
+                }
+            }
+        }
+        let bbox = cad.bbox.map(|b| {
+            [
+                b.min.x.value(),
+                b.min.y.value(),
+                b.max.x.value(),
+                b.max.y.value(),
+            ]
+        });
+        out.push(DiffSnapshot {
+            handle,
+            entity_type: cad.entity_type,
+            layer: cad.layer,
+            color_sig,
+            linetype,
+            lineweight: e.common.lineweight_enum_value,
+            text,
+            dim_measurement,
+            geom_tokens,
+            bbox,
+        });
+    }
+    Ok((doc.fingerprint, out))
+}
+
+fn same_geom_within_tol(a: &[f64], b: &[f64], tol: f64) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= tol)
+}
+
+/// #83: Compares two DXF drawing revisions by SHA-256 digest, entity handle matching, and spatial signature matching.
+pub fn diff_dxf_drawings(
+    baseline_path: impl AsRef<Path>,
+    baseline_unit_override: Option<DxfDrawingUnits>,
+    target_path: impl AsRef<Path>,
+    target_unit_override: Option<DxfDrawingUnits>,
+    linear_tolerance_m: f64,
+    include_unchanged: bool,
+    limit: usize,
+) -> Result<DxfRevisionDiffReport, DxfError> {
+    if !linear_tolerance_m.is_finite() || linear_tolerance_m <= 0.0 {
+        return Err(DxfError::InvalidQuery(
+            "linear_tolerance_m must be finite and > 0".into(),
+        ));
+    }
+    let (baseline_sha, base_snaps) =
+        build_diff_snapshots(baseline_path.as_ref(), baseline_unit_override)?;
+    let (target_sha, targ_snaps) =
+        build_diff_snapshots(target_path.as_ref(), target_unit_override)?;
+
+    if baseline_sha == target_sha {
+        return Ok(DxfRevisionDiffReport {
+            baseline_sha256: baseline_sha,
+            target_sha256: target_sha,
+            identical: true,
+            baseline_entity_count: base_snaps.len(),
+            target_entity_count: targ_snaps.len(),
+            added_count: 0,
+            removed_count: 0,
+            geometry_modified_count: 0,
+            property_modified_count: 0,
+            unchanged_count: base_snaps.len(),
+            text_changes: Vec::new(),
+            dimension_measurement_deltas: Vec::new(),
+            changed_bounding_boxes_m: Vec::new(),
+            entity_diffs: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+
+    let mut target_by_handle: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, s) in targ_snaps.iter().enumerate() {
+        target_by_handle.insert(s.handle.clone(), idx);
+    }
+
+    let mut base_matched = vec![false; base_snaps.len()];
+    let mut targ_matched = vec![false; targ_snaps.len()];
+    let mut matched_pairs: Vec<(usize, usize)> = Vec::new();
+
+    // Pass 1: handle reconciliation
+    for (bi, b) in base_snaps.iter().enumerate() {
+        if let Some(&ti) = target_by_handle.get(&b.handle) {
+            if b.entity_type == targ_snaps[ti].entity_type {
+                base_matched[bi] = true;
+                targ_matched[ti] = true;
+                matched_pairs.push((bi, ti));
+            }
+        }
+    }
+
+    // Pass 2: spatial signature fallback for renumbered handles
+    for (bi, b) in base_snaps.iter().enumerate() {
+        if base_matched[bi] {
+            continue;
+        }
+        if let Some((ti, _)) = targ_snaps.iter().enumerate().find(|(ti, t)| {
+            !targ_matched[*ti]
+                && t.entity_type == b.entity_type
+                && same_geom_within_tol(&b.geom_tokens, &t.geom_tokens, linear_tolerance_m)
+        }) {
+            base_matched[bi] = true;
+            targ_matched[ti] = true;
+            matched_pairs.push((bi, ti));
+        }
+    }
+
+    let mut geometry_modified_count = 0usize;
+    let mut property_modified_count = 0usize;
+    let mut unchanged_count = 0usize;
+    let mut text_changes = Vec::new();
+    let mut dimension_measurement_deltas = Vec::new();
+    let mut changed_bounding_boxes_m = Vec::new();
+    let mut entity_diffs = Vec::new();
+
+    for (bi, ti) in matched_pairs {
+        let b = &base_snaps[bi];
+        let t = &targ_snaps[ti];
+        let geom_changed =
+            !same_geom_within_tol(&b.geom_tokens, &t.geom_tokens, linear_tolerance_m);
+        let mut prop_fields = Vec::new();
+        if b.layer != t.layer {
+            prop_fields.push("layer".into());
+        }
+        if b.color_sig != t.color_sig {
+            prop_fields.push("color".into());
+        }
+        if b.linetype != t.linetype {
+            prop_fields.push("linetype".into());
+        }
+        if b.lineweight != t.lineweight {
+            prop_fields.push("lineweight".into());
+        }
+        if b.text != t.text {
+            prop_fields.push("text".into());
+            text_changes.push(DxfTextDiffEntry {
+                handle: t.handle.clone(),
+                entity_type: t.entity_type.clone(),
+                before_text: b.text.clone().unwrap_or_default(),
+                after_text: t.text.clone().unwrap_or_default(),
+            });
+        }
+        if let (Some((unit, bm)), Some((_, tm))) = (&b.dim_measurement, &t.dim_measurement) {
+            if (tm - bm).abs() > linear_tolerance_m {
+                prop_fields.push("dimension_measurement".into());
+                dimension_measurement_deltas.push(DxfDimensionDelta {
+                    handle: t.handle.clone(),
+                    measurement_unit: unit.clone(),
+                    before_measurement: *bm,
+                    after_measurement: *tm,
+                    delta: tm - bm,
+                });
+            }
+        }
+        let status = if geom_changed {
+            geometry_modified_count += 1;
+            if let Some(bb) = b.bbox {
+                changed_bounding_boxes_m.push(bb);
+            }
+            if let Some(tb) = t.bbox {
+                changed_bounding_boxes_m.push(tb);
+            }
+            prop_fields.insert(0, "geometry".into());
+            "geometry_modified"
+        } else if !prop_fields.is_empty() {
+            property_modified_count += 1;
+            if let Some(tb) = t.bbox {
+                changed_bounding_boxes_m.push(tb);
+            }
+            "property_modified"
+        } else {
+            unchanged_count += 1;
+            "unchanged"
+        };
+
+        if status != "unchanged" || include_unchanged {
+            entity_diffs.push(DxfEntityRevisionDiff {
+                status: status.into(),
+                handle: b.handle.clone(),
+                matched_target_handle: (b.handle != t.handle).then(|| t.handle.clone()),
+                entity_type: t.entity_type.clone(),
+                before_layer: Some(b.layer.clone()),
+                after_layer: Some(t.layer.clone()),
+                changed_fields: prop_fields,
+                before_bbox_m: b.bbox,
+                after_bbox_m: t.bbox,
+            });
+        }
+    }
+
+    let mut removed_count = 0usize;
+    for (bi, b) in base_snaps.iter().enumerate() {
+        if !base_matched[bi] {
+            removed_count += 1;
+            if let Some(bb) = b.bbox {
+                changed_bounding_boxes_m.push(bb);
+            }
+            entity_diffs.push(DxfEntityRevisionDiff {
+                status: "removed".into(),
+                handle: b.handle.clone(),
+                matched_target_handle: None,
+                entity_type: b.entity_type.clone(),
+                before_layer: Some(b.layer.clone()),
+                after_layer: None,
+                changed_fields: vec!["entity".into()],
+                before_bbox_m: b.bbox,
+                after_bbox_m: None,
+            });
+        }
+    }
+
+    let mut added_count = 0usize;
+    for (ti, t) in targ_snaps.iter().enumerate() {
+        if !targ_matched[ti] {
+            added_count += 1;
+            if let Some(tb) = t.bbox {
+                changed_bounding_boxes_m.push(tb);
+            }
+            entity_diffs.push(DxfEntityRevisionDiff {
+                status: "added".into(),
+                handle: t.handle.clone(),
+                matched_target_handle: Some(t.handle.clone()),
+                entity_type: t.entity_type.clone(),
+                before_layer: None,
+                after_layer: Some(t.layer.clone()),
+                changed_fields: vec!["entity".into()],
+                before_bbox_m: None,
+                after_bbox_m: t.bbox,
+            });
+        }
+    }
+
+    let identical = added_count == 0
+        && removed_count == 0
+        && geometry_modified_count == 0
+        && property_modified_count == 0;
+    let cap = limit.max(1);
+    if entity_diffs.len() > cap {
+        entity_diffs.truncate(cap);
+    }
+
+    Ok(DxfRevisionDiffReport {
+        baseline_sha256: baseline_sha,
+        target_sha256: target_sha,
+        identical,
+        baseline_entity_count: base_snaps.len(),
+        target_entity_count: targ_snaps.len(),
+        added_count,
+        removed_count,
+        geometry_modified_count,
+        property_modified_count,
+        unchanged_count,
+        text_changes,
+        dimension_measurement_deltas,
+        changed_bounding_boxes_m,
+        entity_diffs,
+        warnings: Vec::new(),
     })
 }

@@ -4209,4 +4209,589 @@ NETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
             .await;
         let _ = acad_child.wait();
     }
+
+    #[tokio::test]
+    #[ignore = "Requires live AutoCAD 2027 CoreConsole + .NET 10 SDK/Release build"]
+    async fn cad_x6_live_autocad2027_preflight_standards_dimension_truth_diff_and_checkpoints_smoke(
+    ) {
+        let accore = PathBuf::from(r"D:\Autocad\AutoCAD 2027\accoreconsole.exe");
+        assert!(
+            accore.is_file(),
+            "AutoCAD 2027 CoreConsole not found at {}",
+            accore.display()
+        );
+
+        let worker_exe = cad_x1_locate_worker_exe();
+        let plugin_dll = cad_x1_locate_plugin_dll();
+        assert!(plugin_dll.is_file());
+
+        let scratch = tempdir().unwrap();
+        let instance_dir = scratch.path().join("instances");
+        let isolate_dir = scratch.path().join("acad_profile");
+        let work_dir = scratch.path().join("work");
+        std::fs::create_dir_all(&instance_dir).unwrap();
+        std::fs::create_dir_all(&isolate_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let done_file = scratch.path().join("cadx6.done");
+        let scr_file = scratch.path().join("run_cad_x6_smoke.scr");
+        let plugin_fwd = plugin_dll.to_string_lossy().replace('\\', "/");
+        let scr_content = format!(
+            "SECURELOAD\n0\nNETLOAD\n\"{plugin_fwd}\"\nCEMP_AUTOCAD_WAIT_REQUESTS\nQUIT\nY\n"
+        );
+        std::fs::write(&scr_file, scr_content).unwrap();
+
+        let mut acad_child = Command::new(accore)
+            .arg("/s")
+            .arg(&scr_file)
+            .arg("/l")
+            .arg("en-US")
+            .arg("/isolate")
+            .arg("cemp_cadx6_smoke")
+            .arg(&isolate_dir)
+            .current_dir(&work_dir)
+            .env(AUTOCAD_INSTANCE_DIR_ENV, &instance_dir)
+            .env("CEMP_AUTOCAD_WAIT_DONE_FILE", &done_file)
+            .env("CEMP_AUTOCAD_WAIT_MS", "60000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn accoreconsole.exe");
+
+        let start = Instant::now();
+        let mut discovered_file = false;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Ok(entries) = std::fs::read_dir(&instance_dir) {
+                if entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                {
+                    discovered_file = true;
+                    break;
+                }
+            }
+            if let Ok(Some(status)) = acad_child.try_wait() {
+                let out = acad_child.wait_with_output().unwrap();
+                panic!(
+                    "accoreconsole exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(
+            discovered_file,
+            "AutoCAD 2027 plugin did not publish CAD-X6 discovery record within 20s"
+        );
+
+        let exe_dir = worker_exe.parent().unwrap().to_path_buf();
+        let mut reg = WorkerRegistry::new(
+            vec![exe_dir],
+            vec![scratch.path().to_path_buf()],
+            WorkerAuditLog::new(512),
+        )
+        .unwrap();
+        let mut spec = build_autocad_worker_spec(&worker_exe, scratch.path());
+        spec.environment_policy.fixed_env.insert(
+            AUTOCAD_INSTANCE_DIR_ENV.to_string(),
+            instance_dir.to_string_lossy().into_owned(),
+        );
+        reg.register(spec).unwrap();
+
+        let mut runtime = WorkerRuntime::new(reg, Some(scratch.path().to_path_buf()));
+        let snapshot = runtime.start_worker(AUTOCAD_WORKER_ID).await.unwrap();
+        assert_eq!(snapshot.negotiated_capabilities.len(), 21);
+
+        let inst_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx6-inst-1".into(),
+                capability_id: CAP_AUTOCAD_INSTANCE_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(InstanceListRequest {
+                    include_unreachable: true,
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let inst_list: InstanceListResponse =
+            serde_json::from_value(inst_res.data.unwrap()).unwrap();
+        let inst = inst_list
+            .instances
+            .iter()
+            .find(|i| i.bridge_reachable)
+            .expect("Reachable live AutoCAD 2027 instance not found");
+
+        let doc_res = runtime
+            .execute_operation(WorkerExecutionRequest {
+                worker_id: AUTOCAD_WORKER_ID.into(),
+                operation_id: "cadx6-docs-1".into(),
+                capability_id: CAP_AUTOCAD_DOCUMENT_LIST.into(),
+                operation_context: OperationContext::default(),
+                permission_context: PermissionContext {
+                    granted_scope: PermissionScope::ReadOnly,
+                    approved: false,
+                    approval_reference: None,
+                },
+                timeout_ms: 5000,
+                payload: serde_json::to_value(DocumentListRequest {
+                    instance_id: Some(inst.instance_id.clone()),
+                })
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let doc_list: DocumentListResponse = serde_json::from_value(doc_res.data.unwrap()).unwrap();
+        let doc_id = doc_list.documents[0].document_id.clone();
+
+        async fn x6_two_phase(
+            runtime: &mut WorkerRuntime,
+            prev_cap: &str,
+            app_cap: &str,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            ops: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx6-p-{tag}"),
+                    capability_id: prev_cap.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx6-a-{tag}"),
+                    capability_id: app_cap.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX6-{tag}")),
+                    },
+                    timeout_ms: 15_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX6-{tag}"),
+                        "operations": ops
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn x6_doc_step(
+            runtime: &mut WorkerRuntime,
+            instance_id: &str,
+            doc_id: &str,
+            tag: &str,
+            req_body: serde_json::Value,
+        ) -> serde_json::Value {
+            let p_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx6-dp-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_PREVIEW.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationPreview,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload: req_body.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                p_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                p_res.error
+            );
+            let p_data = p_res.data.unwrap();
+            let eff_doc_id = p_data["document_id"].as_str().unwrap_or(doc_id).to_string();
+            let a_res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx6-da-{tag}"),
+                    capability_id: CAP_AUTOCAD_DOCUMENT_APPLY.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::MutationApply,
+                        approved: true,
+                        approval_reference: Some(format!("APR-CADX6-{tag}")),
+                    },
+                    timeout_ms: 30_000,
+                    payload: json!({
+                        "instance_id": instance_id,
+                        "document_id": eff_doc_id,
+                        "expected_drawing_state_digest": p_data["drawing_state_digest"],
+                        "preview_token": p_data["preview_token"],
+                        "approved": true,
+                        "approval_reference": format!("APR-CADX6-{tag}"),
+                        "request": req_body
+                    }),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                a_res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                a_res.error
+            );
+            a_res.data.unwrap()
+        }
+
+        async fn x6_qa(
+            runtime: &mut WorkerRuntime,
+            tag: &str,
+            payload: serde_json::Value,
+        ) -> serde_json::Value {
+            let res = runtime
+                .execute_operation(WorkerExecutionRequest {
+                    worker_id: AUTOCAD_WORKER_ID.into(),
+                    operation_id: format!("cadx6-qa-{tag}"),
+                    capability_id: CAP_AUTOCAD_DRAWING_QA_AND_COMPARE.into(),
+                    operation_context: OperationContext::default(),
+                    permission_context: PermissionContext {
+                        granted_scope: PermissionScope::ReadOnly,
+                        approved: false,
+                        approval_reference: None,
+                    },
+                    timeout_ms: 15_000,
+                    payload,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                res.state,
+                OperationState::Succeeded,
+                "{tag}: {:?}",
+                res.error
+            );
+            res.data.unwrap()
+        }
+
+        // Configure Meters
+        let _ = x6_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "units",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "units_and_limits_configure",
+                "insunits": "Meters",
+                "measurement_system": "Metric"
+            }),
+        )
+        .await;
+
+        // Seed geometry + non-ByLayer violation + BADLAYER
+        let _ = x6_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
+            CAP_AUTOCAD_DRAWING_EDIT_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "seed-geom",
+            json!([
+                { "op": "create_layer", "name": "A-WALL", "color_index": 3 },
+                { "op": "create_layer", "name": "BADLAYER", "color_index": 2 },
+                { "op": "create_line", "layer": "A-WALL", "start": [0.0, 0.0, 0.0], "end": [5.0, 0.0, 0.0] },
+                { "op": "create_line", "layer": "0", "color_index": 1, "start": [0.0, 1.0, 0.0], "end": [5.0, 1.0, 0.0] }
+            ]),
+        )
+        .await;
+
+        // Create TAMPERED_2X DimStyle & set active, then add tampered overridden dimension
+        let _ = x6_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_LAYER_STYLE_PREVIEW,
+            CAP_AUTOCAD_LAYER_STYLE_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "tamper-dimstyle",
+            json!([
+                {
+                    "op": "dimstyle_and_tablestyle_manage",
+                    "style_kind": "dimstyle",
+                    "style_action": "create_or_update",
+                    "style_name": "TAMPERED_2X",
+                    "linear_scale_factor": 2.0,
+                    "set_active": true
+                }
+            ]),
+        )
+        .await;
+
+        let _ = x6_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
+            CAP_AUTOCAD_DRAWING_EDIT_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "seed-dim",
+            json!([
+                {
+                    "op": "create_dimension",
+                    "layer": "A-WALL",
+                    "dimension_subtype": "linear_or_aligned",
+                    "start": [0.0, 0.0, 0.0],
+                    "end": [5.0, 0.0, 0.0],
+                    "center": [2.5, 1.5, 0.0],
+                    "text_value": "9999.00"
+                }
+            ]),
+        )
+        .await;
+
+        // 1. #79 drawing_preflight_and_completeness
+        let r_pf_no_tb = x6_qa(
+            &mut runtime,
+            "preflight-notb",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "drawing_preflight_and_completeness"
+            }),
+        )
+        .await;
+        let pf = &r_pf_no_tb["preflight_report"];
+        assert_eq!(pf["is_ready"], true);
+        let tb_lane = pf["qa_coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["lane"] == "titleblock_attributes")
+            .unwrap();
+        assert_eq!(tb_lane["status"], "not_checked");
+
+        let r_pf_tb = x6_qa(
+            &mut runtime,
+            "preflight-tb",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "drawing_preflight_and_completeness",
+                "required_titleblock_tags": ["DWG_NO"]
+            }),
+        )
+        .await;
+        assert_eq!(r_pf_tb["preflight_report"]["is_ready"], false);
+
+        // 2. #80 standards_and_bylayer_audit
+        let r_std = x6_qa(
+            &mut runtime,
+            "standards",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "standards_and_bylayer_audit",
+                "allowed_layer_regex": "^[AS]-[A-Z0-9_]+$"
+            }),
+        )
+        .await;
+        let std_rep = &r_std["standards_audit_report"];
+        assert_eq!(std_rep["is_clean"], false);
+        assert!(std_rep["bylayer_color_violation_count"].as_i64().unwrap() >= 1);
+        assert!(std_rep["noncompliant_layer_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "BADLAYER"));
+
+        // 3. #81 dimension_measurement_truth_audit
+        let r_dim = x6_qa(
+            &mut runtime,
+            "dimtruth",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "dimension_measurement_truth_audit",
+                "expected_dimlfac": 1.0,
+                "flag_any_text_override": true
+            }),
+        )
+        .await;
+        let dt = &r_dim["dimension_truth_report"];
+        assert_eq!(dt["is_clean"], false);
+        assert!(dt["dimlfac_tampered_count"].as_i64().unwrap() >= 1);
+        assert!(dt["overridden_text_count"].as_i64().unwrap() >= 1);
+        assert!(dt["numeric_disagreement_count"].as_i64().unwrap() >= 1);
+
+        // 4. #84 checkpoint_manage create -> list -> restore_as_copy
+        let cp_create = x6_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cp-create",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "checkpoint_manage",
+                "checkpoint_action": "create",
+                "doc_id": "live_x6",
+                "checkpoint_id": "v1_live",
+                "label": "Live V1",
+                "workspace_root": scratch.path().to_string_lossy()
+            }),
+        )
+        .await;
+        assert_eq!(cp_create["succeeded"], true);
+        let snap_dwg = cp_create["checkpoint_manage_result"]["snapshot_file_path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(PathBuf::from(&snap_dwg).is_file());
+
+        let restore_copy_target = scratch.path().join("restored_live_copy.dwg");
+        let cp_copy = x6_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cp-copy",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "checkpoint_manage",
+                "checkpoint_action": "restore_as_copy",
+                "doc_id": "live_x6",
+                "checkpoint_id": "v1_live",
+                "restore_target_path": restore_copy_target.to_string_lossy(),
+                "overwrite": true,
+                "workspace_root": scratch.path().to_string_lossy()
+            }),
+        )
+        .await;
+        assert_eq!(cp_copy["readback_verified"], true);
+        assert!(restore_copy_target.is_file());
+
+        // Mutate drawing by adding a circle, then run #83 drawing_diff_revisions against snap_dwg
+        let _ = x6_two_phase(
+            &mut runtime,
+            CAP_AUTOCAD_DRAWING_EDIT_PREVIEW,
+            CAP_AUTOCAD_DRAWING_EDIT_APPLY,
+            &inst.instance_id,
+            &doc_id,
+            "add-circle",
+            json!([
+                { "op": "create_circle", "layer": "A-WALL", "center": [10.0, 5.0, 0.0], "radius": 1.25 }
+            ]),
+        )
+        .await;
+
+        let r_diff_dirty = x6_qa(
+            &mut runtime,
+            "diff-dirty",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "drawing_diff_revisions",
+                "baseline_file_path": snap_dwg
+            }),
+        )
+        .await;
+        let rd_dirty = &r_diff_dirty["revision_diff_report"];
+        assert_eq!(rd_dirty["identical"], false);
+        assert!(rd_dirty["added_count"].as_i64().unwrap() >= 1);
+
+        // #84 restore_in_place -> mandatory pre-restore backup -> #83 diff confirms baseline match
+        let cp_ip = x6_doc_step(
+            &mut runtime,
+            &inst.instance_id,
+            &doc_id,
+            "cp-restore-ip",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "checkpoint_manage",
+                "checkpoint_action": "restore_in_place",
+                "doc_id": "live_x6",
+                "checkpoint_id": "v1_live",
+                "workspace_root": scratch.path().to_string_lossy()
+            }),
+        )
+        .await;
+        assert_eq!(cp_ip["readback_verified"], true);
+        assert!(
+            cp_ip["checkpoint_manage_result"]["pre_restore_backup_checkpoint_id"]
+                .as_str()
+                .is_some()
+        );
+
+        let r_diff_restored = x6_qa(
+            &mut runtime,
+            "diff-restored",
+            json!({
+                "instance_id": inst.instance_id,
+                "document_id": doc_id,
+                "action": "drawing_diff_revisions",
+                "baseline_file_path": snap_dwg
+            }),
+        )
+        .await;
+        let rd_rest = &r_diff_restored["revision_diff_report"];
+        assert_eq!(rd_rest["added_count"], 0);
+        assert_eq!(rd_rest["removed_count"], 0);
+        assert_eq!(rd_rest["geometry_modified_count"], 0);
+
+        println!(
+            "[LIVE CAD-X6] All 5 logical CAD-X6 ops (#79, #80, #81, #83, #84) verified in live AutoCAD 2027 (dimlfac_tampered={}, bylayer_color={}, diff_added_before_restore={}, restored_added={})!",
+            dt["dimlfac_tampered_count"],
+            std_rep["bylayer_color_violation_count"],
+            rd_dirty["added_count"],
+            rd_rest["added_count"]
+        );
+
+        std::fs::write(&done_file, "done").unwrap();
+        let _ = runtime
+            .stop_worker(AUTOCAD_WORKER_ID, "cad-x6 live smoke finished")
+            .await;
+        let _ = acad_child.wait();
+    }
 }

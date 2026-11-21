@@ -905,11 +905,15 @@ async fn cad_x4_catalog_discovery_layout_viewport_named_view_chspace_and_guards(
         .iter()
         .find(|t| t.tool_name == "cemp_autocad_document_preview")
         .unwrap();
-    assert_eq!(doc_meta.operations.len(), 16);
+    assert_eq!(doc_meta.operations.len(), 17);
     assert!(doc_meta
         .operations
         .iter()
         .any(|o| o.operation_id.ends_with("named_view_manage")));
+    assert!(doc_meta
+        .operations
+        .iter()
+        .any(|o| o.operation_id.ends_with("checkpoint_manage")));
 
     let dxf_path = ws.join("cadx4_mcp.dxf");
     std::fs::write(
@@ -1441,4 +1445,251 @@ async fn cad_x5_catalog_discovery_measurements_section_properties_quantity_and_c
     .await
     .unwrap_err();
     assert!(bad_thickness.contains("thickness"), "{bad_thickness}");
+}
+
+#[tokio::test]
+async fn cad_x6_catalog_discovery_preflight_standards_dimension_truth_diff_and_checkpoints() {
+    use cemp_mcp::workflows::{
+        apply_autocad_document_workflow_with_slot, preview_autocad_document_workflow_with_slot,
+        qa_and_compare_autocad_workflow_with_slot, AutocadDocumentApplyParams,
+        AutocadDocumentLifecycleParams, AutocadQaAndCompareParams,
+    };
+
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    let server = CempServer::new(ws.to_path_buf());
+    assert_eq!(server.catalog().len(), 76);
+
+    let qa_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_qa_and_compare")
+        .unwrap();
+    assert_eq!(qa_meta.operations.len(), 7);
+    for expected_op in [
+        "drawing_preflight_and_completeness",
+        "standards_and_bylayer_audit",
+        "dimension_measurement_truth_audit",
+        "drawing_diff_revisions",
+    ] {
+        assert!(
+            qa_meta
+                .operations
+                .iter()
+                .any(|o| o.operation_id.ends_with(expected_op)),
+            "missing QA op {expected_op}"
+        );
+    }
+
+    let doc_meta = server
+        .catalog()
+        .iter()
+        .find(|t| t.tool_name == "cemp_autocad_document_preview")
+        .unwrap();
+    assert_eq!(doc_meta.operations.len(), 17);
+    assert!(doc_meta
+        .operations
+        .iter()
+        .any(|o| o.operation_id.ends_with("checkpoint_manage")));
+
+    let slot = server.autocad_runtime.clone();
+
+    let dxf_path = ws.join("cadx6_mcp.dxf");
+    let base_src = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nTABLE\n2\nLAYER\n70\n3\n\
+0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nA-WALL\n70\n0\n62\n1\n6\nCONTINUOUS\n\
+0\nLAYER\n2\nBADLAYER\n70\n0\n62\n2\n6\nCONTINUOUS\n\
+0\nENDTAB\n\
+0\nTABLE\n2\nDIMSTYLE\n70\n2\n\
+0\nDIMSTYLE\n2\nSTANDARD\n144\n1.0\n\
+0\nDIMSTYLE\n2\nTAMPERED_2X\n144\n2.0\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n5\n500\n8\nA-WALL\n370\n-1\n10\n0.0\n20\n0.0\n30\n0.0\n11\n5.0\n21\n0.0\n31\n0.0\n\
+0\nLINE\n5\n501\n8\n0\n62\n1\n370\n-2\n10\n0.0\n20\n1.0\n30\n0.0\n11\n5.0\n21\n1.0\n31\n0.0\n\
+0\nDIMENSION\n5\n502\n100\nAcDbEntity\n8\nA-WALL\n100\nAcDbDimension\n3\nTAMPERED_2X\n1\n9999.0\n42\n10.0\n70\n32\n10\n5.0\n20\n2.0\n30\n0.0\n100\nAcDbAlignedDimension\n13\n0.0\n23\n0.0\n33\n0.0\n14\n5.0\n24\n0.0\n34\n0.0\n50\n0.0\n100\nAcDbRotatedDimension\n\
+0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&dxf_path, base_src).unwrap();
+
+    // #79 Preflight (unitless=false, titleblock NotChecked)
+    let r_pf = qa_and_compare_autocad_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            action: "drawing_preflight_and_completeness".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_pf["is_ready"], true);
+    let lanes = r_pf["qa_coverage"].as_array().unwrap();
+    assert_eq!(lanes.len(), 7);
+    assert!(lanes
+        .iter()
+        .any(|l| l["lane"] == "titleblock_attributes" && l["status"] == "not_checked"));
+
+    // #80 Standards & ByLayer
+    let r_std = qa_and_compare_autocad_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            action: "standards_and_bylayer_audit".into(),
+            allowed_layer_regex: Some("^[AS]-[A-Z0-9_]+$".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_std["is_clean"], false);
+    assert_eq!(r_std["bylayer_color_violation_count"], 1);
+    assert_eq!(r_std["bylayer_lineweight_violation_count"], 1);
+
+    // #81 Dimension Truth
+    let r_dim = qa_and_compare_autocad_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            action: "dimension_measurement_truth_audit".into(),
+            expected_dimlfac: Some(1.0),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_dim["is_clean"], false);
+    assert_eq!(r_dim["dimlfac_tampered_count"], 1);
+    assert_eq!(r_dim["numeric_disagreement_count"], 1);
+
+    // #84 Checkpoint Create -> Mutate DXF -> #83 Diff -> #84 Restore in-place
+    let cp_prev = preview_autocad_document_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentLifecycleParams {
+            action: "checkpoint_manage".into(),
+            checkpoint_action: Some("create".into()),
+            doc_id: Some("mcp_x6".into()),
+            checkpoint_id: Some("cp_1".into()),
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let cp_app = apply_autocad_document_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentApplyParams {
+            instance_id: None,
+            document_id: "doc-1".into(),
+            expected_drawing_state_digest: cp_prev["drawing_fingerprint"].as_str().unwrap().into(),
+            preview_token: cp_prev["preview_token"].as_str().unwrap().into(),
+            approved: true,
+            approval_reference: "MCP-CAD-X6-CP".into(),
+            request: AutocadDocumentLifecycleParams {
+                action: "checkpoint_manage".into(),
+                checkpoint_action: Some("create".into()),
+                doc_id: Some("mcp_x6".into()),
+                checkpoint_id: Some("cp_1".into()),
+                dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cp_app["succeeded"], true);
+    let baseline_copy = ws.join("baseline_copy.dxf");
+    std::fs::copy(
+        cp_app["snapshot_file_path"].as_str().unwrap(),
+        &baseline_copy,
+    )
+    .unwrap();
+
+    // Mutate cadx6_mcp.dxf line 500
+    let mod_src = base_src.replace(
+        "10\n0.0\n20\n0.0\n30\n0.0\n11\n5.0",
+        "10\n1.0\n20\n0.0\n30\n0.0\n11\n6.0",
+    );
+    std::fs::write(&dxf_path, mod_src).unwrap();
+
+    // #83 Diff
+    let r_diff = qa_and_compare_autocad_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            action: "drawing_diff_revisions".into(),
+            baseline_file_path: Some("baseline_copy.dxf".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_diff["identical"], false);
+    assert_eq!(r_diff["geometry_modified_count"], 1);
+
+    // #84 Restore in-place + path-traversal rejection
+    assert!(qa_and_compare_autocad_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadQaAndCompareParams {
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            action: "drawing_diff_revisions".into(),
+            baseline_file_path: Some("../outside.dxf".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .is_err());
+
+    let ip_prev = preview_autocad_document_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentLifecycleParams {
+            action: "checkpoint_manage".into(),
+            checkpoint_action: Some("restore_in_place".into()),
+            doc_id: Some("mcp_x6".into()),
+            checkpoint_id: Some("cp_1".into()),
+            dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ip_app = apply_autocad_document_workflow_with_slot(
+        ws,
+        &slot,
+        &AutocadDocumentApplyParams {
+            instance_id: None,
+            document_id: "doc-1".into(),
+            expected_drawing_state_digest: ip_prev["drawing_fingerprint"].as_str().unwrap().into(),
+            preview_token: ip_prev["preview_token"].as_str().unwrap().into(),
+            approved: true,
+            approval_reference: "MCP-CAD-X6-RESTORE".into(),
+            request: AutocadDocumentLifecycleParams {
+                action: "checkpoint_manage".into(),
+                checkpoint_action: Some("restore_in_place".into()),
+                doc_id: Some("mcp_x6".into()),
+                checkpoint_id: Some("cp_1".into()),
+                dxf_fallback_path: Some("cadx6_mcp.dxf".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ip_app["succeeded"], true);
+    assert!(ip_app["pre_restore_backup_checkpoint_id"]
+        .as_str()
+        .is_some());
 }
