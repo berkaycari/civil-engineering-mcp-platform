@@ -32,6 +32,20 @@ try {
     Move-Item -Path $tempDest -Destination $destExe -Force
 
     Write-Host "[cemp] Staged stable binary at: $destExe"
+    $sapSln = Join-Path $WorkspaceRoot "workers\sap2000-dotnet\Cemp.Sap2000.sln"
+    $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    if ((Test-Path $sapSln) -and $null -ne $dotnetCmd) {
+        Write-Host "[cemp] Building and staging Cemp.Sap2000.Worker ..."
+        dotnet build $sapSln -c Release | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "dotnet build $sapSln failed with exit code $LASTEXITCODE"
+        }
+        $workerBuildDir = Join-Path $WorkspaceRoot "workers\sap2000-dotnet\src\Cemp.Sap2000.Worker\bin\Release\net10.0"
+        $workerDestDir = Join-Path $binDir "sap2000-worker"
+        New-Item -ItemType Directory -Force -Path $workerDestDir | Out-Null
+        Copy-Item -Path (Join-Path $workerBuildDir "*") -Destination $workerDestDir -Recurse -Force
+        Write-Host "[cemp] Staged SAP2000 .NET worker at: $workerDestDir"
+    }
     & $destExe --system-info | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Smoke check (--system-info) failed on staged binary $destExe"

@@ -416,6 +416,83 @@ internal static class Sap2000ModelBuilder
             }
         }
 
+        // Response Spectrum functions & cases
+        if (spec.RsFunctions.Count > 0)
+        {
+            var funcProp = binding.SapModelInterface.GetProperty("Func")
+                ?? throw new InvalidOperationException("cSapModel.Func property not found.");
+            var funcObj = funcProp.GetValue(sapModel)
+                ?? throw new InvalidOperationException("cSapModel.Func returned null.");
+            var funcType = funcProp.PropertyType;
+            var funcRs = funcType.GetProperty("FuncRS")?.GetValue(funcObj)
+                ?? throw new InvalidOperationException("cSapModel.Func.FuncRS returned null.");
+            var frsType = RequireInterface("SAP2000v1.cFunctionRS");
+            foreach (var rsf in spec.RsFunctions)
+            {
+                if (rsf.PeriodsS.Count < 2 || rsf.PeriodsS.Count != rsf.ValuesG.Count)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_RS_FUNCTION",
+                        $"RS function '{rsf.Name}' requires >= 2 matching period/value points.");
+                }
+                for (var i = 0; i < rsf.PeriodsS.Count; i++)
+                {
+                    var p = rsf.PeriodsS[i];
+                    var v = rsf.ValuesG[i];
+                    if (!double.IsFinite(p) || p < 0.0 || !double.IsFinite(v) || v < 0.0)
+                    {
+                        throw new Sap2000BlockedException(
+                            "SAP2000_INVALID_RS_FUNCTION",
+                            $"RS function '{rsf.Name}' contains invalid non-finite or negative sample at index {i}.");
+                    }
+                    if (i > 0 && p < rsf.PeriodsS[i - 1])
+                    {
+                        throw new Sap2000BlockedException(
+                            "SAP2000_INVALID_RS_FUNCTION",
+                            $"RS function '{rsf.Name}' periods must be non-decreasing.");
+                    }
+                }
+                if (!double.IsFinite(rsf.FuncDamp) || rsf.FuncDamp < 0.0 || rsf.FuncDamp >= 1.0)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_RS_FUNCTION",
+                        $"RS function '{rsf.Name}' func_damp must be in [0, 1).");
+                }
+                var periods = rsf.PeriodsS.ToArray();
+                var values = rsf.ValuesG.ToArray();
+                Sap2000AssemblyLoader.InvokeIntReturn(frsType, funcRs, "SetUser", rsf.Name, periods.Length, periods, values, rsf.FuncDamp);
+            }
+        }
+
+        if (spec.RsCases.Count > 0)
+        {
+            var rsCase = lcType.GetProperty("ResponseSpectrum")?.GetValue(loadCases)
+                ?? throw new InvalidOperationException("cSapModel.LoadCases.ResponseSpectrum returned null.");
+            var crsType = RequireInterface("SAP2000v1.cCaseResponseSpectrum");
+            foreach (var rsc in spec.RsCases)
+            {
+                Sap2000AssemblyLoader.InvokeIntReturn(crsType, rsCase, "SetCase", rsc.Name);
+                if (!string.IsNullOrWhiteSpace(rsc.ModalCaseName))
+                {
+                    Sap2000AssemblyLoader.InvokeIntReturn(crsType, rsCase, "SetModalCase", rsc.Name, rsc.ModalCaseName);
+                }
+                Sap2000AssemblyLoader.InvokeIntReturn(
+                    crsType,
+                    rsCase,
+                    "SetLoads",
+                    rsc.Name,
+                    1,
+                    new[] { rsc.DirectionDof },
+                    new[] { rsc.RsFuncName },
+                    new[] { rsc.ScaleFactor },
+                    new[] { "Global" },
+                    new[] { 0.0 });
+                Sap2000AssemblyLoader.InvokeIntReturn(crsType, rsCase, "SetModalComb", rsc.Name, rsc.ModalCombType, 1.0, 0.0, 60.0);
+                Sap2000AssemblyLoader.InvokeIntReturn(crsType, rsCase, "SetDampConstant", rsc.Name, rsc.DampingRatio);
+                Sap2000AssemblyLoader.InvokeIntReturn(crsType, rsCase, "SetDirComb", rsc.Name, rsc.DirCombType, 0.0);
+            }
+        }
+
         // Load combos
         if (spec.LoadCombos.Count > 0)
         {
@@ -456,6 +533,7 @@ internal static class Sap2000ModelBuilder
             AreaCount = spec.Areas.Count,
             ModalCaseCount = spec.ModalCases.Count,
             ThCaseCount = spec.ThCases.Count,
+            RsCaseCount = spec.RsCases.Count,
             MergeTolM = spec.MergeTolM,
         };
     }

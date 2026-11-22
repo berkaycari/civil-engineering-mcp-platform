@@ -21,7 +21,9 @@ public static class Program
         TestStrictJsonRejectsUnknownFields();
         TestArtifactTransportRoundtripAndTamperRejection();
         TestMockModelInspectIncludesSnapshot();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 10 tests passed.");
+        TestProgramLevelNonlinearGating();
+        TestMockRsModelApplyRoundtrip();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 12 tests passed.");
         return 0;
     }
 
@@ -282,6 +284,32 @@ public static class Program
         var json = JsonSerializer.Serialize(resp, Sap2000ProtocolConstants.StrictJsonOptions);
         var roundtrip = JsonSerializer.Deserialize<Sap2000ModelInspectResponse>(json, Sap2000ProtocolConstants.StrictJsonOptions);
         Assert(roundtrip?.ModelSnapshot?.Frames.Count == 1, "StrictJsonOptions roundtrip failed.");
+    }
+
+    private static void TestProgramLevelNonlinearGating()
+    {
+        Assert(Sap2000CompatibilityPolicy.SupportsNonlinearAnalysis("Ultimate"), "Ultimate must allow nonlinear.");
+        Assert(Sap2000CompatibilityPolicy.SupportsNonlinearAnalysis("advanced"), "Advanced must allow nonlinear.");
+        Assert(!Sap2000CompatibilityPolicy.SupportsNonlinearAnalysis("Plus"), "Plus must fail-closed on nonlinear.");
+        Assert(!Sap2000CompatibilityPolicy.SupportsNonlinearAnalysis("Basic"), "Basic must fail-closed on nonlinear.");
+        Assert(!Sap2000CompatibilityPolicy.SupportsNonlinearAnalysis(null), "Null license tier must fail-closed.");
+    }
+
+    private static void TestMockRsModelApplyRoundtrip()
+    {
+        var mock = new MockSap2000Session();
+        var req = new Sap2000ModelApplyRequest
+        {
+            ModelFile = "rs_test.sdb",
+            Spec = new Sap2000ModelBuildSpecDto
+            {
+                RsFunctions = [new Sap2000BuildRsFuncDto { Name = "EK_C", PeriodsS = [0.0, 0.4, 2.0], ValuesG = [0.4, 1.0, 0.25], FuncDamp = 0.02 }],
+                RsCases = [new Sap2000BuildRsCaseDto { Name = "RS-X", ModalCaseName = "MODAL", RsFuncName = "EK_C", DirectionDof = "U1", ScaleFactor = 9.80665 }],
+            },
+        };
+        var resp = mock.ApplyModel(req);
+        Assert(resp.RsCaseCount == 1, $"Expected RsCaseCount=1, got {resp.RsCaseCount}");
+        Assert(resp.IsMockData, "Mock ApplyModel must set IsMockData=true.");
     }
 
     private static void Assert(bool cond, string message)

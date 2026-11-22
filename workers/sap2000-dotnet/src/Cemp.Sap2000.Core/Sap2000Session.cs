@@ -1221,6 +1221,7 @@ public sealed class MockSap2000Session : ISap2000Session
             AreaCount = request.Spec.Areas.Count,
             ModalCaseCount = request.Spec.ModalCases.Count,
             ThCaseCount = request.Spec.ThCases.Count,
+            RsCaseCount = request.Spec.RsCases.Count,
             MergeTolM = request.Spec.MergeTolM,
         };
     }

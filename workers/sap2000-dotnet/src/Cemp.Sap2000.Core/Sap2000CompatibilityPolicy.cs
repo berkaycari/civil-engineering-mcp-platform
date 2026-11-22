@@ -113,4 +113,19 @@ public static class Sap2000CompatibilityPolicy
             VerifiedProductPrefix,
             MinimumOapiVersion);
     }
+
+    /// <summary>
+    /// Nonlinear static / direct-integration capabilities require CSI SAP2000 Advanced or Ultimate license tiers.
+    /// Fails closed (returns false) for Basic, Plus, or unknown license tiers.
+    /// </summary>
+    public static bool SupportsNonlinearAnalysis(string? programLevel)
+    {
+        if (string.IsNullOrWhiteSpace(programLevel))
+        {
+            return false;
+        }
+        var trimmed = programLevel.Trim();
+        return string.Equals(trimmed, "Advanced", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "Ultimate", StringComparison.OrdinalIgnoreCase);
+    }
 }

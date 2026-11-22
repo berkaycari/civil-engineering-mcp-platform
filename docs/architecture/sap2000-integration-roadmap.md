@@ -753,7 +753,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Delivers competition-ready reliability under Day-1 `KYH1` time pressure. |
 | **Risks** | Large multi-hundred-MB `.sdb` analysis temp folders filling workspace if scratch dirs are not bounded/cleaned properly; COM stability across multi-hour runs. |
 | **Exit criteria** | Zero P0/P1 open risks; all 14 test tiers passing; complete acceptance records for `SAP-0`–`SAP-8`. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-8 Acceptance Record](../milestones/SAP-8-acceptance-record.md) |
 
 ---
 

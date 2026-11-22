@@ -214,6 +214,10 @@ pub fn locate_sap2000_worker_exe() -> Option<PathBuf> {
             if candidate.is_file() {
                 return Some(candidate);
             }
+            let staged_candidate = d.join("sap2000-worker").join(exe_name);
+            if staged_candidate.is_file() {
+                return Some(staged_candidate);
+            }
             dir = d.parent();
         }
     }

@@ -1155,6 +1155,48 @@ public sealed record Sap2000BuildGroupAssignDto
     public List<string> JointNames { get; init; } = [];
 }
 
+public sealed record Sap2000BuildRsFuncDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("periods_s")]
+    public List<double> PeriodsS { get; init; } = [];
+
+    [JsonPropertyName("values_g")]
+    public List<double> ValuesG { get; init; } = [];
+
+    [JsonPropertyName("func_damp")]
+    public double FuncDamp { get; init; } = 0.02;
+}
+
+public sealed record Sap2000BuildRsCaseDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("modal_case_name")]
+    public string? ModalCaseName { get; init; }
+
+    [JsonPropertyName("rs_func_name")]
+    public required string RsFuncName { get; init; }
+
+    [JsonPropertyName("direction_dof")]
+    public required string DirectionDof { get; init; } // "U1", "U2", "U3"
+
+    [JsonPropertyName("scale_factor")]
+    public double ScaleFactor { get; init; } = 9.80665;
+
+    [JsonPropertyName("modal_comb_type")]
+    public int ModalCombType { get; init; } = 1; // 1=CQC, 2=SRSS
+
+    [JsonPropertyName("damping_ratio")]
+    public double DampingRatio { get; init; } = 0.02;
+
+    [JsonPropertyName("dir_comb_type")]
+    public int DirCombType { get; init; } = 1; // 1=SRSS, 2=ABS
+}
+
 public sealed record Sap2000ModelBuildSpecDto
 {
     [JsonPropertyName("merge_tol_m")]
@@ -1201,6 +1243,12 @@ public sealed record Sap2000ModelBuildSpecDto
 
     [JsonPropertyName("groups")]
     public List<Sap2000BuildGroupAssignDto> Groups { get; init; } = [];
+
+    [JsonPropertyName("rs_functions")]
+    public List<Sap2000BuildRsFuncDto> RsFunctions { get; init; } = [];
+
+    [JsonPropertyName("rs_cases")]
+    public List<Sap2000BuildRsCaseDto> RsCases { get; init; } = [];
 }
 
 public sealed record Sap2000ModelApplyRequest
@@ -1252,6 +1300,9 @@ public sealed record Sap2000ModelApplyResponse
 
     [JsonPropertyName("th_case_count")]
     public int ThCaseCount { get; init; }
+
+    [JsonPropertyName("rs_case_count")]
+    public int RsCaseCount { get; init; }
 
     [JsonPropertyName("merge_tol_m")]
     public double MergeTolM { get; init; }

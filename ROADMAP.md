@@ -1204,7 +1204,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 ### M9 — SAP2000 structural analysis integration
 
-**Status:** Planned (Deferred from M7 to follow M8; depends on M6 structural domain model)
+**Status:** Completed (`SAP-0` through `SAP-8` implemented and live-verified on CSI SAP2000 v26.2.0.3006 / OAPI 2.006; see `docs/architecture/sap2000-integration-roadmap.md` and `docs/milestones/SAP-0..8-acceptance-record.md`)
 
 **Objectives and deliverables**
 

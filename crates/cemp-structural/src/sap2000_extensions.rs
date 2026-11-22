@@ -2091,6 +2091,26 @@ pub struct Sap2000BuildGroupAssign {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildRsFunc {
+    pub name: String,
+    pub periods_s: Vec<f64>,
+    pub values_g: Vec<f64>,
+    pub func_damp: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildRsCase {
+    pub name: String,
+    pub modal_case_name: Option<String>,
+    pub rs_func_name: String,
+    pub direction_dof: String,
+    pub scale_factor: f64,
+    pub modal_comb_type: i32,
+    pub damping_ratio: f64,
+    pub dir_comb_type: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sap2000ModelBuildSpec {
     pub merge_tol_m: f64,
     pub materials: Vec<Sap2000RawMaterial>,
@@ -2107,6 +2127,10 @@ pub struct Sap2000ModelBuildSpec {
     pub th_functions: Vec<Sap2000BuildThFunc>,
     pub th_cases: Vec<Sap2000BuildThCase>,
     pub groups: Vec<Sap2000BuildGroupAssign>,
+    #[serde(default)]
+    pub rs_functions: Vec<Sap2000BuildRsFunc>,
+    #[serde(default)]
+    pub rs_cases: Vec<Sap2000BuildRsCase>,
 }
 
 fn trans_is_fixed(b: TranslationalDofBehavior) -> bool {
@@ -2601,6 +2625,8 @@ pub fn build_sap2000_model_build_spec(
         th_functions,
         th_cases,
         groups: extra_groups,
+        rs_functions: Vec::new(),
+        rs_cases: Vec::new(),
     })
 }
 
