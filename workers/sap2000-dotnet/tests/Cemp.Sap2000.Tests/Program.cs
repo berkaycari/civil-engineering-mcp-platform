@@ -67,9 +67,9 @@ public static class Program
             }
             catch (Sap2000BlockedException ex)
             {
-                threw = ex.ErrorCode == "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED";
+                threw = ex.ErrorCode == "SAP2000_MODEL_FILE_NOT_FOUND";
             }
-            Assert(threw, "Live ExtractResults must fail closed with SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED until SAP-4.");
+            Assert(threw, "Live ExtractResults must fail closed with SAP2000_MODEL_FILE_NOT_FOUND when model is missing.");
         }
     }
 

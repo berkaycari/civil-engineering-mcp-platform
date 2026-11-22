@@ -1932,8 +1932,30 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_sap2000_results_preview",
+        description = "Read-only preview of finished CSI SAP2000 result cases, load combinations, GetModelIsLocked() status, and .sdb SHA-256."
+    )]
+    pub async fn cemp_sap2000_results_preview(
+        &self,
+        params: Parameters<workflows::Sap2000ResultsPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_results_preview_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
         name = "cemp_sap2000_results_extract",
-        description = "Extract typed CSI SAP2000 joint displacements and frame internal forces in explicit SI units through the isolated .NET 10 worker contract."
+        description = "Extract typed CSI SAP2000 static & modal results into validated SI StructuralResultBundle and StructuralDynamicResultBundle with DatabaseTables cross-check and stale-model protection."
     )]
     pub async fn cemp_sap2000_results_extract(
         &self,
@@ -1946,6 +1968,22 @@ impl CempServer {
         )
         .await
         {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_analysis_provenance",
+        description = "Seal a verified CSI SAP2000 result bundle into an immutable cemp.analysis.provenance.v2 record in manifest.json."
+    )]
+    pub async fn cemp_sap2000_analysis_provenance(
+        &self,
+        params: Parameters<workflows::Sap2000AnalysisProvenanceParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_analysis_provenance(&self.workspace, &params.0) {
             Ok(val) => Ok(CallToolResult::success(vec![Content::text(
                 serde_json::to_string_pretty(&val).unwrap_or_default(),
             )])),

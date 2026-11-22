@@ -32,7 +32,10 @@ public sealed class Sap2000ApiBinding
     public required Type ComboInterface { get; init; }
     public required Type MassSourceInterface { get; init; }
     public required Type DatabaseTablesInterface { get; init; }
+    public required Type ResultsInterface { get; init; }
+    public required Type ResultsSetupInterface { get; init; }
     public required Type UnitsEnum { get; init; }
+    public required Type ItemTypeElmEnum { get; init; }
     public required Type MatTypeEnum { get; init; }
     public required Type FramePropTypeEnum { get; init; }
     public required Type LoadPatternTypeEnum { get; init; }
@@ -216,7 +219,10 @@ public static class Sap2000AssemblyLoader
                 ComboInterface = RequireType(asm, "SAP2000v1.cCombo"),
                 MassSourceInterface = RequireType(asm, "SAP2000v1.cMassSource"),
                 DatabaseTablesInterface = RequireType(asm, "SAP2000v1.cDatabaseTables"),
+                ResultsInterface = RequireType(asm, "SAP2000v1.cAnalysisResults"),
+                ResultsSetupInterface = RequireType(asm, "SAP2000v1.cAnalysisResultsSetup"),
                 UnitsEnum = RequireType(asm, "SAP2000v1.eUnits"),
+                ItemTypeElmEnum = RequireType(asm, "SAP2000v1.eItemTypeElm"),
                 MatTypeEnum = RequireType(asm, "SAP2000v1.eMatType"),
                 FramePropTypeEnum = RequireType(asm, "SAP2000v1.eFramePropType"),
                 LoadPatternTypeEnum = RequireType(asm, "SAP2000v1.eLoadPatternType"),

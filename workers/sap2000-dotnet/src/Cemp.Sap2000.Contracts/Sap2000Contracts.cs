@@ -19,6 +19,7 @@ public static class Sap2000ProtocolConstants
     public const string CapAnalysisPreview = "cemp.sap2000.analysis.preview.v1";
     public const string CapAnalysisRun = "cemp.sap2000.analysis.run.v1";
     public const string CapAnalysisReconcile = "cemp.sap2000.analysis.reconcile.v1";
+    public const string CapResultsPreview = "cemp.sap2000.results.preview.v1";
     public const string CapResultsExtract = "cemp.sap2000.results.extract.v1";
 
     public static readonly JsonSerializerOptions StrictJsonOptions = new()
@@ -703,11 +704,32 @@ public sealed record Sap2000ResultsExtractRequest
     [JsonPropertyName("model_file")]
     public required string ModelFile { get; init; }
 
+    [JsonPropertyName("load_cases")]
+    public List<string>? LoadCases { get; init; }
+
     [JsonPropertyName("load_combos")]
     public List<string>? LoadCombos { get; init; }
 
     [JsonPropertyName("unit_preset")]
     public string UnitPreset { get; init; } = "kn_meter_c";
+
+    [JsonPropertyName("include_mode_shapes")]
+    public bool IncludeModeShapes { get; init; } = false;
+
+    [JsonPropertyName("include_database_tables_cross_check")]
+    public bool IncludeDatabaseTablesCrossCheck { get; init; } = true;
+
+    [JsonPropertyName("expected_sdb_sha256")]
+    public string? ExpectedSdbSha256 { get; init; }
+
+    [JsonPropertyName("dry_run")]
+    public bool DryRun { get; init; } = false;
+
+    [JsonPropertyName("attach_to_running")]
+    public bool AttachToRunning { get; init; } = false;
+
+    [JsonPropertyName("process_id")]
+    public int? ProcessId { get; init; }
 }
 
 public sealed record Sap2000JointDisplacementDto(
@@ -725,6 +747,210 @@ public sealed record Sap2000FrameForceDto(
     [property: JsonPropertyName("v2_kn")] double Shear2Kn,
     [property: JsonPropertyName("m3_knm")] double Moment3Knm
 );
+
+public sealed record Sap2000RawJointDisplRowDto
+{
+    [JsonPropertyName("joint_name")]
+    public required string JointName { get; init; }
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("step_type")]
+    public string? StepType { get; init; }
+    [JsonPropertyName("step_num")]
+    public double StepNum { get; init; }
+    [JsonPropertyName("u1")]
+    public double U1 { get; init; }
+    [JsonPropertyName("u2")]
+    public double U2 { get; init; }
+    [JsonPropertyName("u3")]
+    public double U3 { get; init; }
+    [JsonPropertyName("r1")]
+    public double R1 { get; init; }
+    [JsonPropertyName("r2")]
+    public double R2 { get; init; }
+    [JsonPropertyName("r3")]
+    public double R3 { get; init; }
+}
+
+public sealed record Sap2000RawJointReactRowDto
+{
+    [JsonPropertyName("joint_name")]
+    public required string JointName { get; init; }
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("step_type")]
+    public string? StepType { get; init; }
+    [JsonPropertyName("step_num")]
+    public double StepNum { get; init; }
+    [JsonPropertyName("f1")]
+    public double F1 { get; init; }
+    [JsonPropertyName("f2")]
+    public double F2 { get; init; }
+    [JsonPropertyName("f3")]
+    public double F3 { get; init; }
+    [JsonPropertyName("m1")]
+    public double M1 { get; init; }
+    [JsonPropertyName("m2")]
+    public double M2 { get; init; }
+    [JsonPropertyName("m3")]
+    public double M3 { get; init; }
+}
+
+public sealed record Sap2000RawBaseReactRowDto
+{
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("step_type")]
+    public string? StepType { get; init; }
+    [JsonPropertyName("step_num")]
+    public double StepNum { get; init; }
+    [JsonPropertyName("fx")]
+    public double Fx { get; init; }
+    [JsonPropertyName("fy")]
+    public double Fy { get; init; }
+    [JsonPropertyName("fz")]
+    public double Fz { get; init; }
+    [JsonPropertyName("mx")]
+    public double Mx { get; init; }
+    [JsonPropertyName("my")]
+    public double My { get; init; }
+    [JsonPropertyName("mz")]
+    public double Mz { get; init; }
+}
+
+public sealed record Sap2000RawFrameForceRowDto
+{
+    [JsonPropertyName("frame_name")]
+    public required string FrameName { get; init; }
+    [JsonPropertyName("station")]
+    public double Station { get; init; }
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("step_type")]
+    public string? StepType { get; init; }
+    [JsonPropertyName("step_num")]
+    public double StepNum { get; init; }
+    [JsonPropertyName("p")]
+    public double P { get; init; }
+    [JsonPropertyName("v2")]
+    public double V2 { get; init; }
+    [JsonPropertyName("v3")]
+    public double V3 { get; init; }
+    [JsonPropertyName("t")]
+    public double T { get; init; }
+    [JsonPropertyName("m2")]
+    public double M2 { get; init; }
+    [JsonPropertyName("m3")]
+    public double M3 { get; init; }
+}
+
+public sealed record Sap2000RawAreaForceShellRowDto
+{
+    [JsonPropertyName("area_name")]
+    public required string AreaName { get; init; }
+    [JsonPropertyName("point_elm")]
+    public required string PointElm { get; init; }
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("step_type")]
+    public string? StepType { get; init; }
+    [JsonPropertyName("step_num")]
+    public double StepNum { get; init; }
+    [JsonPropertyName("f11")]
+    public double F11 { get; init; }
+    [JsonPropertyName("f22")]
+    public double F22 { get; init; }
+    [JsonPropertyName("f12")]
+    public double F12 { get; init; }
+    [JsonPropertyName("m11")]
+    public double M11 { get; init; }
+    [JsonPropertyName("m22")]
+    public double M22 { get; init; }
+    [JsonPropertyName("m12")]
+    public double M12 { get; init; }
+    [JsonPropertyName("v13")]
+    public double V13 { get; init; }
+    [JsonPropertyName("v23")]
+    public double V23 { get; init; }
+}
+
+public sealed record Sap2000RawModalPeriodRowDto
+{
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("mode_num")]
+    public int ModeNum { get; init; }
+    [JsonPropertyName("period_s")]
+    public double PeriodS { get; init; }
+    [JsonPropertyName("frequency_hz")]
+    public double FrequencyHz { get; init; }
+    [JsonPropertyName("circ_freq_rad_s")]
+    public double CircFreqRadS { get; init; }
+    [JsonPropertyName("eigen_value")]
+    public double EigenValue { get; init; }
+    [JsonPropertyName("ux")]
+    public double Ux { get; init; }
+    [JsonPropertyName("uy")]
+    public double Uy { get; init; }
+    [JsonPropertyName("uz")]
+    public double Uz { get; init; }
+    [JsonPropertyName("sum_ux")]
+    public double SumUx { get; init; }
+    [JsonPropertyName("sum_uy")]
+    public double SumUy { get; init; }
+    [JsonPropertyName("sum_uz")]
+    public double SumUz { get; init; }
+    [JsonPropertyName("rx")]
+    public double Rx { get; init; }
+    [JsonPropertyName("ry")]
+    public double Ry { get; init; }
+    [JsonPropertyName("rz")]
+    public double Rz { get; init; }
+    [JsonPropertyName("sum_rx")]
+    public double SumRx { get; init; }
+    [JsonPropertyName("sum_ry")]
+    public double SumRy { get; init; }
+    [JsonPropertyName("sum_rz")]
+    public double SumRz { get; init; }
+}
+
+public sealed record Sap2000RawModeShapeRowDto
+{
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+    [JsonPropertyName("mode_num")]
+    public int ModeNum { get; init; }
+    [JsonPropertyName("joint_name")]
+    public required string JointName { get; init; }
+    [JsonPropertyName("u1")]
+    public double U1 { get; init; }
+    [JsonPropertyName("u2")]
+    public double U2 { get; init; }
+    [JsonPropertyName("u3")]
+    public double U3 { get; init; }
+    [JsonPropertyName("r1")]
+    public double R1 { get; init; }
+    [JsonPropertyName("r2")]
+    public double R2 { get; init; }
+    [JsonPropertyName("r3")]
+    public double R3 { get; init; }
+}
+
+public sealed record Sap2000ResultsDatabaseCrossCheckDto
+{
+    [JsonPropertyName("joint_displ_table_available")]
+    public bool JointDisplTableAvailable { get; init; }
+    [JsonPropertyName("joint_displ_table_rows")]
+    public int JointDisplTableRows { get; init; }
+    [JsonPropertyName("oapi_joint_displ_rows")]
+    public int OapiJointDisplRows { get; init; }
+    [JsonPropertyName("max_abs_diff")]
+    public double? MaxAbsDiff { get; init; }
+    [JsonPropertyName("matches_within_tolerance")]
+    public bool MatchesWithinTolerance { get; init; }
+    [JsonPropertyName("detail")]
+    public required string Detail { get; init; }
+}
 
 public sealed record Sap2000ResultsExtractResponse
 {
@@ -745,4 +971,58 @@ public sealed record Sap2000ResultsExtractResponse
 
     [JsonPropertyName("verification_level")]
     public required string VerificationLevel { get; init; }
+
+    [JsonPropertyName("present_eunits_code")]
+    public int? PresentEUnitsCode { get; init; }
+
+    [JsonPropertyName("is_locked")]
+    public bool? IsLocked { get; init; }
+
+    [JsonPropertyName("sdb_sha256")]
+    public string? SdbSha256 { get; init; }
+
+    [JsonPropertyName("program_version")]
+    public string? ProgramVersion { get; init; }
+
+    [JsonPropertyName("oapi_version")]
+    public double? OapiVersion { get; init; }
+
+    [JsonPropertyName("preview_only")]
+    public bool? PreviewOnly { get; init; }
+
+    [JsonPropertyName("selected_cases")]
+    public List<string>? SelectedCases { get; init; }
+
+    [JsonPropertyName("selected_combos")]
+    public List<string>? SelectedCombos { get; init; }
+
+    [JsonPropertyName("available_finished_cases")]
+    public List<string>? AvailableFinishedCases { get; init; }
+
+    [JsonPropertyName("available_combos")]
+    public List<string>? AvailableCombos { get; init; }
+
+    [JsonPropertyName("joint_displ_rows")]
+    public List<Sap2000RawJointDisplRowDto>? JointDisplRows { get; init; }
+
+    [JsonPropertyName("joint_react_rows")]
+    public List<Sap2000RawJointReactRowDto>? JointReactRows { get; init; }
+
+    [JsonPropertyName("base_react_rows")]
+    public List<Sap2000RawBaseReactRowDto>? BaseReactRows { get; init; }
+
+    [JsonPropertyName("frame_force_rows")]
+    public List<Sap2000RawFrameForceRowDto>? FrameForceRows { get; init; }
+
+    [JsonPropertyName("area_force_rows")]
+    public List<Sap2000RawAreaForceShellRowDto>? AreaForceRows { get; init; }
+
+    [JsonPropertyName("modal_period_rows")]
+    public List<Sap2000RawModalPeriodRowDto>? ModalPeriodRows { get; init; }
+
+    [JsonPropertyName("mode_shape_rows")]
+    public List<Sap2000RawModeShapeRowDto>? ModeShapeRows { get; init; }
+
+    [JsonPropertyName("database_tables_cross_check")]
+    public Sap2000ResultsDatabaseCrossCheckDto? DatabaseTablesCrossCheck { get; init; }
 }

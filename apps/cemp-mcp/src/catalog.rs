@@ -3347,6 +3347,26 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
     }));
 
     catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_results_preview",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_results_extract"),
+        summary: "Read-only preview of finished CSI SAP2000 result cases, load combos, lock state, and .sdb SHA-256.",
+        preconditions: &["Read-only preview; never extracts or mutates model."],
+        tags: &["sap2000", "results", "preview"],
+        operations: op_list("cemp_sap2000_results_preview", ToolRiskClass::ReadOnly, &[
+            ("sap2000.results.preview.available_cases", "model_file", "Inspect GetModelIsLocked and finished cases/combos before extraction", &["sap2000", "preview"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
         tool_name: "cemp_sap2000_results_extract",
         profile: McpProfile::Sap2000,
         domain: "sap2000",
@@ -3356,15 +3376,36 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         requires_approval: false,
         requires_preview_token: false,
         registers_manifest_artifact: false,
-        max_verification_level: VerificationLevel::ContractVerified,
-        paired_tool: Some("cemp_sap2000_analysis_preview"),
-        summary: "Extract typed CSI SAP2000 joint displacements and frame internal forces converted to canonical SI units.",
-        preconditions: &["Never claims `EngineeringChecked` on mock data (`is_mock_data=true`)."],
-        tags: &["sap2000", "results", "extract", "displacements", "forces"],
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_analysis_provenance"),
+        summary: "Extract typed CSI SAP2000 static & modal results into validated SI StructuralResultBundle and StructuralDynamicResultBundle with DatabaseTables cross-check.",
+        preconditions: &["Refuses unlocked or stale .sdb models; never claims `EngineeringChecked` on mock data (`is_mock_data=true`)."],
+        tags: &["sap2000", "results", "extract", "displacements", "forces", "modal"],
         operations: op_list("cemp_sap2000_results_extract", ToolRiskClass::ReadOnly, &[
-            ("sap2000.results.extract.joint_displacements", "load_combos", "Extract SI joint displacements by load combination", &["sap2000", "displacements"]),
+            ("sap2000.results.extract.joint_displacements", "load_combos", "Extract SI joint displacements by load case/combo", &["sap2000", "displacements"]),
             ("sap2000.results.extract.frame_internal_forces", "load_combos", "Extract SI frame axial/shear/moment internal forces", &["sap2000", "forces"]),
-            ("sap2000.results.extract.unit_locked_si", "unit_preset", "Normalize SAP2000 outputs via explicit CSI unit lock", &["sap2000", "units"]),
+            ("sap2000.results.extract.unit_locked_si", "unit_preset", "Normalize SAP2000 outputs across all 16 CSI eUnits presets", &["sap2000", "units"]),
+            ("sap2000.results.extract.modal_dynamic", "include_mode_shapes", "Extract modal periods, participating mass ratios, and mode shapes", &["sap2000", "modal"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_analysis_provenance",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_results_extract"),
+        summary: "Seal a verified CSI SAP2000 result bundle into an immutable cemp.analysis.provenance.v2 record in manifest.json.",
+        preconditions: &["Requires existing result bundle artifact on disk with matching SHA-256."],
+        tags: &["sap2000", "provenance", "manifest", "sha256"],
+        operations: op_list("cemp_sap2000_analysis_provenance", ToolRiskClass::ReadOnly, &[
+            ("sap2000.analysis.provenance.seal_v2", "analysis_id", "Compute record_sha256 and register AnalysisProvenanceRecord v2 in manifest.json", &["sap2000", "provenance"]),
         ]),
     }));
 
@@ -3858,7 +3899,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 80);
+        assert_eq!(catalog.len(), 82);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

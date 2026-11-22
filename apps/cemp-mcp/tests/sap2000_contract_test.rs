@@ -2,11 +2,13 @@ use cemp_mcp::tools::{detect_system_info, SystemEnvironment};
 use cemp_mcp::workers::runtime::PersistentWorkerSlot;
 use cemp_mcp::workers::sap2000::locate_sap2000_worker_exe;
 use cemp_mcp::workflows::sap2000::{
-    handle_sap2000_analysis_preview_with_slot, handle_sap2000_analysis_reconcile_with_slot,
-    handle_sap2000_analysis_run_with_slot, handle_sap2000_health_with_slot,
-    handle_sap2000_model_inspect_with_slot, handle_sap2000_results_extract_with_slot,
-    Sap2000AnalysisPreviewParams, Sap2000AnalysisReconcileParams, Sap2000AnalysisRunParams,
-    Sap2000HealthParams, Sap2000ModelInspectParams, Sap2000ResultsExtractParams,
+    handle_sap2000_analysis_preview_with_slot, handle_sap2000_analysis_provenance,
+    handle_sap2000_analysis_reconcile_with_slot, handle_sap2000_analysis_run_with_slot,
+    handle_sap2000_health_with_slot, handle_sap2000_model_inspect_with_slot,
+    handle_sap2000_results_extract_with_slot, handle_sap2000_results_preview_with_slot,
+    Sap2000AnalysisPreviewParams, Sap2000AnalysisProvenanceParams, Sap2000AnalysisReconcileParams,
+    Sap2000AnalysisRunParams, Sap2000HealthParams, Sap2000ModelInspectParams,
+    Sap2000ResultsExtractParams, Sap2000ResultsPreviewParams,
 };
 use cemp_structural::Sap2000UnitPreset;
 
@@ -109,16 +111,24 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             ws.path(),
             &live_slot,
             &Sap2000ResultsExtractParams {
-                model_file: "tower.sdb".to_string(),
+                model_file: "nonexistent_tower.sdb".to_string(),
+                load_cases: None,
                 load_combos: None,
                 unit_preset: Sap2000UnitPreset::KnMeterC,
+                include_mode_shapes: false,
+                include_database_tables_cross_check: true,
+                expected_sdb_sha256: None,
+                output_bundle_path: None,
+                project_id: None,
+                project_revision: None,
+                name_map: None,
                 allow_mock_host: false,
             },
         )
         .await
-        .expect_err("live results extract must fail closed until SAP-4");
+        .expect_err("live results extract on missing file must fail closed");
         assert!(
-            err_results.contains("SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED"),
+            err_results.contains("SAP2000_MODEL_FILE_NOT_FOUND"),
             "unexpected err: {err_results}"
         );
     }
@@ -232,8 +242,16 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         &mock_slot,
         &Sap2000ResultsExtractParams {
             model_file: "tower.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
             load_combos: Some(vec!["1.2DEAD+1.6LIVE".to_string()]),
             unit_preset: Sap2000UnitPreset::KnMeterC,
+            include_mode_shapes: false,
+            include_database_tables_cross_check: false,
+            expected_sdb_sha256: None,
+            output_bundle_path: None,
+            project_id: Some("PROJ-MOCK".to_string()),
+            project_revision: Some(1),
+            name_map: None,
             allow_mock_host: true,
         },
     )
@@ -241,6 +259,8 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     .expect("mock results extract succeeds");
     assert_eq!(results["is_mock_data"], true);
     assert_eq!(results["unit_system"], "SI (kN, m, kNm)");
+    assert!(results["result_bundle_sha256"].as_str().is_some());
+    assert!(results["dynamic_result_bundle_sha256"].as_str().is_some());
     assert!(!results["joint_displacements"]
         .as_array()
         .unwrap()
@@ -676,4 +696,186 @@ async fn sap3_live_scratch_solve_and_reconcile() {
     assert_eq!(reconcile["reconciled_outcome"], "COMPLETED_VERIFIED");
 
     slot.shutdown("sap3 live test done").await;
+}
+
+#[tokio::test]
+#[ignore = "live SAP2000 SAP-4 test; solves scratch Example 1-001.sdb, extracts SI StructuralResultBundle, verifies DatabaseTables cross-check, rejects stale SHA, and seals AnalysisProvenanceRecord v2 in manifest.json"]
+async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
+    if !cfg!(windows) || locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+    let sample = std::path::Path::new(r"D:\Verification\Analysis Examples\Example 1-001.sdb");
+    if !sample.is_file() {
+        return;
+    }
+
+    configure_test_signing_key();
+    let ws = tempfile::tempdir().expect("tempdir");
+    let manifest_path = ws.path().join("manifest.json");
+    let manifest = cemp_project::ArtifactManifest::new("PROJ-SAP4", 1);
+    manifest
+        .save_atomically(&manifest_path)
+        .expect("save manifest");
+
+    let scratch_name = "Example_1_001_sap4.sdb";
+    std::fs::copy(sample, ws.path().join(scratch_name)).expect("copy sample sdb");
+
+    let slot = PersistentWorkerSlot::new();
+
+    // 1. Solve via SAP-3
+    let preview = handle_sap2000_analysis_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisPreviewParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("preview");
+    let token = preview["approval_token"].as_str().unwrap().to_string();
+
+    let run = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            allow_unlock_before_run: true,
+            approved: true,
+            approval_token: token,
+            timeout_ms: Some(300_000),
+            allow_mock_host: false,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect("live solve");
+    let solved_sha = run["sdb_sha256_after"].as_str().unwrap().to_string();
+
+    // 2. Results preview
+    let res_preview = handle_sap2000_results_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ResultsPreviewParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            load_combos: None,
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            expected_sdb_sha256: Some(solved_sha.clone()),
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("results preview");
+    assert_eq!(res_preview["preview_only"], true);
+    assert_eq!(res_preview["is_locked"], true);
+
+    // 3. Stale SDB SHA-256 rejection
+    let err_stale = handle_sap2000_results_extract_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ResultsExtractParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            load_combos: None,
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            include_mode_shapes: false,
+            include_database_tables_cross_check: true,
+            expected_sdb_sha256: Some("0".repeat(64)),
+            output_bundle_path: None,
+            project_id: Some("PROJ-SAP4".to_string()),
+            project_revision: Some(1),
+            name_map: None,
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect_err("stale sha must fail closed");
+    assert!(
+        err_stale.contains("SAP2000_STALE_RESULT"),
+        "err={err_stale}"
+    );
+
+    // 4. Live results extract with DatabaseTables cross-check & SI bundle persistence
+    let bundle_rel = "results/sap2000_static_bundle.json";
+    let extract = handle_sap2000_results_extract_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ResultsExtractParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            load_combos: None,
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            include_mode_shapes: false,
+            include_database_tables_cross_check: true,
+            expected_sdb_sha256: Some(solved_sha.clone()),
+            output_bundle_path: Some(bundle_rel.to_string()),
+            project_id: Some("PROJ-SAP4".to_string()),
+            project_revision: Some(1),
+            name_map: None,
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("live results extract");
+    assert_eq!(extract["is_mock_data"], false);
+    assert_eq!(extract["is_locked"], true);
+    assert_eq!(
+        extract["database_tables_cross_check"]["matches_within_tolerance"],
+        true
+    );
+    let bundle: cemp_structural::StructuralResultBundle =
+        serde_json::from_value(extract["result_bundle"].clone())
+            .expect("deserialize result_bundle");
+    bundle.validate().expect("live result_bundle validates");
+    assert!(!bundle.result_set.nodal_displacements.is_empty());
+    assert!(!bundle.result_set.support_reactions.is_empty());
+    assert!(!bundle.result_set.member_internal_forces.is_empty());
+    let bundle_sha = extract["result_bundle_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 5. Seal AnalysisProvenanceRecord v2 & verify manifest.json
+    let prov = handle_sap2000_analysis_provenance(
+        ws.path(),
+        &Sap2000AnalysisProvenanceParams {
+            model_file: scratch_name.to_string(),
+            analysis_id: "SAP4-LIVE-CASE1".to_string(),
+            result_bundle_path: bundle_rel.to_string(),
+            result_bundle_sha256: bundle_sha,
+            solver_version: extract["program_version"].as_str().map(ToString::to_string),
+            api_version: Some("2.006".to_string()),
+            model_sha256: Some(solved_sha),
+            load_case_ids: vec![1],
+            load_combination_ids: vec![],
+            analysis_type: Some("linear_static".to_string()),
+        },
+    )
+    .expect("seal provenance");
+    assert_eq!(prov["status"], "PROVENANCE_SEALED");
+    assert_eq!(prov["schema_version"], "cemp.analysis.provenance.v2");
+
+    let reloaded =
+        cemp_project::ArtifactManifest::load_from_file(&manifest_path).expect("reload manifest");
+    let report = reloaded.verify_on_disk(ws.path());
+    assert!(
+        report.is_all_valid,
+        "manifest verify_on_disk failed: {report:?}"
+    );
+    let rec_ver = reloaded.verify_analysis_record("SAP4-LIVE-CASE1", None, None);
+    assert!(
+        rec_ver.record_sha256_valid,
+        "verify_analysis_record failed: {rec_ver:?}"
+    );
+    println!(
+        "SAP-4 LIVE EXTRACT & PROVENANCE: bundle_summary={}, cross_check={}, record_sha256={}",
+        serde_json::to_string(&bundle.summary).unwrap(),
+        serde_json::to_string(&extract["database_tables_cross_check"]).unwrap(),
+        prov["record_sha256"]
+    );
+
+    slot.shutdown("sap4 live test done").await;
 }

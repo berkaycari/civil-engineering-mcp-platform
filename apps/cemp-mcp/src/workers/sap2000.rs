@@ -21,6 +21,7 @@ pub const CAP_SAP2000_MODEL_INSPECT: &str = "cemp.sap2000.model.inspect.v1";
 pub const CAP_SAP2000_ANALYSIS_PREVIEW: &str = "cemp.sap2000.analysis.preview.v1";
 pub const CAP_SAP2000_ANALYSIS_RUN: &str = "cemp.sap2000.analysis.run.v1";
 pub const CAP_SAP2000_ANALYSIS_RECONCILE: &str = "cemp.sap2000.analysis.reconcile.v1";
+pub const CAP_SAP2000_RESULTS_PREVIEW: &str = "cemp.sap2000.results.preview.v1";
 pub const CAP_SAP2000_RESULTS_EXTRACT: &str = "cemp.sap2000.results.extract.v1";
 
 pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
@@ -90,8 +91,22 @@ pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
             platform_constraints: Vec::new(),
         },
         CapabilityContract {
+            id: CAP_SAP2000_RESULTS_PREVIEW.to_string(),
+            description:
+                "Read-only preview of available finished SAP2000 result cases and model lock state."
+                    .to_string(),
+            required_permission: PermissionScope::ReadOnly,
+            requires_approval: false,
+            supports_preview: true,
+            input_schema_id: "cemp.sap2000.results.preview.in.v1".to_string(),
+            output_schema_id: "cemp.sap2000.results.preview.out.v1".to_string(),
+            idempotency: IdempotencyClassification::IdempotentReadOnly,
+            retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: Vec::new(),
+        },
+        CapabilityContract {
             id: CAP_SAP2000_RESULTS_EXTRACT.to_string(),
-            description: "Extract typed joint displacements and frame forces in SI units."
+            description: "Extract typed static and modal SAP2000 results in locked unit preset."
                 .to_string(),
             required_permission: PermissionScope::ReadOnly,
             requires_approval: false,
@@ -403,5 +418,20 @@ impl Sap2000AnalysisLedger {
             }
             Ok(None)
         })
+    }
+
+    pub fn get_record(
+        workspace: &std::path::Path,
+        model_file: &str,
+    ) -> Result<Option<Sap2000AnalysisLedgerRecord>, String> {
+        let ledger_file = workspace.join(".cemp").join("sap2000_analysis_ledger.json");
+        if !ledger_file.exists() {
+            return Ok(None);
+        }
+        let contents = std::fs::read_to_string(&ledger_file).map_err(|e| e.to_string())?;
+        let parsed: Sap2000AnalysisLedgerSchema =
+            serde_json::from_str(&contents).map_err(|e| e.to_string())?;
+        let key = Self::canonical_key(model_file);
+        Ok(parsed.operations.get(&key).cloned())
     }
 }

@@ -9,7 +9,8 @@ use crate::workers::runtime::{
 use crate::workers::sap2000::{
     build_sap2000_worker_spec, locate_sap2000_worker_exe, Sap2000AnalysisLedger,
     CAP_SAP2000_ANALYSIS_PREVIEW, CAP_SAP2000_ANALYSIS_RECONCILE, CAP_SAP2000_ANALYSIS_RUN,
-    CAP_SAP2000_HEALTH, CAP_SAP2000_MODEL_INSPECT, CAP_SAP2000_RESULTS_EXTRACT, SAP2000_WORKER_ID,
+    CAP_SAP2000_HEALTH, CAP_SAP2000_MODEL_INSPECT, CAP_SAP2000_RESULTS_EXTRACT,
+    CAP_SAP2000_RESULTS_PREVIEW, SAP2000_WORKER_ID,
 };
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
 use cemp_project::security::SignedApprovalToken;
@@ -112,14 +113,67 @@ pub struct Sap2000AnalysisReconcileParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Sap2000ResultsExtractParams {
+pub struct Sap2000ResultsPreviewParams {
     pub model_file: String,
+    #[serde(default)]
+    pub load_cases: Option<Vec<String>>,
     #[serde(default)]
     pub load_combos: Option<Vec<String>>,
     #[serde(default = "default_unit_preset")]
     pub unit_preset: Sap2000UnitPreset,
     #[serde(default)]
+    pub expected_sdb_sha256: Option<String>,
+    #[serde(default)]
     pub allow_mock_host: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000ResultsExtractParams {
+    pub model_file: String,
+    #[serde(default)]
+    pub load_cases: Option<Vec<String>>,
+    #[serde(default)]
+    pub load_combos: Option<Vec<String>>,
+    #[serde(default = "default_unit_preset")]
+    pub unit_preset: Sap2000UnitPreset,
+    #[serde(default)]
+    pub include_mode_shapes: bool,
+    #[serde(default = "default_true")]
+    pub include_database_tables_cross_check: bool,
+    #[serde(default)]
+    pub expected_sdb_sha256: Option<String>,
+    #[serde(default)]
+    pub output_bundle_path: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_revision: Option<u64>,
+    #[serde(default)]
+    pub name_map: Option<cemp_structural::Sap2000NameMap>,
+    #[serde(default)]
+    pub allow_mock_host: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000AnalysisProvenanceParams {
+    pub model_file: String,
+    pub analysis_id: String,
+    pub result_bundle_path: String,
+    pub result_bundle_sha256: String,
+    #[serde(default)]
+    pub solver_version: Option<String>,
+    #[serde(default)]
+    pub api_version: Option<String>,
+    #[serde(default)]
+    pub model_sha256: Option<String>,
+    #[serde(default)]
+    pub load_case_ids: Vec<u32>,
+    #[serde(default)]
+    pub load_combination_ids: Vec<u32>,
+    #[serde(default)]
+    pub analysis_type: Option<String>,
 }
 
 const fn default_unit_preset() -> Sap2000UnitPreset {
@@ -652,6 +706,46 @@ pub async fn handle_sap2000_analysis_reconcile_with_slot(
     Ok(raw)
 }
 
+pub async fn handle_sap2000_results_preview_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000ResultsPreviewParams,
+) -> Result<Value, String> {
+    let unit_str = serde_json::to_value(params.unit_preset)
+        .map_err(|e| e.to_string())?
+        .as_str()
+        .unwrap_or("kn_meter_c")
+        .to_string();
+    let resolved_model_file = if !params.allow_mock_host {
+        let safe =
+            cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
+        safe.to_string_lossy().to_string()
+    } else {
+        params.model_file.clone()
+    };
+
+    run_sap2000_capability_ext(
+        workspace,
+        slot,
+        params.allow_mock_host,
+        CAP_SAP2000_RESULTS_PREVIEW,
+        PermissionScope::ReadOnly,
+        false,
+        None,
+        120_000,
+        json!({
+            "model_file": resolved_model_file,
+            "load_cases": params.load_cases,
+            "load_combos": params.load_combos,
+            "unit_preset": unit_str,
+            "expected_sdb_sha256": params.expected_sdb_sha256,
+            "dry_run": true,
+        }),
+    )
+    .await
+}
+
 pub async fn handle_sap2000_results_extract_with_slot(
     workspace: &Path,
     slot: &PersistentWorkerSlot,
@@ -662,17 +756,281 @@ pub async fn handle_sap2000_results_extract_with_slot(
         .as_str()
         .unwrap_or("kn_meter_c")
         .to_string();
-    run_sap2000_capability(
+
+    let resolved_model_file = if !params.allow_mock_host {
+        let safe =
+            cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
+        safe.to_string_lossy().to_string()
+    } else {
+        params.model_file.clone()
+    };
+
+    let expected_sha = params.expected_sdb_sha256.clone().or_else(|| {
+        Sap2000AnalysisLedger::get_record(workspace, &resolved_model_file)
+            .ok()
+            .flatten()
+            .and_then(|r| r.sdb_sha256_after)
+    });
+
+    let mut raw = run_sap2000_capability_ext(
         workspace,
         slot,
         params.allow_mock_host,
         CAP_SAP2000_RESULTS_EXTRACT,
         PermissionScope::ReadOnly,
+        false,
+        None,
+        180_000,
         json!({
-            "model_file": params.model_file,
+            "model_file": resolved_model_file,
+            "load_cases": params.load_cases,
             "load_combos": params.load_combos,
             "unit_preset": unit_str,
+            "include_mode_shapes": params.include_mode_shapes,
+            "include_database_tables_cross_check": params.include_database_tables_cross_check,
+            "expected_sdb_sha256": expected_sha,
+            "dry_run": false,
         }),
     )
-    .await
+    .await?;
+
+    let raw_snapshot = cemp_structural::Sap2000RawResultsSnapshot {
+        model_file: raw["model_file"]
+            .as_str()
+            .unwrap_or(&params.model_file)
+            .to_string(),
+        present_eunits_code: raw["present_eunits_code"]
+            .as_i64()
+            .unwrap_or(params.unit_preset.sap2000_eunits_code() as i64)
+            as i32,
+        program_version: raw["program_version"].as_str().map(ToString::to_string),
+        oapi_version: raw["oapi_version"].as_f64(),
+        joint_displ_rows: serde_json::from_value(
+            raw.get("joint_displ_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid joint_displ_rows: {e}"))?,
+        joint_react_rows: serde_json::from_value(
+            raw.get("joint_react_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid joint_react_rows: {e}"))?,
+        base_react_rows: serde_json::from_value(
+            raw.get("base_react_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid base_react_rows: {e}"))?,
+        frame_force_rows: serde_json::from_value(
+            raw.get("frame_force_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid frame_force_rows: {e}"))?,
+        area_force_rows: serde_json::from_value(
+            raw.get("area_force_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid area_force_rows: {e}"))?,
+        modal_period_rows: serde_json::from_value(
+            raw.get("modal_period_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid modal_period_rows: {e}"))?,
+        mode_shape_rows: serde_json::from_value(
+            raw.get("mode_shape_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid mode_shape_rows: {e}"))?,
+    };
+
+    let model_sha = raw["sdb_sha256"].as_str().map(ToString::to_string);
+    let mapped = cemp_structural::map_sap2000_results_to_bundles(
+        &raw_snapshot,
+        params.name_map.as_ref(),
+        params.project_id.clone(),
+        params.project_revision,
+        model_sha,
+    )?;
+
+    if let Some(ref out_rel) = params.output_bundle_path {
+        let out_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
+            .map_err(|e| format!("Invalid output_bundle_path '{}': {e}", out_rel))?;
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let bytes = serde_json::to_vec_pretty(&mapped.result_bundle).map_err(|e| e.to_string())?;
+        cemp_project::write_file_atomically(&out_path, &bytes)
+            .map_err(|e| format!("Failed to persist SAP2000 result bundle: {e}"))?;
+    }
+
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert(
+            "result_bundle".to_string(),
+            serde_json::to_value(&mapped.result_bundle).map_err(|e| e.to_string())?,
+        );
+        obj.insert(
+            "result_bundle_sha256".to_string(),
+            json!(mapped.result_bundle_sha256),
+        );
+        if let Some(dyn_bundle) = &mapped.dynamic_result_bundle {
+            obj.insert(
+                "dynamic_result_bundle".to_string(),
+                serde_json::to_value(dyn_bundle).map_err(|e| e.to_string())?,
+            );
+        }
+        if let Some(dyn_sha) = &mapped.dynamic_result_bundle_sha256 {
+            obj.insert("dynamic_result_bundle_sha256".to_string(), json!(dyn_sha));
+        }
+        obj.insert(
+            "reaction_convention".to_string(),
+            serde_json::to_value(mapped.reaction_convention).map_err(|e| e.to_string())?,
+        );
+        obj.insert(
+            "base_reactions_si".to_string(),
+            serde_json::to_value(&mapped.base_reactions_si).map_err(|e| e.to_string())?,
+        );
+    }
+
+    Ok(raw)
+}
+
+pub fn handle_sap2000_analysis_provenance(
+    workspace: &Path,
+    params: &Sap2000AnalysisProvenanceParams,
+) -> Result<Value, String> {
+    let manifest_path = workspace.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Err("Failed to locate manifest.json in workspace.".to_string());
+    }
+
+    let bundle_path =
+        cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.result_bundle_path)
+            .map_err(|e| format!("Invalid result_bundle_path: {e}"))?;
+    let actual_bundle_sha = compute_file_sha256_hex(&bundle_path)?;
+    let bundle_bytes = std::fs::read(&bundle_path).map_err(|e| {
+        format!(
+            "Failed to read result bundle '{}': {e}",
+            bundle_path.display()
+        )
+    })?;
+    let parsed_bundle: cemp_structural::StructuralResultBundle =
+        serde_json::from_slice(&bundle_bytes)
+            .map_err(|e| format!("Result bundle JSON invalid: {e}"))?;
+    let canonical_bundle_sha = format!(
+        "{:x}",
+        Sha256::digest(&serde_json::to_vec(&parsed_bundle).map_err(|e| e.to_string())?)
+    );
+    if params.result_bundle_sha256 != canonical_bundle_sha
+        && params.result_bundle_sha256 != actual_bundle_sha
+    {
+        return Err(format!(
+            "SAP2000 result_bundle_sha256 mismatch: expected '{}', canonical='{}', file='{}'.",
+            params.result_bundle_sha256, canonical_bundle_sha, actual_bundle_sha
+        ));
+    }
+
+    let model_path =
+        cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+            .map_err(|e| format!("Invalid model_file: {e}"))?;
+    let model_sha = match &params.model_sha256 {
+        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => compute_file_sha256_hex(&model_path)?,
+    };
+
+    let rel_bundle = params.result_bundle_path.replace('\\', "/");
+    cemp_project::ArtifactManifest::register_artifact_with_lock(
+        workspace,
+        &rel_bundle,
+        cemp_project::ArtifactType::AnalysisResultJson,
+    )
+    .map_err(|e| format!("Failed to register result bundle artifact in manifest.json: {e}"))?;
+    let mut manifest = cemp_project::ArtifactManifest::load_from_file(&manifest_path)
+        .map_err(|e| format!("Failed to reload manifest.json: {e}"))?;
+
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| e.to_string())?;
+    let manifest_sha256 = format!("{:x}", Sha256::digest(&manifest_bytes));
+
+    let mut result_units = std::collections::BTreeMap::new();
+    result_units.insert("length".to_string(), "m".to_string());
+    result_units.insert("force".to_string(), "N".to_string());
+    result_units.insert("moment".to_string(), "Nm".to_string());
+    result_units.insert("angle".to_string(), "rad".to_string());
+
+    let mut solver_extensions = std::collections::BTreeMap::new();
+    solver_extensions.insert(
+        "reaction_convention".to_string(),
+        json!("reaction_on_structure"),
+    );
+    solver_extensions.insert("result_bundle_path".to_string(), json!(rel_bundle));
+    solver_extensions.insert(
+        "result_bundle_file_sha256".to_string(),
+        json!(actual_bundle_sha),
+    );
+
+    let now_utc = chrono::Utc::now().to_rfc3339();
+    let mut record = cemp_project::AnalysisProvenanceRecord {
+        schema_version: cemp_project::ANALYSIS_PROVENANCE_SCHEMA_VERSION.to_string(),
+        project_id: manifest.project_id.clone(),
+        manifest_sha256,
+        solver_name: "CSI SAP2000".to_string(),
+        solver_version: params
+            .solver_version
+            .clone()
+            .or_else(|| parsed_bundle.result_set.source.application_version.clone())
+            .unwrap_or_else(|| "26.2.0".to_string()),
+        api_version: params
+            .api_version
+            .clone()
+            .or_else(|| parsed_bundle.result_set.source.api_version.clone())
+            .unwrap_or_else(|| "2.006".to_string()),
+        model_name: std::path::Path::new(&params.model_file)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sap2000_model.sdb")
+            .to_string(),
+        model_guid: model_sha.clone(),
+        model_revision: manifest.project_revision,
+        model_sha256: model_sha,
+        analysis_id: params.analysis_id.clone(),
+        executed_at: now_utc.clone(),
+        load_case_ids: params.load_case_ids.clone(),
+        load_combination_ids: params.load_combination_ids.clone(),
+        loading_factors: std::collections::BTreeMap::new(),
+        analysis_type: params
+            .analysis_type
+            .clone()
+            .unwrap_or_else(|| "linear_static".to_string()),
+        solver_status: "completed".to_string(),
+        result_units,
+        result_bundle_sha256: params.result_bundle_sha256.clone(),
+        source: "cemp_sap2000_results_extract".to_string(),
+        created_at: now_utc,
+        solver_extensions,
+        record_sha256: String::new(),
+    };
+    record.validate_result_units().map_err(|e| e.to_string())?;
+    record.record_sha256 = record.compute_record_sha256().map_err(|e| e.to_string())?;
+
+    manifest
+        .register_analysis_record(record.clone())
+        .map_err(|e| format!("Failed to register analysis provenance record: {e}"))?;
+    manifest
+        .save_atomically(&manifest_path)
+        .map_err(|e| format!("Failed to save manifest.json: {e}"))?;
+
+    Ok(json!({
+        "status": "PROVENANCE_SEALED",
+        "schema_version": record.schema_version,
+        "analysis_id": record.analysis_id,
+        "record_sha256": record.record_sha256,
+        "result_bundle_sha256": record.result_bundle_sha256,
+        "manifest_registered": true,
+    }))
 }

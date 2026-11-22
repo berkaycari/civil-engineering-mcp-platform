@@ -55,13 +55,17 @@ pub use results::{
     STRUCTURAL_RESULTS_SCHEMA_VERSION, STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION,
 };
 pub use sap2000_extensions::{
-    map_sap2000_snapshot_to_extended_model, Sap2000DatabaseTablesCrossCheck, Sap2000ExtensionError,
-    Sap2000LoadComboRef, Sap2000LoadPatternRef, Sap2000MappedModel, Sap2000ModelMetadata,
-    Sap2000NameMap, Sap2000RawArea, Sap2000RawAreaSection, Sap2000RawFrame, Sap2000RawFrameSection,
-    Sap2000RawJoint, Sap2000RawLoadCase, Sap2000RawLoadCombo, Sap2000RawLoadComboItem,
-    Sap2000RawLoadPattern, Sap2000RawMassSource, Sap2000RawMassSourceLoad, Sap2000RawMaterial,
-    Sap2000RawModelSnapshot, Sap2000RawUnsupportedNotice, Sap2000SiFactors, Sap2000UnitPreset,
-    SAP2000_EXTENSIONS_SCHEMA_VERSION, SAP2000_NAME_MAP_SCHEMA_VERSION,
+    map_sap2000_results_to_bundles, map_sap2000_snapshot_to_extended_model,
+    Sap2000DatabaseTablesCrossCheck, Sap2000ExtensionError, Sap2000LoadComboRef,
+    Sap2000LoadPatternRef, Sap2000MappedModel, Sap2000MappedResults, Sap2000ModelMetadata,
+    Sap2000NameMap, Sap2000RawArea, Sap2000RawAreaForceShellRow, Sap2000RawAreaSection,
+    Sap2000RawBaseReactRow, Sap2000RawFrame, Sap2000RawFrameForceRow, Sap2000RawFrameSection,
+    Sap2000RawJoint, Sap2000RawJointDisplRow, Sap2000RawJointReactRow, Sap2000RawLoadCase,
+    Sap2000RawLoadCombo, Sap2000RawLoadComboItem, Sap2000RawLoadPattern, Sap2000RawMassSource,
+    Sap2000RawMassSourceLoad, Sap2000RawMaterial, Sap2000RawModalPeriodRow, Sap2000RawModeShapeRow,
+    Sap2000RawModelSnapshot, Sap2000RawResultsSnapshot, Sap2000RawUnsupportedNotice,
+    Sap2000SiBaseReaction, Sap2000SiFactors, Sap2000UnitPreset, SAP2000_EXTENSIONS_SCHEMA_VERSION,
+    SAP2000_NAME_MAP_SCHEMA_VERSION,
 };
 pub use solver::{
     DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,

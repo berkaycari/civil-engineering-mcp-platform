@@ -681,7 +681,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Produces auditable SI `EngineeringTable`s and provenance bundles ready for DASK verification and post-processing. |
 | **Risks** | Joint local-axis rotations causing `JointDispl`/`JointReact` axis misalignment if not verified via `PointObj.GetLocalAxes`. |
 | **Exit criteria** | Zero `NaN`/missing rows; typed results match `DatabaseTables` within `1e-9`; `record_sha256` verifies cleanly. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-4 Acceptance Record](../milestones/SAP-4-acceptance-record.md) |
 
 ### Milestone SAP-5 — Engineering Verification & RFEM Cross-Solver Benchmarking
 | Field | Specification |

@@ -179,11 +179,18 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
 
     public Sap2000ResultsExtractResponse ExtractResults(Sap2000ResultsExtractRequest request)
     {
-        _ = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
-        EnsureInstalledOnStaOrThrow();
-        throw new Sap2000BlockedException(
-            "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED",
-            "SAP2000 COM ProgID detected, but live SAP2000 result extraction is scheduled for SAP-4.");
+        var eunits = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                "BLOCKED (SAP2000 not installed): Windows STA COM is unavailable on non-Windows hosts.");
+        }
+
+        return _sta.Invoke(() =>
+            OperatingSystem.IsWindows()
+                ? ExtractResultsOnSta(request, eunits)
+                : throw new PlatformNotSupportedException());
     }
 
     [SupportedOSPlatform("windows")]
@@ -707,6 +714,24 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     fullModelPath,
                     sdbShaCurrent));
 
+    [SupportedOSPlatform("windows")]
+    private Sap2000ResultsExtractResponse ExtractResultsOnSta(Sap2000ResultsExtractRequest request, int requestedEUnits) =>
+        ExecuteWithModelSessionOnSta(
+            request.ModelFile,
+            request.AttachToRunning,
+            request.ProcessId,
+            requestedEUnits,
+            (binding, sapModel, _, fullModelPath, sdbShaCurrent, programVersion, oapiVersion, ownership) =>
+                Sap2000ResultsExtractor.Extract(
+                    binding,
+                    sapModel,
+                    request,
+                    fullModelPath,
+                    sdbShaCurrent,
+                    programVersion,
+                    oapiVersion,
+                    ownership));
+
     private void EnsureInstalledOnStaOrThrow()
     {
         if (!OperatingSystem.IsWindows())
@@ -880,8 +905,9 @@ public sealed class MockSap2000Session : ISap2000Session
     public Sap2000ResultsExtractResponse ExtractResults(Sap2000ResultsExtractRequest request)
     {
         ValidateModelFileName(request.ModelFile);
-        _ = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
+        var eunits = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
         var combo = request.LoadCombos is { Count: > 0 } ? request.LoadCombos[0] : "1.2DEAD+1.6LIVE";
+        var caseName = request.LoadCases is { Count: > 0 } ? request.LoadCases[0] : "DEAD";
         return new Sap2000ResultsExtractResponse
         {
             ModelFile = request.ModelFile,
@@ -898,6 +924,36 @@ public sealed class MockSap2000Session : ISap2000Session
             ],
             IsMockData = true,
             VerificationLevel = "ContractVerified",
+            PresentEUnitsCode = eunits,
+            IsLocked = true,
+            PreviewOnly = request.DryRun,
+            SelectedCases = [caseName],
+            SelectedCombos = [combo],
+            AvailableFinishedCases = [caseName, "MODAL"],
+            AvailableCombos = [combo],
+            JointDisplRows = request.DryRun ? null :
+            [
+                new Sap2000RawJointDisplRowDto { JointName = "1", LoadCase = caseName, U1 = 0.0, U2 = 0.0, U3 = 0.0 },
+                new Sap2000RawJointDisplRowDto { JointName = "2", LoadCase = caseName, U1 = 0.0124, U2 = 0.0, U3 = -0.0012 },
+            ],
+            JointReactRows = request.DryRun ? null :
+            [
+                new Sap2000RawJointReactRowDto { JointName = "1", LoadCase = caseName, F1 = 0.0, F2 = 0.0, F3 = 100.0 },
+            ],
+            BaseReactRows = request.DryRun ? null :
+            [
+                new Sap2000RawBaseReactRowDto { LoadCase = caseName, Fz = 100.0 },
+            ],
+            FrameForceRows = request.DryRun ? null :
+            [
+                new Sap2000RawFrameForceRowDto { FrameName = "1", Station = 0.0, LoadCase = caseName, P = -100.0, V2 = 10.0, M3 = 20.0 },
+            ],
+            AreaForceRows = [],
+            ModalPeriodRows = request.DryRun ? null :
+            [
+                new Sap2000RawModalPeriodRowDto { LoadCase = "MODAL", ModeNum = 1, PeriodS = 0.5, FrequencyHz = 2.0, CircFreqRadS = 12.5663706, EigenValue = 157.91367, Ux = 0.85, SumUx = 0.85 },
+            ],
+            ModeShapeRows = [],
         };
     }
 

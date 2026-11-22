@@ -402,11 +402,18 @@ public sealed class Sap2000WorkerEngine
                 var res = _session.ReconcileAnalysis(req);
                 return JsonSerializer.SerializeToNode(res, Sap2000ProtocolConstants.StrictJsonOptions)!;
             }
+            case Sap2000ProtocolConstants.CapResultsPreview:
+            {
+                var req = JsonSerializer.Deserialize<Sap2000ResultsExtractRequest>(payloadJson, Sap2000ProtocolConstants.StrictJsonOptions)
+                    ?? throw new InvalidOperationException("Invalid results.preview request payload.");
+                var res = _session.ExtractResults(req with { DryRun = true });
+                return JsonSerializer.SerializeToNode(res, Sap2000ProtocolConstants.StrictJsonOptions)!;
+            }
             case Sap2000ProtocolConstants.CapResultsExtract:
             {
                 var req = JsonSerializer.Deserialize<Sap2000ResultsExtractRequest>(payloadJson, Sap2000ProtocolConstants.StrictJsonOptions)
                     ?? throw new InvalidOperationException("Invalid results.extract request payload.");
-                var res = _session.ExtractResults(req);
+                var res = _session.ExtractResults(req with { DryRun = false });
                 return JsonSerializer.SerializeToNode(res, Sap2000ProtocolConstants.StrictJsonOptions)!;
             }
             default:
@@ -450,7 +457,8 @@ public sealed class Sap2000WorkerEngine
                 Cap(Sap2000ProtocolConstants.CapAnalysisPreview, "Read-only preview of SAP2000 analysis cases and solver options.", "ReadOnly", false, true, "cemp.sap2000.analysis.preview.in.v1", "cemp.sap2000.analysis.preview.out.v1", "idempotent_read_only", "safe_read_only_retry"),
                 Cap(Sap2000ProtocolConstants.CapAnalysisRun, "Execute bounded SAP2000 analysis cases on authorized scratch .sdb.", "MutationApply", true, true, "cemp.sap2000.analysis.run.in.v1", "cemp.sap2000.analysis.run.out.v1", "non_idempotent_analysis", "reconciliation_required_before_retry"),
                 Cap(Sap2000ProtocolConstants.CapAnalysisReconcile, "Read-only reconcile SAP2000 model lock and case status after interrupted run.", "ReadOnly", false, false, "cemp.sap2000.analysis.reconcile.in.v1", "cemp.sap2000.analysis.reconcile.out.v1", "idempotent_read_only", "safe_read_only_retry"),
-                Cap(Sap2000ProtocolConstants.CapResultsExtract, "Extract typed joint displacements and frame forces in SI units.", "ReadOnly", false, false, "cemp.sap2000.results.extract.in.v1", "cemp.sap2000.results.extract.out.v1", "idempotent_read_only", "safe_read_only_retry")
+                Cap(Sap2000ProtocolConstants.CapResultsPreview, "Read-only preview of available finished SAP2000 result cases and model lock state.", "ReadOnly", false, true, "cemp.sap2000.results.preview.in.v1", "cemp.sap2000.results.preview.out.v1", "idempotent_read_only", "safe_read_only_retry"),
+                Cap(Sap2000ProtocolConstants.CapResultsExtract, "Extract typed static and modal SAP2000 results in locked unit preset.", "ReadOnly", false, false, "cemp.sap2000.results.extract.in.v1", "cemp.sap2000.results.extract.out.v1", "idempotent_read_only", "safe_read_only_retry")
             ),
             ["health"] = new JsonObject
             {

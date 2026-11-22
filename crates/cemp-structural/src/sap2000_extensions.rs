@@ -3,23 +3,33 @@
 //! Keeps SAP2000-specific metadata strongly typed and explicitly bound to SI conversion
 //! semantics without polluting the vendor-neutral [`crate::ExtendedStructuralModel`] core.
 
-use crate::verification::{InputProvenanceStatus, UnsupportedEntityKind, UnsupportedEntityNotice};
+use crate::verification::{
+    InputProvenanceStatus, SupportReactionConvention, UnsupportedEntityKind,
+    UnsupportedEntityNotice,
+};
 use crate::{
     CombinationType, ExtendedStructuralModel, LineType, LoadActionCategory, LoadCombinationItem,
-    MaterialCategory, MaterialReference, RotationalDofBehavior, StructuralCrossSection,
-    StructuralLine, StructuralLoadCase, StructuralLoadCombination, StructuralMaterial,
-    StructuralMember, StructuralMemberHinge, StructuralModel, StructuralModelMetadata,
-    StructuralNodalSupport, StructuralNode, StructuralOrthotropicMaterial, StructuralSurface,
-    StructuralSurfaceClassification, StructuralSurfaceLocalAxes, StructuralSurfaceThickness,
-    SurfaceStiffnessType, TranslationalDofBehavior,
+    MaterialCategory, MaterialReference, RawResultUnitMetadata, RotationalDofBehavior,
+    StructuralCrossSection, StructuralDynamicResultBundle, StructuralDynamicResultSet,
+    StructuralLine, StructuralLoadCase, StructuralLoadCombination, StructuralLoadingMetadata,
+    StructuralMaterial, StructuralMember, StructuralMemberHinge, StructuralMemberInternalForce,
+    StructuralModalModeResult, StructuralModalModeShapeNode, StructuralModalResultSet,
+    StructuralModel, StructuralModelMetadata, StructuralNodalDisplacement, StructuralNodalSupport,
+    StructuralNode, StructuralOrthotropicMaterial, StructuralResultBundle, StructuralResultSet,
+    StructuralResultSource, StructuralSupportReaction, StructuralSurface,
+    StructuralSurfaceClassification, StructuralSurfaceInternalForce, StructuralSurfaceLocalAxes,
+    StructuralSurfaceThickness, SurfaceStiffnessType, TranslationalDofBehavior,
+    STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION, STRUCTURAL_RESULTS_SCHEMA_VERSION,
 };
 use cemp_units::{
-    AngleRad, AreaM2, DensityKgM3, FiniteFactor, LengthMeter, PoissonRatio,
-    RotationalStiffnessNmRad, SecondMomentOfAreaM4, SpecificWeightNM3, StressPa,
-    ThermalExpansionPerK, TranslationalStiffnessNM,
+    AngleRad, AngularFrequencyRadS, AreaM2, DensityKgM3, FiniteFactor, ForceN, ForcePerLengthNM,
+    FrequencyHz, LengthMeter, MomentNm, MomentPerLengthNmM, PoissonRatio, RotationalStiffnessNmRad,
+    SecondMomentOfAreaM4, SpecificWeightNM3, StressPa, ThermalExpansionPerK, TimeS,
+    TranslationalStiffnessNM,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -1295,6 +1305,521 @@ pub fn map_sap2000_snapshot_to_extended_model(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawJointDisplRow {
+    pub joint_name: String,
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub u1: f64,
+    pub u2: f64,
+    pub u3: f64,
+    #[serde(default)]
+    pub r1: f64,
+    #[serde(default)]
+    pub r2: f64,
+    #[serde(default)]
+    pub r3: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawJointReactRow {
+    pub joint_name: String,
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub f1: f64,
+    pub f2: f64,
+    pub f3: f64,
+    #[serde(default)]
+    pub m1: f64,
+    #[serde(default)]
+    pub m2: f64,
+    #[serde(default)]
+    pub m3: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawBaseReactRow {
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub fx: f64,
+    pub fy: f64,
+    pub fz: f64,
+    #[serde(default)]
+    pub mx: f64,
+    #[serde(default)]
+    pub my: f64,
+    #[serde(default)]
+    pub mz: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawFrameForceRow {
+    pub frame_name: String,
+    pub station: f64,
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub p: f64,
+    pub v2: f64,
+    pub v3: f64,
+    #[serde(default)]
+    pub t: f64,
+    #[serde(default)]
+    pub m2: f64,
+    #[serde(default)]
+    pub m3: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawAreaForceShellRow {
+    pub area_name: String,
+    pub point_elm: String,
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub f11: f64,
+    pub f22: f64,
+    pub f12: f64,
+    pub m11: f64,
+    pub m22: f64,
+    pub m12: f64,
+    #[serde(default)]
+    pub v13: f64,
+    #[serde(default)]
+    pub v23: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawModalPeriodRow {
+    pub load_case: String,
+    pub mode_num: i32,
+    pub period_s: f64,
+    pub frequency_hz: f64,
+    pub circ_freq_rad_s: f64,
+    pub eigen_value: f64,
+    pub ux: f64,
+    pub uy: f64,
+    pub uz: f64,
+    pub sum_ux: f64,
+    pub sum_uy: f64,
+    pub sum_uz: f64,
+    pub rx: f64,
+    pub ry: f64,
+    pub rz: f64,
+    pub sum_rx: f64,
+    pub sum_ry: f64,
+    pub sum_rz: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawModeShapeRow {
+    pub load_case: String,
+    pub mode_num: i32,
+    pub joint_name: String,
+    pub u1: f64,
+    pub u2: f64,
+    pub u3: f64,
+    #[serde(default)]
+    pub r1: f64,
+    #[serde(default)]
+    pub r2: f64,
+    #[serde(default)]
+    pub r3: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawResultsSnapshot {
+    pub model_file: String,
+    pub present_eunits_code: i32,
+    #[serde(default)]
+    pub program_version: Option<String>,
+    #[serde(default)]
+    pub oapi_version: Option<f64>,
+    #[serde(default)]
+    pub joint_displ_rows: Vec<Sap2000RawJointDisplRow>,
+    #[serde(default)]
+    pub joint_react_rows: Vec<Sap2000RawJointReactRow>,
+    #[serde(default)]
+    pub base_react_rows: Vec<Sap2000RawBaseReactRow>,
+    #[serde(default)]
+    pub frame_force_rows: Vec<Sap2000RawFrameForceRow>,
+    #[serde(default)]
+    pub area_force_rows: Vec<Sap2000RawAreaForceShellRow>,
+    #[serde(default)]
+    pub modal_period_rows: Vec<Sap2000RawModalPeriodRow>,
+    #[serde(default)]
+    pub mode_shape_rows: Vec<Sap2000RawModeShapeRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000SiBaseReaction {
+    pub loading: String,
+    pub fx: ForceN,
+    pub fy: ForceN,
+    pub fz: ForceN,
+    pub mx: MomentNm,
+    pub my: MomentNm,
+    pub mz: MomentNm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000MappedResults {
+    pub result_bundle: StructuralResultBundle,
+    pub result_bundle_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_result_bundle: Option<StructuralDynamicResultBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_result_bundle_sha256: Option<String>,
+    pub reaction_convention: SupportReactionConvention,
+    pub base_reactions_si: Vec<Sap2000SiBaseReaction>,
+}
+
+fn resolve_or_assign_id(map: &mut BTreeMap<String, u32>, name: &str, next_id: &mut u32) -> u32 {
+    if let Some(&id) = map.get(name) {
+        return id;
+    }
+    if let Ok(parsed) = name.trim().parse::<u32>() {
+        if parsed > 0 && !map.values().any(|&v| v == parsed) {
+            map.insert(name.to_string(), parsed);
+            *next_id = (*next_id).max(parsed + 1);
+            return parsed;
+        }
+    }
+    while map.values().any(|&v| v == *next_id) {
+        *next_id += 1;
+    }
+    let assigned = *next_id;
+    *next_id += 1;
+    map.insert(name.to_string(), assigned);
+    assigned
+}
+
+fn row_step_tag(step_type: Option<&str>, step_num: f64) -> Option<String> {
+    match step_type.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(st) if step_num != 0.0 => Some(format!("{st}#{step_num}")),
+        Some(st) => Some(st.to_string()),
+        None if step_num != 0.0 => Some(format!("step#{step_num}")),
+        None => None,
+    }
+}
+
+/// Converts raw SAP2000 OAPI static & modal results into validated canonical SI
+/// [`StructuralResultBundle`] and optional [`StructuralDynamicResultBundle`].
+pub fn map_sap2000_results_to_bundles(
+    raw: &Sap2000RawResultsSnapshot,
+    name_map: Option<&Sap2000NameMap>,
+    project_id: Option<String>,
+    project_revision: Option<u64>,
+    model_sha256: Option<String>,
+) -> Result<Sap2000MappedResults, String> {
+    let preset =
+        Sap2000UnitPreset::from_sap2000_eunits_code(raw.present_eunits_code).ok_or_else(|| {
+            format!(
+                "Unsupported SAP2000 eUnits code '{}'",
+                raw.present_eunits_code
+            )
+        })?;
+    let f = preset.si_factors();
+    let moment_to_nm = f.force_to_n * f.length_to_m;
+    let force_per_len_to_nm = f.force_to_n / f.length_to_m;
+    let moment_per_len_to_nmm = f.force_to_n;
+
+    let mut local_map = name_map.cloned().unwrap_or_default();
+    let mut next_joint_id = local_map.joints.values().copied().max().unwrap_or(0) + 1;
+    let mut next_frame_id = local_map.frames.values().copied().max().unwrap_or(0) + 1;
+    let mut next_area_id = local_map.areas.values().copied().max().unwrap_or(0) + 1;
+
+    let mut loading_names = std::collections::BTreeSet::new();
+
+    let mut nodal_displacements = Vec::with_capacity(raw.joint_displ_rows.len());
+    for r in &raw.joint_displ_rows {
+        let node_id =
+            resolve_or_assign_id(&mut local_map.joints, &r.joint_name, &mut next_joint_id);
+        loading_names.insert(r.load_case.clone());
+        nodal_displacements.push(StructuralNodalDisplacement {
+            loading: r.load_case.clone(),
+            node_id,
+            u_x: LengthMeter::new(r.u1 * f.length_to_m),
+            u_y: LengthMeter::new(r.u2 * f.length_to_m),
+            u_z: LengthMeter::new(r.u3 * f.length_to_m),
+            phi_x: AngleRad::new(r.r1),
+            phi_y: AngleRad::new(r.r2),
+            phi_z: AngleRad::new(r.r3),
+            coordinate_system: "GLOBAL".to_string(),
+            tag: row_step_tag(r.step_type.as_deref(), r.step_num),
+        });
+    }
+
+    let mut support_reactions = Vec::with_capacity(raw.joint_react_rows.len());
+    for r in &raw.joint_react_rows {
+        let node_id =
+            resolve_or_assign_id(&mut local_map.joints, &r.joint_name, &mut next_joint_id);
+        loading_names.insert(r.load_case.clone());
+        let step_tag = row_step_tag(r.step_type.as_deref(), r.step_num);
+        let tag = Some(match step_tag {
+            Some(t) => format!("reaction_on_structure:{t}"),
+            None => "reaction_on_structure".to_string(),
+        });
+        support_reactions.push(StructuralSupportReaction {
+            loading: r.load_case.clone(),
+            node_id,
+            r_x: ForceN::new(r.f1 * f.force_to_n),
+            r_y: ForceN::new(r.f2 * f.force_to_n),
+            r_z: ForceN::new(r.f3 * f.force_to_n),
+            m_x: MomentNm::new(r.m1 * moment_to_nm),
+            m_y: MomentNm::new(r.m2 * moment_to_nm),
+            m_z: MomentNm::new(r.m3 * moment_to_nm),
+            coordinate_system: "GLOBAL".to_string(),
+            tag,
+        });
+    }
+
+    let mut station_counter: BTreeMap<(String, u32), usize> = BTreeMap::new();
+    let mut member_internal_forces = Vec::with_capacity(raw.frame_force_rows.len());
+    for r in &raw.frame_force_rows {
+        let member_id =
+            resolve_or_assign_id(&mut local_map.frames, &r.frame_name, &mut next_frame_id);
+        loading_names.insert(r.load_case.clone());
+        let entry = station_counter
+            .entry((r.load_case.clone(), member_id))
+            .or_insert(0);
+        let station_index = *entry;
+        *entry += 1;
+        member_internal_forces.push(StructuralMemberInternalForce {
+            loading: r.load_case.clone(),
+            member_id,
+            station_index,
+            location_x: LengthMeter::new(r.station * f.length_to_m),
+            n: ForceN::new(r.p * f.force_to_n),
+            v_y: ForceN::new(r.v2 * f.force_to_n),
+            v_z: ForceN::new(r.v3 * f.force_to_n),
+            m_t: Some(MomentNm::new(r.t * moment_to_nm)),
+            m_y: MomentNm::new(r.m3 * moment_to_nm),
+            m_z: MomentNm::new(r.m2 * moment_to_nm),
+            axes_system: "SAP2000_LOCAL_123_TO_CEMP_XYZ".to_string(),
+            tag: row_step_tag(r.step_type.as_deref(), r.step_num),
+        });
+    }
+
+    let mut surface_point_seen: BTreeMap<(String, u32, u32), usize> = BTreeMap::new();
+    let mut surface_internal_forces = Vec::with_capacity(raw.area_force_rows.len());
+    for r in &raw.area_force_rows {
+        let surface_id =
+            resolve_or_assign_id(&mut local_map.areas, &r.area_name, &mut next_area_id);
+        let point_id =
+            resolve_or_assign_id(&mut local_map.joints, &r.point_elm, &mut next_joint_id);
+        loading_names.insert(r.load_case.clone());
+        let occ = surface_point_seen
+            .entry((r.load_case.clone(), surface_id, point_id))
+            .or_insert(0);
+        *occ += 1;
+        let tag = match (row_step_tag(r.step_type.as_deref(), r.step_num), *occ) {
+            (Some(t), 1) => Some(t),
+            (Some(t), n) => Some(format!("{t}:occ{n}")),
+            (None, 1) => None,
+            (None, n) => Some(format!("occ{n}")),
+        };
+        surface_internal_forces.push(StructuralSurfaceInternalForce {
+            loading: r.load_case.clone(),
+            surface_id,
+            point_id,
+            x: None,
+            y: None,
+            z: None,
+            m_x: MomentPerLengthNmM::new(r.m11 * moment_per_len_to_nmm),
+            m_y: MomentPerLengthNmM::new(r.m22 * moment_per_len_to_nmm),
+            m_xy: MomentPerLengthNmM::new(r.m12 * moment_per_len_to_nmm),
+            n_x: ForcePerLengthNM::new(r.f11 * force_per_len_to_nm),
+            n_y: ForcePerLengthNM::new(r.f22 * force_per_len_to_nm),
+            n_xy: ForcePerLengthNM::new(r.f12 * force_per_len_to_nm),
+            v_x: Some(ForcePerLengthNM::new(r.v13 * force_per_len_to_nm)),
+            v_y: Some(ForcePerLengthNM::new(r.v23 * force_per_len_to_nm)),
+            axes_system: "SAP2000_SHELL_LOCAL_12".to_string(),
+            tag,
+        });
+    }
+
+    let base_reactions_si = raw
+        .base_react_rows
+        .iter()
+        .map(|r| Sap2000SiBaseReaction {
+            loading: r.load_case.clone(),
+            fx: ForceN::new(r.fx * f.force_to_n),
+            fy: ForceN::new(r.fy * f.force_to_n),
+            fz: ForceN::new(r.fz * f.force_to_n),
+            mx: MomentNm::new(r.mx * moment_to_nm),
+            my: MomentNm::new(r.my * moment_to_nm),
+            mz: MomentNm::new(r.mz * moment_to_nm),
+        })
+        .collect();
+
+    let model_name = std::path::Path::new(&raw.model_file)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sap2000_model.sdb")
+        .to_string();
+
+    let source = StructuralResultSource {
+        application: "CSI SAP2000".to_string(),
+        application_version: raw.program_version.clone(),
+        api_version: raw.oapi_version.map(|v| format!("{v:.3}")),
+        model_name,
+        model_id: model_sha256.clone(),
+        extraction_timestamp_utc: None,
+    };
+
+    let loading_catalog: Vec<StructuralLoadingMetadata> = loading_names
+        .iter()
+        .map(|name| StructuralLoadingMetadata {
+            loading: name.clone(),
+            loading_type: Some(if local_map.load_combos.contains_key(name) {
+                "load_combination".to_string()
+            } else {
+                "load_case".to_string()
+            }),
+            loading_id: local_map
+                .load_cases
+                .get(name)
+                .or_else(|| local_map.load_combos.get(name))
+                .copied(),
+            loading_name: Some(name.clone()),
+        })
+        .collect();
+
+    let mut unit_metadata = BTreeMap::new();
+    let unit_label = serde_json::to_value(preset)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_else(|| format!("eUnits({})", raw.present_eunits_code));
+    unit_metadata.insert(
+        "sap2000_oapi".to_string(),
+        vec![
+            RawResultUnitMetadata {
+                column_id: "length".to_string(),
+                raw_unit: Some(unit_label.clone()),
+                unit_source: "sap2000_oapi_present_eunits".to_string(),
+            },
+            RawResultUnitMetadata {
+                column_id: "force".to_string(),
+                raw_unit: Some(unit_label),
+                unit_source: "sap2000_oapi_present_eunits".to_string(),
+            },
+        ],
+    );
+
+    let result_set = StructuralResultSet {
+        schema_version: STRUCTURAL_RESULTS_SCHEMA_VERSION.to_string(),
+        source: source.clone(),
+        nodal_displacements,
+        support_reactions,
+        member_internal_forces,
+        surface_internal_forces,
+        loading_catalog,
+        unit_metadata,
+        warnings: Vec::new(),
+    };
+    let result_bundle =
+        StructuralResultBundle::build_si(result_set, project_id.clone(), project_revision)
+            .map_err(|e| format!("Failed to build SI StructuralResultBundle: {e}"))?;
+    result_bundle
+        .validate()
+        .map_err(|e| format!("SAP2000 StructuralResultBundle validation failed: {e}"))?;
+    let bundle_bytes = serde_json::to_vec(&result_bundle).map_err(|e| e.to_string())?;
+    let result_bundle_sha256 = format!("{:x}", Sha256::digest(&bundle_bytes));
+
+    let (dynamic_result_bundle, dynamic_result_bundle_sha256) = if !raw.modal_period_rows.is_empty()
+    {
+        let modes: Vec<StructuralModalModeResult> = raw
+            .modal_period_rows
+            .iter()
+            .map(|m| StructuralModalModeResult {
+                modal_setting_id: 1,
+                mode_number: m.mode_num.max(1) as u32,
+                frequency: FrequencyHz::new(m.frequency_hz),
+                period: TimeS::new(m.period_s),
+                angular_frequency: AngularFrequencyRadS::new(m.circ_freq_rad_s),
+                effective_mass_factor_x: m.ux,
+                effective_mass_factor_y: m.uy,
+                effective_mass_factor_z: m.uz,
+                cumulative_mass_factor_x: m.sum_ux,
+                cumulative_mass_factor_y: m.sum_uy,
+                cumulative_mass_factor_z: m.sum_uz,
+            })
+            .collect();
+
+        let mode_shapes: Vec<StructuralModalModeShapeNode> = raw
+            .mode_shape_rows
+            .iter()
+            .map(|ms| {
+                let node_id =
+                    resolve_or_assign_id(&mut local_map.joints, &ms.joint_name, &mut next_joint_id);
+                StructuralModalModeShapeNode {
+                    mode_number: ms.mode_num.max(1) as u32,
+                    node_id,
+                    u_x: LengthMeter::new(ms.u1 * f.length_to_m),
+                    u_y: LengthMeter::new(ms.u2 * f.length_to_m),
+                    u_z: LengthMeter::new(ms.u3 * f.length_to_m),
+                    phi_x: Some(AngleRad::new(ms.r1)),
+                    phi_y: Some(AngleRad::new(ms.r2)),
+                    phi_z: Some(AngleRad::new(ms.r3)),
+                }
+            })
+            .collect();
+
+        let dyn_set = StructuralDynamicResultSet {
+            schema_version: STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION.to_string(),
+            source,
+            modal_results: vec![StructuralModalResultSet {
+                modal_setting_id: 1,
+                total_participating_mass_x: None,
+                total_participating_mass_y: None,
+                total_participating_mass_z: None,
+                modes,
+                mode_shapes,
+            }],
+            time_history_results: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let dyn_bundle = StructuralDynamicResultBundle::build_si(
+            dyn_set,
+            project_id,
+            project_revision,
+            model_sha256,
+        )
+        .map_err(|e| format!("Failed to build SI StructuralDynamicResultBundle: {e}"))?;
+        dyn_bundle
+            .result_set
+            .validate()
+            .map_err(|e| format!("SAP2000 StructuralDynamicResultBundle validation failed: {e}"))?;
+        let dyn_sha = dyn_bundle.canonical_sha256.clone();
+        (Some(dyn_bundle), Some(dyn_sha))
+    } else {
+        (None, None)
+    };
+
+    Ok(Sap2000MappedResults {
+        result_bundle,
+        result_bundle_sha256,
+        dynamic_result_bundle,
+        dynamic_result_bundle_sha256,
+        reaction_convention: SupportReactionConvention::ReactionOnStructure,
+        base_reactions_si,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1546,5 +2071,143 @@ mod tests {
         assert_eq!(mapped.name_map.joints.get("J2"), Some(&2));
         assert_eq!(mapped.name_map.areas.get("A1"), Some(&1));
         assert_eq!(mapped.unsupported_entities.len(), 1); // MODAL non-static notice
+    }
+
+    #[test]
+    fn sap2000_results_map_to_validated_static_and_modal_si_bundles() {
+        let mut name_map = Sap2000NameMap::default();
+        name_map.joints.insert("J1".to_string(), 1);
+        name_map.joints.insert("J2".to_string(), 2);
+        name_map.frames.insert("F1".to_string(), 1);
+        name_map.load_cases.insert("DEAD".to_string(), 1);
+
+        let raw = Sap2000RawResultsSnapshot {
+            model_file: "tower.sdb".to_string(),
+            present_eunits_code: 5, // kN, mm, C -> f=1000 N, l=0.001 m, moment=1 N·m
+            program_version: Some("26.2.0".to_string()),
+            oapi_version: Some(2.006),
+            joint_displ_rows: vec![Sap2000RawJointDisplRow {
+                joint_name: "J2".to_string(),
+                load_case: "DEAD".to_string(),
+                step_type: None,
+                step_num: 0.0,
+                u1: 12.5, // 12.5 mm = 0.0125 m
+                u2: 0.0,
+                u3: -1.5,
+                r1: 0.0,
+                r2: 0.002,
+                r3: 0.0,
+            }],
+            joint_react_rows: vec![Sap2000RawJointReactRow {
+                joint_name: "J1".to_string(),
+                load_case: "DEAD".to_string(),
+                step_type: None,
+                step_num: 0.0,
+                f1: 0.0,
+                f2: 0.0,
+                f3: 50.0, // 50 kN = 50_000 N
+                m1: 0.0,
+                m2: 1000.0, // 1000 kN·mm = 1000 N·m
+                m3: 0.0,
+            }],
+            base_react_rows: vec![Sap2000RawBaseReactRow {
+                load_case: "DEAD".to_string(),
+                step_type: None,
+                step_num: 0.0,
+                fx: 0.0,
+                fy: 0.0,
+                fz: 50.0,
+                mx: 0.0,
+                my: 1000.0,
+                mz: 0.0,
+            }],
+            frame_force_rows: vec![Sap2000RawFrameForceRow {
+                frame_name: "F1".to_string(),
+                station: 0.0,
+                load_case: "DEAD".to_string(),
+                step_type: None,
+                step_num: 0.0,
+                p: -50.0,
+                v2: 0.0,
+                v3: 0.0,
+                t: 0.0,
+                m2: 0.0,
+                m3: 1000.0,
+            }],
+            area_force_rows: vec![],
+            modal_period_rows: vec![Sap2000RawModalPeriodRow {
+                load_case: "MODAL".to_string(),
+                mode_num: 1,
+                period_s: 0.5,
+                frequency_hz: 2.0,
+                circ_freq_rad_s: 12.5663706,
+                eigen_value: 157.91367,
+                ux: 0.85,
+                uy: 0.0,
+                uz: 0.0,
+                sum_ux: 0.85,
+                sum_uy: 0.0,
+                sum_uz: 0.0,
+                rx: 0.0,
+                ry: 0.0,
+                rz: 0.0,
+                sum_rx: 0.0,
+                sum_ry: 0.0,
+                sum_rz: 0.0,
+            }],
+            mode_shape_rows: vec![Sap2000RawModeShapeRow {
+                load_case: "MODAL".to_string(),
+                mode_num: 1,
+                joint_name: "J2".to_string(),
+                u1: 1000.0, // 1000 mm = 1.0 m
+                u2: 0.0,
+                u3: 0.0,
+                r1: 0.0,
+                r2: 0.0,
+                r3: 0.0,
+            }],
+        };
+
+        let mapped = map_sap2000_results_to_bundles(
+            &raw,
+            Some(&name_map),
+            Some("PROJ-1".to_string()),
+            Some(1),
+            Some("a".repeat(64)),
+        )
+        .expect("results mapping succeeds");
+
+        mapped
+            .result_bundle
+            .validate()
+            .expect("static bundle valid");
+        assert!(
+            (mapped.result_bundle.result_set.nodal_displacements[0]
+                .u_x
+                .value()
+                - 0.0125)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (mapped.result_bundle.result_set.support_reactions[0]
+                .r_z
+                .value()
+                - 50_000.0)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(
+            mapped.reaction_convention,
+            SupportReactionConvention::ReactionOnStructure
+        );
+        let dyn_bundle = mapped
+            .dynamic_result_bundle
+            .expect("modal dynamic bundle expected");
+        dyn_bundle
+            .result_set
+            .validate()
+            .expect("dynamic bundle valid");
+        assert_eq!(dyn_bundle.result_set.modal_results[0].modes.len(), 1);
     }
 }
