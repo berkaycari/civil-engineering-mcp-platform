@@ -16,7 +16,9 @@ public static class Sap2000ProtocolConstants
 
     public const string CapHealth = "cemp.sap2000.health.v1";
     public const string CapModelInspect = "cemp.sap2000.model.inspect.v1";
-    public const string CapAnalysisPreview = "cemp.sap2000.analysis.run.v1";
+    public const string CapAnalysisPreview = "cemp.sap2000.analysis.preview.v1";
+    public const string CapAnalysisRun = "cemp.sap2000.analysis.run.v1";
+    public const string CapAnalysisReconcile = "cemp.sap2000.analysis.reconcile.v1";
     public const string CapResultsExtract = "cemp.sap2000.results.extract.v1";
 
     public static readonly JsonSerializerOptions StrictJsonOptions = new()
@@ -565,6 +567,48 @@ public sealed record Sap2000AnalysisRequest
 
     [JsonPropertyName("dry_run")]
     public bool DryRun { get; init; } = true;
+
+    [JsonPropertyName("attach_to_running")]
+    public bool AttachToRunning { get; init; } = false;
+
+    [JsonPropertyName("process_id")]
+    public int? ProcessId { get; init; }
+
+    [JsonPropertyName("allow_unlock_before_run")]
+    public bool AllowUnlockBeforeRun { get; init; } = false;
+}
+
+public sealed record Sap2000CaseStatusDto
+{
+    [JsonPropertyName("case_name")]
+    public required string CaseName { get; init; }
+
+    [JsonPropertyName("status_code")]
+    public required int StatusCode { get; init; }
+
+    [JsonPropertyName("status_label")]
+    public required string StatusLabel { get; init; }
+
+    [JsonPropertyName("run_flag")]
+    public required bool RunFlag { get; init; }
+}
+
+public sealed record Sap2000SolverOptionDto
+{
+    [JsonPropertyName("solver_type")]
+    public required int SolverType { get; init; }
+
+    [JsonPropertyName("solver_process_type")]
+    public required int SolverProcessType { get; init; }
+
+    [JsonPropertyName("number_parallel_runs")]
+    public required int NumberParallelRuns { get; init; }
+
+    [JsonPropertyName("number_analysis_threads")]
+    public required int NumberAnalysisThreads { get; init; }
+
+    [JsonPropertyName("stiff_case")]
+    public string? StiffCase { get; init; }
 }
 
 public sealed record Sap2000AnalysisResponse
@@ -577,6 +621,75 @@ public sealed record Sap2000AnalysisResponse
 
     [JsonPropertyName("cases_executed")]
     public required List<string> CasesExecuted { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("verification_level")]
+    public required string VerificationLevel { get; init; }
+
+    [JsonPropertyName("case_statuses")]
+    public List<Sap2000CaseStatusDto>? CaseStatuses { get; init; }
+
+    [JsonPropertyName("is_locked")]
+    public bool? IsLocked { get; init; }
+
+    [JsonPropertyName("sdb_sha256_before")]
+    public string? SdbSha256Before { get; init; }
+
+    [JsonPropertyName("sdb_sha256_after")]
+    public string? SdbSha256After { get; init; }
+
+    [JsonPropertyName("solver_option")]
+    public Sap2000SolverOptionDto? SolverOption { get; init; }
+
+    [JsonPropertyName("program_version")]
+    public string? ProgramVersion { get; init; }
+
+    [JsonPropertyName("oapi_version")]
+    public double? OapiVersion { get; init; }
+
+    [JsonPropertyName("session_ownership")]
+    public string? SessionOwnership { get; init; }
+}
+
+public sealed record Sap2000AnalysisReconcileRequest
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("target_cases")]
+    public List<string>? TargetCases { get; init; }
+
+    [JsonPropertyName("attach_to_running")]
+    public bool AttachToRunning { get; init; } = false;
+
+    [JsonPropertyName("process_id")]
+    public int? ProcessId { get; init; }
+}
+
+public sealed record Sap2000AnalysisReconcileResponse
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("reconciled_outcome")]
+    public required string ReconciledOutcome { get; init; }
+
+    [JsonPropertyName("is_locked")]
+    public required bool IsLocked { get; init; }
+
+    [JsonPropertyName("all_target_cases_finished")]
+    public required bool AllTargetCasesFinished { get; init; }
+
+    [JsonPropertyName("case_statuses")]
+    public required List<Sap2000CaseStatusDto> CaseStatuses { get; init; }
+
+    [JsonPropertyName("sdb_sha256_current")]
+    public string? SdbSha256Current { get; init; }
+
+    [JsonPropertyName("detail")]
+    public required string Detail { get; init; }
 
     [JsonPropertyName("is_mock_data")]
     public required bool IsMockData { get; init; }

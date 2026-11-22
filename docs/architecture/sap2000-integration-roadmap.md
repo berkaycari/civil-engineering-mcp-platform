@@ -663,7 +663,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Guarantees deterministic, non-duplicated Day-1 `KYH1` solver runs and clean recovery if Windows/COM stalls. |
 | **Risks** | Large solver runs exceeding default IPC timeouts (`timeout_ms` must be configurable up to `1_800_000 ms` with periodic `OperationProgressPayload` heartbeats from IPC thread). |
 | **Exit criteria** | Zero duplicate retries possible on uncertain runs; full `SolverExecutionEvidence` emitted from live solve. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-3 Acceptance Record](../milestones/SAP-3-acceptance-record.md) |
 
 ### Milestone SAP-4 — Result Extraction, SI Normalization & Immutable Provenance
 | Field | Specification |

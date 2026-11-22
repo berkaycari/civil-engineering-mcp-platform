@@ -20,6 +20,7 @@ public sealed class Sap2000ApiBinding
     public required Type OapiInterface { get; init; }
     public required Type SapModelInterface { get; init; }
     public required Type FileInterface { get; init; }
+    public required Type AnalyzeInterface { get; init; }
     public required Type PointObjInterface { get; init; }
     public required Type FrameObjInterface { get; init; }
     public required Type AreaObjInterface { get; init; }
@@ -203,6 +204,7 @@ public static class Sap2000AssemblyLoader
                 OapiInterface = RequireType(asm, "SAP2000v1.cOAPI"),
                 SapModelInterface = RequireType(asm, "SAP2000v1.cSapModel"),
                 FileInterface = RequireType(asm, "SAP2000v1.cFile"),
+                AnalyzeInterface = RequireType(asm, "SAP2000v1.cAnalyze"),
                 PointObjInterface = RequireType(asm, "SAP2000v1.cPointObj"),
                 FrameObjInterface = RequireType(asm, "SAP2000v1.cFrameObj"),
                 AreaObjInterface = RequireType(asm, "SAP2000v1.cAreaObj"),

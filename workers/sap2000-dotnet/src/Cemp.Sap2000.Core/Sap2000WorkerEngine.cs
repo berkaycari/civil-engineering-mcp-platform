@@ -275,7 +275,7 @@ public sealed class Sap2000WorkerEngine
         }
 
         var payloadJson = payloadNode?.ToJsonString() ?? "{}";
-        var mayHaveSideEffects = string.Equals(capId, Sap2000ProtocolConstants.CapAnalysisPreview, StringComparison.Ordinal);
+        var mayHaveSideEffects = string.Equals(capId, Sap2000ProtocolConstants.CapAnalysisRun, StringComparison.Ordinal);
         TrackedOperation? tracked = null;
         if (!string.IsNullOrEmpty(opId))
         {
@@ -384,8 +384,22 @@ public sealed class Sap2000WorkerEngine
             case Sap2000ProtocolConstants.CapAnalysisPreview:
             {
                 var req = JsonSerializer.Deserialize<Sap2000AnalysisRequest>(payloadJson, Sap2000ProtocolConstants.StrictJsonOptions)
+                    ?? throw new InvalidOperationException("Invalid analysis.preview request payload.");
+                var res = _session.RunAnalysis(req with { DryRun = true });
+                return JsonSerializer.SerializeToNode(res, Sap2000ProtocolConstants.StrictJsonOptions)!;
+            }
+            case Sap2000ProtocolConstants.CapAnalysisRun:
+            {
+                var req = JsonSerializer.Deserialize<Sap2000AnalysisRequest>(payloadJson, Sap2000ProtocolConstants.StrictJsonOptions)
                     ?? throw new InvalidOperationException("Invalid analysis.run request payload.");
-                var res = _session.RunAnalysis(req);
+                var res = _session.RunAnalysis(req with { DryRun = false });
+                return JsonSerializer.SerializeToNode(res, Sap2000ProtocolConstants.StrictJsonOptions)!;
+            }
+            case Sap2000ProtocolConstants.CapAnalysisReconcile:
+            {
+                var req = JsonSerializer.Deserialize<Sap2000AnalysisReconcileRequest>(payloadJson, Sap2000ProtocolConstants.StrictJsonOptions)
+                    ?? throw new InvalidOperationException("Invalid analysis.reconcile request payload.");
+                var res = _session.ReconcileAnalysis(req);
                 return JsonSerializer.SerializeToNode(res, Sap2000ProtocolConstants.StrictJsonOptions)!;
             }
             case Sap2000ProtocolConstants.CapResultsExtract:
@@ -433,7 +447,9 @@ public sealed class Sap2000WorkerEngine
             ["capabilities"] = new JsonArray(
                 Cap(Sap2000ProtocolConstants.CapHealth, "Probe local CSI SAP2000 COM registration and worker health.", "ReadOnly", false, false, "cemp.sap2000.health.in.v1", "cemp.sap2000.health.out.v1", "idempotent_read_only", "safe_read_only_retry"),
                 Cap(Sap2000ProtocolConstants.CapModelInspect, "Inspect SAP2000 model metadata, units, and load cases.", "ReadOnly", false, false, "cemp.sap2000.model.inspect.in.v1", "cemp.sap2000.model.inspect.out.v1", "idempotent_read_only", "safe_read_only_retry"),
-                Cap(Sap2000ProtocolConstants.CapAnalysisPreview, "Preview or execute bounded SAP2000 analysis cases.", "MutationPreview", false, true, "cemp.sap2000.analysis.run.in.v1", "cemp.sap2000.analysis.run.out.v1", "non_idempotent_analysis", "reconciliation_required_before_retry"),
+                Cap(Sap2000ProtocolConstants.CapAnalysisPreview, "Read-only preview of SAP2000 analysis cases and solver options.", "ReadOnly", false, true, "cemp.sap2000.analysis.preview.in.v1", "cemp.sap2000.analysis.preview.out.v1", "idempotent_read_only", "safe_read_only_retry"),
+                Cap(Sap2000ProtocolConstants.CapAnalysisRun, "Execute bounded SAP2000 analysis cases on authorized scratch .sdb.", "MutationApply", true, true, "cemp.sap2000.analysis.run.in.v1", "cemp.sap2000.analysis.run.out.v1", "non_idempotent_analysis", "reconciliation_required_before_retry"),
+                Cap(Sap2000ProtocolConstants.CapAnalysisReconcile, "Read-only reconcile SAP2000 model lock and case status after interrupted run.", "ReadOnly", false, false, "cemp.sap2000.analysis.reconcile.in.v1", "cemp.sap2000.analysis.reconcile.out.v1", "idempotent_read_only", "safe_read_only_retry"),
                 Cap(Sap2000ProtocolConstants.CapResultsExtract, "Extract typed joint displacements and frame forces in SI units.", "ReadOnly", false, false, "cemp.sap2000.results.extract.in.v1", "cemp.sap2000.results.extract.out.v1", "idempotent_read_only", "safe_read_only_retry")
             ),
             ["health"] = new JsonObject

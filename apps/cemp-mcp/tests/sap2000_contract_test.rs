@@ -2,10 +2,11 @@ use cemp_mcp::tools::{detect_system_info, SystemEnvironment};
 use cemp_mcp::workers::runtime::PersistentWorkerSlot;
 use cemp_mcp::workers::sap2000::locate_sap2000_worker_exe;
 use cemp_mcp::workflows::sap2000::{
-    handle_sap2000_analysis_preview_with_slot, handle_sap2000_health_with_slot,
+    handle_sap2000_analysis_preview_with_slot, handle_sap2000_analysis_reconcile_with_slot,
+    handle_sap2000_analysis_run_with_slot, handle_sap2000_health_with_slot,
     handle_sap2000_model_inspect_with_slot, handle_sap2000_results_extract_with_slot,
-    Sap2000AnalysisPreviewParams, Sap2000HealthParams, Sap2000ModelInspectParams,
-    Sap2000ResultsExtractParams,
+    Sap2000AnalysisPreviewParams, Sap2000AnalysisReconcileParams, Sap2000AnalysisRunParams,
+    Sap2000HealthParams, Sap2000ModelInspectParams, Sap2000ResultsExtractParams,
 };
 use cemp_structural::Sap2000UnitPreset;
 
@@ -93,21 +94,21 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             "unexpected err: {err_missing}"
         );
 
-        let err_analysis = handle_sap2000_analysis_preview_with_slot(
+        let err_results = handle_sap2000_results_extract_with_slot(
             ws.path(),
             &live_slot,
-            &Sap2000AnalysisPreviewParams {
+            &Sap2000ResultsExtractParams {
                 model_file: "tower.sdb".to_string(),
-                load_cases: Some(vec!["DEAD".to_string()]),
-                dry_run: true,
+                load_combos: None,
+                unit_preset: Sap2000UnitPreset::KnMeterC,
                 allow_mock_host: false,
             },
         )
         .await
-        .expect_err("live analysis must fail closed until SAP-3");
+        .expect_err("live results extract must fail closed until SAP-4");
         assert!(
-            err_analysis.contains("SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED"),
-            "unexpected err: {err_analysis}"
+            err_results.contains("SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED"),
+            "unexpected err: {err_results}"
         );
     }
     live_slot.shutdown("live test done").await;
@@ -199,13 +200,14 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     .expect("mock inspect succeeds for LbInF");
     assert_eq!(insp_lb["sap2000_eunits_code"], 1);
 
+    cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
+        .expect("set test signing key");
     let analysis = handle_sap2000_analysis_preview_with_slot(
         ws.path(),
         &mock_slot,
         &Sap2000AnalysisPreviewParams {
             model_file: "tower.sdb".to_string(),
             load_cases: Some(vec!["DEAD".to_string(), "MODAL".to_string()]),
-            dry_run: true,
             allow_mock_host: true,
         },
     )
@@ -213,6 +215,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     .expect("mock analysis preview succeeds");
     assert_eq!(analysis["is_mock_data"], true);
     assert_eq!(analysis["analysis_status"], "mock_preview_ready");
+    assert!(analysis["approval_token"].as_str().is_some());
 
     let results = handle_sap2000_results_extract_with_slot(
         ws.path(),
@@ -397,4 +400,272 @@ async fn sap2_live_model_inspect_maps_frame_and_shell_sdb_to_validated_extended_
     }
 
     slot.shutdown("sap2 live test done").await;
+}
+
+#[tokio::test]
+async fn sap3_hmac_token_replay_tamper_and_reconciliation_ledger_test() {
+    if locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+    cemp_project::security::set_test_approval_signing_key(Some(vec![0x53u8; 32]))
+        .expect("set test signing key");
+
+    let ws = tempfile::tempdir().expect("tempdir");
+    let slot = PersistentWorkerSlot::new();
+
+    let preview = handle_sap2000_analysis_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisPreviewParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("preview succeeds");
+    let token = preview["approval_token"].as_str().unwrap().to_string();
+
+    // 1. Must reject approved=false
+    let err_unapproved = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_unlock_before_run: false,
+            approved: false,
+            approval_token: token.clone(),
+            timeout_ms: None,
+            allow_mock_host: true,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect_err("unapproved run must fail");
+    assert!(err_unapproved.contains("approval_required"));
+
+    // 2. Must reject tampered load_cases
+    let err_tamper = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string(), "EQX".to_string()]),
+            allow_unlock_before_run: false,
+            approved: true,
+            approval_token: token.clone(),
+            timeout_ms: None,
+            allow_mock_host: true,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect_err("tampered load_cases must fail token verification");
+    assert!(!err_tamper.is_empty());
+
+    // 3. Simulated timeout consumes nonce and locks ledger in RECONCILIATION_REQUIRED
+    let err_timeout = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_unlock_before_run: false,
+            approved: true,
+            approval_token: token.clone(),
+            timeout_ms: None,
+            allow_mock_host: true,
+            simulate_timeout: true,
+        },
+    )
+    .await
+    .expect_err("simulated timeout must fail with RECONCILIATION_REQUIRED");
+    assert!(err_timeout.contains("RECONCILIATION_REQUIRED"));
+
+    // 4. Replay of same token must fail
+    let err_replay = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_unlock_before_run: false,
+            approved: true,
+            approval_token: token,
+            timeout_ms: None,
+            allow_mock_host: true,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect_err("replayed token must be rejected");
+    assert!(!err_replay.is_empty());
+
+    // 5. Fresh token must STILL be blocked by RECONCILIATION_REQUIRED before reconcile
+    let preview2 = handle_sap2000_analysis_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisPreviewParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("preview2 succeeds");
+    let token2 = preview2["approval_token"].as_str().unwrap().to_string();
+
+    let err_blocked = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_unlock_before_run: false,
+            approved: true,
+            approval_token: token2.clone(),
+            timeout_ms: None,
+            allow_mock_host: true,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect_err("retry before reconcile must be blocked");
+    assert!(err_blocked.contains("RECONCILIATION_REQUIRED"));
+
+    // 6. Reconcile clears the unresolved ledger entry
+    let rec = handle_sap2000_analysis_reconcile_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisReconcileParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            target_cases: Some(vec!["DEAD".to_string()]),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("reconcile succeeds");
+    assert_eq!(rec["ledger_reconciled"], true);
+    assert_eq!(rec["all_target_cases_finished"], true);
+
+    // 7. Fresh preview + run now succeeds
+    let preview3 = handle_sap2000_analysis_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisPreviewParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("preview3 succeeds");
+    let token3 = preview3["approval_token"].as_str().unwrap().to_string();
+
+    let run_ok = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: "tower_sap3.sdb".to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            allow_unlock_before_run: false,
+            approved: true,
+            approval_token: token3,
+            timeout_ms: None,
+            allow_mock_host: true,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect("run succeeds after reconcile");
+    assert_eq!(run_ok["analysis_status"], "mock_completed");
+    assert_eq!(run_ok["is_locked"], true);
+    assert_eq!(
+        run_ok["solver_execution_evidence"]["lifecycle_state"],
+        "completed"
+    );
+
+    slot.shutdown("sap3 offline test done").await;
+}
+
+#[tokio::test]
+#[ignore = "live SAP2000 SAP-3 test; runs live RunAnalysis on isolated scratch copy of Example 1-001.sdb and reconciles"]
+async fn sap3_live_scratch_solve_and_reconcile() {
+    if !cfg!(windows) || locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+    let sample = std::path::Path::new(r"D:\Verification\Analysis Examples\Example 1-001.sdb");
+    if !sample.is_file() {
+        return;
+    }
+
+    cemp_project::security::set_test_approval_signing_key(Some(vec![0x61u8; 32]))
+        .expect("set test signing key");
+
+    let ws = tempfile::tempdir().expect("tempdir");
+    let scratch_name = "Example_1_001_solve.sdb";
+    std::fs::copy(sample, ws.path().join(scratch_name)).expect("copy sample sdb");
+
+    let slot = PersistentWorkerSlot::new();
+
+    let preview = handle_sap2000_analysis_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisPreviewParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("live preview succeeds");
+    assert_eq!(preview["is_mock_data"], false);
+    assert_eq!(preview["analysis_status"], "preview_ready");
+    assert_eq!(preview["sdb_sha256_before"], preview["sdb_sha256_after"]);
+    let token = preview["approval_token"].as_str().unwrap().to_string();
+
+    let run = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: scratch_name.to_string(),
+            load_cases: Some(vec!["1".to_string()]),
+            allow_unlock_before_run: true,
+            approved: true,
+            approval_token: token,
+            timeout_ms: Some(300_000),
+            allow_mock_host: false,
+            simulate_timeout: false,
+        },
+    )
+    .await
+    .expect("live SAP2000 RunAnalysis succeeds");
+    assert_eq!(run["is_mock_data"], false);
+    assert_eq!(run["analysis_status"], "completed");
+    assert_eq!(run["is_locked"], true);
+    assert_eq!(run["solver_execution_evidence"]["is_fake_solver"], false);
+    assert_eq!(run["solver_execution_evidence"]["has_results"], true);
+    println!(
+        "SAP-3 LIVE RUN: {}",
+        serde_json::to_string_pretty(&run).unwrap()
+    );
+
+    let reconcile = handle_sap2000_analysis_reconcile_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisReconcileParams {
+            model_file: scratch_name.to_string(),
+            target_cases: Some(vec!["1".to_string()]),
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("live reconcile succeeds");
+    assert_eq!(reconcile["is_mock_data"], false);
+    assert_eq!(reconcile["is_locked"], true);
+    assert_eq!(reconcile["all_target_cases_finished"], true);
+    assert_eq!(reconcile["reconciled_outcome"], "COMPLETED_VERIFIED");
+
+    slot.shutdown("sap3 live test done").await;
 }

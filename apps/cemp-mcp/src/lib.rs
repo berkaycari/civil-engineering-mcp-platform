@@ -1867,13 +1867,57 @@ impl CempServer {
 
     #[tool(
         name = "cemp_sap2000_analysis_preview",
-        description = "Preview or validate CSI SAP2000 analysis case execution through the isolated .NET 10 worker contract."
+        description = "Read-only preview of CSI SAP2000 analysis load cases and solver options, issuing a single-use HMAC approval token for cemp_sap2000_analysis_run."
     )]
     pub async fn cemp_sap2000_analysis_preview(
         &self,
         params: Parameters<workflows::Sap2000AnalysisPreviewParams>,
     ) -> Result<CallToolResult, McpError> {
         match workflows::handle_sap2000_analysis_preview_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_analysis_run",
+        description = "Execute bounded CSI SAP2000 analysis cases on an authorized scratch .sdb (requires approved=true and single-use HMAC approval_token; enforces non-idempotent reconciliation guard)."
+    )]
+    pub async fn cemp_sap2000_analysis_run(
+        &self,
+        params: Parameters<workflows::Sap2000AnalysisRunParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_analysis_run_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_analysis_reconcile",
+        description = "Read-only reconcile CSI SAP2000 model lock and GetCaseStatus after an interrupted or timed-out solver run before allowing retries."
+    )]
+    pub async fn cemp_sap2000_analysis_reconcile(
+        &self,
+        params: Parameters<workflows::Sap2000AnalysisReconcileParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_analysis_reconcile_with_slot(
             &self.workspace,
             &self.sap2000_runtime,
             &params.0,

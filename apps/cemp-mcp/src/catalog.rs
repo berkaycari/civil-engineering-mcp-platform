@@ -3295,14 +3295,54 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         requires_approval: false,
         requires_preview_token: false,
         registers_manifest_artifact: false,
-        max_verification_level: VerificationLevel::ContractVerified,
-        paired_tool: Some("cemp_sap2000_results_extract"),
-        summary: "Dry-run preview of CSI SAP2000 analysis load cases via isolated .NET 10 STA COM worker contract.",
-        preconditions: &["Read-only preview contract; live execution requires local SAP2000 installation."],
-        tags: &["sap2000", "analysis", "preview"],
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_analysis_run"),
+        summary: "Read-only preview of CSI SAP2000 analysis load cases and solver options, issuing a single-use HMAC approval token for cemp_sap2000_analysis_run.",
+        preconditions: &["Read-only preview; never executes RunAnalysis()."],
+        tags: &["sap2000", "analysis", "preview", "token"],
         operations: op_list("cemp_sap2000_analysis_preview", ToolRiskClass::PreviewCompute, &[
-            ("sap2000.analysis.preview.dry_run", "dry_run=true", "Validate selected SAP2000 load cases without running solver", &["sap2000", "dry_run"]),
-            ("sap2000.analysis.preview.load_cases", "load_cases", "Verify target load case run configuration", &["sap2000", "load_cases"]),
+            ("sap2000.analysis.preview.dry_run", "load_cases", "Validate selected SAP2000 load cases and issue HMAC approval token", &["sap2000", "preview"]),
+            ("sap2000.analysis.preview.solver_options", "model_file", "Inspect GetSolverOption_3 and GetModelIsLocked before solve", &["sap2000", "solver"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_analysis_run",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedAnalysis,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_analysis_reconcile"),
+        summary: "Execute bounded CSI SAP2000 solver on an authorized scratch `.sdb` with HMAC token verification, GetCaseStatus==4 assertion, and non-idempotent ledger guard.",
+        preconditions: &["Requires `approved=true` and single-use `approval_token` from `cemp_sap2000_analysis_preview`."],
+        tags: &["sap2000", "analysis", "run", "solver", "hmac"],
+        operations: op_list("cemp_sap2000_analysis_run", ToolRiskClass::ApprovedAnalysis, &[
+            ("sap2000.analysis.run.solve_scratch", "approval_token", "Save scratch .sdb, run Analyze.RunAnalysis(), verify GetCaseStatus==4 and GetModelIsLocked()==true", &["sap2000", "solve"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_analysis_reconcile",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_analysis_run"),
+        summary: "Read-only reconcile CSI SAP2000 model lock and GetCaseStatus after an interrupted or timed-out solver run, clearing ReconciliationRequiredBeforeRetry.",
+        preconditions: &["Read-only reconciliation; never runs solver."],
+        tags: &["sap2000", "analysis", "reconcile"],
+        operations: op_list("cemp_sap2000_analysis_reconcile", ToolRiskClass::ReadOnly, &[
+            ("sap2000.analysis.reconcile.case_status", "model_file", "Inspect GetModelIsLocked and GetCaseStatus and clear unresolved ledger state", &["sap2000", "reconcile"]),
         ]),
     }));
 
@@ -3818,7 +3858,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 78);
+        assert_eq!(catalog.len(), 80);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

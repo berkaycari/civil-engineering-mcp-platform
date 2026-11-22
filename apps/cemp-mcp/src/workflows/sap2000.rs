@@ -7,14 +7,17 @@ use crate::workers::runtime::{
     WorkerRuntime,
 };
 use crate::workers::sap2000::{
-    build_sap2000_worker_spec, locate_sap2000_worker_exe, CAP_SAP2000_ANALYSIS_RUN,
+    build_sap2000_worker_spec, locate_sap2000_worker_exe, Sap2000AnalysisLedger,
+    CAP_SAP2000_ANALYSIS_PREVIEW, CAP_SAP2000_ANALYSIS_RECONCILE, CAP_SAP2000_ANALYSIS_RUN,
     CAP_SAP2000_HEALTH, CAP_SAP2000_MODEL_INSPECT, CAP_SAP2000_RESULTS_EXTRACT, SAP2000_WORKER_ID,
 };
 use cemp_adapter_api::{OperationContext, OperationState, PermissionContext, PermissionScope};
-use cemp_structural::Sap2000UnitPreset;
+use cemp_project::security::SignedApprovalToken;
+use cemp_structural::{Sap2000UnitPreset, SolverExecutionEvidence, SolverLifecycleState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -73,8 +76,36 @@ pub struct Sap2000AnalysisPreviewParams {
     pub model_file: String,
     #[serde(default)]
     pub load_cases: Option<Vec<String>>,
-    #[serde(default = "default_true")]
-    pub dry_run: bool,
+    #[serde(default)]
+    pub allow_mock_host: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000AnalysisRunParams {
+    pub model_file: String,
+    #[serde(default)]
+    pub load_cases: Option<Vec<String>>,
+    #[serde(default)]
+    pub allow_unlock_before_run: bool,
+    #[serde(default)]
+    pub approved: bool,
+    pub approval_token: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub allow_mock_host: bool,
+    /// Test-only deterministic timeout injection flag for reconciliation testing.
+    #[serde(default)]
+    pub simulate_timeout: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000AnalysisReconcileParams {
+    pub model_file: String,
+    #[serde(default)]
+    pub target_cases: Option<Vec<String>>,
     #[serde(default)]
     pub allow_mock_host: bool,
 }
@@ -155,6 +186,32 @@ async fn run_sap2000_capability(
     scope: PermissionScope,
     payload: Value,
 ) -> Result<Value, String> {
+    run_sap2000_capability_ext(
+        workspace,
+        slot,
+        allow_mock_host,
+        capability_id,
+        scope,
+        false,
+        None,
+        60_000,
+        payload,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_sap2000_capability_ext(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    allow_mock_host: bool,
+    capability_id: &str,
+    scope: PermissionScope,
+    approved: bool,
+    approval_reference: Option<String>,
+    timeout_ms: u64,
+    payload: Value,
+) -> Result<Value, String> {
     let (mut runtime, _) = acquire_sap2000_runtime(workspace, slot, allow_mock_host).await?;
     let outcome = runtime
         .execute_operation(WorkerExecutionRequest {
@@ -164,10 +221,10 @@ async fn run_sap2000_capability(
             operation_context: OperationContext::default(),
             permission_context: PermissionContext {
                 granted_scope: scope,
-                approved: false,
-                approval_reference: None,
+                approved,
+                approval_reference,
             },
-            timeout_ms: 60_000,
+            timeout_ms,
             payload,
         })
         .await
@@ -301,24 +358,298 @@ pub async fn handle_sap2000_model_inspect_with_slot(
     Ok(raw)
 }
 
+fn compute_file_sha256_hex(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed to read SAP2000 file '{}': {e}", path.display()))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+fn compute_analysis_plan_hash(
+    resolved_model_file: &str,
+    sdb_sha256_before: Option<&str>,
+    load_cases: Option<&[String]>,
+) -> String {
+    let mut normalized_cases: Vec<String> = load_cases
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    normalized_cases.sort();
+    normalized_cases.dedup();
+    let canonical = serde_json::json!({
+        "model_file": resolved_model_file,
+        "sdb_sha256_before": sdb_sha256_before,
+        "load_cases": normalized_cases,
+    })
+    .to_string();
+    format!("{:x}", Sha256::digest(canonical.as_bytes()))
+}
+
+const SAP2000_ANALYSIS_TOKEN_DOMAIN: &str = "sap2000.analysis.run.v1";
+
 pub async fn handle_sap2000_analysis_preview_with_slot(
     workspace: &Path,
     slot: &PersistentWorkerSlot,
     params: &Sap2000AnalysisPreviewParams,
 ) -> Result<Value, String> {
-    run_sap2000_capability(
+    let (resolved_model_file, sdb_sha_before) = if !params.allow_mock_host {
+        let safe =
+            cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
+        let sha = compute_file_sha256_hex(&safe)?;
+        (safe.to_string_lossy().to_string(), Some(sha))
+    } else {
+        (params.model_file.clone(), None)
+    };
+
+    let mut raw = run_sap2000_capability_ext(
+        workspace,
+        slot,
+        params.allow_mock_host,
+        CAP_SAP2000_ANALYSIS_PREVIEW,
+        PermissionScope::ReadOnly,
+        false,
+        None,
+        120_000,
+        json!({
+            "model_file": resolved_model_file,
+            "load_cases": params.load_cases,
+            "dry_run": true,
+        }),
+    )
+    .await?;
+
+    let plan_hash = compute_analysis_plan_hash(
+        &resolved_model_file,
+        sdb_sha_before.as_deref(),
+        params.load_cases.as_deref(),
+    );
+    let approval_token =
+        SignedApprovalToken::issue(SAP2000_ANALYSIS_TOKEN_DOMAIN, &plan_hash, None, None, 900)?;
+
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert("analysis_plan_hash".to_string(), json!(plan_hash));
+        obj.insert("approval_token".to_string(), json!(approval_token));
+        obj.insert("approval_required".to_string(), json!(true));
+    }
+    Ok(raw)
+}
+
+pub async fn handle_sap2000_analysis_run_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000AnalysisRunParams,
+) -> Result<Value, String> {
+    if !params.approved {
+        return Err(
+            "BLOCKED (approval_required): cemp_sap2000_analysis_run requires approved=true and a single-use HMAC approval_token from cemp_sap2000_analysis_preview."
+                .to_string(),
+        );
+    }
+
+    let (resolved_model_file, sdb_sha_before) = if !params.allow_mock_host {
+        let safe =
+            cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
+        let sha = compute_file_sha256_hex(&safe)?;
+        (safe.to_string_lossy().to_string(), Some(sha))
+    } else {
+        (params.model_file.clone(), None)
+    };
+
+    let plan_hash = compute_analysis_plan_hash(
+        &resolved_model_file,
+        sdb_sha_before.as_deref(),
+        params.load_cases.as_deref(),
+    );
+    let token_payload = SignedApprovalToken::verify_and_consume(
+        Some(workspace),
+        &params.approval_token,
+        SAP2000_ANALYSIS_TOKEN_DOMAIN,
+        &plan_hash,
+        None,
+        None,
+    )?;
+
+    let operation_id = format!("op-sap2000-run-{}", uuid::Uuid::new_v4());
+    Sap2000AnalysisLedger::begin_operation(
+        workspace,
+        &resolved_model_file,
+        &operation_id,
+        &plan_hash,
+        sdb_sha_before.as_deref(),
+    )?;
+
+    if params.simulate_timeout {
+        let msg = "RECONCILIATION_REQUIRED: Simulated solver timeout occurred during SAP2000 RunAnalysis; retry is blocked until cemp_sap2000_analysis_reconcile runs.";
+        Sap2000AnalysisLedger::mark_terminal(
+            workspace,
+            &resolved_model_file,
+            &operation_id,
+            SolverLifecycleState::TimedOut,
+            true,
+            None,
+            msg,
+        )?;
+        return Err(msg.to_string());
+    }
+
+    let timeout_ms = params
+        .timeout_ms
+        .unwrap_or(300_000)
+        .clamp(10_000, 1_800_000);
+    let run_res = run_sap2000_capability_ext(
         workspace,
         slot,
         params.allow_mock_host,
         CAP_SAP2000_ANALYSIS_RUN,
-        PermissionScope::MutationPreview,
+        PermissionScope::MutationApply,
+        true,
+        Some(format!("nonce:{}", token_payload.nonce)),
+        timeout_ms,
         json!({
-            "model_file": params.model_file,
+            "model_file": resolved_model_file,
             "load_cases": params.load_cases,
-            "dry_run": params.dry_run,
+            "dry_run": false,
+            "allow_unlock_before_run": params.allow_unlock_before_run,
         }),
     )
-    .await
+    .await;
+
+    let mut raw = match run_res {
+        Ok(v) => v,
+        Err(err) => {
+            let is_pre_solve_block = err.contains("SAP2000_NOT_INSTALLED")
+                || err.contains("SAP2000_MODEL_FILE_NOT_FOUND")
+                || err.contains("SAP2000_LOAD_CASE_NOT_FOUND")
+                || err.contains("SAP2000_MODEL_LOCKED")
+                || err.contains("SAP2000_NO_CASES_SELECTED");
+            let state = if is_pre_solve_block {
+                SolverLifecycleState::Failed
+            } else {
+                SolverLifecycleState::TimedOut
+            };
+            let _ = Sap2000AnalysisLedger::mark_terminal(
+                workspace,
+                &resolved_model_file,
+                &operation_id,
+                state,
+                !is_pre_solve_block,
+                None,
+                &err,
+            );
+            return Err(err);
+        }
+    };
+
+    let is_locked = raw["is_locked"].as_bool().unwrap_or(false);
+    if !is_locked {
+        let msg = "SAP2000_MODEL_NOT_LOCKED_AFTER_SOLVE: Solver completed but model is not locked.";
+        let _ = Sap2000AnalysisLedger::mark_terminal(
+            workspace,
+            &resolved_model_file,
+            &operation_id,
+            SolverLifecycleState::TimedOut,
+            true,
+            None,
+            msg,
+        );
+        return Err(msg.to_string());
+    }
+
+    let sdb_sha_after = raw["sdb_sha256_after"]
+        .as_str()
+        .map(ToString::to_string)
+        .or_else(|| sdb_sha_before.clone())
+        .unwrap_or_else(|| plan_hash.clone());
+
+    Sap2000AnalysisLedger::mark_terminal(
+        workspace,
+        &resolved_model_file,
+        &operation_id,
+        SolverLifecycleState::Completed,
+        false,
+        Some(&sdb_sha_after),
+        "SAP2000 analysis completed and model locked.",
+    )?;
+
+    let evidence = SolverExecutionEvidence {
+        solver_run_id: operation_id,
+        application: "CSI SAP2000".to_string(),
+        application_version: raw["program_version"].as_str().map(ToString::to_string),
+        lifecycle_state: SolverLifecycleState::Completed,
+        is_fake_solver: raw["is_mock_data"].as_bool().unwrap_or(true),
+        has_results: is_locked,
+        solved_model_sha256: sdb_sha_after,
+        result_bundle_sha256: None,
+        result_archive_path: None,
+        manifest_integrity_valid: None,
+        manifest_freshness_current: None,
+        executed_at_utc: None,
+    };
+
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert("analysis_plan_hash".to_string(), json!(plan_hash));
+        obj.insert(
+            "solver_execution_evidence".to_string(),
+            serde_json::to_value(&evidence).map_err(|e| e.to_string())?,
+        );
+    }
+
+    Ok(raw)
+}
+
+pub async fn handle_sap2000_analysis_reconcile_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000AnalysisReconcileParams,
+) -> Result<Value, String> {
+    let resolved_model_file = if !params.allow_mock_host {
+        let safe =
+            cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
+        safe.to_string_lossy().to_string()
+    } else {
+        params.model_file.clone()
+    };
+
+    let mut raw = run_sap2000_capability_ext(
+        workspace,
+        slot,
+        params.allow_mock_host,
+        CAP_SAP2000_ANALYSIS_RECONCILE,
+        PermissionScope::ReadOnly,
+        false,
+        None,
+        120_000,
+        json!({
+            "model_file": resolved_model_file,
+            "target_cases": params.target_cases,
+        }),
+    )
+    .await?;
+
+    let outcome = raw["reconciled_outcome"]
+        .as_str()
+        .unwrap_or("NOT_RUN_OR_FAILED");
+    let sdb_sha = raw["sdb_sha256_current"].as_str();
+    let detail = raw["detail"].as_str().unwrap_or("reconciled");
+    let ledger_record = Sap2000AnalysisLedger::resolve_by_reconciliation(
+        workspace,
+        &resolved_model_file,
+        outcome,
+        sdb_sha,
+        detail,
+    )?;
+
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert(
+            "ledger_reconciled".to_string(),
+            json!(ledger_record.is_some()),
+        );
+    }
+    Ok(raw)
 }
 
 pub async fn handle_sap2000_results_extract_with_slot(

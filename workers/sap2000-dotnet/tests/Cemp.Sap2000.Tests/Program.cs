@@ -49,16 +49,27 @@ public static class Program
         {
             Assert(health.Status == "available", $"Expected available when installed, got {health.Status}");
             Assert(health.OapiVersion is >= 2.006, $"Expected OapiVersion >= 2.006, got {health.OapiVersion}");
+            var threwMissing = false;
+            try
+            {
+                session.RunAnalysis(new Sap2000AnalysisRequest { ModelFile = "missing_model.sdb", DryRun = true });
+            }
+            catch (Sap2000BlockedException ex)
+            {
+                threwMissing = ex.ErrorCode == "SAP2000_MODEL_FILE_NOT_FOUND";
+            }
+            Assert(threwMissing, "Live RunAnalysis on missing file must fail closed with SAP2000_MODEL_FILE_NOT_FOUND.");
+
             var threw = false;
             try
             {
-                session.RunAnalysis(new Sap2000AnalysisRequest { ModelFile = "model.sdb", DryRun = true });
+                session.ExtractResults(new Sap2000ResultsExtractRequest { ModelFile = "model.sdb", UnitPreset = "kn_meter_c" });
             }
             catch (Sap2000BlockedException ex)
             {
                 threw = ex.ErrorCode == "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED";
             }
-            Assert(threw, "Live RunAnalysis must fail closed with SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED during SAP-1.");
+            Assert(threw, "Live ExtractResults must fail closed with SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED until SAP-4.");
         }
     }
 
@@ -180,7 +191,8 @@ public static class Program
             """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-1","message":{"kind":"host_handshake_response","body":{"worker_id":"cemp-sap2000-worker","negotiated_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"effective_capabilities":["cemp.sap2000.health.v1"],"max_frame_bytes":1048576}}}""",
             """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-2","operation_id":"op-1","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.health.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{}}}}""",
             """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-3","operation_id":"op-2","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.model.inspect.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","unit_preset":"kn_meter_c"}}}}""",
-            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-4","operation_id":"op-3","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.analysis.run.v1","operation_context":{},"permission_context":{"granted_scope":"MutationPreview","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","dry_run":true}}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-4","operation_id":"op-3","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.analysis.preview.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","dry_run":true}}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-4b","operation_id":"op-3b","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.analysis.reconcile.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","target_cases":["DEAD"]}}}}""",
             """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-5","operation_id":"op-4","message":{"kind":"operation_request","body":{"capability_id":"cemp.sap2000.results.extract.v1","operation_context":{},"permission_context":{"granted_scope":"ReadOnly","approved":false},"deadline":{"timeout_ms":5000,"cancellation_grace_ms":500},"payload":{"model_file":"tower.sdb","unit_preset":"kn_meter_c"}}}}""",
             """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-6","message":{"kind":"shutdown_request","body":{"reason":"test","grace_period_ms":500}}}""",
         };
@@ -191,9 +203,9 @@ public static class Program
         Assert(exitCode == 0, $"Expected exitCode 0, got {exitCode}");
 
         var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Assert(lines.Length == 6, $"Expected 6 response frames, got {lines.Length}");
+        Assert(lines.Length == 7, $"Expected 7 response frames, got {lines.Length}");
 
-        for (var i = 1; i <= 4; i++)
+        for (var i = 1; i <= 5; i++)
         {
             var obj = JsonNode.Parse(lines[i])!.AsObject();
             var body = obj["message"]!["body"]!.AsObject();
