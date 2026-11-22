@@ -384,6 +384,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         object? frameObj = null;
         object? areaObj = null;
         var ownership = Sap2000SessionOwnership.None;
+        HashSet<int>? preLaunchPids = null;
 
         try
         {
@@ -421,6 +422,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 {
                     throw new Sap2000BlockedException("SAP2000_NOT_INSTALLED", "SAP2000.exe path could not be resolved.");
                 }
+                preLaunchPids = Process.GetProcessesByName("SAP2000").Select(p => p.Id).ToHashSet();
                 sapObj = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "CreateObject", exePath)
                     ?? throw new Sap2000BlockedException("SAP2000_LAUNCH_FAILED", $"CreateObject('{exePath}') returned null.");
                 ownership = Sap2000SessionOwnership.CempLaunchedOwned;
@@ -534,6 +536,25 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             }
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(helper);
+
+            if (preLaunchPids is not null && Sap2000OwnershipGuard.ShouldCallApplicationExit(ownership))
+            {
+                foreach (var proc in Process.GetProcessesByName("SAP2000"))
+                {
+                    if (!preLaunchPids.Contains(proc.Id))
+                    {
+                        try
+                        {
+                            proc.WaitForExit(10_000);
+                        }
+                        catch
+                        {
+                            // Best-effort wait for CEMP-launched SAP2000 process flush.
+                        }
+                    }
+                    proc.Dispose();
+                }
+            }
         }
     }
 
@@ -592,6 +613,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         object? sapModel = null;
         object? fileObj = null;
         var ownership = Sap2000SessionOwnership.None;
+        HashSet<int>? preLaunchPids = null;
 
         try
         {
@@ -629,6 +651,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 {
                     throw new Sap2000BlockedException("SAP2000_NOT_INSTALLED", "SAP2000.exe path could not be resolved.");
                 }
+                preLaunchPids = Process.GetProcessesByName("SAP2000").Select(p => p.Id).ToHashSet();
                 sapObj = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "CreateObject", exePath)
                     ?? throw new Sap2000BlockedException("SAP2000_LAUNCH_FAILED", $"CreateObject('{exePath}') returned null.");
                 ownership = Sap2000SessionOwnership.CempLaunchedOwned;
@@ -677,6 +700,25 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             }
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(helper);
+
+            if (preLaunchPids is not null && Sap2000OwnershipGuard.ShouldCallApplicationExit(ownership))
+            {
+                foreach (var proc in Process.GetProcessesByName("SAP2000"))
+                {
+                    if (!preLaunchPids.Contains(proc.Id))
+                    {
+                        try
+                        {
+                            proc.WaitForExit(10_000);
+                        }
+                        catch
+                        {
+                            // Best-effort wait for CEMP-launched SAP2000 process flush.
+                        }
+                    }
+                    proc.Dispose();
+                }
+            }
         }
     }
 
