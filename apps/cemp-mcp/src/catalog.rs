@@ -3240,7 +3240,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
     }));
 
     // -------------------------------------------------------------------------
-    // Profile: Sap2000 (4 tools)
+    // Profile: Sap2000 (10 tools)
     // -------------------------------------------------------------------------
     catalog.push(make_tool_meta(ToolSpecSeed {
         tool_name: "cemp_sap2000_health",
@@ -3406,6 +3406,46 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         tags: &["sap2000", "provenance", "manifest", "sha256"],
         operations: op_list("cemp_sap2000_analysis_provenance", ToolRiskClass::ReadOnly, &[
             ("sap2000.analysis.provenance.seal_v2", "analysis_id", "Compute record_sha256 and register AnalysisProvenanceRecord v2 in manifest.json", &["sap2000", "provenance"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_model_preview",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_model_apply"),
+        summary: "Read-only preview and deterministic plan-hash computation for building an isolated CSI SAP2000 .sdb from ExtendedStructuralModel, issuing a single-use HMAC approval token.",
+        preconditions: &["Read-only preview; enforces .sdb containment and merge_tol_m <= 1e-4 m; never mutates model."],
+        tags: &["sap2000", "model", "preview", "build", "hmac"],
+        operations: op_list("cemp_sap2000_model_preview", ToolRiskClass::ReadOnly, &[
+            ("sap2000.model.preview.plan_build", "model_file", "Validate ExtendedStructuralModel, map Sap2000ModelBuildSpec, and issue HMAC approval token", &["sap2000", "preview"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_model_apply",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_model_preview"),
+        summary: "Controlled creation or overwrite of an isolated CSI SAP2000 .sdb with single-use HMAC token consumption, backup/rollback, and closed-loop readback verification.",
+        preconditions: &["Requires `approved=true` and non-replayed `approval_token` from `cemp_sap2000_model_preview`."],
+        tags: &["sap2000", "model", "apply", "mutation", "readback"],
+        operations: op_list("cemp_sap2000_model_apply", ToolRiskClass::ApprovedMutation, &[
+            ("sap2000.model.apply.build_and_verify", "approval_token", "Backup existing .sdb, populate via STA OAPI in SI N_m_C, and readback-verify geometry within 1e-6 m", &["sap2000", "build"]),
         ]),
     }));
 
@@ -3899,7 +3939,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 82);
+        assert_eq!(catalog.len(), 84);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

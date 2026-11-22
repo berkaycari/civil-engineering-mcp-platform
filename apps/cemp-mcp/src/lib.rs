@@ -1992,6 +1992,50 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_sap2000_model_preview",
+        description = "Read-only preview and plan-hash validation of a typed ExtendedStructuralModel conversion to CSI SAP2000 .sdb, issuing a single-use HMAC approval token."
+    )]
+    pub async fn cemp_sap2000_model_preview(
+        &self,
+        params: Parameters<workflows::Sap2000ModelPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_model_preview_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_model_apply",
+        description = "Controlled creation or overwrite of an isolated CSI SAP2000 .sdb from ExtendedStructuralModel with single-use HMAC token consumption, backup/rollback, and closed-loop readback verification."
+    )]
+    pub async fn cemp_sap2000_model_apply(
+        &self,
+        params: Parameters<workflows::Sap2000ModelApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_model_apply_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
         name = "cemp_capabilities_search",
         description = "Search all CEMP MCP tools and >240 indexed sub-operations across domain profiles (core, cad, excel, rfem, sap2000, schedule, python, dask), inspect schema token-budget metrics, and optionally enable/disable profiles in the active MCP session (emitting notifications/tools/list_changed)."
     )]

@@ -1089,3 +1089,477 @@ pub async fn build_sap2000_scratch_model_with_slot(
     )
     .await
 }
+
+const SAP2000_MODEL_TOKEN_DOMAIN: &str = "cemp.sap2000.model.apply.v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000ModelPreviewParams {
+    pub model_file: String,
+    #[serde(default)]
+    pub extended_model_path: Option<String>,
+    #[serde(default)]
+    pub extended_model_json: Option<Value>,
+    #[serde(default)]
+    pub groups: Option<Vec<cemp_structural::Sap2000BuildGroupAssign>>,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub allow_mock_host: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000ModelApplyParams {
+    pub model_file: String,
+    #[serde(default)]
+    pub extended_model_path: Option<String>,
+    #[serde(default)]
+    pub extended_model_json: Option<Value>,
+    #[serde(default)]
+    pub groups: Option<Vec<cemp_structural::Sap2000BuildGroupAssign>>,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub allow_mock_host: bool,
+    #[serde(default)]
+    pub approved: bool,
+    pub approval_token: String,
+    #[serde(default = "default_true")]
+    pub verify_readback: bool,
+    #[serde(default)]
+    pub readback_tolerance_m: Option<f64>,
+}
+
+struct PreparedSap2000ModelPlan {
+    target_path: std::path::PathBuf,
+    resolved_model_file: String,
+    target_exists: bool,
+    spec: cemp_structural::Sap2000ModelBuildSpec,
+    plan_hash: String,
+}
+
+fn load_and_build_sap2000_model_plan(
+    workspace: &Path,
+    model_file: &str,
+    extended_model_path: Option<&str>,
+    extended_model_json: Option<&Value>,
+    groups: Option<&[cemp_structural::Sap2000BuildGroupAssign]>,
+    overwrite: bool,
+) -> Result<PreparedSap2000ModelPlan, String> {
+    let trimmed = model_file.trim();
+    if trimmed.is_empty() || !trimmed.to_ascii_lowercase().ends_with(".sdb") {
+        return Err(format!(
+            "Invalid SAP2000 model_file '{model_file}': target must be a workspace-relative '.sdb' file."
+        ));
+    }
+
+    let safe_target = cemp_project::manifest::resolve_safe_workspace_path(workspace, trimmed)
+        .map_err(|e| format!("Invalid SAP2000 model_file '{model_file}': {e}"))?;
+    let resolved_model_file = safe_target.to_string_lossy().to_string();
+
+    let ext: cemp_structural::ExtendedStructuralModel =
+        match (extended_model_path, extended_model_json) {
+            (Some(rel_path), None) => {
+                let safe_src =
+                    cemp_project::manifest::resolve_safe_workspace_path(workspace, rel_path)
+                        .map_err(|e| format!("Invalid extended_model_path '{rel_path}': {e}"))?;
+                let bytes = std::fs::read(&safe_src).map_err(|e| {
+                    format!(
+                        "Failed to read extended_model_path '{}': {e}",
+                        safe_src.display()
+                    )
+                })?;
+                serde_json::from_slice(&bytes).map_err(|e| {
+                    format!(
+                        "Failed to parse ExtendedStructuralModel from '{}': {e}",
+                        safe_src.display()
+                    )
+                })?
+            }
+            (None, Some(inline_val)) => serde_json::from_value(inline_val.clone())
+                .map_err(|e| format!("Failed to parse inline extended_model_json: {e}"))?,
+            _ => {
+                return Err(
+                    "Provide exactly one of `extended_model_path` or `extended_model_json`."
+                        .to_string(),
+                );
+            }
+        };
+
+    ext.validate()
+        .map_err(|e| format!("ExtendedStructuralModel validation failed: {e}"))?;
+
+    let spec = cemp_structural::build_sap2000_model_build_spec(
+        &ext,
+        groups.map(|g| g.to_vec()).unwrap_or_default(),
+    )?;
+
+    if !spec.merge_tol_m.is_finite() || spec.merge_tol_m <= 0.0 || spec.merge_tol_m > 1.0e-4 {
+        return Err(format!(
+            "BLOCKED (merge_tol_safety): merge_tol_m ({}) must be finite in (0, 1e-4] m.",
+            spec.merge_tol_m
+        ));
+    }
+
+    let target_exists = safe_target.exists();
+    if target_exists && !safe_target.is_file() {
+        return Err(format!(
+            "Invalid SAP2000 model_file '{model_file}': target exists and is not a regular file."
+        ));
+    }
+    let existing_sha256 = if target_exists {
+        Some(compute_file_sha256_hex(&safe_target)?)
+    } else {
+        None
+    };
+
+    let canonical_spec = serde_json::to_string(&spec).map_err(|e| e.to_string())?;
+    let plan_input = serde_json::json!({
+        "model_file": resolved_model_file,
+        "overwrite": overwrite,
+        "existing_sha256": existing_sha256,
+        "spec": canonical_spec,
+    })
+    .to_string();
+    let plan_hash = format!("{:x}", Sha256::digest(plan_input.as_bytes()));
+
+    Ok(PreparedSap2000ModelPlan {
+        target_path: safe_target,
+        resolved_model_file,
+        target_exists,
+        spec,
+        plan_hash,
+    })
+}
+
+pub async fn handle_sap2000_model_preview_with_slot(
+    workspace: &Path,
+    _slot: &PersistentWorkerSlot,
+    params: &Sap2000ModelPreviewParams,
+) -> Result<Value, String> {
+    let plan = load_and_build_sap2000_model_plan(
+        workspace,
+        &params.model_file,
+        params.extended_model_path.as_deref(),
+        params.extended_model_json.as_ref(),
+        params.groups.as_deref(),
+        params.overwrite,
+    )?;
+
+    if plan.target_exists && !params.overwrite {
+        return Err(format!(
+            "BLOCKED (target_exists): SAP2000 target '{}' already exists and overwrite=false.",
+            params.model_file
+        ));
+    }
+
+    let approval_token =
+        SignedApprovalToken::issue(SAP2000_MODEL_TOKEN_DOMAIN, &plan.plan_hash, None, None, 900)?;
+
+    Ok(json!({
+        "status": "PREVIEW_READY",
+        "model_file": plan.resolved_model_file,
+        "plan_hash": plan.plan_hash,
+        "approval_token": approval_token,
+        "approval_required": true,
+        "merge_tol_m": plan.spec.merge_tol_m,
+        "target_exists": plan.target_exists,
+        "backup_required": plan.target_exists,
+        "summary": {
+            "materials": plan.spec.materials.len(),
+            "frame_sections": plan.spec.frame_sections.len(),
+            "area_sections": plan.spec.area_sections.len(),
+            "joints": plan.spec.joints.len(),
+            "frames": plan.spec.frames.len(),
+            "areas": plan.spec.areas.len(),
+            "groups": plan.spec.groups.len(),
+            "load_patterns": plan.spec.load_patterns.len(),
+            "nodal_forces": plan.spec.nodal_forces.len(),
+            "modal_cases": plan.spec.modal_cases.len(),
+            "th_functions": plan.spec.th_functions.len(),
+            "th_cases": plan.spec.th_cases.len(),
+            "load_combos": plan.spec.load_combos.len(),
+        },
+        "verification_level": "ContractVerified",
+    }))
+}
+
+fn restore_or_cleanup_target_sdb(
+    target_path: &Path,
+    backup_path: Option<&Path>,
+    target_existed_before: bool,
+) {
+    if let Some(bak) = backup_path {
+        if bak.exists() {
+            let _ = std::fs::copy(bak, target_path);
+            let _ = std::fs::remove_file(bak);
+        }
+    } else if !target_existed_before && target_path.exists() {
+        let _ = std::fs::remove_file(target_path);
+    }
+}
+
+fn verify_model_readback_against_spec(
+    snapshot: &cemp_structural::Sap2000RawModelSnapshot,
+    spec: &cemp_structural::Sap2000ModelBuildSpec,
+    tol_m: f64,
+) -> Result<(String, f64), String> {
+    if snapshot.joints.len() != spec.joints.len() {
+        return Err(format!(
+            "joint count mismatch (expected {}, readback {})",
+            spec.joints.len(),
+            snapshot.joints.len()
+        ));
+    }
+    if snapshot.frames.len() != spec.frames.len() {
+        return Err(format!(
+            "frame count mismatch (expected {}, readback {})",
+            spec.frames.len(),
+            snapshot.frames.len()
+        ));
+    }
+    if snapshot.areas.len() != spec.areas.len() {
+        return Err(format!(
+            "area count mismatch (expected {}, readback {})",
+            spec.areas.len(),
+            snapshot.areas.len()
+        ));
+    }
+
+    let read_joints: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawJoint> = snapshot
+        .joints
+        .iter()
+        .map(|j| (j.name.as_str(), j))
+        .collect();
+    let mut max_coord_error_m = 0.0_f64;
+    for expected in &spec.joints {
+        let actual = read_joints
+            .get(expected.name.as_str())
+            .ok_or_else(|| format!("missing readback joint '{}'", expected.name))?;
+        let dx = actual.x - expected.x;
+        let dy = actual.y - expected.y;
+        let dz = actual.z - expected.z;
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !dist.is_finite() || dist > tol_m {
+            return Err(format!(
+                "joint '{}' coordinate drift {:.3e} m exceeds tolerance {:.3e} m",
+                expected.name, dist, tol_m
+            ));
+        }
+        max_coord_error_m = max_coord_error_m.max(dist);
+    }
+
+    let mut rounded_joints: Vec<(String, i64, i64, i64)> = read_joints
+        .into_iter()
+        .map(|(name, j)| {
+            (
+                name.to_string(),
+                (j.x * 1_000_000.0).round() as i64,
+                (j.y * 1_000_000.0).round() as i64,
+                (j.z * 1_000_000.0).round() as i64,
+            )
+        })
+        .collect();
+    rounded_joints.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let hash_payload = serde_json::json!({
+        "joints": rounded_joints,
+        "frame_count": snapshot.frames.len(),
+        "area_count": snapshot.areas.len(),
+        "material_count": snapshot.materials.len(),
+    })
+    .to_string();
+    let readback_hash = format!("{:x}", Sha256::digest(hash_payload.as_bytes()));
+    Ok((readback_hash, max_coord_error_m))
+}
+
+pub async fn handle_sap2000_model_apply_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000ModelApplyParams,
+) -> Result<Value, String> {
+    if !params.approved {
+        return Err(
+            "BLOCKED (approval_required): cemp_sap2000_model_apply requires approved=true and a single-use HMAC approval_token from cemp_sap2000_model_preview."
+                .to_string(),
+        );
+    }
+
+    let tol_m = params.readback_tolerance_m.unwrap_or(1.0e-6);
+    if !tol_m.is_finite() || tol_m <= 0.0 {
+        return Err(format!(
+            "Invalid readback_tolerance_m ({tol_m}): must be finite and strictly positive."
+        ));
+    }
+
+    let plan = load_and_build_sap2000_model_plan(
+        workspace,
+        &params.model_file,
+        params.extended_model_path.as_deref(),
+        params.extended_model_json.as_ref(),
+        params.groups.as_deref(),
+        params.overwrite,
+    )?;
+
+    if plan.target_exists && !params.overwrite {
+        return Err(format!(
+            "BLOCKED (target_exists): SAP2000 target '{}' already exists and overwrite=false.",
+            params.model_file
+        ));
+    }
+
+    SignedApprovalToken::verify_and_consume(
+        Some(workspace),
+        &params.approval_token,
+        SAP2000_MODEL_TOKEN_DOMAIN,
+        &plan.plan_hash,
+        None,
+        None,
+    )?;
+
+    let backup_path = if !params.allow_mock_host && plan.target_exists {
+        let stem = plan
+            .target_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model");
+        let bak_name = format!("{stem}.pre_apply_{}.sdb.bak", uuid::Uuid::new_v4());
+        let bak = plan.target_path.with_file_name(bak_name);
+        std::fs::copy(&plan.target_path, &bak)
+            .map_err(|e| format!("Failed to create pre-apply backup '{}': {e}", bak.display()))?;
+        Some(bak)
+    } else {
+        None
+    };
+    let backup_taken = backup_path.is_some();
+
+    let build_res = run_sap2000_capability_ext(
+        workspace,
+        slot,
+        params.allow_mock_host,
+        crate::workers::sap2000::CAP_SAP2000_MODEL_APPLY,
+        PermissionScope::MutationApply,
+        true,
+        Some(plan.plan_hash.clone()),
+        180_000,
+        json!({
+            "model_file": if params.allow_mock_host { params.model_file.clone() } else { plan.resolved_model_file.clone() },
+            "spec": plan.spec,
+            "dry_run": false,
+            "overwrite": params.overwrite,
+        }),
+    )
+    .await;
+
+    let build_val = match build_res {
+        Ok(v) => v,
+        Err(err) => {
+            if !params.allow_mock_host {
+                restore_or_cleanup_target_sdb(
+                    &plan.target_path,
+                    backup_path.as_deref(),
+                    plan.target_exists,
+                );
+            }
+            return Err(err);
+        }
+    };
+
+    let (readback_status, readback_hash, max_coord_error_m) =
+        if params.verify_readback && !params.allow_mock_host {
+            let inspect_res = run_sap2000_capability_ext(
+                workspace,
+                slot,
+                false,
+                CAP_SAP2000_MODEL_INSPECT,
+                PermissionScope::ReadOnly,
+                false,
+                None,
+                180_000,
+                json!({
+                    "model_file": plan.resolved_model_file,
+                    "unit_preset": "n_meter_c",
+                    "attach_to_running": false,
+                    "process_id": Value::Null,
+                    "include_model_data": true,
+                }),
+            )
+            .await;
+
+            let inspect_val = match inspect_res {
+                Ok(v) => v,
+                Err(err) => {
+                    restore_or_cleanup_target_sdb(
+                        &plan.target_path,
+                        backup_path.as_deref(),
+                        plan.target_exists,
+                    );
+                    return Err(format!("READBACK_INSPECT_FAILED (rolled_back): {err}"));
+                }
+            };
+
+            let snapshot_val = inspect_val
+                .get("model_snapshot")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let snapshot: cemp_structural::Sap2000RawModelSnapshot =
+                match serde_json::from_value(snapshot_val) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        restore_or_cleanup_target_sdb(
+                            &plan.target_path,
+                            backup_path.as_deref(),
+                            plan.target_exists,
+                        );
+                        return Err(format!(
+                            "READBACK_SNAPSHOT_PARSE_FAILED (rolled_back): {err}"
+                        ));
+                    }
+                };
+
+            match verify_model_readback_against_spec(&snapshot, &plan.spec, tol_m) {
+                Ok((hash, max_err)) => {
+                    if let Some(bak) = &backup_path {
+                        let _ = std::fs::remove_file(bak);
+                    }
+                    ("VERIFIED_MATCH".to_string(), Some(hash), Some(max_err))
+                }
+                Err(mismatch) => {
+                    restore_or_cleanup_target_sdb(
+                        &plan.target_path,
+                        backup_path.as_deref(),
+                        plan.target_exists,
+                    );
+                    return Err(format!("READBACK_MISMATCH (rolled_back): {mismatch}"));
+                }
+            }
+        } else {
+            if let Some(bak) = &backup_path {
+                let _ = std::fs::remove_file(bak);
+            }
+            let status = if params.allow_mock_host {
+                "SKIPPED_MOCK"
+            } else {
+                "SKIPPED"
+            };
+            (status.to_string(), None, None)
+        };
+
+    Ok(json!({
+        "status": "APPLIED",
+        "model_file": plan.resolved_model_file,
+        "readback_status": readback_status,
+        "plan_hash": plan.plan_hash,
+        "readback_hash": readback_hash,
+        "max_coord_error_m": max_coord_error_m,
+        "joints_written": plan.spec.joints.len(),
+        "frames_written": plan.spec.frames.len(),
+        "areas_written": plan.spec.areas.len(),
+        "sdb_sha256_after": build_val.get("sdb_sha256_after").cloned().unwrap_or(Value::Null),
+        "is_mock_data": build_val.get("is_mock_data").cloned().unwrap_or(json!(params.allow_mock_host)),
+        "approval_nonce_consumed": true,
+        "backup_taken": backup_taken,
+        "verification_level": build_val.get("verification_level").cloned().unwrap_or(json!("ContractVerified")),
+    }))
+}

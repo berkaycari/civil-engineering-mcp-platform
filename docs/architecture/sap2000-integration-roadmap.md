@@ -735,7 +735,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Automates `.sdb` generation directly from `Orgu_Avlu_R05_ExtendedModel.json` (eliminating manual modeling drift vs RFEM 6). |
 | **Risks** | SAP2000 auto-merging close points if `SetMergeTol` exceeds balsa gusset/splice spacing (`6 mm` offsets vs default tolerance — must explicitly set `SetMergeTol` to `1e-4 m` / `0.1 mm`!). |
 | **Exit criteria** | Readback verification passes `VERIFIED_MATCH`; `SetMergeTol` safety enforced; replay/tamper attacks rejected. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-7 Acceptance Record](../milestones/SAP-7-acceptance-record.md) |
 
 ### Milestone SAP-8 — Advanced Capabilities, Large-Model Scaling & Production Hardening
 | Field | Specification |
