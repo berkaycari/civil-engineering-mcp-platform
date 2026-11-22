@@ -512,7 +512,7 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
     // 1. Catalog indexes all 76 tools and new CAD-X2/CAD-X3/CAD-X4 operations
     let server = CempServer::new(ws.to_path_buf());
     let ops_indexed: usize = server.catalog().iter().map(|m| m.operations.len()).sum();
-    assert_eq!(server.catalog().len(), 78);
+    assert_eq!(server.catalog().len(), 80);
     assert!(
         ops_indexed >= 280,
         "expected >= 280 catalog ops, got {ops_indexed}"
@@ -672,7 +672,7 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 78);
+    assert_eq!(server.catalog().len(), 80);
     let sel_meta = server
         .catalog()
         .iter()
@@ -888,7 +888,7 @@ async fn cad_x4_catalog_discovery_layout_viewport_named_view_chspace_and_guards(
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 78);
+    assert_eq!(server.catalog().len(), 80);
     let lv_prev = server
         .catalog()
         .iter()
@@ -1218,7 +1218,7 @@ async fn cad_x5_catalog_discovery_measurements_section_properties_quantity_and_c
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 78);
+    assert_eq!(server.catalog().len(), 80);
     let meas_meta = server
         .catalog()
         .iter()
@@ -1461,7 +1461,7 @@ async fn cad_x6_catalog_discovery_preflight_standards_dimension_truth_diff_and_c
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 78);
+    assert_eq!(server.catalog().len(), 80);
 
     let qa_meta = server
         .catalog()
@@ -1713,7 +1713,7 @@ async fn cad_x7_catalog_discovery_civil2d_grid_plan_foundation_callouts_rebar_an
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path();
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 78);
+    assert_eq!(server.catalog().len(), 80);
 
     let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
     let dxf_path = ws.join("cadx7_mcp.dxf");

@@ -10,6 +10,17 @@ use cemp_mcp::workflows::sap2000::{
 };
 use cemp_structural::Sap2000UnitPreset;
 
+fn configure_test_signing_key() {
+    #[cfg(debug_assertions)]
+    cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
+        .expect("set test signing key");
+    #[cfg(not(debug_assertions))]
+    std::env::set_var(
+        "CEMP_APPROVAL_KEY",
+        "4242424242424242424242424242424242424242424242424242424242424242",
+    );
+}
+
 #[tokio::test]
 async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     if locate_sap2000_worker_exe().is_none() {
@@ -200,8 +211,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     .expect("mock inspect succeeds for LbInF");
     assert_eq!(insp_lb["sap2000_eunits_code"], 1);
 
-    cemp_project::security::set_test_approval_signing_key(Some(vec![0x42u8; 32]))
-        .expect("set test signing key");
+    configure_test_signing_key();
     let analysis = handle_sap2000_analysis_preview_with_slot(
         ws.path(),
         &mock_slot,
@@ -407,8 +417,7 @@ async fn sap3_hmac_token_replay_tamper_and_reconciliation_ledger_test() {
     if locate_sap2000_worker_exe().is_none() {
         return;
     }
-    cemp_project::security::set_test_approval_signing_key(Some(vec![0x53u8; 32]))
-        .expect("set test signing key");
+    configure_test_signing_key();
 
     let ws = tempfile::tempdir().expect("tempdir");
     let slot = PersistentWorkerSlot::new();
@@ -600,8 +609,7 @@ async fn sap3_live_scratch_solve_and_reconcile() {
         return;
     }
 
-    cemp_project::security::set_test_approval_signing_key(Some(vec![0x61u8; 32]))
-        .expect("set test signing key");
+    configure_test_signing_key();
 
     let ws = tempfile::tempdir().expect("tempdir");
     let scratch_name = "Example_1_001_solve.sdb";
