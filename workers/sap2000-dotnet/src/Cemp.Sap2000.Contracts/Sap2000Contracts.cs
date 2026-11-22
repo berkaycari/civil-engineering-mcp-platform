@@ -64,6 +64,15 @@ public sealed record Sap2000HealthRequest
 {
     [JsonPropertyName("include_com_probe")]
     public bool IncludeComProbe { get; init; } = true;
+
+    [JsonPropertyName("attach_to_running")]
+    public bool AttachToRunning { get; init; } = false;
+
+    [JsonPropertyName("process_id")]
+    public int? ProcessId { get; init; }
+
+    [JsonPropertyName("verify_oapi_version")]
+    public bool VerifyOapiVersion { get; init; } = true;
 }
 
 public sealed record Sap2000HealthResponse
@@ -88,6 +97,30 @@ public sealed record Sap2000HealthResponse
 
     [JsonPropertyName("verification_level")]
     public required string VerificationLevel { get; init; }
+
+    [JsonPropertyName("sap2000_exe_path")]
+    public string? Sap2000ExePath { get; init; }
+
+    [JsonPropertyName("sap2000_version")]
+    public string? Sap2000Version { get; init; }
+
+    [JsonPropertyName("oapi_version")]
+    public double? OapiVersion { get; init; }
+
+    [JsonPropertyName("program_level")]
+    public string? ProgramLevel { get; init; }
+
+    [JsonPropertyName("session_ownership")]
+    public string? SessionOwnership { get; init; }
+
+    [JsonPropertyName("compatibility_status")]
+    public string? CompatibilityStatus { get; init; }
+
+    [JsonPropertyName("running_process_count")]
+    public int? RunningProcessCount { get; init; }
+
+    [JsonPropertyName("active_model_file")]
+    public string? ActiveModelFile { get; init; }
 }
 
 public sealed record Sap2000ModelInspectRequest
@@ -97,6 +130,12 @@ public sealed record Sap2000ModelInspectRequest
 
     [JsonPropertyName("unit_preset")]
     public string UnitPreset { get; init; } = "kn_meter_c";
+
+    [JsonPropertyName("attach_to_running")]
+    public bool AttachToRunning { get; init; } = false;
+
+    [JsonPropertyName("process_id")]
+    public int? ProcessId { get; init; }
 }
 
 public sealed record Sap2000ModelInspectResponse
@@ -133,6 +172,33 @@ public sealed record Sap2000ModelInspectResponse
 
     [JsonPropertyName("verification_level")]
     public required string VerificationLevel { get; init; }
+
+    [JsonPropertyName("program_name")]
+    public string? ProgramName { get; init; }
+
+    [JsonPropertyName("program_version")]
+    public string? ProgramVersion { get; init; }
+
+    [JsonPropertyName("program_level")]
+    public string? ProgramLevel { get; init; }
+
+    [JsonPropertyName("oapi_version")]
+    public double? OapiVersion { get; init; }
+
+    [JsonPropertyName("session_ownership")]
+    public string? SessionOwnership { get; init; }
+
+    [JsonPropertyName("database_eunits_code")]
+    public int? DatabaseEUnitsCode { get; init; }
+
+    [JsonPropertyName("present_eunits_code")]
+    public int? PresentEUnitsCode { get; init; }
+
+    [JsonPropertyName("is_locked")]
+    public bool? IsLocked { get; init; }
+
+    [JsonPropertyName("coord_system")]
+    public string? CoordSystem { get; init; }
 }
 
 public sealed record Sap2000AnalysisRequest

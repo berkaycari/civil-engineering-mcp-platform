@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Cemp.Sap2000.Contracts;
 
@@ -11,6 +14,13 @@ public sealed class Sap2000BlockedException : Exception
     {
         ErrorCode = errorCode;
     }
+}
+
+public enum Sap2000SessionOwnership
+{
+    None,
+    AttachedUserOwned,
+    CempLaunchedOwned,
 }
 
 public interface ISap2000Session
@@ -68,100 +78,449 @@ public static class Sap2000UnitPresetMapper
 }
 
 /// <summary>
-/// Isolates Windows STA COM discovery/dispatch for CSI.SAP2000.API.SapObject.
-/// Fails closed with BLOCKED (SAP2000 not installed) when SAP2000 is absent.
+/// Evaluates strict SessionOwnership exit rules without touching COM.
+/// CEMP must NEVER call ApplicationExit() on AttachedUserOwned or None sessions.
 /// </summary>
-public sealed class StaComSap2000Session : ISap2000Session
+public static class Sap2000OwnershipGuard
 {
-    public const string Sap2000ProgId = "CSI.SAP2000.API.SapObject";
+    public static bool ShouldCallApplicationExit(Sap2000SessionOwnership ownership) =>
+        ownership == Sap2000SessionOwnership.CempLaunchedOwned;
+}
+
+/// <summary>
+/// Persistent STA-isolated COM session for CSI SAP2000 v26+ (SAP2000v1.dll / .NET Standard 2.0).
+/// All COM objects are created, invoked, and released exclusively on the internal <see cref="StaDispatcher"/>.
+/// </summary>
+public sealed class StaComSap2000Session : ISap2000Session, IDisposable
+{
+    public const string Sap2000ProgId = Sap2000AssemblyLoader.Sap2000ProgId;
+    private readonly StaDispatcher _sta = new();
 
     public bool IsMockMode => false;
 
     public Sap2000HealthResponse ProbeHealth(Sap2000HealthRequest request)
     {
-        var (installed, detail) = ProbeComProgId();
-        return new Sap2000HealthResponse
+        if (!OperatingSystem.IsWindows())
         {
-            WorkerId = Sap2000ProtocolConstants.WorkerId,
-            Sap2000Installed = installed,
-            ComProgId = Sap2000ProgId,
-            Status = installed ? "available" : "BLOCKED",
-            Detail = detail,
-            IsMockData = false,
-            VerificationLevel = "ContractVerified",
-        };
+            var report = Sap2000CompatibilityPolicy.Evaluate(
+                isWindows: false,
+                RuntimeInformation.OSArchitecture,
+                sap2000Installed: false,
+                productVersion: null,
+                oapiVersion: null);
+            return new Sap2000HealthResponse
+            {
+                WorkerId = Sap2000ProtocolConstants.WorkerId,
+                Sap2000Installed = false,
+                ComProgId = Sap2000ProgId,
+                Status = "BLOCKED",
+                Detail = report.Detail,
+                IsMockData = false,
+                VerificationLevel = "ContractVerified",
+                CompatibilityStatus = report.Status.ToString(),
+                SessionOwnership = nameof(Sap2000SessionOwnership.None),
+                RunningProcessCount = 0,
+            };
+        }
+
+        return _sta.Invoke(() =>
+            OperatingSystem.IsWindows()
+                ? ProbeHealthOnSta(request)
+                : throw new PlatformNotSupportedException());
     }
 
     public Sap2000ModelInspectResponse InspectModel(Sap2000ModelInspectRequest request)
     {
-        _ = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
-        EnsureInstalledOrThrow();
-        throw new Sap2000BlockedException(
-            "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED",
-            "SAP2000 COM ProgID detected, but live interactive SAP2000 model execution requires an operator-attached session.");
+        var eunits = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                "BLOCKED (SAP2000 not installed): Windows STA COM is unavailable on non-Windows hosts.");
+        }
+
+        return _sta.Invoke(() =>
+            OperatingSystem.IsWindows()
+                ? InspectModelOnSta(request, eunits)
+                : throw new PlatformNotSupportedException());
     }
 
     public Sap2000AnalysisResponse RunAnalysis(Sap2000AnalysisRequest request)
     {
-        EnsureInstalledOrThrow();
+        EnsureInstalledOnStaOrThrow();
         throw new Sap2000BlockedException(
             "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED",
-            "SAP2000 COM ProgID detected, but live SAP2000 analysis execution requires an operator-attached session.");
+            "SAP2000 COM ProgID detected, but live SAP2000 analysis execution is scheduled for SAP-3.");
     }
 
     public Sap2000ResultsExtractResponse ExtractResults(Sap2000ResultsExtractRequest request)
     {
         _ = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
-        EnsureInstalledOrThrow();
+        EnsureInstalledOnStaOrThrow();
         throw new Sap2000BlockedException(
             "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED",
-            "SAP2000 COM ProgID detected, but live SAP2000 result extraction requires an operator-attached session.");
-    }
-
-    private static void EnsureInstalledOrThrow()
-    {
-        var (installed, detail) = ProbeComProgId();
-        if (!installed)
-        {
-            throw new Sap2000BlockedException("SAP2000_NOT_INSTALLED", detail);
-        }
-    }
-
-    private static (bool Installed, string Detail) ProbeComProgId()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return (false, "BLOCKED (SAP2000 not installed): Windows STA COM is unavailable on non-Windows hosts.");
-        }
-        return ProbeWindowsComOnStaThread();
+            "SAP2000 COM ProgID detected, but live SAP2000 result extraction is scheduled for SAP-4.");
     }
 
     [SupportedOSPlatform("windows")]
-    private static (bool Installed, string Detail) ProbeWindowsComOnStaThread()
+    private Sap2000HealthResponse ProbeHealthOnSta(Sap2000HealthRequest request)
     {
-        var installed = false;
-        var detail = $"BLOCKED (SAP2000 not installed): COM ProgID '{Sap2000ProgId}' not found.";
-        var thread = new Thread(() =>
+        _sta.AssertOnStaThread();
+
+        var progIdRegistered = Type.GetTypeFromProgID(Sap2000ProgId, throwOnError: false) is not null;
+        var (exePath, exeVersion, dllPath) = Sap2000AssemblyLoader.DiscoverInstallation();
+        var runningProcesses = Process.GetProcessesByName("SAP2000");
+        var runningCount = runningProcesses.Length;
+        foreach (var p in runningProcesses)
         {
+            p.Dispose();
+        }
+
+        var installed = progIdRegistered || (exePath is not null && File.Exists(exePath));
+        if (!installed)
+        {
+            var blockedReport = Sap2000CompatibilityPolicy.Evaluate(
+                isWindows: true,
+                RuntimeInformation.OSArchitecture,
+                sap2000Installed: false,
+                productVersion: null,
+                oapiVersion: null);
+            return new Sap2000HealthResponse
+            {
+                WorkerId = Sap2000ProtocolConstants.WorkerId,
+                Sap2000Installed = false,
+                ComProgId = Sap2000ProgId,
+                Status = "BLOCKED",
+                Detail = $"BLOCKED (SAP2000 not installed): COM ProgID '{Sap2000ProgId}' not found.",
+                IsMockData = false,
+                VerificationLevel = "ContractVerified",
+                CompatibilityStatus = blockedReport.Status.ToString(),
+                SessionOwnership = nameof(Sap2000SessionOwnership.None),
+                RunningProcessCount = runningCount,
+            };
+        }
+
+        double? oapiVersion = null;
+        string? programLevel = null;
+        string? activeModelFile = null;
+        var ownership = Sap2000SessionOwnership.None;
+        var notes = new List<string>();
+
+        if (request.IncludeComProbe && request.VerifyOapiVersion && dllPath is not null)
+        {
+            object? helper = null;
             try
             {
-                var comType = Type.GetTypeFromProgID(Sap2000ProgId, throwOnError: false);
-                if (comType is not null)
+                var binding = Sap2000AssemblyLoader.LoadOrGetBinding(dllPath);
+                helper = Activator.CreateInstance(binding.HelperClass)
+                    ?? throw new InvalidOperationException("Failed to instantiate SAP2000v1.Helper.");
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetOAPIVersionNumber") is double ver)
                 {
-                    installed = true;
-                    detail = $"SAP2000 COM ProgID '{Sap2000ProgId}' registered on Windows host.";
+                    oapiVersion = ver;
+                    notes.Add($"OAPI {ver.ToString("F3", CultureInfo.InvariantCulture)}");
+                }
+
+                if (request.AttachToRunning)
+                {
+                    object? sapObj = null;
+                    object? sapModel = null;
+                    try
+                    {
+                        sapObj = request.ProcessId is int pid
+                            ? Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetObjectProcess", Sap2000ProgId, pid)
+                            : Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetObject", Sap2000ProgId);
+
+                        if (sapObj is not null)
+                        {
+                            ownership = Sap2000SessionOwnership.AttachedUserOwned;
+                            sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj);
+                            if (sapModel is not null)
+                            {
+                                var infoArgs = new object?[] { null, null, null };
+                                if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int rc && rc == 0)
+                                {
+                                    programLevel = (infoArgs[2] as string)?.Trim();
+                                }
+                                activeModelFile = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelFilename", true) as string;
+                            }
+                            notes.Add("attached read-only to running SAP2000");
+                        }
+                        else
+                        {
+                            notes.Add(runningCount > 0
+                                ? "running SAP2000 process did not expose a COM ROT object (GetObject returned null)"
+                                : "no running SAP2000 instance to attach");
+                        }
+                    }
+                    finally
+                    {
+                        Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapModel);
+                        Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapObj);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                installed = false;
-                detail = $"BLOCKED (SAP2000 not installed): COM probe failed ({ex.Message}).";
+                notes.Add($"OAPI probe warning: {ex.Message}");
             }
+            finally
+            {
+                Sap2000AssemblyLoader.SafeFinalReleaseComObject(helper);
+            }
+        }
+
+        var compat = Sap2000CompatibilityPolicy.Evaluate(
+            isWindows: true,
+            RuntimeInformation.OSArchitecture,
+            sap2000Installed: true,
+            productVersion: exeVersion,
+            oapiVersion: oapiVersion);
+
+        var detailPrefix = exePath is not null
+            ? $"SAP2000 ({exeVersion ?? "unknown"}) detected at '{exePath}'"
+            : $"SAP2000 COM ProgID '{Sap2000ProgId}' registered on Windows host";
+        var detail = notes.Count > 0
+            ? $"{detailPrefix}; {string.Join("; ", notes)}."
+            : $"{detailPrefix}.";
+
+        return new Sap2000HealthResponse
+        {
+            WorkerId = Sap2000ProtocolConstants.WorkerId,
+            Sap2000Installed = true,
+            ComProgId = Sap2000ProgId,
+            Status = compat.Status is Sap2000CompatibilityStatus.UNSUPPORTED or Sap2000CompatibilityStatus.BLOCKED
+                ? "BLOCKED"
+                : "available",
+            Detail = detail,
+            IsMockData = false,
+            VerificationLevel = "ContractVerified",
+            Sap2000ExePath = exePath,
+            Sap2000Version = exeVersion,
+            OapiVersion = oapiVersion,
+            ProgramLevel = programLevel,
+            SessionOwnership = ownership.ToString(),
+            CompatibilityStatus = compat.Status.ToString(),
+            RunningProcessCount = runningCount,
+            ActiveModelFile = activeModelFile,
+        };
+    }
+
+    [SupportedOSPlatform("windows")]
+    private Sap2000ModelInspectResponse InspectModelOnSta(Sap2000ModelInspectRequest request, int requestedEUnits)
+    {
+        _sta.AssertOnStaThread();
+
+        var (exePath, exeVersion, dllPath) = Sap2000AssemblyLoader.DiscoverInstallation();
+        var progIdRegistered = Type.GetTypeFromProgID(Sap2000ProgId, throwOnError: false) is not null;
+        if (!progIdRegistered && (exePath is null || !File.Exists(exePath)))
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                $"BLOCKED (SAP2000 not installed): COM ProgID '{Sap2000ProgId}' not found.");
+        }
+
+        if (dllPath is null || !File.Exists(dllPath))
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_API_ASSEMBLY_MISSING",
+                "SAP2000 executable detected, but SAP2000v1.dll was not found beside it.");
+        }
+
+        if (!request.AttachToRunning)
+        {
+            if (string.IsNullOrWhiteSpace(request.ModelFile) || request.ModelFile.Contains('\0'))
+            {
+                throw new InvalidOperationException("Invalid model_file path.");
+            }
+            if (!Path.IsPathRooted(request.ModelFile) && request.ModelFile.Contains(".."))
+            {
+                throw new InvalidOperationException($"Path traversal is not allowed in model_file '{request.ModelFile}'.");
+            }
+            if (!File.Exists(request.ModelFile))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_MODEL_FILE_NOT_FOUND",
+                    $"SAP2000 model file '{request.ModelFile}' does not exist on disk.");
+            }
+        }
+
+        var binding = Sap2000AssemblyLoader.LoadOrGetBinding(dllPath);
+        object? helper = null;
+        object? sapObj = null;
+        object? sapModel = null;
+        object? fileObj = null;
+        object? pointObj = null;
+        object? frameObj = null;
+        object? areaObj = null;
+        var ownership = Sap2000SessionOwnership.None;
+
+        try
+        {
+            helper = Activator.CreateInstance(binding.HelperClass)
+                ?? throw new InvalidOperationException("Failed to instantiate SAP2000v1.Helper.");
+            var oapiVersion = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetOAPIVersionNumber") as double?;
+
+            var compat = Sap2000CompatibilityPolicy.Evaluate(
+                isWindows: true,
+                RuntimeInformation.OSArchitecture,
+                sap2000Installed: true,
+                productVersion: exeVersion,
+                oapiVersion: oapiVersion);
+            if (compat.Status is Sap2000CompatibilityStatus.UNSUPPORTED or Sap2000CompatibilityStatus.BLOCKED)
+            {
+                throw new Sap2000BlockedException("SAP2000_UNSUPPORTED_VERSION", compat.Detail);
+            }
+
+            if (request.AttachToRunning)
+            {
+                sapObj = request.ProcessId is int pid
+                    ? Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetObjectProcess", Sap2000ProgId, pid)
+                    : Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetObject", Sap2000ProgId);
+                if (sapObj is null)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_ATTACH_FAILED",
+                        "No attachable running SAP2000 COM ROT instance was found.");
+                }
+                ownership = Sap2000SessionOwnership.AttachedUserOwned;
+            }
+            else
+            {
+                if (exePath is null)
+                {
+                    throw new Sap2000BlockedException("SAP2000_NOT_INSTALLED", "SAP2000.exe path could not be resolved.");
+                }
+                sapObj = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "CreateObject", exePath)
+                    ?? throw new Sap2000BlockedException("SAP2000_LAUNCH_FAILED", $"CreateObject('{exePath}') returned null.");
+                ownership = Sap2000SessionOwnership.CempLaunchedOwned;
+
+                var unitsVal = Enum.ToObject(binding.UnitsEnum, requestedEUnits);
+                Sap2000AssemblyLoader.InvokeIntReturn(binding.OapiInterface, sapObj, "ApplicationStart", unitsVal, false, "");
+            }
+
+            sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj)
+                ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
+
+            if (ownership == Sap2000SessionOwnership.CempLaunchedOwned)
+            {
+                var fullModelPath = Path.GetFullPath(request.ModelFile);
+                fileObj = binding.SapModelInterface.GetProperty("File")?.GetValue(sapModel)
+                    ?? throw new InvalidOperationException("cSapModel.File returned null.");
+                Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "OpenFile", fullModelPath);
+
+                var unitsVal = Enum.ToObject(binding.UnitsEnum, requestedEUnits);
+                Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetPresentUnits", unitsVal);
+            }
+
+            var infoArgs = new object?[] { null, null, null };
+            string? programName = null;
+            string? programVersion = null;
+            string? programLevel = null;
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
+            {
+                programName = (infoArgs[0] as string)?.Trim();
+                programVersion = (infoArgs[1] as string)?.Trim();
+                programLevel = (infoArgs[2] as string)?.Trim();
+            }
+
+            var modelPath = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelFilename", true) as string
+                ?? request.ModelFile;
+            var dbUnits = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetDatabaseUnits"));
+            var presentUnits = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentUnits"));
+            var isLocked = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelIsLocked") as bool?;
+            var coordSys = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentCoordSystem") as string;
+
+            pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
+            frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
+            areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
+
+            var jointCount = pointObj is not null
+                ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "Count"))
+                : 0;
+            var frameCount = frameObj is not null
+                ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.FrameObjInterface, frameObj, "Count", ""))
+                : 0;
+            var areaCount = areaObj is not null
+                ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.AreaObjInterface, areaObj, "Count"))
+                : 0;
+
+            return new Sap2000ModelInspectResponse
+            {
+                ModelFile = modelPath,
+                UnitPreset = request.UnitPreset,
+                Sap2000EUnitsCode = presentUnits,
+                JointCount = jointCount,
+                FrameCount = frameCount,
+                AreaCount = areaCount,
+                LoadPatterns = [],
+                LoadCases = [],
+                LoadCombos = [],
+                IsMockData = false,
+                VerificationLevel = "ApiSuccess",
+                ProgramName = programName,
+                ProgramVersion = programVersion,
+                ProgramLevel = programLevel,
+                OapiVersion = oapiVersion,
+                SessionOwnership = ownership.ToString(),
+                DatabaseEUnitsCode = dbUnits,
+                PresentEUnitsCode = presentUnits,
+                IsLocked = isLocked,
+                CoordSystem = coordSys,
+            };
+        }
+        finally
+        {
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(areaObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(frameObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(pointObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(fileObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapModel);
+
+            if (sapObj is not null && Sap2000OwnershipGuard.ShouldCallApplicationExit(ownership))
+            {
+                try
+                {
+                    Sap2000AssemblyLoader.InvokeMethod(binding.OapiInterface, sapObj, "ApplicationExit", false);
+                }
+                catch
+                {
+                    // Best-effort exit on CEMP-owned scratch instance.
+                }
+            }
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(helper);
+        }
+    }
+
+    private void EnsureInstalledOnStaOrThrow()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                "BLOCKED (SAP2000 not installed): Windows STA COM is unavailable on non-Windows hosts.");
+        }
+
+        var installed = _sta.Invoke(() =>
+        {
+            var progIdRegistered = OperatingSystem.IsWindows()
+                && Type.GetTypeFromProgID(Sap2000ProgId, throwOnError: false) is not null;
+            var (exePath, _, _) = Sap2000AssemblyLoader.DiscoverInstallation();
+            return progIdRegistered || (exePath is not null && File.Exists(exePath));
         });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join(TimeSpan.FromSeconds(5));
-        return (installed, detail);
+
+        if (!installed)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                $"BLOCKED (SAP2000 not installed): COM ProgID '{Sap2000ProgId}' not found.");
+        }
+    }
+
+    public void Dispose()
+    {
+        _sta.Dispose();
     }
 }
 
@@ -177,12 +536,15 @@ public sealed class MockSap2000Session : ISap2000Session
     {
         WorkerId = Sap2000ProtocolConstants.WorkerId,
         Sap2000Installed = false,
-        ComProgId = StaComSap2000Session.Sap2000ProgId,
+        ComProgId = Sap2000ProgId,
         Status = "mock_offline_contract",
         Detail = "Mock SAP2000 host active (--allow-mock-host); live SAP2000 COM is not attached.",
         IsMockData = true,
         VerificationLevel = "ContractVerified",
+        SessionOwnership = nameof(Sap2000SessionOwnership.None),
     };
+
+    private const string Sap2000ProgId = StaComSap2000Session.Sap2000ProgId;
 
     public Sap2000ModelInspectResponse InspectModel(Sap2000ModelInspectRequest request)
     {

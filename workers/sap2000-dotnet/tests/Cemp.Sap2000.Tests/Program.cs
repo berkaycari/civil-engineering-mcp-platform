@@ -13,16 +13,20 @@ public static class Program
     {
         TestLiveComProbeReportsBlockedOrAvailableDeterministically();
         TestAllSixteenEUnitsPresetsRoundTripAndRejectInvalid();
+        TestStaDispatcherSingleThreadAffinityAndShutdown();
+        TestCompatibilityPolicyEvaluatesBaselineAndFailures();
+        TestOwnershipGuardNeverExitsUserOwnedSessions();
+        TestAsyncIpcHandlesHealthAndStatusQuery();
         TestMockHostIpcHandshakeHealthInspectAnalysisAndResults();
         TestStrictJsonRejectsUnknownFields();
         TestArtifactTransportRoundtripAndTamperRejection();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 5 tests passed.");
+        Console.WriteLine("Cemp.Sap2000.Tests: all 9 tests passed.");
         return 0;
     }
 
     private static void TestLiveComProbeReportsBlockedOrAvailableDeterministically()
     {
-        var session = new StaComSap2000Session();
+        using var session = new StaComSap2000Session();
         var health = session.ProbeHealth(new Sap2000HealthRequest());
         Assert(!health.IsMockData, "Live probe must never claim mock data.");
         if (!health.Sap2000Installed)
@@ -43,17 +47,92 @@ public static class Program
         else
         {
             Assert(health.Status == "available", $"Expected available when installed, got {health.Status}");
+            Assert(health.OapiVersion is >= 2.006, $"Expected OapiVersion >= 2.006, got {health.OapiVersion}");
             var threw = false;
             try
             {
-                session.InspectModel(new Sap2000ModelInspectRequest { ModelFile = "model.sdb" });
+                session.RunAnalysis(new Sap2000AnalysisRequest { ModelFile = "model.sdb", DryRun = true });
             }
             catch (Sap2000BlockedException ex)
             {
                 threw = ex.ErrorCode == "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED";
             }
-            Assert(threw, "Live InspectModel must fail closed with SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED during SAP-0.");
+            Assert(threw, "Live RunAnalysis must fail closed with SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED during SAP-1.");
         }
+    }
+
+    private static void TestStaDispatcherSingleThreadAffinityAndShutdown()
+    {
+        using var dispatcher = new StaDispatcher("TestSta");
+        var capturedThreadId = dispatcher.Invoke(() =>
+        {
+            dispatcher.AssertOnStaThread();
+            if (OperatingSystem.IsWindows())
+            {
+                Assert(Thread.CurrentThread.GetApartmentState() == ApartmentState.STA, "Dispatcher thread must be STA on Windows.");
+            }
+            return Environment.CurrentManagedThreadId;
+        });
+        Assert(capturedThreadId == dispatcher.StaThreadId, "Invoke must execute on dedicated STA thread.");
+        Assert(capturedThreadId != Environment.CurrentManagedThreadId, "STA thread must be distinct from caller thread.");
+    }
+
+    private static void TestCompatibilityPolicyEvaluatesBaselineAndFailures()
+    {
+        var verified = Sap2000CompatibilityPolicy.Evaluate(
+            isWindows: true,
+            System.Runtime.InteropServices.Architecture.X64,
+            sap2000Installed: true,
+            productVersion: "26.2.0.3006",
+            oapiVersion: 2.006);
+        Assert(verified.Status == Sap2000CompatibilityStatus.VERIFIED, $"Expected VERIFIED, got {verified.Status}");
+        Assert(verified.IsRemoteApiDisabledInV26, "Remote API must be flagged disabled in v26+.");
+
+        var unsupportedOs = Sap2000CompatibilityPolicy.Evaluate(
+            isWindows: false,
+            System.Runtime.InteropServices.Architecture.X64,
+            sap2000Installed: false,
+            productVersion: null,
+            oapiVersion: null);
+        Assert(unsupportedOs.Status == Sap2000CompatibilityStatus.UNSUPPORTED, "Non-Windows must be UNSUPPORTED.");
+
+        var oldOapi = Sap2000CompatibilityPolicy.Evaluate(
+            isWindows: true,
+            System.Runtime.InteropServices.Architecture.X64,
+            sap2000Installed: true,
+            productVersion: "26.2.0.3006",
+            oapiVersion: 1.9);
+        Assert(oldOapi.Status == Sap2000CompatibilityStatus.UNSUPPORTED, "Old OAPI < 2.006 must be UNSUPPORTED.");
+    }
+
+    private static void TestOwnershipGuardNeverExitsUserOwnedSessions()
+    {
+        Assert(!Sap2000OwnershipGuard.ShouldCallApplicationExit(Sap2000SessionOwnership.None), "None must not call ApplicationExit.");
+        Assert(!Sap2000OwnershipGuard.ShouldCallApplicationExit(Sap2000SessionOwnership.AttachedUserOwned), "AttachedUserOwned must NEVER call ApplicationExit.");
+        Assert(Sap2000OwnershipGuard.ShouldCallApplicationExit(Sap2000SessionOwnership.CempLaunchedOwned), "CempLaunchedOwned must call ApplicationExit.");
+    }
+
+    private static void TestAsyncIpcHandlesHealthAndStatusQuery()
+    {
+        var engine = new Sap2000WorkerEngine(new MockSap2000Session());
+        var frames = new[]
+        {
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-1","message":{"kind":"host_handshake","body":{"expected_worker_id":"cemp-sap2000-worker","host_protocol_range":{"protocol_id":"cemp.worker.ipc","major":1,"min_minor":0,"max_minor":1},"supported_features":["cemp.artifact_transport.v1"],"max_frame_bytes":1048576}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-2","message":{"kind":"health_query","body":{}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-3","operation_id":"op-unknown-1","message":{"kind":"operation_status_query","body":{"capability_id":"cemp.sap2000.analysis.run.v1"}}}""",
+            """{"protocol_version":{"protocol_id":"cemp.worker.ipc","major":1,"minor":1,"patch":0},"correlation_id":"c-4","message":{"kind":"shutdown_request","body":{"reason":"test","grace_period_ms":500}}}""",
+        };
+
+        using var reader = new StringReader(string.Join('\n', frames) + "\n");
+        using var writer = new StringWriter();
+        var exitCode = engine.RunLoop(reader, writer);
+        Assert(exitCode == 0, $"Expected exitCode 0, got {exitCode}");
+
+        var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert(lines.Length == 4, $"Expected 4 response frames, got {lines.Length}");
+        var statusMsg = JsonNode.Parse(lines[2])!.AsObject()["message"]!.AsObject();
+        Assert(statusMsg["kind"]!.GetValue<string>() == "operation_status_response", "Expected operation_status_response.");
+        Assert(statusMsg["body"]!["state"]!.GetValue<string>() == "uncertain", "Unknown operation_id must report uncertain.");
     }
 
     private static void TestAllSixteenEUnitsPresetsRoundTripAndRejectInvalid()

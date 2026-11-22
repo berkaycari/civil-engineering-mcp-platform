@@ -17,14 +17,35 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sap2000HealthParams {
     #[serde(default)]
     pub include_com_probe: bool,
+    /// When `true`, attempts read-only COM ROT attach (`GetObject` / `GetObjectProcess`) to an already-running SAP2000 instance.
+    #[serde(default)]
+    pub attach_to_running: bool,
+    /// Optional explicit `SAP2000.exe` process ID when `attach_to_running` is `true`.
+    #[serde(default)]
+    pub process_id: Option<i32>,
+    /// Verifies `Helper.GetOAPIVersionNumber()` on the STA COM dispatcher without launching SAP2000.
+    #[serde(default = "default_true")]
+    pub verify_oapi_version: bool,
     /// Must be explicitly `true` to enable offline mock contract mode (`is_mock_data: true`).
     #[serde(default)]
     pub allow_mock_host: bool,
+}
+
+impl Default for Sap2000HealthParams {
+    fn default() -> Self {
+        Self {
+            include_com_probe: false,
+            attach_to_running: false,
+            process_id: None,
+            verify_oapi_version: true,
+            allow_mock_host: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -33,6 +54,12 @@ pub struct Sap2000ModelInspectParams {
     pub model_file: String,
     #[serde(default = "default_unit_preset")]
     pub unit_preset: Sap2000UnitPreset,
+    /// When `true`, attaches read-only to a running SAP2000 instance instead of launching an isolated scratch instance.
+    #[serde(default)]
+    pub attach_to_running: bool,
+    /// Optional explicit `SAP2000.exe` process ID when `attach_to_running` is `true`.
+    #[serde(default)]
+    pub process_id: Option<i32>,
     #[serde(default)]
     pub allow_mock_host: bool,
 }
@@ -137,7 +164,7 @@ async fn run_sap2000_capability(
                 approved: false,
                 approval_reference: None,
             },
-            timeout_ms: 15_000,
+            timeout_ms: 60_000,
             payload,
         })
         .await
@@ -171,7 +198,12 @@ pub async fn handle_sap2000_health_with_slot(
         params.allow_mock_host,
         CAP_SAP2000_HEALTH,
         PermissionScope::ReadOnly,
-        json!({ "include_com_probe": params.include_com_probe }),
+        json!({
+            "include_com_probe": params.include_com_probe,
+            "attach_to_running": params.attach_to_running,
+            "process_id": params.process_id,
+            "verify_oapi_version": params.verify_oapi_version,
+        }),
     )
     .await
 }
@@ -186,6 +218,14 @@ pub async fn handle_sap2000_model_inspect_with_slot(
         .as_str()
         .unwrap_or("kn_meter_c")
         .to_string();
+    let resolved_model_file = if !params.allow_mock_host && !params.attach_to_running {
+        let safe =
+            cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
+        safe.to_string_lossy().to_string()
+    } else {
+        params.model_file.clone()
+    };
     run_sap2000_capability(
         workspace,
         slot,
@@ -193,8 +233,10 @@ pub async fn handle_sap2000_model_inspect_with_slot(
         CAP_SAP2000_MODEL_INSPECT,
         PermissionScope::ReadOnly,
         json!({
-            "model_file": params.model_file,
+            "model_file": resolved_model_file,
             "unit_preset": unit_str,
+            "attach_to_running": params.attach_to_running,
+            "process_id": params.process_id,
         }),
     )
     .await

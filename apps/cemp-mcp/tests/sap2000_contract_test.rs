@@ -26,6 +26,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         &Sap2000HealthParams {
             include_com_probe: true,
             allow_mock_host: false,
+            ..Default::default()
         },
     )
     .await
@@ -44,6 +45,8 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             &Sap2000ModelInspectParams {
                 model_file: "tower.sdb".to_string(),
                 unit_preset: Sap2000UnitPreset::KnMeterC,
+                attach_to_running: false,
+                process_id: None,
                 allow_mock_host: false,
             },
         )
@@ -56,6 +59,10 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     } else {
         assert_eq!(health["sap2000_installed"], true);
         assert_eq!(health["status"], "available");
+        assert!(
+            health["oapi_version"].as_f64().unwrap_or(0.0) >= 2.006,
+            "expected OAPI >= 2.006, got: {health}"
+        );
 
         if cfg!(windows) {
             let sys = detect_system_info(&SystemEnvironment, ws.path());
@@ -66,22 +73,39 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             );
         }
 
-        let err = handle_sap2000_model_inspect_with_slot(
+        let err_missing = handle_sap2000_model_inspect_with_slot(
             ws.path(),
             &live_slot,
             &Sap2000ModelInspectParams {
-                model_file: "tower.sdb".to_string(),
+                model_file: "nonexistent_tower.sdb".to_string(),
                 unit_preset: Sap2000UnitPreset::KnMeterC,
+                attach_to_running: false,
+                process_id: None,
                 allow_mock_host: false,
             },
         )
         .await
-        .expect_err(
-            "live model inspect must fail closed until SAP-1/SAP-2 live automation is implemented",
-        );
+        .expect_err("missing .sdb must fail closed");
         assert!(
-            err.contains("SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED"),
-            "unexpected err: {err}"
+            err_missing.contains("SAP2000_MODEL_FILE_NOT_FOUND"),
+            "unexpected err: {err_missing}"
+        );
+
+        let err_analysis = handle_sap2000_analysis_preview_with_slot(
+            ws.path(),
+            &live_slot,
+            &Sap2000AnalysisPreviewParams {
+                model_file: "tower.sdb".to_string(),
+                load_cases: Some(vec!["DEAD".to_string()]),
+                dry_run: true,
+                allow_mock_host: false,
+            },
+        )
+        .await
+        .expect_err("live analysis must fail closed until SAP-3");
+        assert!(
+            err_analysis.contains("SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED"),
+            "unexpected err: {err_analysis}"
         );
     }
     live_slot.shutdown("live test done").await;
@@ -94,6 +118,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         &Sap2000HealthParams {
             include_com_probe: false,
             allow_mock_host: true,
+            ..Default::default()
         },
     )
     .await
@@ -107,6 +132,8 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         &Sap2000ModelInspectParams {
             model_file: "tower.sdb".to_string(),
             unit_preset: Sap2000UnitPreset::KnMeterC,
+            attach_to_running: false,
+            process_id: None,
             allow_mock_host: true,
         },
     )
@@ -122,6 +149,8 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         &Sap2000ModelInspectParams {
             model_file: "tower.sdb".to_string(),
             unit_preset: Sap2000UnitPreset::KnCmC,
+            attach_to_running: false,
+            process_id: None,
             allow_mock_host: true,
         },
     )
@@ -135,6 +164,8 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         &Sap2000ModelInspectParams {
             model_file: "tower.sdb".to_string(),
             unit_preset: Sap2000UnitPreset::LbInF,
+            attach_to_running: false,
+            process_id: None,
             allow_mock_host: true,
         },
     )
@@ -178,4 +209,71 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     assert!(!results["frame_forces"].as_array().unwrap().is_empty());
 
     mock_slot.shutdown("mock test done").await;
+}
+
+#[tokio::test]
+#[ignore = "live SAP2000 OAPI runtime smoke test; launches isolated headless SAP2000 on scratch copy of Example 1-001.sdb"]
+async fn sap1_live_oapi_health_and_isolated_sdb_metadata_smoke() {
+    if !cfg!(windows) || locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+
+    let sample_sdb = std::path::Path::new(r"D:\Verification\Analysis Examples\Example 1-001.sdb");
+    if !sample_sdb.is_file() {
+        return;
+    }
+
+    let ws = tempfile::tempdir().expect("tempdir");
+    let scratch_name = "Example_1_001.sdb";
+    std::fs::copy(sample_sdb, ws.path().join(scratch_name)).expect("copy sample sdb");
+
+    let slot = PersistentWorkerSlot::new();
+    let health = handle_sap2000_health_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000HealthParams {
+            include_com_probe: true,
+            attach_to_running: true,
+            process_id: None,
+            verify_oapi_version: true,
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("live SAP2000 health probe");
+    println!(
+        "SAP-1 LIVE HEALTH: {}",
+        serde_json::to_string_pretty(&health).unwrap()
+    );
+    assert_eq!(health["is_mock_data"], false);
+    assert_eq!(health["sap2000_installed"], true);
+    assert_eq!(health["compatibility_status"], "VERIFIED");
+    assert!(health["oapi_version"].as_f64().unwrap_or(0.0) >= 2.006);
+
+    let inspect = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ModelInspectParams {
+            model_file: scratch_name.to_string(),
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            attach_to_running: false,
+            process_id: None,
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("live isolated SAP2000 model inspect");
+    println!(
+        "SAP-1 LIVE INSPECT: {}",
+        serde_json::to_string_pretty(&inspect).unwrap()
+    );
+    assert_eq!(inspect["is_mock_data"], false);
+    assert_eq!(inspect["session_ownership"], "CempLaunchedOwned");
+    assert_eq!(inspect["program_level"], "Ultimate");
+    assert_eq!(inspect["database_eunits_code"], 3);
+    assert_eq!(inspect["sap2000_eunits_code"], 6);
+    assert!(inspect["oapi_version"].as_f64().unwrap_or(0.0) >= 2.006);
+    assert!(inspect["joint_count"].as_i64().unwrap_or(0) > 0);
+
+    slot.shutdown("sap1 live smoke done").await;
 }

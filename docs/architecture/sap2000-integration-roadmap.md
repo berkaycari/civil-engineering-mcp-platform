@@ -627,7 +627,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Establishes verified `ProgramLevel` (confirming nonlinear/time-history entitlements) and safe session foundation. |
 | **Risks** | COM load/ALC mismatch between `.NET 10` worker and `.NETStandard 2.0` `SAP2000v1.dll`; splash/dialog hang on startup (`ApplicationStart` timeout handling). |
 | **Exit criteria** | Live `cemp_sap2000_health` passes Levels 1–5; `ProgramLevel` documented; zero leaked processes/RCWs. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-1 Acceptance Record](../milestones/SAP-1-acceptance-record.md) |
 
 ### Milestone SAP-2 — Read-Only Model Inspection & `ExtendedStructuralModel` Mapping
 | Field | Specification |

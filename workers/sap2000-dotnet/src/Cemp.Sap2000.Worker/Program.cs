@@ -11,7 +11,17 @@ public static class Program
             ? new MockSap2000Session()
             : new StaComSap2000Session();
 
-        var engine = new Sap2000WorkerEngine(session);
-        return engine.RunLoop(Console.In, Console.Out);
+        try
+        {
+            var engine = new Sap2000WorkerEngine(session);
+            return engine.RunLoop(Console.In, Console.Out);
+        }
+        finally
+        {
+            if (session is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        }
     }
 }

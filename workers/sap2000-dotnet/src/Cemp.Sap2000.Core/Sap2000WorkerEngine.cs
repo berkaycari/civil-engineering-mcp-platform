@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,7 +8,21 @@ namespace Cemp.Sap2000.Core;
 
 public sealed class Sap2000WorkerEngine
 {
+    private sealed class TrackedOperation
+    {
+        public required string CapabilityId { get; init; }
+        public required bool MayHaveSideEffects { get; init; }
+        public string State { get; set; } = "running";
+        public string VerificationLevel { get; set; } = "Called";
+        public string? Detail { get; set; }
+    }
+
     private readonly ISap2000Session _session;
+    private readonly object _outputLock = new();
+    private readonly SemaphoreSlim _singleFlightGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, TrackedOperation> _operations = new();
+    private readonly List<Task> _inFlightTasks = [];
+    private readonly object _taskListLock = new();
     private int _negotiatedMaxFrameBytes = Sap2000ProtocolConstants.DefaultMaxFrameBytes;
     private int _negotiatedMinor = Sap2000ProtocolConstants.IpcMinor;
 
@@ -74,6 +89,8 @@ public sealed class Sap2000WorkerEngine
                 case "handshake_rejection":
                     return 2;
                 case "health_query":
+                {
+                    var activeCount = _operations.Values.Count(o => o.State == "running");
                     WriteEnvelope(output, MakeEnvelope(corrId, null, new JsonObject
                     {
                         ["kind"] = "health_response",
@@ -85,28 +102,88 @@ public sealed class Sap2000WorkerEngine
                                 ["state"] = "healthy",
                                 ["detail"] = _session.IsMockMode
                                     ? "SAP2000 worker ready (mock host mode)"
-                                    : "SAP2000 worker ready (live COM probe mode)",
+                                    : "SAP2000 worker ready (persistent STA OAPI mode)",
                             },
-                            ["active_operations"] = 0,
+                            ["active_operations"] = activeCount,
                         },
                     }));
                     break;
+                }
                 case "operation_request":
-                    HandleOperationRequest(output, corrId, opId, body);
+                {
+                    var task = Task.Run(() => HandleOperationRequest(output, corrId, opId, body));
+                    lock (_taskListLock)
+                    {
+                        _inFlightTasks.RemoveAll(t => t.IsCompleted);
+                        _inFlightTasks.Add(task);
+                    }
                     break;
+                }
+                case "operation_status_query":
+                {
+                    var capId = body["capability_id"]?.GetValue<string>() ?? "";
+                    if (!string.IsNullOrEmpty(opId) && _operations.TryGetValue(opId, out var tracked))
+                    {
+                        WriteEnvelope(output, MakeEnvelope(corrId, opId, new JsonObject
+                        {
+                            ["kind"] = "operation_status_response",
+                            ["body"] = new JsonObject
+                            {
+                                ["capability_id"] = tracked.CapabilityId,
+                                ["state"] = tracked.State,
+                                ["verification_level"] = tracked.VerificationLevel,
+                                ["detail"] = tracked.Detail ?? $"Operation state: {tracked.State}",
+                            },
+                        }));
+                    }
+                    else
+                    {
+                        WriteEnvelope(output, MakeEnvelope(corrId, opId, new JsonObject
+                        {
+                            ["kind"] = "operation_status_response",
+                            ["body"] = new JsonObject
+                            {
+                                ["capability_id"] = capId,
+                                ["state"] = "uncertain",
+                                ["verification_level"] = "Documented",
+                                ["detail"] = "Operation ID is unknown to this worker instance; reconciliation required.",
+                            },
+                        }));
+                    }
+                    break;
+                }
                 case "cancellation_request":
+                {
+                    var sideEffects = false;
+                    var state = "cancelled";
+                    var detail = "SAP2000 operation cancelled";
+                    if (!string.IsNullOrEmpty(opId) && _operations.TryGetValue(opId, out var tracked))
+                    {
+                        sideEffects = tracked.MayHaveSideEffects;
+                        if (tracked.State == "running")
+                        {
+                            state = tracked.MayHaveSideEffects ? "uncertain" : "cancelled";
+                            tracked.State = state;
+                            detail = tracked.MayHaveSideEffects
+                                ? "Cancellation requested while COM operation may already be executing; reconciliation required."
+                                : "Read-only SAP2000 operation cancellation acknowledged.";
+                        }
+                    }
+
                     WriteEnvelope(output, MakeEnvelope(corrId, opId, new JsonObject
                     {
                         ["kind"] = "cancellation_ack",
                         ["body"] = new JsonObject
                         {
-                            ["state"] = "cancelled",
-                            ["external_side_effects_possible"] = false,
-                            ["detail"] = "SAP2000 operation cancelled",
+                            ["state"] = state,
+                            ["external_side_effects_possible"] = sideEffects,
+                            ["detail"] = detail,
                         },
                     }));
                     break;
+                }
                 case "shutdown_request":
+                    WaitInFlightTasks();
                     WriteEnvelope(output, MakeEnvelope(corrId, null, new JsonObject
                     {
                         ["kind"] = "shutdown_ack",
@@ -122,7 +199,22 @@ public sealed class Sap2000WorkerEngine
                     break;
             }
         }
+
+        WaitInFlightTasks();
         return 0;
+    }
+
+    private void WaitInFlightTasks()
+    {
+        Task[] pending;
+        lock (_taskListLock)
+        {
+            pending = _inFlightTasks.Where(t => !t.IsCompleted).ToArray();
+        }
+        if (pending.Length > 0)
+        {
+            Task.WaitAll(pending, TimeSpan.FromSeconds(5));
+        }
     }
 
     private void HandleHostHandshake(TextWriter output, string corrId, JsonObject body)
@@ -183,15 +275,35 @@ public sealed class Sap2000WorkerEngine
         }
 
         var payloadJson = payloadNode?.ToJsonString() ?? "{}";
+        var mayHaveSideEffects = string.Equals(capId, Sap2000ProtocolConstants.CapAnalysisPreview, StringComparison.Ordinal);
+        TrackedOperation? tracked = null;
+        if (!string.IsNullOrEmpty(opId))
+        {
+            tracked = new TrackedOperation
+            {
+                CapabilityId = capId,
+                MayHaveSideEffects = mayHaveSideEffects,
+            };
+            _operations[opId] = tracked;
+        }
 
+        _singleFlightGate.Wait();
         try
         {
             var dataNode = DispatchCapability(capId, payloadJson);
+            var verLevel = dataNode["verification_level"]?.GetValue<string>() ?? "ContractVerified";
+            if (tracked is not null)
+            {
+                tracked.State = "succeeded";
+                tracked.VerificationLevel = verLevel;
+                tracked.Detail = "Operation completed.";
+            }
+
             var respBody = new JsonObject
             {
                 ["capability_id"] = capId,
                 ["state"] = "succeeded",
-                ["verification_level"] = "ContractVerified",
+                ["verification_level"] = verLevel,
                 ["data"] = dataNode,
             };
 
@@ -228,11 +340,27 @@ public sealed class Sap2000WorkerEngine
         }
         catch (Sap2000BlockedException ex)
         {
+            if (tracked is not null)
+            {
+                tracked.State = "failed";
+                tracked.VerificationLevel = "Called";
+                tracked.Detail = ex.Message;
+            }
             WriteFailedOp(output, corrId, opId, capId, "Called", ex.ErrorCode, ex.Message);
         }
         catch (Exception ex)
         {
+            if (tracked is not null)
+            {
+                tracked.State = "failed";
+                tracked.VerificationLevel = "Called";
+                tracked.Detail = ex.Message;
+            }
             WriteFailedOp(output, corrId, opId, capId, "Called", "ERR_SAP2000_OPERATION_FAILED", ex.Message);
+        }
+        finally
+        {
+            _singleFlightGate.Release();
         }
     }
 
@@ -339,7 +467,7 @@ public sealed class Sap2000WorkerEngine
         ["platform_constraints"] = new JsonArray(),
     };
 
-    private static void WriteFailedOp(TextWriter output, string corrId, string? opId, string capId, string verLevel, string code, string msg)
+    private void WriteFailedOp(TextWriter output, string corrId, string? opId, string capId, string verLevel, string code, string msg)
     {
         WriteEnvelope(output, MakeEnvelope(corrId, opId, new JsonObject
         {
@@ -392,9 +520,13 @@ public sealed class Sap2000WorkerEngine
         return env;
     }
 
-    private static void WriteEnvelope(TextWriter output, JsonObject envelope)
+    private void WriteEnvelope(TextWriter output, JsonObject envelope)
     {
-        output.WriteLine(envelope.ToJsonString());
-        output.Flush();
+        var line = envelope.ToJsonString();
+        lock (_outputLock)
+        {
+            output.WriteLine(line);
+            output.Flush();
+        }
     }
 }
