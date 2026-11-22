@@ -340,12 +340,15 @@ pub async fn handle_sap2000_model_inspect_with_slot(
     } else {
         params.model_file.clone()
     };
-    let mut raw = run_sap2000_capability(
+    let mut raw = run_sap2000_capability_ext(
         workspace,
         slot,
         params.allow_mock_host,
         CAP_SAP2000_MODEL_INSPECT,
         PermissionScope::ReadOnly,
+        false,
+        None,
+        180_000,
         json!({
             "model_file": resolved_model_file,
             "unit_preset": unit_str,
