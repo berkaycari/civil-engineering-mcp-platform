@@ -1300,7 +1300,18 @@ fn restore_or_cleanup_target_sdb(
     }
 }
 
-fn verify_model_readback_against_spec(
+fn approx_eq_rel_or_abs(actual: f64, expected: f64, rel_tol: f64, abs_tol: f64) -> bool {
+    if !actual.is_finite() || !expected.is_finite() {
+        return false;
+    }
+    let scale = expected.abs().max(actual.abs());
+    (actual - expected).abs() <= abs_tol.max(rel_tol * scale)
+}
+
+/// Verifies a readback [`Sap2000RawModelSnapshot`] against the requested build `spec`,
+/// validating counts, joint coordinates, restraints, nodal masses, frame endpoints & sections,
+/// area vertices & sections, and isotropic/orthotropic material constants in SI units.
+pub fn verify_sap2000_model_readback_against_spec(
     snapshot: &cemp_structural::Sap2000RawModelSnapshot,
     spec: &cemp_structural::Sap2000ModelBuildSpec,
     tol_m: f64,
@@ -1327,6 +1338,16 @@ fn verify_model_readback_against_spec(
         ));
     }
 
+    let f =
+        cemp_structural::Sap2000UnitPreset::from_sap2000_eunits_code(snapshot.present_eunits_code)
+            .ok_or_else(|| {
+                format!(
+                    "unsupported SAP2000 readback unit code {}",
+                    snapshot.present_eunits_code
+                )
+            })?
+            .si_factors();
+
     let read_joints: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawJoint> = snapshot
         .joints
         .iter()
@@ -1337,9 +1358,9 @@ fn verify_model_readback_against_spec(
         let actual = read_joints
             .get(expected.name.as_str())
             .ok_or_else(|| format!("missing readback joint '{}'", expected.name))?;
-        let dx = actual.x - expected.x;
-        let dy = actual.y - expected.y;
-        let dz = actual.z - expected.z;
+        let dx = actual.x * f.length_to_m - expected.x;
+        let dy = actual.y * f.length_to_m - expected.y;
+        let dz = actual.z * f.length_to_m - expected.z;
         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
         if !dist.is_finite() || dist > tol_m {
             return Err(format!(
@@ -1347,7 +1368,201 @@ fn verify_model_readback_against_spec(
                 expected.name, dist, tol_m
             ));
         }
+        if actual.restraint != expected.restraint {
+            return Err(format!(
+                "joint '{}' restraint mismatch (expected {:?}, readback {:?})",
+                expected.name, expected.restraint, actual.restraint
+            ));
+        }
+        for (axis_idx, &exp_m) in expected.mass[0..3].iter().enumerate() {
+            let act_m = actual.mass[axis_idx] * f.mass_to_kg;
+            if !approx_eq_rel_or_abs(act_m, exp_m, 1.0e-3, 1.0e-9) {
+                return Err(format!(
+                    "joint '{}' translational mass[{}] mismatch (expected {:.6e} kg, readback {:.6e} kg)",
+                    expected.name, axis_idx, exp_m, act_m
+                ));
+            }
+        }
         max_coord_error_m = max_coord_error_m.max(dist);
+    }
+
+    let read_frames: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawFrame> = snapshot
+        .frames
+        .iter()
+        .map(|fr| (fr.name.as_str(), fr))
+        .collect();
+    for expected in &spec.frames {
+        let actual = read_frames
+            .get(expected.name.as_str())
+            .ok_or_else(|| format!("missing readback frame '{}'", expected.name))?;
+        if actual.point1 != expected.point1 || actual.point2 != expected.point2 {
+            return Err(format!(
+                "frame '{}' connectivity mismatch (expected ({}, {}), readback ({}, {}))",
+                expected.name, expected.point1, expected.point2, actual.point1, actual.point2
+            ));
+        }
+        if actual.section_name != expected.section_name {
+            return Err(format!(
+                "frame '{}' section mismatch (expected '{}', readback '{}')",
+                expected.name, expected.section_name, actual.section_name
+            ));
+        }
+    }
+
+    let read_areas: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawArea> = snapshot
+        .areas
+        .iter()
+        .map(|a| (a.name.as_str(), a))
+        .collect();
+    for expected in &spec.areas {
+        let actual = read_areas
+            .get(expected.name.as_str())
+            .ok_or_else(|| format!("missing readback area '{}'", expected.name))?;
+        if actual.point_names.len() != expected.point_names.len() {
+            return Err(format!(
+                "area '{}' vertex count mismatch (expected {}, readback {})",
+                expected.name,
+                expected.point_names.len(),
+                actual.point_names.len()
+            ));
+        }
+        let exp_set: std::collections::BTreeSet<&str> =
+            expected.point_names.iter().map(String::as_str).collect();
+        let act_set: std::collections::BTreeSet<&str> =
+            actual.point_names.iter().map(String::as_str).collect();
+        if act_set != exp_set {
+            return Err(format!(
+                "area '{}' connectivity mismatch (expected {:?}, readback {:?})",
+                expected.name, expected.point_names, actual.point_names
+            ));
+        }
+        if actual.property_name != expected.property_name {
+            return Err(format!(
+                "area '{}' section mismatch (expected '{}', readback '{}')",
+                expected.name, expected.property_name, actual.property_name
+            ));
+        }
+    }
+
+    let read_materials: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawMaterial> =
+        snapshot
+            .materials
+            .iter()
+            .map(|m| (m.name.as_str(), m))
+            .collect();
+    for expected in &spec.materials {
+        let actual = read_materials
+            .get(expected.name.as_str())
+            .ok_or_else(|| format!("missing readback material '{}'", expected.name))?;
+        if actual.sym_type != expected.sym_type {
+            return Err(format!(
+                "material '{}' sym_type mismatch (expected {}, readback {})",
+                expected.name, expected.sym_type, actual.sym_type
+            ));
+        }
+        let act_gamma = actual.unit_weight * f.unit_weight_to_nm3;
+        if !approx_eq_rel_or_abs(act_gamma, expected.unit_weight, 1.0e-3, 1.0e-3) {
+            return Err(format!(
+                "material '{}' unit_weight mismatch (expected {:.4e} N/m3, readback {:.4e} N/m3)",
+                expected.name, expected.unit_weight, act_gamma
+            ));
+        }
+        if expected.sym_type == 0 {
+            let exp_e = expected
+                .e
+                .ok_or_else(|| format!("spec material '{}' missing isotropic E", expected.name))?;
+            let act_e = actual.e.ok_or_else(|| {
+                format!("readback material '{}' missing isotropic E", expected.name)
+            })? * f.stress_to_pa;
+            if !approx_eq_rel_or_abs(act_e, exp_e, 1.0e-3, 1.0e-3) {
+                return Err(format!(
+                    "material '{}' isotropic E mismatch (expected {:.4e} Pa, readback {:.4e} Pa)",
+                    expected.name, exp_e, act_e
+                ));
+            }
+            let exp_nu = expected
+                .nu
+                .ok_or_else(|| format!("spec material '{}' missing isotropic nu", expected.name))?;
+            let act_nu = actual.nu.ok_or_else(|| {
+                format!("readback material '{}' missing isotropic nu", expected.name)
+            })?;
+            if !approx_eq_rel_or_abs(act_nu, exp_nu, 1.0e-3, 1.0e-6) {
+                return Err(format!(
+                    "material '{}' isotropic nu mismatch (expected {:.6}, readback {:.6})",
+                    expected.name, exp_nu, act_nu
+                ));
+            }
+        } else if expected.sym_type == 1 {
+            let exp_eo = expected
+                .e_ortho
+                .ok_or_else(|| format!("spec material '{}' missing e_ortho", expected.name))?;
+            let act_eo = actual
+                .e_ortho
+                .ok_or_else(|| format!("readback material '{}' missing e_ortho", expected.name))?;
+            let exp_go = expected
+                .g_ortho
+                .ok_or_else(|| format!("spec material '{}' missing g_ortho", expected.name))?;
+            let act_go = actual
+                .g_ortho
+                .ok_or_else(|| format!("readback material '{}' missing g_ortho", expected.name))?;
+            let exp_nuo = expected
+                .nu_ortho
+                .ok_or_else(|| format!("spec material '{}' missing nu_ortho", expected.name))?;
+            let act_nuo = actual
+                .nu_ortho
+                .ok_or_else(|| format!("readback material '{}' missing nu_ortho", expected.name))?;
+            for i in 0..3 {
+                let ae = act_eo[i] * f.stress_to_pa;
+                if !approx_eq_rel_or_abs(ae, exp_eo[i], 1.0e-3, 1.0e-3) {
+                    return Err(format!(
+                        "material '{}' orthotropic E[{}] mismatch (expected {:.4e} Pa, readback {:.4e} Pa)",
+                        expected.name, i + 1, exp_eo[i], ae
+                    ));
+                }
+                let ag = act_go[i] * f.stress_to_pa;
+                if !approx_eq_rel_or_abs(ag, exp_go[i], 1.0e-3, 1.0e-3) {
+                    return Err(format!(
+                        "material '{}' orthotropic G[{}] mismatch (expected {:.4e} Pa, readback {:.4e} Pa)",
+                        expected.name, i + 1, exp_go[i], ag
+                    ));
+                }
+                if !approx_eq_rel_or_abs(act_nuo[i], exp_nuo[i], 1.0e-3, 1.0e-6) {
+                    return Err(format!(
+                        "material '{}' orthotropic nu[{}] mismatch (expected {:.6}, readback {:.6})",
+                        expected.name, i + 1, exp_nuo[i], act_nuo[i]
+                    ));
+                }
+            }
+        }
+    }
+
+    if !spec.mass_sources.is_empty() {
+        let read_ms: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawMassSource> =
+            snapshot
+                .mass_sources
+                .iter()
+                .map(|m| (m.name.as_str(), m))
+                .collect();
+        for expected in &spec.mass_sources {
+            let actual = read_ms
+                .get(expected.name.as_str())
+                .ok_or_else(|| format!("missing readback mass_source '{}'", expected.name))?;
+            if actual.mass_from_elements != expected.mass_from_elements
+                || actual.mass_from_masses != expected.mass_from_masses
+                || actual.mass_from_loads != expected.mass_from_loads
+            {
+                return Err(format!(
+                    "mass_source '{}' flag mismatch (expected elems={},masses={},loads={}; readback {},{},{})",
+                    expected.name,
+                    expected.mass_from_elements,
+                    expected.mass_from_masses,
+                    expected.mass_from_loads,
+                    actual.mass_from_elements,
+                    actual.mass_from_masses,
+                    actual.mass_from_loads
+                ));
+            }
+        }
     }
 
     let mut rounded_joints: Vec<(String, i64, i64, i64)> = read_joints
@@ -1355,9 +1570,9 @@ fn verify_model_readback_against_spec(
         .map(|(name, j)| {
             (
                 name.to_string(),
-                (j.x * 1_000_000.0).round() as i64,
-                (j.y * 1_000_000.0).round() as i64,
-                (j.z * 1_000_000.0).round() as i64,
+                (j.x * f.length_to_m * 1_000_000.0).round() as i64,
+                (j.y * f.length_to_m * 1_000_000.0).round() as i64,
+                (j.z * f.length_to_m * 1_000_000.0).round() as i64,
             )
         })
         .collect();
@@ -1372,6 +1587,14 @@ fn verify_model_readback_against_spec(
     .to_string();
     let readback_hash = format!("{:x}", Sha256::digest(hash_payload.as_bytes()));
     Ok((readback_hash, max_coord_error_m))
+}
+
+fn verify_model_readback_against_spec(
+    snapshot: &cemp_structural::Sap2000RawModelSnapshot,
+    spec: &cemp_structural::Sap2000ModelBuildSpec,
+    tol_m: f64,
+) -> Result<(String, f64), String> {
+    verify_sap2000_model_readback_against_spec(snapshot, spec, tol_m)
 }
 
 pub async fn handle_sap2000_model_apply_with_slot(

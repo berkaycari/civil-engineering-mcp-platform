@@ -23,7 +23,8 @@ public static class Program
         TestMockModelInspectIncludesSnapshot();
         TestProgramLevelNonlinearGating();
         TestMockRsModelApplyRoundtrip();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 12 tests passed.");
+        TestBuilderFailClosedSpecValidation();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 13 tests passed.");
         return 0;
     }
 
@@ -310,6 +311,123 @@ public static class Program
         var resp = mock.ApplyModel(req);
         Assert(resp.RsCaseCount == 1, $"Expected RsCaseCount=1, got {resp.RsCaseCount}");
         Assert(resp.IsMockData, "Mock ApplyModel must set IsMockData=true.");
+    }
+
+    private static void TestBuilderFailClosedSpecValidation()
+    {
+        static void AssertBlocked(Sap2000ModelBuildSpecDto badSpec, string expectedCode)
+        {
+            try
+            {
+                Sap2000ModelBuilder.ValidateBuildSpec(badSpec);
+                throw new InvalidOperationException($"Expected Sap2000BlockedException ({expectedCode}), but validation succeeded.");
+            }
+            catch (Sap2000BlockedException ex)
+            {
+                Assert(ex.ErrorCode == expectedCode, $"Expected error code '{expectedCode}', got '{ex.ErrorCode}': {ex.Message}");
+            }
+        }
+
+        // 1. Orthotropic missing GOrtho -> blocked (no isotropic/steel fallback)
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            Materials = [new Sap2000MaterialDto
+            {
+                Name = "BALSA_ORTHO",
+                MatType = "Other",
+                SymType = 1,
+                UnitWeight = 1500.0,
+                MassDensity = 150.0,
+                EOrtho = [3.2e9, 1.6e8, 9.0e7],
+                NuOrtho = [0.3, 0.28, 0.24],
+                GOrtho = null,
+            }],
+        }, "SAP2000_INCOMPLETE_ORTHOTROPIC_MATERIAL");
+
+        // 2. Isotropic missing E -> blocked (no 2.1e11 steel fallback)
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            Materials = [new Sap2000MaterialDto
+            {
+                Name = "BALSA_MISSING_E",
+                MatType = "Other",
+                SymType = 0,
+                UnitWeight = 1500.0,
+                MassDensity = 150.0,
+                E = null,
+                Nu = 0.3,
+            }],
+        }, "SAP2000_INCOMPLETE_ISOTROPIC_MATERIAL");
+
+        // 3. TH function with non-increasing timestamp -> blocked
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            ThFunctions = [new Sap2000BuildThFuncDto
+            {
+                Name = "DUP_TIME",
+                TimesS = [0.0, 0.005, 0.005],
+                ValuesMps2 = [0.0, 1.0, 0.5],
+            }],
+        }, "SAP2000_INVALID_TH_FUNCTION");
+
+        // 4. TH case with non-positive dt -> blocked
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            ThCases = [new Sap2000BuildThCaseDto
+            {
+                Name = "TH_BAD_DT",
+                ThFuncName = "KYH1",
+                DirectionDof = "U1",
+                ScaleFactor = 1.0,
+                NumSteps = 100,
+                StepSizeS = 0.0,
+            }],
+        }, "SAP2000_INVALID_TH_CASE");
+
+        // 5. Decoupled MassFromElements=false + MassFromMasses=true -> blocked (CSI UI/OAPI couples both)
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            MassSources = [new Sap2000MassSourceDto
+            {
+                Name = "MSSSRC1",
+                MassFromElements = false,
+                MassFromMasses = true,
+                MassFromLoads = false,
+                IsDefault = true,
+                Loads = [],
+            }],
+        }, "SAP2000_UNSUPPORTED_DECOUPLED_MASS_SOURCE");
+
+        // 5. Valid complete orthotropic + TH spec passes
+        Sap2000ModelBuilder.ValidateBuildSpec(new Sap2000ModelBuildSpecDto
+        {
+            Materials = [new Sap2000MaterialDto
+            {
+                Name = "BALSA_ORTHO",
+                MatType = "Other",
+                SymType = 1,
+                UnitWeight = 1471.0,
+                MassDensity = 150.0,
+                EOrtho = [3.2e9, 1.6e8, 9.0e7],
+                NuOrtho = [0.3, 0.28, 0.24],
+                GOrtho = [1.8e8, 1.6e8, 4.5e7],
+            }],
+            ThFunctions = [new Sap2000BuildThFuncDto
+            {
+                Name = "SYN_EQ",
+                TimesS = [0.0, 0.005, 0.010],
+                ValuesMps2 = [0.0, 1.5, -0.8],
+            }],
+            ThCases = [new Sap2000BuildThCaseDto
+            {
+                Name = "TH-SYN",
+                ThFuncName = "SYN_EQ",
+                DirectionDof = "U1",
+                ScaleFactor = 1.0,
+                NumSteps = 2,
+                StepSizeS = 0.005,
+            }],
+        });
     }
 
     private static void Assert(bool cond, string message)

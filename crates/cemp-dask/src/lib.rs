@@ -11,6 +11,7 @@ pub mod error;
 pub mod extended_mapping;
 pub mod id_map;
 pub mod provenance_chain;
+pub mod readiness;
 pub mod reconciliation;
 pub mod schema;
 pub mod units;
@@ -44,6 +45,11 @@ pub use provenance_chain::{
     verify_dask_extended_workflow, DaskCrossArtifactProvenanceBundle,
     DaskCrossArtifactVerificationReport, DaskWorkflowArtifactPaths,
     DASK_PROVENANCE_CHAIN_SCHEMA_VERSION,
+};
+pub use readiness::{
+    audit_dask_engineering_readiness, cross_check_dask_source_vs_extended, sha256_file_hex,
+    DaskBridgeAxisInference, DaskFullReadinessReport, DaskSourceCrossCheckSummary,
+    DaskSourceHardwareItem, DaskSourceJointSummary,
 };
 pub use reconciliation::{
     compare_dask_models, reconcile_dask_mass_and_stock, DaskCompetitionRuleCheck,

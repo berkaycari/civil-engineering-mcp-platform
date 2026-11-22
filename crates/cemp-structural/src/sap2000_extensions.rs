@@ -15,9 +15,9 @@ use crate::{
     StructuralLoadCombination, StructuralLoadingMetadata, StructuralMaterial, StructuralMember,
     StructuralMemberHinge, StructuralMemberInternalForce, StructuralModalModeResult,
     StructuralModalModeShapeNode, StructuralModalResultSet, StructuralModel,
-    StructuralModelMetadata, StructuralNodalDisplacement, StructuralNodalSupport, StructuralNode,
-    StructuralOrthotropicMaterial, StructuralResultBundle, StructuralResultSet,
-    StructuralResultSource, StructuralSupportReaction, StructuralSurface,
+    StructuralModelMetadata, StructuralNodalDisplacement, StructuralNodalMass,
+    StructuralNodalSupport, StructuralNode, StructuralOrthotropicMaterial, StructuralResultBundle,
+    StructuralResultSet, StructuralResultSource, StructuralSupportReaction, StructuralSurface,
     StructuralSurfaceClassification, StructuralSurfaceInternalForce, StructuralSurfaceLocalAxes,
     StructuralSurfaceThickness, StructuralTimeHistoryResultSet, SurfaceStiffnessType,
     TimeHistoryPeakResponse, TimeHistoryStepPoint, TimeHistoryStepSeries, TranslationalDofBehavior,
@@ -25,9 +25,9 @@ use crate::{
 };
 use cemp_units::{
     AccelerationMps2, AngleRad, AngularFrequencyRadS, AreaM2, DensityKgM3, FiniteFactor, ForceN,
-    ForcePerLengthNM, FrequencyHz, LengthMeter, MomentNm, MomentPerLengthNmM, PoissonRatio,
-    RotationalStiffnessNmRad, SecondMomentOfAreaM4, SpecificWeightNM3, StressPa,
-    ThermalExpansionPerK, TimeS, TranslationalStiffnessNM,
+    ForcePerLengthNM, FrequencyHz, LengthMeter, MassKg, MomentNm, MomentPerLengthNmM, PoissonRatio,
+    RotationalInertiaKgM2, RotationalStiffnessNmRad, SecondMomentOfAreaM4, SpecificWeightNM3,
+    StressPa, ThermalExpansionPerK, TimeS, TranslationalStiffnessNM,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -852,10 +852,12 @@ pub fn map_sap2000_snapshot_to_extended_model(
         });
     }
 
-    // 4. Joints -> StructuralNode + StructuralNodalSupport
+    // 4. Joints -> StructuralNode + StructuralNodalSupport + StructuralNodalMass
     let mut nodes = Vec::with_capacity(snapshot.joints.len());
     let mut supports = Vec::new();
+    let mut nodal_masses = Vec::new();
     let mut support_id: u32 = 1;
+    let mut nodal_mass_id: u32 = 1;
     for (idx, j) in snapshot.joints.iter().enumerate() {
         let id = (idx + 1) as u32;
         name_map.joints.insert(j.name.clone(), id);
@@ -892,16 +894,24 @@ pub fn map_sap2000_snapshot_to_extended_model(
             });
         }
 
-        if j.mass.iter().any(|&m| m > 0.0) {
-            unsupported.push(UnsupportedEntityNotice {
-                kind: UnsupportedEntityKind::DynamicAnalysis,
-                entity_id: Some(j.name.clone()),
-                name: Some(j.name.clone()),
-                reason: format!(
-                    "Joint '{}' carries explicit nodal mass; full dynamic mass mapping deferred to SAP-6.",
-                    j.name
-                ),
-                blocking_for_level7: false,
+        if j.mass.iter().any(|&m| m > 0.0 && m.is_finite()) {
+            let m_id = nodal_mass_id;
+            nodal_mass_id += 1;
+            nodal_masses.push(StructuralNodalMass {
+                id: m_id,
+                name: format!("MASS_{}", j.name),
+                node_id: id,
+                mass_x: MassKg::new(j.mass[0].max(0.0) * f.mass_to_kg),
+                mass_y: MassKg::new(j.mass[1].max(0.0) * f.mass_to_kg),
+                mass_z: MassKg::new(j.mass[2].max(0.0) * f.mass_to_kg),
+                inertia_xx_kg_m2: (j.mass[3] > 0.0 && j.mass[3].is_finite())
+                    .then(|| RotationalInertiaKgM2::new(j.mass[3] * f.rot_stiffness_to_nm_rad)),
+                inertia_yy_kg_m2: (j.mass[4] > 0.0 && j.mass[4].is_finite())
+                    .then(|| RotationalInertiaKgM2::new(j.mass[4] * f.rot_stiffness_to_nm_rad)),
+                inertia_zz_kg_m2: (j.mass[5] > 0.0 && j.mass[5].is_finite())
+                    .then(|| RotationalInertiaKgM2::new(j.mass[5] * f.rot_stiffness_to_nm_rad)),
+                provenance: InputProvenanceStatus::Unknown,
+                comment: Some(format!("Imported from SAP2000 Joint '{}' mass", j.name)),
             });
         }
 
@@ -1290,6 +1300,7 @@ pub fn map_sap2000_snapshot_to_extended_model(
         orthotropic_materials: ortho_materials,
         surface_thicknesses,
         surfaces,
+        nodal_masses,
         ..Default::default()
     };
 
@@ -2201,6 +2212,36 @@ pub fn build_sap2000_model_build_spec(
         } else {
             om.name.clone()
         };
+        let e3 = om.e3.ok_or_else(|| {
+            format!(
+                "Orthotropic material '{}' (id={}) is missing out-of-plane modulus e3; silent substitution e3=e2 is prohibited",
+                om.name, om.id
+            )
+        })?;
+        let g13 = om.g13.ok_or_else(|| {
+            format!(
+                "Orthotropic material '{}' (id={}) is missing transverse shear modulus g13; silent substitution g13=g12 is prohibited",
+                om.name, om.id
+            )
+        })?;
+        let g23 = om.g23.ok_or_else(|| {
+            format!(
+                "Orthotropic material '{}' (id={}) is missing transverse shear modulus g23; silent substitution g23=g12 is prohibited",
+                om.name, om.id
+            )
+        })?;
+        let nu13 = om.nu13.ok_or_else(|| {
+            format!(
+                "Orthotropic material '{}' (id={}) is missing Poisson ratio nu13; silent substitution nu13=nu12 is prohibited",
+                om.name, om.id
+            )
+        })?;
+        let nu23 = om.nu23.ok_or_else(|| {
+            format!(
+                "Orthotropic material '{}' (id={}) is missing Poisson ratio nu23; silent substitution nu23=nu12 is prohibited",
+                om.name, om.id
+            )
+        })?;
         ortho_names.insert(om.id, mname.clone());
         materials.push(Sap2000RawMaterial {
             name: mname,
@@ -2215,18 +2256,10 @@ pub fn build_sap2000_model_build_spec(
             nu: None,
             alpha: None,
             g: None,
-            e_ortho: Some([om.e1.value(), om.e2.value(), om.e3.unwrap_or(om.e2).value()]),
-            nu_ortho: Some([
-                om.nu12.value(),
-                om.nu13.unwrap_or(om.nu12).value(),
-                om.nu23.unwrap_or(om.nu12).value(),
-            ]),
-            alpha_ortho: Some([1.0e-5, 1.0e-5, 1.0e-5]),
-            g_ortho: Some([
-                om.g12.value(),
-                om.g13.unwrap_or(om.g12).value(),
-                om.g23.unwrap_or(om.g12).value(),
-            ]),
+            e_ortho: Some([om.e1.value(), om.e2.value(), e3.value()]),
+            nu_ortho: Some([om.nu12.value(), nu13.value(), nu23.value()]),
+            alpha_ortho: None,
+            g_ortho: Some([om.g12.value(), g13.value(), g23.value()]),
         });
     }
 
@@ -2411,6 +2444,8 @@ pub fn build_sap2000_model_build_spec(
         });
     }
 
+    let node_map: BTreeMap<u32, &StructuralNode> =
+        ext.base.nodes.iter().map(|n| (n.id, n)).collect();
     let mut areas = Vec::with_capacity(ext.surfaces.len());
     for sf in &ext.surfaces {
         let tname = thick_names.get(&sf.thickness_id).cloned().ok_or_else(|| {
@@ -2419,7 +2454,32 @@ pub fn build_sap2000_model_build_spec(
                 sf.thickness_id, sf.id
             )
         })?;
-        let ang = sf.local_axes.local_rotation_rad.value().to_degrees();
+        let base_rot_rad = sf.local_axes.local_rotation_rad.value();
+        let ang = if let Some(explicit_x) = sf.local_axes.explicit_x_axis {
+            let (normal, _, _, _) =
+                StructuralSurface::polygon_metrics(&sf.boundary_node_ids, &node_map).map_err(
+                    |e| {
+                        format!(
+                            "Surface {} ('{}') polygon metrics failed: {e}",
+                            sf.id, sf.name
+                        )
+                    },
+                )?;
+            crate::engineering_readiness::sap2000_area_rotation_from_explicit_x(
+                normal,
+                explicit_x,
+                base_rot_rad,
+            )
+            .map_err(|e| {
+                format!(
+                    "Surface {} ('{}') explicit_x_axis invalid: {e}",
+                    sf.id, sf.name
+                )
+            })?
+            .to_degrees()
+        } else {
+            base_rot_rad.to_degrees()
+        };
         areas.push(Sap2000RawArea {
             name: sf.id.to_string(),
             point_names: sf
@@ -2488,10 +2548,12 @@ pub fn build_sap2000_model_build_spec(
                 }
             }
         }
+        // CSI SAP2000 v26 couples MassFromElements and MassFromMasses into a single switch
+        // (setting MassFromElements=false clears MassFromMasses too). Emit both=true when enabled.
         mass_sources.push(Sap2000RawMassSource {
             name: "MSSSRC1".to_string(),
-            mass_from_elements: ext.nodal_masses.is_empty(),
-            mass_from_masses: !ext.nodal_masses.is_empty(),
+            mass_from_elements: true,
+            mass_from_masses: true,
             mass_from_loads: !loads.is_empty(),
             is_default: true,
             loads,
@@ -2512,11 +2574,43 @@ pub fn build_sap2000_model_build_spec(
     let mut acc_names: BTreeMap<u32, String> = BTreeMap::new();
     let mut th_functions = Vec::new();
     for acc in &ext.accelerograms {
+        if acc.samples.len() < 2 {
+            return Err(format!(
+                "Accelerogram '{}' (id={}) must have at least 2 samples (got {})",
+                acc.name,
+                acc.id,
+                acc.samples.len()
+            ));
+        }
+        let mut prev_t: Option<f64> = None;
+        let mut times_s = Vec::with_capacity(acc.samples.len());
+        let mut values_mps2 = Vec::with_capacity(acc.samples.len());
+        for (sidx, s) in acc.samples.iter().enumerate() {
+            let t = s.time.value();
+            let a = s.acceleration.value();
+            if !t.is_finite() || !a.is_finite() {
+                return Err(format!(
+                    "Accelerogram '{}' sample {} contains non-finite time or acceleration",
+                    acc.name, sidx
+                ));
+            }
+            if let Some(pt) = prev_t {
+                if t <= pt {
+                    return Err(format!(
+                        "Accelerogram '{}' timestamps must strictly increase (sample {} has t={} <= {})",
+                        acc.name, sidx, t, pt
+                    ));
+                }
+            }
+            prev_t = Some(t);
+            times_s.push(t);
+            values_mps2.push(a);
+        }
         acc_names.insert(acc.id, acc.name.clone());
         th_functions.push(Sap2000BuildThFunc {
             name: acc.name.clone(),
-            times_s: acc.samples.iter().map(|s| s.time.value()).collect(),
-            values_mps2: acc.samples.iter().map(|s| s.acceleration.value()).collect(),
+            times_s,
+            values_mps2,
         });
     }
 
@@ -2544,6 +2638,21 @@ pub fn build_sap2000_model_build_spec(
             .get(&ex.accelerogram_id)
             .cloned()
             .ok_or_else(|| format!("Missing accelerogram {}", ex.accelerogram_id))?;
+        let dt_val = th_set.time_step.value();
+        let dur_val = th_set.duration.value();
+        let scale_val = ex.scale_factor.value();
+        if !dt_val.is_finite() || dt_val <= 0.0 || !dur_val.is_finite() || dur_val <= 0.0 {
+            return Err(format!(
+                "Time-history case '{}' has non-positive or non-finite time_step ({dt_val}) or duration ({dur_val})",
+                thc.name
+            ));
+        }
+        if !scale_val.is_finite() || scale_val <= 0.0 {
+            return Err(format!(
+                "Time-history case '{}' has non-positive or non-finite scale_factor ({scale_val})",
+                thc.name
+            ));
+        }
         let is_direct = matches!(
             th_set.integration_scheme,
             crate::TimeIntegrationScheme::NewmarkBeta { .. }
@@ -2554,7 +2663,22 @@ pub fn build_sap2000_model_build_spec(
             ExcitationAxis::GlobalX => "U1",
             ExcitationAxis::GlobalY => "U2",
             ExcitationAxis::GlobalZ => "U3",
-            ExcitationAxis::ArbitraryVector(_) => "U1",
+            ExcitationAxis::ArbitraryVector(v) => {
+                if (v[0] - 1.0).abs() < 1.0e-9 && v[1].abs() < 1.0e-9 && v[2].abs() < 1.0e-9 {
+                    "U1"
+                } else if v[0].abs() < 1.0e-9 && (v[1] - 1.0).abs() < 1.0e-9 && v[2].abs() < 1.0e-9
+                {
+                    "U2"
+                } else if v[0].abs() < 1.0e-9 && v[1].abs() < 1.0e-9 && (v[2] - 1.0).abs() < 1.0e-9
+                {
+                    "U3"
+                } else {
+                    return Err(format!(
+                        "Time-history case '{}' uses non-axis ExcitationAxis::ArbitraryVector({:?}); silent fallback to U1 is prohibited",
+                        thc.name, v
+                    ));
+                }
+            }
         };
         let (zeta, r_alpha, r_beta) = match damp_by_id.get(&th_set.damping_id) {
             Some(DampingModel::ConstantModalDamping { damping_ratio }) => {
@@ -2571,8 +2695,7 @@ pub fn build_sap2000_model_build_spec(
             ),
             _ => (0.02, None, None),
         };
-        let num_steps =
-            ((th_set.duration.value() / th_set.time_step.value()).round() as i32).max(1);
+        let num_steps = ((dur_val / dt_val).round() as i32).max(1);
         th_cases.push(Sap2000BuildThCase {
             name: thc.name.clone(),
             is_direct_history: is_direct,
@@ -2581,9 +2704,9 @@ pub fn build_sap2000_model_build_spec(
                 .and_then(|id| modal_names.get(&id).cloned()),
             th_func_name: func_name,
             direction_dof: dir_dof.to_string(),
-            scale_factor: ex.scale_factor.value(),
+            scale_factor: scale_val,
             num_steps,
-            step_size_s: th_set.time_step.value(),
+            step_size_s: dt_val,
             damping_ratio: zeta,
             rayleigh_alpha: r_alpha,
             rayleigh_beta: r_beta,

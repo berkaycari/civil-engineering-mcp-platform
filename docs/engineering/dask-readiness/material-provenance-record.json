@@ -1,0 +1,646 @@
+{
+  "gate_b": {
+    "blocking_reasons": [
+      "20 material/thickness properties lack measured experimental provenance",
+      "MAT-ISO-G-MISMATCH-1: Isotropic material 'balsa' declares G=1.800e8 Pa, deviating 85.38% from E/(2*(1+nu))=1.231e9 Pa. Note: CSI SAP2000 SetMPIsotropic ignores declared G and computes G_iso=1.231e9 Pa (7x stiffer in torsion for balsa!)."
+    ],
+    "gate_id": "Gate B",
+    "rationale": "Experimental balsa/glue property calibration and isotropic-G / orthotropic-3D resolution are incomplete.",
+    "required_evidence": [
+      "Experimental coupon measurements for balsa sticks/panels (E1, E2, E3, G12, G13, G23, nu, rho, strengths)",
+      "Explicit resolution of balsa shear modulus (180 MPa vs isotropic 1230.8 MPa)"
+    ],
+    "status": "blocked",
+    "title": "Material Calibration"
+  },
+  "hardware_items": [
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        1240.0
+      ],
+      "id": "A-roof-ply",
+      "is_mass_contributing": true,
+      "role": "roof-ply",
+      "size_mm": [
+        100.0,
+        100.0,
+        8.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        1249.0
+      ],
+      "id": "A-roof-metal",
+      "is_mass_contributing": true,
+      "role": "roof-metal",
+      "size_mm": [
+        100.0,
+        100.0,
+        10.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        162.0
+      ],
+      "id": "A-LOAD02",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        342.0
+      ],
+      "id": "A-LOAD05",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        522.0
+      ],
+      "id": "A-LOAD08",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        702.0
+      ],
+      "id": "A-LOAD11",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        882.0
+      ],
+      "id": "A-LOAD14",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        -122.0,
+        0.0,
+        1062.0
+      ],
+      "id": "A-LOAD17",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "A"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        1240.0
+      ],
+      "id": "B-roof-ply",
+      "is_mass_contributing": true,
+      "role": "roof-ply",
+      "size_mm": [
+        100.0,
+        100.0,
+        8.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        1249.0
+      ],
+      "id": "B-roof-metal",
+      "is_mass_contributing": true,
+      "role": "roof-metal",
+      "size_mm": [
+        100.0,
+        100.0,
+        10.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        162.0
+      ],
+      "id": "B-LOAD02",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        342.0
+      ],
+      "id": "B-LOAD05",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        522.0
+      ],
+      "id": "B-LOAD08",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        702.0
+      ],
+      "id": "B-LOAD11",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        882.0
+      ],
+      "id": "B-LOAD14",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "B"
+    },
+    {
+      "center_mm": [
+        122.0,
+        0.0,
+        1062.0
+      ],
+      "id": "B-LOAD17",
+      "is_mass_contributing": true,
+      "role": "weight-rod",
+      "size_mm": [
+        550.0,
+        12.0,
+        12.0
+      ],
+      "tower": "B"
+    }
+  ],
+  "hardware_mass_omission_warning": "16 competition hardware boxes (roof steel/ply plates, threaded weight rods, accelerometer block; typically ~3.5+ kg) appear in geometryDetails.hardware, while ExtendedStructuralModel.nodal_masses sums to only 0.1952 kg (balsa panels only).",
+  "material_calibration": {
+    "anomalies": [
+      {
+        "affected_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "description": "Isotropic material 'balsa' declares G=1.800e8 Pa, deviating 85.38% from E/(2*(1+nu))=1.231e9 Pa. Note: CSI SAP2000 SetMPIsotropic ignores declared G and computes G_iso=1.231e9 Pa (7x stiffer in torsion for balsa!).",
+        "finding_id": "MAT-ISO-G-MISMATCH-1",
+        "material_name": "balsa",
+        "severity": "critical"
+      }
+    ],
+    "cross_section_count": 1,
+    "isotropic_material_count": 1,
+    "missing_experimental_data": [
+      "isotropic_material 'balsa' (1) -> elastic_modulus",
+      "isotropic_material 'balsa' (1) -> shear_modulus",
+      "isotropic_material 'balsa' (1) -> poisson_ratio",
+      "isotropic_material 'balsa' (1) -> density",
+      "isotropic_material 'balsa' (1) -> unit_weight",
+      "isotropic_material 'balsa' (1) -> yield_strength",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> e1 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> e2 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> e3 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> g12 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> g13 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> g23 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> nu12 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> nu13 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> nu23 (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> density (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> parallel_strength (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> perpendicular_strength (Unknown)",
+      "orthotropic_material 'balsa_orthotropic_unmeasured' (1) -> shear_strength (Unknown)",
+      "surface_thickness 'DASK Floor Diaphragm 3.000 mm Orthotropic' (1) -> thickness (Assumed)"
+    ],
+    "orthotropic_material_count": 1,
+    "property_entries": [
+      {
+        "confidence_note": "No measured coupon record attached for 'elastic_modulus' on 'balsa'",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "isotropic",
+        "material_name": "balsa",
+        "property_name": "elastic_modulus",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "dask_material=balsa; orthotropic_id=1; provenance=Unknown",
+        "units": "Pa",
+        "value": 3200000000.0
+      },
+      {
+        "confidence_note": "No measured coupon record attached for 'shear_modulus' on 'balsa'",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "isotropic",
+        "material_name": "balsa",
+        "property_name": "shear_modulus",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history"
+        ],
+        "source_reference": "dask_material=balsa; orthotropic_id=1; provenance=Unknown",
+        "units": "Pa",
+        "value": 180000000.0
+      },
+      {
+        "confidence_note": "No measured coupon record attached for 'poisson_ratio' on 'balsa'",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "isotropic",
+        "material_name": "balsa",
+        "property_name": "poisson_ratio",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "dask_material=balsa; orthotropic_id=1; provenance=Unknown",
+        "units": "dimensionless",
+        "value": 0.3
+      },
+      {
+        "confidence_note": "No measured coupon record attached for 'density' on 'balsa'",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "isotropic",
+        "material_name": "balsa",
+        "property_name": "density",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "dask_material=balsa; orthotropic_id=1; provenance=Unknown",
+        "units": "kg/m3",
+        "value": 150.0
+      },
+      {
+        "confidence_note": "No measured coupon record attached for 'unit_weight' on 'balsa'",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "isotropic",
+        "material_name": "balsa",
+        "property_name": "unit_weight",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "dask_material=balsa; orthotropic_id=1; provenance=Unknown",
+        "units": "N/m3",
+        "value": 1470.9975
+      },
+      {
+        "confidence_note": "Missing value for 'yield_strength' on isotropic material 'balsa'",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "isotropic",
+        "material_name": "balsa",
+        "property_name": "yield_strength",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "strength_design_check"
+        ],
+        "source_reference": "dask_material=balsa; orthotropic_id=1; provenance=Unknown",
+        "units": "Pa"
+      },
+      {
+        "confidence_note": "Property 'e1' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "e1",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa",
+        "value": 3200000000.0
+      },
+      {
+        "confidence_note": "Property 'e2' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "e2",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa",
+        "value": 160000000.0
+      },
+      {
+        "confidence_note": "Property 'e3' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "e3",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa",
+        "value": 90000000.0
+      },
+      {
+        "confidence_note": "Property 'g12' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "g12",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa",
+        "value": 180000000.0
+      },
+      {
+        "confidence_note": "Property 'g13' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "g13",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa",
+        "value": 160000000.0
+      },
+      {
+        "confidence_note": "Property 'g23' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "g23",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa",
+        "value": 45000000.0
+      },
+      {
+        "confidence_note": "Property 'nu12' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "nu12",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "dimensionless",
+        "value": 0.3
+      },
+      {
+        "confidence_note": "Property 'nu13' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "nu13",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "dimensionless",
+        "value": 0.28
+      },
+      {
+        "confidence_note": "Property 'nu23' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "nu23",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "linear_static",
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "dimensionless",
+        "value": 0.24
+      },
+      {
+        "confidence_note": "Property 'density' carries Unknown provenance; experimental test data missing",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "density",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "modal",
+          "linear_time_history",
+          "response_spectrum"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "kg/m3",
+        "value": 150.0
+      },
+      {
+        "confidence_note": "Property 'parallel_strength' is unset (None)",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "parallel_strength",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "strength_design_check"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa"
+      },
+      {
+        "confidence_note": "Property 'perpendicular_strength' is unset (None)",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "perpendicular_strength",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "strength_design_check"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa"
+      },
+      {
+        "confidence_note": "Property 'shear_strength' is unset (None)",
+        "evidence_class": "unknown_or_unavailable",
+        "material_id": 1,
+        "material_kind": "orthotropic",
+        "material_name": "balsa_orthotropic_unmeasured",
+        "property_name": "shear_strength",
+        "provenance_status": "unknown",
+        "required_for_analyses": [
+          "strength_design_check"
+        ],
+        "source_reference": "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material=balsa; requires coupon measurement",
+        "units": "Pa"
+      }
+    ],
+    "ready_for_competition_analysis": false,
+    "surface_thickness_count": 2
+  },
+  "model_name": "11-orgu_avlu-N20-RELOCATED-CORES-nominal-unanalysed",
+  "model_sha256": "0c419d4ac449bb5c860cb9761be5c4b920589b8adc7d12188af03c6c122970ed",
+  "schema_version": "cemp.dask.engineering_readiness.v1"
+}

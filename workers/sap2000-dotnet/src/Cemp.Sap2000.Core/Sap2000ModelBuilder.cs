@@ -7,9 +7,110 @@ namespace Cemp.Sap2000.Core;
 /// strictly in SI N_m_C (eUnits = 10) from a typed <see cref="Sap2000ModelBuildSpecDto"/>.
 /// Must execute exclusively on the persistent STA COM thread.
 /// </summary>
-internal static class Sap2000ModelBuilder
+public static class Sap2000ModelBuilder
 {
-    public static Sap2000ModelApplyResponse BuildAndSave(
+    /// <summary>
+    /// Fail-closed validation of materials, tolerances, and dynamic time-history definitions
+    /// prior to touching any SAP2000 COM interface. Prevents silent steel or orthotropic fallbacks.
+    /// </summary>
+    public static void ValidateBuildSpec(Sap2000ModelBuildSpecDto spec)
+    {
+        if (spec.MergeTolM <= 0.0 || !double.IsFinite(spec.MergeTolM))
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_INVALID_MERGE_TOL",
+                $"MergeTolM must be finite positive, got {spec.MergeTolM}.");
+        }
+
+        foreach (var mat in spec.Materials)
+        {
+            if (string.IsNullOrWhiteSpace(mat.Name))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_MATERIAL",
+                    "Material name must be non-empty.");
+            }
+            if (mat.SymType == 1)
+            {
+                var validE = mat.EOrtho is { Length: 3 } eo && eo.All(v => double.IsFinite(v) && v > 0.0);
+                var validG = mat.GOrtho is { Length: 3 } go && go.All(v => double.IsFinite(v) && v > 0.0);
+                var validNu = mat.NuOrtho is { Length: 3 } nuo && nuo.All(double.IsFinite);
+                if (!validE || !validG || !validNu)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INCOMPLETE_ORTHOTROPIC_MATERIAL",
+                        $"Orthotropic material '{mat.Name}' requires complete positive EOrtho[3], GOrtho[3], and finite NuOrtho[3]; silent fallback is prohibited.");
+                }
+            }
+            else if (mat.SymType == 0)
+            {
+                if (mat.E is not double e || !double.IsFinite(e) || e <= 0.0
+                    || mat.Nu is not double nu || !double.IsFinite(nu) || nu <= -1.0 || nu >= 0.5)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INCOMPLETE_ISOTROPIC_MATERIAL",
+                        $"Isotropic material '{mat.Name}' requires explicit valid E and Nu in (-1, 0.5); silent steel fallback is prohibited.");
+                }
+            }
+            else
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_UNSUPPORTED_MATERIAL_SYMMETRY",
+                    $"Material '{mat.Name}' has unsupported SymType={mat.SymType}.");
+            }
+        }
+
+        foreach (var thf in spec.ThFunctions)
+        {
+            if (string.IsNullOrWhiteSpace(thf.Name) || thf.TimesS.Count < 2 || thf.TimesS.Count != thf.ValuesMps2.Count)
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_TH_FUNCTION",
+                    $"TH function '{thf.Name}' requires >= 2 matching finite time/value samples.");
+            }
+            for (var i = 0; i < thf.TimesS.Count; i++)
+            {
+                var t = thf.TimesS[i];
+                var a = thf.ValuesMps2[i];
+                if (!double.IsFinite(t) || !double.IsFinite(a))
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_TH_FUNCTION",
+                        $"TH function '{thf.Name}' contains non-finite sample at index {i}.");
+                }
+                if (i > 0 && t <= thf.TimesS[i - 1])
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_TH_FUNCTION",
+                        $"TH function '{thf.Name}' timestamps must be strictly increasing at index {i} ({t} <= {thf.TimesS[i - 1]}).");
+                }
+            }
+        }
+
+        foreach (var thc in spec.ThCases)
+        {
+            if (thc.NumSteps < 1
+                || !double.IsFinite(thc.StepSizeS) || thc.StepSizeS <= 0.0
+                || !double.IsFinite(thc.ScaleFactor) || thc.ScaleFactor <= 0.0
+                || (thc.DirectionDof != "U1" && thc.DirectionDof != "U2" && thc.DirectionDof != "U3"))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_TH_CASE",
+                    $"TH case '{thc.Name}' has invalid NumSteps ({thc.NumSteps}), StepSizeS ({thc.StepSizeS}), ScaleFactor ({thc.ScaleFactor}), or DirectionDof ('{thc.DirectionDof}').");
+            }
+        }
+        foreach (var ms in spec.MassSources)
+        {
+            if (!ms.MassFromElements && ms.MassFromMasses)
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_UNSUPPORTED_DECOUPLED_MASS_SOURCE",
+                    $"MassSource '{ms.Name}' sets MassFromElements=false with MassFromMasses=true; CSI SAP2000 couples both switches so setting MassFromElements=false disables added nodal masses.");
+            }
+        }
+    }
+
+    internal static Sap2000ModelApplyResponse BuildAndSave(
         Sap2000ApiBinding binding,
         object sapModel,
         object fileObj,
@@ -19,12 +120,7 @@ internal static class Sap2000ModelBuilder
         double? oapiVersion)
     {
         var spec = request.Spec;
-        if (spec.MergeTolM <= 0.0 || !double.IsFinite(spec.MergeTolM))
-        {
-            throw new Sap2000BlockedException(
-                "SAP2000_INVALID_MERGE_TOL",
-                $"MergeTolM must be finite positive, got {spec.MergeTolM}.");
-        }
+        ValidateBuildSpec(spec);
 
         // Start a clean model in N_m_C (eUnits = 10)
         var unitsNmC = Enum.ToObject(binding.UnitsEnum, 10);
@@ -63,9 +159,12 @@ internal static class Sap2000ModelBuilder
             var matTypeArg = ToEnumIfNeeded(matTypeEnum, matTypeInt);
             Sap2000AssemblyLoader.InvokeIntReturn(propMatType, propMat, "SetMaterial", mat.Name, matTypeArg, -1, "", "");
 
-            if (mat.SymType == 1 && mat.EOrtho is { Length: 3 } eo && mat.NuOrtho is { Length: 3 } nuo && mat.GOrtho is { Length: 3 } go)
+            if (mat.SymType == 1)
             {
-                var ao = mat.AlphaOrtho is { Length: 3 } a ? a : [1e-5, 1e-5, 1e-5];
+                var eo = mat.EOrtho!;
+                var nuo = mat.NuOrtho!;
+                var go = mat.GOrtho!;
+                var ao = mat.AlphaOrtho is { Length: 3 } a ? a : [0.0, 0.0, 0.0];
                 Sap2000AssemblyLoader.InvokeIntReturn(
                     propMatType,
                     propMat,
@@ -79,9 +178,9 @@ internal static class Sap2000ModelBuilder
             }
             else
             {
-                var e = mat.E ?? 2.1e11;
-                var nu = mat.Nu ?? 0.3;
-                var alpha = mat.Alpha ?? 1.2e-5;
+                var e = mat.E!.Value;
+                var nu = mat.Nu!.Value;
+                var alpha = mat.Alpha ?? 0.0;
                 Sap2000AssemblyLoader.InvokeIntReturn(propMatType, propMat, "SetMPIsotropic", mat.Name, e, nu, alpha, 0.0);
             }
 
@@ -297,13 +396,15 @@ internal static class Sap2000ModelBuilder
             var smType = binding.MassSourceInterface;
             foreach (var ms in spec.MassSources)
             {
-                if (ms.Loads.Count == 0 && ms.MassFromMasses)
-                {
-                    // NewBlank() default MSSSRC1 already enables element + nodal masses; avoid zero-length array marshaling.
-                    continue;
-                }
                 var pats = ms.Loads.Select(l => l.LoadPattern).ToArray();
                 var muls = ms.Loads.Select(l => l.ScaleFactor).ToArray();
+                var numLoads = ms.MassFromLoads ? pats.Length : 0;
+                if (pats.Length == 0)
+                {
+                    // Avoid empty COM SAFEARRAY marshaling while passing numLoads = 0 when MassFromLoads is false.
+                    pats = [spec.LoadPatterns.FirstOrDefault()?.Name ?? "DEAD"];
+                    muls = [0.0];
+                }
                 Sap2000AssemblyLoader.InvokeIntReturn(
                     smType,
                     sourceMass,
@@ -313,12 +414,25 @@ internal static class Sap2000ModelBuilder
                     ms.MassFromMasses,
                     ms.MassFromLoads,
                     ms.IsDefault,
-                    pats.Length,
+                    numLoads,
                     pats,
                     muls);
                 if (ms.IsDefault)
                 {
                     Sap2000AssemblyLoader.InvokeIntReturn(smType, sourceMass, "SetDefault", ms.Name);
+                }
+
+                // Readback check: fail-closed if SAP2000 silently cleared requested mass-source flags
+                var verifyArgs = new object?[] { ms.Name, false, false, false, false, 0, Array.Empty<string>(), Array.Empty<double>() };
+                Sap2000AssemblyLoader.InvokeIntReturn(smType, sourceMass, "GetMassSource", verifyArgs);
+                var rbElem = verifyArgs[1] is bool b1 && b1;
+                var rbMass = verifyArgs[2] is bool b2 && b2;
+                var rbLoad = verifyArgs[3] is bool b3 && b3;
+                if (rbElem != ms.MassFromElements || rbMass != ms.MassFromMasses || rbLoad != ms.MassFromLoads)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_MASS_SOURCE_READBACK_MISMATCH",
+                        $"MassSource '{ms.Name}' did not persist requested flags: requested=({ms.MassFromElements},{ms.MassFromMasses},{ms.MassFromLoads}), readback=({rbElem},{rbMass},{rbLoad}).");
                 }
             }
         }

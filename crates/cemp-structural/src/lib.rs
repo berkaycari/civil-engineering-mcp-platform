@@ -19,6 +19,7 @@ use thiserror::Error;
 
 pub mod dynamic;
 pub mod dynamic_results;
+pub mod engineering_readiness;
 pub mod extended_loads;
 pub mod results;
 pub mod sap2000_extensions;
@@ -40,6 +41,19 @@ pub use dynamic_results::{
     StructuralTimeHistoryResultSet, TimeHistoryPeakResponse, TimeHistoryStepPoint,
     TimeHistoryStepSeries, STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION,
     STRUCTURAL_DYNAMIC_RESULT_BUNDLE_SCHEMA_VERSION,
+};
+pub use engineering_readiness::{
+    audit_earthquake_inputs, audit_material_calibration, audit_physical_topology,
+    evaluate_engineering_readiness_gates, sap2000_area_rotation_from_explicit_x,
+    validate_earthquake_record, AffectedDofKind, AnalysisSuitabilityStatus,
+    AnalysisTypeSuitability, ComponentSignificance, ConnectedComponentSummary,
+    DaskEngineeringReadinessSummary, EarthquakeInputAuditReport, EarthquakeRecordClass,
+    EarthquakeRecordMetadata, EarthquakeRecordValidationEntry, EngineeringGateVerdict,
+    GateStatusKind, MaterialAnomalyFinding, MaterialCalibrationReport, MaterialEvidenceClass,
+    MaterialPropertyProvenanceEntry, NearNodeBandSummary, ProposedCorrectionOption,
+    ReadbackConsistencySummary, SolverNumericalObservations, StageValidityStatus,
+    TimeHistoryCaseAuditEntry, TopologyAuditConfig, TopologyAuditReport, TopologyConnectionFinding,
+    TopologyFindingCategory, VerificationSeparationSummary, DASK_READINESS_SCHEMA_VERSION,
 };
 pub use extended_loads::{
     DirectionalCombinationRule, ResponseSpectrumPoint, SpectralCombinationRule,

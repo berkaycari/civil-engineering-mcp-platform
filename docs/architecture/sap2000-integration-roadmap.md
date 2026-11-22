@@ -1,56 +1,43 @@
-# CEMP CSI SAP2000 Integration — Deep Research, Capability Audit & Implementation Roadmap
+# CEMP CSI SAP2000 Integration — Architecture, Verification & Roadmap
 
-**Document Status:** Architectural Research & Implementation Roadmap (`PLANNED` — No Implementation Applied)  
+**Document Status:** `IMPLEMENTED_AND_VERIFIED` (`SAP-0` through `SAP-8` Complete; DASK Engineering Readiness Track Active)
 **Target Deliverable:** `docs/architecture/sap2000-integration-roadmap.md`  
-**Research Date:** 2026-11-22  
-**Repository Baseline:** `berkaycari/civil-engineering-mcp-platform` (`main` @ `0b3992f32be22c9a198fd2c49903f7b860368cf3`)  
+**Initial Research Baseline Date:** `2026-11-22` (at `0b3992f`; SAP-0–SAP-8 completed through `eb8fcfc`; DASK Engineering Readiness hardened beyond `eb8fcfc`)
+**Repository:** `berkaycari/civil-engineering-mcp-platform` (`main`)
 **Primary Engineering Consumer:** DASK Yıldırım Tower Competition Workflow (`Orgu_Avlu_R05` / `cemp-dask`)
 
 ---
 
 ## 1. Executive Summary
 
-CSI SAP2000 **v26.2.0** (Build `26.2.0.3006`, 64-bit Windows) is installed on this workstation at `D:\SAP2000.exe` with OAPI `2.006` (`D:\SAP2000v1.dll` / `D:\CSiAPIv1.dll` FileVersion `2.6.0.0`, `.NET Standard 2.0`) and registered COM ProgIDs `CSI.SAP2000.API.SapObject` and `SAP2000v1.Helper`. A read-only environment probe confirmed `Helper.GetOAPIVersionNumber() == 2.006` without launching or mutating SAP2000.
+CSI SAP2000 **v26.2.0** (Build `26.2.0.3006`, 64-bit Windows) is installed on this workstation at `D:\SAP2000.exe` with OAPI `2.006` (`D:\SAP2000v1.dll` / `D:\CSiAPIv1.dll` FileVersion `2.6.0.0`, `.NET Standard 2.0`), registered COM ProgIDs `CSI.SAP2000.API.SapObject` and `SAP2000v1.Helper`, and verified `ProgramLevel = "Ultimate"`.
 
-By contrast, an audit of CEMP's existing SAP2000 code (`apps/cemp-mcp/src/{workers,workflows}/sap2000.rs`, `workers/sap2000-dotnet/`, `crates/cemp-structural/src/sap2000_extensions.rs`) establishes that **zero live OAPI operations are implemented**:
-- None of the `.csproj` files under `workers/sap2000-dotnet/` reference `SAP2000v1.dll`, `CSiAPIv1.dll`, or COM interop assemblies.
-- `StaComSap2000Session` executes only a `Type.GetTypeFromProgID("CSI.SAP2000.API.SapObject")` probe (`COM_PROBE_ONLY`) and unconditionally throws `SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED` for model inspection, analysis execution, and result extraction.
-- All passing SAP2000 tests exercise `MockSap2000Session` (`--allow-mock-host`, `is_mock_data: true`, `MOCK_ONLY`).
-- `detect_sap2000_windows` in `apps/cemp-mcp/src/tools.rs:880-930` reports a **false negative** (`sap2000_installed: false`) because it checks only `Program Files[\ (x86)]\Computers and Structures\SAP2000*\SAP2000.exe`, missing `D:\SAP2000.exe`.
+Milestones **`SAP-0` through `SAP-8`** have been implemented and verified end-to-end against live SAP2000 v26.2.0.3006 (see [`docs/architecture/sap2000-compatibility-matrix.md`](sap2000-compatibility-matrix.md) and [`docs/milestones/SAP-0-acceptance-record.md`](../milestones/SAP-0-acceptance-record.md)–[`SAP-8-acceptance-record.md`](../milestones/SAP-8-acceptance-record.md)):
+- **Runtime & COM Connectivity (`SAP-0`, `SAP-1`):** Dynamic `AssemblyLoadContext` resolution of `SAP2000v1.dll`, persistent single-thread `StaDispatcher`, `Sap2000CompatibilityPolicy`, explicit `CempLaunchedOwned` vs `AttachedUserOwned` ownership tracking, multi-drive + Windows Registry host discovery in `cemp_system_info`, and all `16` CSI `eUnits` presets.
+- **Model Inspection, Creation, Readback & Analysis (`SAP-2`–`SAP-4`, `SAP-7`):** Full joint/frame/area/material/section/case/combo/mass-source extraction to SI `ExtendedStructuralModel`, closed-loop `.sdb` creation (`Sap2000ModelBuilder`) with readback verification across geometry, restraints, nodal masses, connectivity, and 9-constant orthotropic elasticity, HMAC-approved analysis execution + timeout/reconciliation ledgers, and `cemp.analysis.provenance.v2` sealing.
+- **Benchmarks & Competition Structural Workflows (`SAP-5`, `SAP-6`, `SAP-8`):** Analytical benchmarks `B1`–`B6`, RFEM 6 cross-solver parity (`M6.3`), `ModalEigen` + `ModHistLinear` + `DirHistLinear` + `ResponseSpectrum` (`FuncRS`, `CQC`), group-scoped `JointAccAbs` extraction, Win32 stdout isolation, and `bin/cemp-mcp.exe` + `bin/sap2000-worker/` staging.
+- **DASK Engineering Readiness Hardening (Workstreams A–D):** Fail-closed physical topology auditing, isotropic/orthotropic material calibration & substitution blocking, real KYH vs synthetic earthquake separation, and Gate A–E evaluation (see `docs/engineering/dask-readiness/dask-engineering-readiness-acceptance-report.md`). Note that while software pipeline execution is verified (`Gate D` on connected test models), physical competition acceptance (`EngineeringChecked` / `Gate E`) for `Orgu_Avlu_R05` remains strictly **BLOCKED** pending physical joint/diaphragm resolution, lab balsa measurements, and official `KYH1`/`KYH2`/`KYH3` records.
 
-At the same time, DASK Yıldırım Tower's RFEM 6 live solver path is currently blocked by Dlubal Free Plan monthly gRPC quota exhaustion (`535/500`, `UNAUTHENTICATED`, `RFEM6_DURUM.json`). A trustworthy, verified SAP2000 adapter is therefore critical both as a **primary solver option for DASK dynamic time-history predictions** (`KYH1`/`KYH2`/`KYH3`: peak roof relative displacement and peak roof absolute acceleration) and as an **independent cross-solver audit engine** alongside RFEM 6.
-
-### Core Architectural Decisions Recommended
-1. **External `.NET 10` Out-of-Process Worker with Dedicated Persistent STA Dispatcher:** Retain `workers/sap2000-dotnet/` over `cemp.worker.ipc` v1.1 + `cemp.artifact_transport.v1`, upgraded from single-shot throwaway probes to a **single persistent STA thread message pump** enforcing `SingleFlight`, explicit `SessionOwnership` (`AttachedUserOwned` vs `CempLaunchedOwned`), and COM RCW release affinity.
-2. **Strongly-Typed OAPI via Runtime `AssemblyLoadContext` Resolution of Installed `SAP2000v1.dll`:** Target `.NET Standard 2.0` (`SAP2000v1.dll 2.6.0.0`) resolved dynamically from the local SAP2000 installation path at runtime (or build-isolated contract shims), avoiding any redistribution of proprietary CSI binaries in Git while eliminating late-bound `dynamic` ByRef fragility.
-3. **Reject Arbitrary Execution Models (`Skills_SAP` Anti-Pattern):** Explicitly prohibit arbitrary Python `exec()` (`run_sap_script`) and arbitrary dotted-path `getattr()` (`execute_sap_function`). Every SAP2000 capability in CEMP must be statically allowlisted, schema-bound, permission-scoped, and HMAC-approval-gated for mutations/solver runs.
-4. **Engineering Trust & Provenance First:** Populate vendor-neutral `StructuralResultBundle`, `StructuralDynamicResultBundle`, `AnalysisProvenanceRecord` (`cemp.analysis.provenance.v2`), and `cemp_structural_verify` (`CHK-01`–`CHK-16`). Never promote mock outputs or unverified solver return codes to `EngineeringChecked` (Level 7).
+### Core Architectural Decisions Implemented
+1. **External `.NET 10` Out-of-Process Worker with Dedicated Persistent STA Dispatcher:** `workers/sap2000-dotnet/` over `cemp.worker.ipc` v1.1 + `cemp.artifact_transport.v1` enforces `SingleFlight`, explicit `SessionOwnership`, and COM RCW release affinity.
+2. **Strongly-Typed OAPI via Runtime `AssemblyLoadContext` Resolution of Installed `SAP2000v1.dll`:** Resolves `SAP2000v1.dll 2.6.0.0` dynamically at runtime without redistributing proprietary CSI binaries in Git.
+3. **Closed Allowlisted Capabilities (`Skills_SAP` Rejected):** Zero arbitrary Python `exec()` or dotted-path `getattr()`; all `10` `McpProfile::Sap2000` tools are statically schema-bound, permission-scoped, and HMAC-approval-gated.
+4. **Engineering Trust, Provenance & Fail-Closed Gates First:** Solver execution success is strictly isolated from model readback consistency, input validity, and final `EngineeringChecked` (Level 7) promotion (`cemp-structural`).
 
 ---
 
 ## 2. Research Date and Repository Baseline
 
-| Attribute | Verified Value | Source / Verification Method |
+| Attribute | Historical Research Value (`2026-11-22`) | Current Verified State |
 |---|---|---|
-| **Research Date** | `2026-11-22` (`2026-11-22T01:00+03:00`) | Local environment timestamp |
-| **Repository** | `berkaycari/civil-engineering-mcp-platform` | Local Git repository |
-| **Branch / Tracking** | `main` (`## main...origin/main`) | `git status --short --branch` |
-| **Actual `HEAD` Commit** | `0b3992f32be22c9a198fd2c49903f7b860368cf3` (`0b3992f`) | `git rev-parse HEAD` — `feat(cad-x7,cad-x8): implement civil/structural 2D workflows (#85-#90), full catalog search and regression gates` |
-| **Working Tree State** | Clean (`0` modified/untracked files at audit start) | `git status --short --branch` |
-| **Graphify Knowledge Graph** | Present (`graphify-out/graph.json = True`) | `Test-Path graphify-out/graph.json` |
-| **MCP Catalog Tool Count** | `78` top-level `cemp_*` tools in `apps/cemp-mcp/src/catalog.rs` | Count of `tool_name: "cemp_` in `catalog.rs` |
-| **DASK Workspace State** | Inspected read-only at `C:\Users\Berkay\Desktop\dask yarışma`; untouched | Read-only filesystem/JSON/PDF inspection |
+| **Repository** | `berkaycari/civil-engineering-mcp-platform` (`main` @ `0b3992f`) | `main` (SAP-0–SAP-8 completed at `eb8fcfc`; DASK readiness hardening active) |
+| **Graphify Knowledge Graph** | Present (`graphify-out/graph.json = True`) | Present & updated via `graphify update .` |
+| **SAP2000 MCP Profile Tools** | `4` stub tools (`78` total tools at `0b3992f`) | **`10`** `McpProfile::Sap2000` tools (`84` total tools in `catalog.rs`) |
+| **Host SAP2000 Discovery** | `detect_sap2000_windows` missed `D:\SAP2000.exe` | Fixed in `SAP-0`: discovers `D:\SAP2000.exe` (`26.2.0.3006`, `OAPI 2.006`) |
+| **Live OAPI Execution** | `0` live COM calls (`COM_PROBE_ONLY`) | Implemented & live-verified across `SAP-1`–`SAP-8` (`ProgramLevel = Ultimate`) |
+| **DASK Workspace State** | Inspected read-only at `C:\Users\Berkay\Desktop\dask yarışma` | Strictly read-only (SHA-256 unchanged); audited via isolated scratch copies |
 
-### Contradictions Between Historical Docs and Current Codebase / Environment
-1. **SAP2000 Installation Status (`H6` & `CEMP_HARDENING_ROADMAP.md` vs Host):**
-   - `docs/milestones/H6-primavera-pdf-sap2000-acceptance.md` (dated `2026-11-18`) and `CEMP_HARDENING_ROADMAP.md` state `Live CSI SAP2000 remains BLOCKED (SAP2000 not installed)`. That record was true on `2026-11-18` and is **now superseded** by the installation of SAP2000 v26.2.0.3006 on `D:\`.
-   - Even now, `apps/cemp-mcp/src/tools.rs:880-930` (`detect_sap2000_windows`) looks only in `<Drive>:\Program Files\Computers and Structures\SAP2000*\SAP2000.exe`, so `cemp_system_info` falsely reports `sap2000_installed: false` while `StaComSap2000Session.ProbeHealth` reports `sap2000_installed: true` via COM ProgID lookup.
-2. **Catalog Tool Count Drift:**
-   - `H6` acceptance (`2026-11-18`) reports `54` MCP tools; `apps/cemp-mcp/src/catalog.rs:3` comment states `61` tools across `8` profiles; `H8` acceptance (`2026-11-20`) reports `67` tools / `355` operations; actual `0b3992f` `catalog.rs` defines **`78` top-level tools** (expanded by `CAD-X0`–`CAD-X8`).
-3. **Installed `CHM` vs `v26` Release Notes on Remote API:**
-   - The installed `D:\CSI_OAPI_Documentation.chm` still includes `Remote_API.htm` referencing `CSiAPIService.exe` and `CreateObjectHost`/`GetObjectHost`, whereas official SAP2000 v26.0.0+ release notes explicitly state **Remote API was disabled starting v26.0.0**.
-
----
+> **Historical Audit Note:** Sections 3–20 below record the pre-implementation research baseline (`0b3992f`) for traceability; Section 3.4, Sections 4–5, and Sections 21–26 reflect current verified status as of `SAP-8` completion and DASK Engineering Readiness hardening.
 
 ## 3. Current SAP2000 Installation Inventory
 
@@ -111,21 +98,21 @@ All discoveries below were obtained through **read-only** filesystem, PE header,
 
 | Level | Verification Milestone | Current Status | Evidence / Constraint |
 |---:|---|---|---|
-| **1** | Executable detected | **`VERIFIED`** | `D:\SAP2000.exe` (`26.2.0.3006`, x64 PE `0x8664`) |
+| **1** | Executable detected | **`VERIFIED`** | `D:\SAP2000.exe` (`26.2.0.3006`, x64 PE `0x8664`) via `cemp_system_info` (`SAP-0`) |
 | **2** | COM ProgID registered | **`VERIFIED`** | `CSI.SAP2000.API.SapObject` & `SAP2000v1.Helper` in `HKCR` |
 | **3** | API assembly available | **`VERIFIED`** | `D:\SAP2000v1.dll` (`2.6.0.0`, `.NETStandard 2.0`), `D:\CSiAPIv1.dll`, `D:\NativeAPI\x64\` |
-| **4** | CSI Helper can be instantiated | **`VERIFIED`** | Both managed `SAP2000v1.Helper` and COM `SAP2000v1.Helper` returned `GetOAPIVersionNumber() == 2.006` |
-| **5** | SAP2000 application can be attached / started | **`UNVERIFIED`** | Not tested in this read-only audit; `0` SAP2000 processes running |
-| **6** | Model metadata can be read | **`UNVERIFIED`** | `StaComSap2000Session.InspectModel` throws `SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED` |
-| **7** | Real model operations can be performed | **`UNVERIFIED`** | No OAPI geometry/property/load calls exist in CEMP |
-| **8** | Analysis can be executed | **`UNVERIFIED`** | `RunAnalysis` / `GetCaseStatus` unimplemented; license tier unknown |
-| **9** | Results extracted & independently verified | **`UNVERIFIED`** | Only deterministic mock outputs exist (`is_mock_data: true`) |
+| **4** | CSI Helper can be instantiated | **`VERIFIED`** | Managed/COM `SAP2000v1.Helper.GetOAPIVersionNumber() == 2.006` |
+| **5** | SAP2000 application can be attached / started | **`VERIFIED`** | `SAP-1` live `CempLaunchedOwned` & read-only ROT attachment (`StaDispatcher`) |
+| **6** | Model metadata & entities can be read | **`VERIFIED`** | `SAP-2` full joint/frame/area/material/section/case/combo/mass-source readback |
+| **7** | Real model operations & readback verify | **`VERIFIED`** | `SAP-7` closed-loop `.sdb` creation + extended readback verification |
+| **8** | Analysis can be executed & reconciled | **`VERIFIED`** | `SAP-3` / `SAP-6` / `SAP-8` (`ProgramLevel = Ultimate`, `ModalEigen`, `ModHistLinear`, `DirHistLinear`, `RS`) |
+| **9** | Results extracted & verified | **`VERIFIED` (Software/Benchmarks)** / **`BLOCKED` (DASK Competition)** | `B1`–`B6` analytical benchmarks promoted; DASK `Orgu_Avlu_R05` remains blocked at `CHK-03`/`CHK-11`/`CHK-15` (unmeasured physical properties & placeholder KYH) |
 
 ---
 
-## 4. Existing CEMP SAP2000 Implementation Audit
+## 4. Initial Pre-Implementation CEMP SAP2000 Audit (`0b3992f` Snapshot — Superseded by `SAP-0`–`SAP-8`)
 
-An exhaustive source audit across Rust crates, MCP catalog/workflows, and `.NET 10` C# projects reveals that CEMP's H6.4 implementation (`ba8d1b2`) built a clean **IPC/contract skeleton** (`cemp.worker.ipc` v1.1 + `cemp.artifact_transport.v1`) and **offline mock host**, but contains **zero actual CSI OAPI invocation code**.
+> The table below preserves the initial pre-implementation audit findings that motivated `SAP-0`–`SAP-8`. Every listed gap has since been resolved in `workers/sap2000-dotnet/`, `crates/cemp-structural/`, and `apps/cemp-mcp/` (see [`SAP-0`–`SAP-8` acceptance records](../milestones/SAP-8-acceptance-record.md) and §21–§26).
 
 ### 4.1 Audited Component Findings
 
@@ -145,7 +132,7 @@ An exhaustive source audit across Rust crates, MCP catalog/workflows, and `.NET 
 
 ---
 
-## 5. Current Capability/Verification Matrix
+## 5. Initial Pre-Implementation Capability/Verification Matrix (`0b3992f` — Superseded by `SAP-0`–`SAP-8`)
 
 | # | Capability / Engineering Area | Current Status | Exact Supporting Files, Symbols & Tests |
 |---:|---|---|---|
@@ -591,7 +578,7 @@ Define `Sap2000CompatibilityPolicy` inside `Cemp.Sap2000.Core` (mirroring RFEM's
 
 ## 21. Detailed SAP-0 through SAP-8 Implementation Roadmap
 
-All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`main`-only development, full quality gates, and mandatory acceptance records).
+All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED_AND_VERIFIED`** under `AGENTS.md` §6–§7 rules and link their completed acceptance records.
 
 ### Milestone SAP-0 — Existing Integration Hardening & Environment Alignment
 | Field | Specification |
@@ -777,16 +764,16 @@ flowchart TD
 
 ---
 
-## 23. Proposed Repository File/Crate Changes (Future Milestones — None Modified Now)
+## 23. Implemented Repository File/Crate Summary (`SAP-0`–`SAP-8` & DASK Readiness)
 
-| Crate / Directory | Target File(s) | Planned Purpose (Target Milestone) |
+| Crate / Directory | Target File(s) | Implemented Purpose |
 |---|---|---|
-| `crates/cemp-structural` | `src/sap2000_extensions.rs`, `tests/sap2000_benchmarks_test.rs` | Complete 16 `eUnits` presets, typed `Sap2000NameMap` / analysis descriptors (`SAP-0`, `SAP-2`); offline benchmark checks (`SAP-5`) |
-| `crates/cemp-project` | `src/manifest.rs` | Reuse existing `AnalysisProvenanceRecord` v2 & `ArtifactType::ModelSdb`; optional SAP2000 ledger helpers if needed (`SAP-4`) |
-| `crates/cemp-dask` | `src/provenance_chain.rs`, `src/extended_mapping.rs` | Wire SAP2000 dynamic result bundle verification alongside RFEM (`SAP-6`) |
-| `apps/cemp-mcp` | `src/tools.rs`, `src/workers/sap2000.rs`, `src/workflows/{sap2000.rs, verification.rs}`, `src/catalog.rs`, `tests/sap2000_*` | Fix `detect_sap2000_windows` (`SAP-0`); add HMAC tokens, `ApprovalLedger`, `AnalysisOperationLedger`, `10` tools in `McpProfile::Sap2000` (`SAP-1`–`SAP-8`) |
-| `workers/sap2000-dotnet` | `src/Cemp.Sap2000.Contracts/Sap2000Contracts.cs`; `src/Cemp.Sap2000.Core/{StaDispatcher.cs, Sap2000AssemblyLoader.cs, Sap2000CompatibilityPolicy.cs, Sap2000ModelInspector.cs, Sap2000ModelMutator.cs, Sap2000AnalysisRunner.cs, Sap2000ResultsExtractor.cs, Sap2000Dynamic*.cs}` | Persistent STA pump, dynamic `SAP2000v1.dll` loading, compatibility policy, full read/write/solve/extract/reconcile logic (`SAP-1`–`SAP-8`) |
-| `docs/` | `docs/adr/ADR-007-sap2000-integration-strategy.md`, `docs/architecture/sap2000-compatibility-matrix.md`, `docs/milestones/SAP-{0..8}-acceptance-record.md` | Architecture decision, compatibility policy, and milestone acceptance evidence |
+| `crates/cemp-structural` | `src/sap2000_extensions.rs`, `src/engineering_readiness.rs`, `src/verification.rs`, `tests/sap2000_benchmarks_test.rs`, `tests/engineering_readiness_test.rs` | Complete 16 `eUnits` presets, typed `Sap2000NameMap` / analysis descriptors (`SAP-0`, `SAP-2`), offline benchmarks (`SAP-5`), fail-closed orthotropic/TH specs, and Workstreams A–D / Gate A–E readiness auditors |
+| `crates/cemp-project` | `src/manifest.rs` | Existing `AnalysisProvenanceRecord` v2 & `ArtifactType::ModelSdb` integration (`SAP-4`) |
+| `crates/cemp-dask` | `src/provenance_chain.rs`, `src/extended_mapping.rs`, `src/readiness.rs` | Wire SAP2000 dynamic result bundle verification (`SAP-6`) and DASK fabrication-vs-FE source cross-checks + §6.3 shake-table axis audit |
+| `apps/cemp-mcp` | `src/tools.rs`, `src/workers/sap2000.rs`, `src/workflows/{sap2000.rs, verification.rs}`, `src/catalog.rs`, `tests/*sap2000*` | `detect_sap2000_windows` (`SAP-0`); HMAC tokens, `ApprovalLedger`, `AnalysisOperationLedger`, full readback verification across restraints/masses/connectivity/9 ortho constants, and `10` tools in `McpProfile::Sap2000` (`SAP-1`–`SAP-8`) |
+| `workers/sap2000-dotnet` | `src/Cemp.Sap2000.Contracts/Sap2000Contracts.cs`; `src/Cemp.Sap2000.Core/{StaDispatcher.cs, Sap2000AssemblyLoader.cs, Sap2000CompatibilityPolicy.cs, Sap2000ModelInspector.cs, Sap2000ModelBuilder.cs, Sap2000Session.cs}` | Persistent STA pump, dynamic `SAP2000v1.dll` loading, compatibility policy, fail-closed `ValidateBuildSpec`, full read/write/solve/extract/reconcile logic (`SAP-1`–`SAP-8`) |
+| `docs/` | `docs/adr/ADR-007-sap2000-integration-strategy.md`, `docs/architecture/sap2000-compatibility-matrix.md`, `docs/milestones/SAP-{0..8}-acceptance-record.md`, `docs/engineering/dask-readiness/*` | Architecture decision, compatibility policy, `SAP-0`–`SAP-8` acceptance evidence, and DASK Engineering Readiness audit artifacts |
 
 ---
 
@@ -799,7 +786,7 @@ No milestone may be marked complete without executing **all** applicable gates *
    cargo fmt --check
    cargo check --workspace --all-targets
    cargo test --workspace --all-targets
-   cargo test --workspace --release
+   cargo test --workspace --release --target-dir target/release-verify
    cargo clippy --workspace --all-targets -- -D warnings
    dotnet build workers/sap2000-dotnet/Cemp.Sap2000.sln -c Release
    dotnet run --project workers/sap2000-dotnet/tests/Cemp.Sap2000.Tests/Cemp.Sap2000.Tests.csproj -c Release
@@ -815,28 +802,25 @@ No milestone may be marked complete without executing **all** applicable gates *
 
 ---
 
-## 25. Known Limitations and Unverified Boundaries
+## 25. Verified Capabilities vs Remaining Competition Blockers
 
-The following facts remain **`UNKNOWN` or `UNVERIFIED`** as of `2026-11-22` because this research task intentionally avoided launching SAP2000 or mutating models:
-
-1. **SAP2000 License Tier & Analysis Entitlements (`ProgramLevel`):** **`UNKNOWN`**. Whether the installed license at `D:\` is `Basic`, `Plus`, `Advanced`, or `Ultimate` (affecting nonlinear static/time-history and staged construction availability) is unverified until `SAP-1` executes `GetProgramInfo`.
-2. **Live COM Attach, Startup & Shutdown Latency:** **`UNVERIFIED`**. Exact startup time of `D:\SAP2000.exe` under `CreateObject` / `ApplicationStart`, splash screen behavior under `Hide()`, and `GetObjectProcess` behavior on Windows 10/11 are unverified.
-3. **Runtime `.NET 10` AssemblyLoadContext Interop w/ `D:\SAP2000v1.dll`:** **`UNVERIFIED` inside `Cemp.Sap2000.Worker.exe`**. While PowerShell loaded `D:\SAP2000v1.dll` (`2.006`) successfully on `.NET 10.0.14`, out-of-process COM marshaling of complex `ByRef` arrays (`FrameForce`, `AreaForceShell`, `DatabaseTables`) from `.NET 10` -> `.NET 8 comhost` -> `SAP2000.exe` requires live validation in `SAP-1`–`SAP-4`.
-4. **DASK `Orgu_Avlu_R05` Solver Runtime & Mesh Parity:** **`UNVERIFIED`**. Exact SAP2000 solve duration for `2,758` nodes + `1,067` frames + `116` orthotropic surfaces + `12` modes + `2` Newmark-Beta TH cases, and numerical sensitivity to shell auto-meshing vs RFEM 6, are unverified until `SAP-5`/`SAP-6`.
-5. **DASK Real Physical Inputs (`661` Properties + `KYH1`/`KYH2` Accelerograms):** **`UNVERIFIED` / BLOCKED FOR LEVEL 7**. `Orgu_Avlu_R05_ExtendedModel.json` currently uses `balsa_orthotropic_unmeasured` and `KYH*_UNMEASURED_PLACEHOLDER` accelerograms (`RFEM6_DURUM.json`). Until lab measurements and real competition records are supplied, no solver (RFEM or SAP2000) can legitimately promote DASK results to `EngineeringChecked`.
-6. **Windows-Only Execution Host:** CSI SAP2000 OAPI/COM is strictly Windows `x64`. Non-Windows CI runners can execute only Rust unit tests, `.NET` worker IPC tests, and `--allow-mock-host` contract tests.
+1. **Resolved Platform Items (`SAP-0`–`SAP-8`):**
+   - Installed SAP2000 v26.2.0.3006 license tier verified via `GetProgramInfo`: `ProgramLevel = "Ultimate"` (`SAP-1`).
+   - Live COM launch/attach latency, `.NET 10` -> `.NET 8 comhost` `AssemblyLoadContext` marshaling, Win32 `STD_OUTPUT_HANDLE` stdout isolation, 16 `eUnits`, `SetMPOrthotropic`/`GetMPOrthotropic` 9-constant round-trip, `ModalEigen`, `ModHistLinear`, `DirHistLinear`, and `FuncRS`/`ResponseSpectrum` (`CQC`) are all implemented and live-verified.
+2. **Active DASK Competition Blockers (`Orgu_Avlu_R05` — Remain `BLOCKED` for Level 7 `EngineeringChecked`):**
+   - **Gate A (Physical Topology):** Raw R05 model contains `1,183` disconnected raw components (`777` after `0.1 mm` coincidence clustering), `2,146` unmapped `other` joints, `3–12 mm` CAD trim/panel midplane gaps, and `44` floating `floorPlates` lacking structural thickness/material, yielding rigid-body mechanism modes (`f1 < 0 Hz`) in solver modal runs.
+   - **Gate B (Material Calibration):** Isotropic `balsa` `G = 180 MPa` deviates `85.38%` from `E/(2*(1+nu)) = 1.231 GPa`, `13` orthotropic panel constants are `Unknown`, zero lab coupon tests exist in inventory/lab templates, and competition ballast plates/weight rods in `geometryDetails.hardware` are omitted from nodal masses.
+   - **Gate C (Real `KYH1`/`KYH2`/`KYH3` Records):** Official competition time-history accelerograms are not yet supplied (current R05 model uses identical `1.0 s` `Unknown` placeholders), and `TH-KYH2` uses `GlobalY` whereas DASK §6.3 specifies bridge-parallel shaking (`GlobalX`).
+3. **Windows-Only Live Host Constraint:** CSI SAP2000 OAPI/COM executes strictly on Windows `x64`; non-Windows environments execute offline Rust/IPC/mock suites.
 
 ---
 
-## 26. Recommended Immediate Next Milestone
+## 26. Current Track & Follow-On Readiness Workflow
 
-1. **Execute `SAP-0` immediately** (small, low-risk, offline-safe preparation):
-   - Fix `detect_sap2000_windows` in `apps/cemp-mcp/src/tools.rs` to discover `D:\SAP2000.exe` via Windows Registry (`LocalServer32` / `Uninstall`) and multi-drive probes.
-   - Complete all `16` CSI `eUnits` presets in `crates/cemp-structural/src/sap2000_extensions.rs` and `Sap2000UnitPresetMapper`.
-   - Tighten `sap2000_contract_test.rs` so live-installed hosts do not silently skip assertions, and ratify `docs/adr/ADR-007-sap2000-integration-strategy.md`.
-2. **Proceed immediately to `SAP-1` (Live OAPI Connectivity Proof):**
-   - Implement the dedicated persistent `StaDispatcher`, dynamic `SAP2000v1.dll` loader, `Sap2000CompatibilityPolicy`, and `SessionOwnership` (`AttachedUserOwned` vs `CempLaunchedOwned`).
-   - Run the first live read-only check against a copied CSI `Example 1-001.sdb` to verify `OAPI 2.006`, discover the exact `ProgramLevel` license tier, and retire Unknown #1 and #3 on Day 1.
+With `SAP-0`–`SAP-8` software integration completed, active competition engineering readiness is governed by the **DASK Engineering Readiness Track**:
+- Audit reports & missing-input checklists: `docs/engineering/dask-readiness/`
+- Gate evaluators & fail-closed checks: `cemp_structural::engineering_readiness` and `cemp_dask::readiness`
+- Next technical gating steps before any official DASK prediction can achieve `EngineeringChecked`: resolve glued joint kinematics & floor-plate role (`Gate A`), supply experimental balsa/glue coupon parameters (`Gate B`), and import verified official `KYH1`/`KYH2`/`KYH3` records aligned to the bridge axis (`Gate C`).
 
 ---
 

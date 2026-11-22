@@ -52,3 +52,26 @@ This produces `bin/cemp-mcp.exe` (verified with `--system-info`). Point `C:\User
 
 - Level 7 `EngineeringChecked` promotion stays **blocked** whenever any balsa/joint mass/stiffness remains `Estimated`/`Unknown`, `wallAssemblies` splice capacity lacks `jointApproval`, or live RFEM/SAP2000 results + independent engineer review are absent.
 - Original competition deliverables under `C:\Users\Berkay\Desktop\dask yarışma` must never be overwritten in place by automated verification harnesses; CEMP test suites always run against isolated temporary scratch clones.
+
+---
+
+## 4. Engineering Readiness Audits (`Workstreams A–D` / `Gates A–E`)
+
+Before accepting any DASK structural model (`Orgu_Avlu_R05` or future revisions) for competition predictions:
+
+1. **Offline Physical Topology, Material, Earthquake & Provenance Bypass Suites:**
+   ```powershell
+   cargo test -p cemp-structural --test engineering_readiness_test
+   cargo test -p cemp-dask --test dask_engineering_readiness_test
+   ```
+   Runs `cemp_structural::engineering_readiness` and `cemp_dask::readiness` strictly read-only against R05 inputs (verifying Desktop source SHA-256 invariance, `1,183` raw / `777` merged components, `456` duplicate-coord pairs, `3,406` `0.1–15 mm` gaps, `85.38%` isotropic `G` anomaly, missing 13 ortho properties, identical KYH placeholders, and `TH-KYH2` `GlobalY` vs Spec §6.3 `GlobalX` axis defect).
+2. **Closed-Loop SAP2000 Model Readback & Live Verification (`Stage 4`):**
+   ```powershell
+   cargo test -p cemp-mcp --test dask_engineering_readiness_e2e_test -- --include-ignored --test-threads=1 --nocapture
+   ```
+   Verifies readback across joint restraints, translational masses, frame connectivity/sections, area vertices, mass-source persistence (`GetMassSource`), and all 9 independent orthotropic constants, while proving raw uncoupled `Orgu_Avlu_R05` exhibits negative mechanism `f1 < 0 Hz` and keeps Gates A/B/C/E `BLOCKED`.
+3. **Current Readiness Artifacts (`docs/engineering/dask-readiness/`):**
+   - [`topology-audit-report.md`](engineering/dask-readiness/topology-audit-report.md) & [`topology-audit-report.json`](engineering/dask-readiness/topology-audit-report.json)
+   - [`material-calibration-report.md`](engineering/dask-readiness/material-calibration-report.md) & [`material-provenance-record.json`](engineering/dask-readiness/material-provenance-record.json)
+   - [`earthquake-record-validation-report.md`](engineering/dask-readiness/earthquake-record-validation-report.md) & [`earthquake-input-audit.json`](engineering/dask-readiness/earthquake-input-audit.json)
+   - [`dask-engineering-readiness-acceptance-report.md`](engineering/dask-readiness/dask-engineering-readiness-acceptance-report.md)

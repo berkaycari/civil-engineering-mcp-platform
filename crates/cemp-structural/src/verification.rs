@@ -920,7 +920,7 @@ fn verify_structural_engineering_core(
         &mut staleness_reasons,
     );
     let (check_11, input_provenance_summary) =
-        check_input_provenance(model, &model_sha256, bundle_sha256.as_deref(), context);
+        check_input_provenance(model, ext, &model_sha256, bundle_sha256.as_deref(), context);
     let (mut check_12, mut unsupported_findings) = check_unsupported_elements(model, context);
 
     let mut checks = vec![
@@ -3451,6 +3451,7 @@ fn check_combination_superposition(
 
 fn check_input_provenance(
     model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
     model_sha256: &str,
     bundle_sha256: Option<&str>,
     context: &VerificationEvidenceContext,
@@ -3458,8 +3459,10 @@ fn check_input_provenance(
     let mut summary = InputProvenanceSummary::default();
     let mut unknown_entities = Vec::new();
     let mut review_entities = Vec::new();
+    let mut recorded_keys: BTreeSet<(String, Option<u32>)> = BTreeSet::new();
 
     for rec in &context.provenance_records {
+        recorded_keys.insert((rec.entity_type.clone(), rec.entity_id));
         match rec.status {
             InputProvenanceStatus::Measured => summary.measured_count += 1,
             InputProvenanceStatus::Estimated => {
@@ -3498,7 +3501,125 @@ fn check_input_provenance(
         }
     }
 
-    // Track missing optional fields across model if not already recorded.
+    let mut inspect_embedded = |entity_type: &str,
+                                entity_id: Option<u32>,
+                                prop: &str,
+                                status: InputProvenanceStatus,
+                                treat_unknown_as_review: bool| {
+        match status {
+            InputProvenanceStatus::Measured => summary.measured_count += 1,
+            InputProvenanceStatus::Estimated => {
+                summary.estimated_count += 1;
+                summary.critical_estimated_or_assumed_count += 1;
+                review_entities.push(VerificationEntityRef::new(
+                    entity_type.to_string(),
+                    entity_id.map(|id| id.to_string()),
+                    Some(format!("estimated {}", prop)),
+                ));
+            }
+            InputProvenanceStatus::Assumed => {
+                summary.assumed_count += 1;
+                summary.critical_estimated_or_assumed_count += 1;
+                review_entities.push(VerificationEntityRef::new(
+                    entity_type.to_string(),
+                    entity_id.map(|id| id.to_string()),
+                    Some(format!("assumed {}", prop)),
+                ));
+            }
+            InputProvenanceStatus::Unknown if treat_unknown_as_review => {
+                summary.assumed_count += 1;
+                summary.critical_estimated_or_assumed_count += 1;
+                review_entities.push(VerificationEntityRef::new(
+                    entity_type.to_string(),
+                    entity_id.map(|id| id.to_string()),
+                    Some(format!("unverified {}", prop)),
+                ));
+            }
+            InputProvenanceStatus::Unknown => {
+                summary.unknown_count += 1;
+                summary.critical_unknown_count += 1;
+                unknown_entities.push(VerificationEntityRef::new(
+                    entity_type.to_string(),
+                    entity_id.map(|id| id.to_string()),
+                    Some(format!("unknown critical {}", prop)),
+                ));
+            }
+        }
+    };
+
+    if let Some(extended) = ext {
+        for om in &extended.orthotropic_materials {
+            if recorded_keys.contains(&("orthotropic_material".to_string(), Some(om.id))) {
+                continue;
+            }
+            if let Some(ref pp) = om.property_provenance {
+                for (prop, st) in pp.entries() {
+                    inspect_embedded("orthotropic_material", Some(om.id), prop, st, false);
+                }
+            } else {
+                inspect_embedded(
+                    "orthotropic_material",
+                    Some(om.id),
+                    "constitutive_properties",
+                    om.provenance.unwrap_or(InputProvenanceStatus::Unknown),
+                    false,
+                );
+            }
+        }
+        for j in &extended.semi_rigid_joints {
+            if !recorded_keys.contains(&("semi_rigid_joint".to_string(), Some(j.id))) {
+                inspect_embedded(
+                    "semi_rigid_joint",
+                    Some(j.id),
+                    "connection_stiffness",
+                    j.provenance,
+                    false,
+                );
+            }
+        }
+        for nm in &extended.nodal_masses {
+            if !recorded_keys.contains(&("nodal_mass".to_string(), Some(nm.id))) {
+                inspect_embedded(
+                    "nodal_mass",
+                    Some(nm.id),
+                    "nodal_mass",
+                    nm.provenance,
+                    false,
+                );
+            }
+        }
+        for damp in &extended.damping_definitions {
+            if !recorded_keys.contains(&("damping_definition".to_string(), Some(damp.id))) {
+                inspect_embedded(
+                    "damping_definition",
+                    Some(damp.id),
+                    "damping",
+                    damp.provenance,
+                    false,
+                );
+            }
+        }
+        for acc in &extended.accelerograms {
+            if !recorded_keys.contains(&("accelerogram".to_string(), Some(acc.id))) {
+                inspect_embedded(
+                    "accelerogram",
+                    Some(acc.id),
+                    "ground_motion_record",
+                    acc.provenance,
+                    false,
+                );
+            }
+        }
+        for thk in &extended.surface_thicknesses {
+            if !recorded_keys.contains(&("surface_thickness".to_string(), Some(thk.id))) {
+                if let Some(st) = thk.provenance {
+                    inspect_embedded("surface_thickness", Some(thk.id), "thickness", st, true);
+                }
+            }
+        }
+    }
+
+    // Track missing optional fields across model only when no explicit/embedded provenance entries exist.
     if summary.unknown_count == 0
         && summary.measured_count == 0
         && summary.estimated_count == 0
