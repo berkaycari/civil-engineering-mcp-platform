@@ -2615,6 +2615,23 @@ pub fn locate_rfem_worker_script() -> Option<PathBuf> {
         return validate_contained_python_script(&p, p.parent());
     }
 
+    if let Ok(cur) = std::env::current_exe() {
+        let mut dir = cur.parent();
+        while let Some(d) = dir {
+            let script_root = d.join("workers").join("rfem-python");
+            let cand = script_root.join("cemp_rfem_worker.py");
+            if let Some(validated) = validate_contained_python_script(&cand, Some(&script_root)) {
+                return Some(validated);
+            }
+            let alt_root = d.join("rfem-worker");
+            let alt_cand = alt_root.join("cemp_rfem_worker.py");
+            if let Some(validated) = validate_contained_python_script(&alt_cand, Some(&alt_root)) {
+                return Some(validated);
+            }
+            dir = d.parent();
+        }
+    }
+
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         let script_root = repo_root.join("workers/rfem-python");

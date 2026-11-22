@@ -1,0 +1,104 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type {
+  AgentClientId,
+  AgentClientInfo,
+  AgentConfigValidationReport,
+  AgentScope,
+  AppInfoResponse,
+  CatalogToolDetail,
+  ConnectAgentRequest,
+  ConnectAgentResult,
+  DesktopLogEntry,
+  DesktopSettings,
+  DisconnectAgentRequest,
+  PlatformIntegrationsReport,
+  ProfileOptionInfo,
+  ServerStatusSnapshot,
+  ToolCatalogResponse,
+} from "../types/cemp";
+
+export interface CempBackendApi {
+  getAppInfo(): Promise<AppInfoResponse>;
+  getServerStatus(): Promise<ServerStatusSnapshot>;
+  startServer(): Promise<ServerStatusSnapshot>;
+  stopServer(): Promise<ServerStatusSnapshot>;
+  restartServer(): Promise<ServerStatusSnapshot>;
+  getServerLogs(): Promise<DesktopLogEntry[]>;
+  clearServerLogs(): Promise<void>;
+  getToolCatalog(): Promise<ToolCatalogResponse>;
+  getToolDetails(toolName: string): Promise<CatalogToolDetail>;
+  getIntegrations(): Promise<PlatformIntegrationsReport>;
+  getProfiles(): Promise<ProfileOptionInfo[]>;
+  getSettings(): Promise<DesktopSettings>;
+  updateSettings(settings: DesktopSettings): Promise<DesktopSettings>;
+  selectWorkspace(workspacePath: string): Promise<DesktopSettings>;
+  pickWorkspaceDirectory(defaultPath?: string): Promise<string | null>;
+  openConfigDir(): Promise<void>;
+  detectAgentClients(): Promise<AgentClientInfo[]>;
+  getAgentStatus(clientId: AgentClientId, scope: AgentScope): Promise<AgentClientInfo>;
+  connectAgent(request: ConnectAgentRequest): Promise<ConnectAgentResult>;
+  disconnectAgent(request: DisconnectAgentRequest): Promise<ConnectAgentResult>;
+  validateAgentConfiguration(
+    clientId: AgentClientId,
+    scope: AgentScope
+  ): Promise<AgentConfigValidationReport>;
+  restoreAgentConfiguration(
+    backupId: string,
+    scope: AgentScope
+  ): Promise<AgentClientInfo>;
+  onServerStatus(cb: (snapshot: ServerStatusSnapshot) => void): Promise<UnlistenFn>;
+  onLogEntry(cb: (entry: DesktopLogEntry) => void): Promise<UnlistenFn>;
+  onAgentChanged(cb: (client: AgentClientInfo) => void): Promise<UnlistenFn>;
+}
+
+export const tauriApi: CempBackendApi = {
+  getAppInfo: () => invoke<AppInfoResponse>("get_app_info"),
+  getServerStatus: () => invoke<ServerStatusSnapshot>("get_server_status"),
+  startServer: () => invoke<ServerStatusSnapshot>("start_server"),
+  stopServer: () => invoke<ServerStatusSnapshot>("stop_server"),
+  restartServer: () => invoke<ServerStatusSnapshot>("restart_server"),
+  getServerLogs: () => invoke<DesktopLogEntry[]>("get_server_logs"),
+  clearServerLogs: () => invoke<void>("clear_server_logs"),
+  getToolCatalog: () => invoke<ToolCatalogResponse>("get_tool_catalog"),
+  getToolDetails: (toolName: string) =>
+    invoke<CatalogToolDetail>("get_tool_details", { toolName }),
+  getIntegrations: () => invoke<PlatformIntegrationsReport>("get_integrations"),
+  getProfiles: () => invoke<ProfileOptionInfo[]>("get_profiles"),
+  getSettings: () => invoke<DesktopSettings>("get_settings"),
+  updateSettings: (settings: DesktopSettings) =>
+    invoke<DesktopSettings>("update_settings", { settings }),
+  selectWorkspace: (workspacePath: string) =>
+    invoke<DesktopSettings>("select_workspace", { workspacePath }),
+  pickWorkspaceDirectory: async (defaultPath?: string) => {
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      defaultPath,
+      title: "Select CEMP Engineering Workspace",
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+  openConfigDir: () => invoke<void>("open_config_dir"),
+  detectAgentClients: () => invoke<AgentClientInfo[]>("detect_agent_clients"),
+  getAgentStatus: (clientId: AgentClientId, scope: AgentScope) =>
+    invoke<AgentClientInfo>("get_agent_status", { clientId, scope }),
+  connectAgent: (request: ConnectAgentRequest) =>
+    invoke<ConnectAgentResult>("connect_agent", { request }),
+  disconnectAgent: (request: DisconnectAgentRequest) =>
+    invoke<ConnectAgentResult>("disconnect_agent", { request }),
+  validateAgentConfiguration: (clientId: AgentClientId, scope: AgentScope) =>
+    invoke<AgentConfigValidationReport>("validate_agent_configuration", {
+      clientId,
+      scope,
+    }),
+  restoreAgentConfiguration: (backupId: string, scope: AgentScope) =>
+    invoke<AgentClientInfo>("restore_agent_configuration", { backupId, scope }),
+  onServerStatus: (cb) =>
+    listen<ServerStatusSnapshot>("cemp://server-status", (ev) => cb(ev.payload)),
+  onLogEntry: (cb) =>
+    listen<DesktopLogEntry>("cemp://log-entry", (ev) => cb(ev.payload)),
+  onAgentChanged: (cb) =>
+    listen<AgentClientInfo>("cemp://agent-changed", (ev) => cb(ev.payload)),
+};

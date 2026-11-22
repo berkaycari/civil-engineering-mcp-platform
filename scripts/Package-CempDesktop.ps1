@@ -1,0 +1,51 @@
+# Packages CEMP Desktop and bundled CEMP runtime/worker assets for Windows (NSIS/MSI).
+param(
+    [string]$Bundles = "nsis,msi",
+    [switch]$SkipDotNetWorkers
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$DesktopDir = Join-Path $RepoRoot "apps\cemp-desktop"
+
+Push-Location $RepoRoot
+try {
+    if (-not $SkipDotNetWorkers) {
+        $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+        if ($null -ne $dotnetCmd) {
+            $acadSln = Join-Path $RepoRoot "workers\autocad-dotnet\Cemp.AutoCad.sln"
+            if (Test-Path $acadSln) {
+                Write-Host "[cemp-desktop] Building C# AutoCAD worker (Release)..."
+                dotnet build $acadSln -c Release -m:1 --disable-build-servers
+                if ($LASTEXITCODE -ne 0) { throw "AutoCAD worker build failed" }
+            }
+            $sapSln = Join-Path $RepoRoot "workers\sap2000-dotnet\Cemp.Sap2000.sln"
+            if (Test-Path $sapSln) {
+                Write-Host "[cemp-desktop] Building C# SAP2000 worker (Release)..."
+                dotnet build $sapSln -c Release -m:1 --disable-build-servers
+                if ($LASTEXITCODE -ne 0) { throw "SAP2000 worker build failed" }
+            }
+        } else {
+            Write-Host "[cemp-desktop] dotnet SDK not found; skipping .NET worker build."
+        }
+    }
+
+    Push-Location $DesktopDir
+    try {
+        if (-not (Test-Path "node_modules")) {
+            Write-Host "[cemp-desktop] Installing frontend dependencies..."
+            npm install
+            if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+        }
+        Write-Host "[cemp-desktop] Running Tauri build (bundles: $Bundles)..."
+        npx tauri build --bundles $Bundles
+        if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+    }
+    finally {
+        Pop-Location
+    }
+}
+finally {
+    Pop-Location
+}

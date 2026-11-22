@@ -1,0 +1,68 @@
+/* Centralized CEMP Desktop Design Tokens
+ * All surface, border, typography, semantic status, and accent colors live here
+ * so the entire visual identity can be adjusted from one place.
+ */
+
+:root {
+  --cemp-font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --cemp-font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+
+  /* Primary Engineering Accent (Steel Blue) */
+  --cemp-accent: #0284c7;
+  --cemp-accent-hover: #0369a1;
+  --cemp-accent-soft: rgba(2, 132, 199, 0.12);
+  --cemp-accent-fg: #ffffff;
+
+  /* Light Theme Surfaces */
+  --cemp-bg: #f8fafc;
+  --cemp-surface: #ffffff;
+  --cemp-surface-muted: #f1f5f9;
+  --cemp-surface-elevated: #ffffff;
+  --cemp-border: #e2e8f0;
+  --cemp-border-strong: #cbd5e1;
+
+  --cemp-text: #0f172a;
+  --cemp-text-secondary: #475569;
+  --cemp-text-muted: #64748b;
+
+  /* Semantic Status Tokens */
+  --cemp-success: #15803d;
+  --cemp-success-bg: rgba(21, 128, 61, 0.10);
+  --cemp-warning: #b45309;
+  --cemp-warning-bg: rgba(180, 83, 9, 0.11);
+  --cemp-danger: #b91c1c;
+  --cemp-danger-bg: rgba(185, 28, 28, 0.10);
+  --cemp-info: #0369a1;
+  --cemp-info-bg: rgba(3, 105, 161, 0.10);
+  --cemp-neutral: #475569;
+  --cemp-neutral-bg: rgba(71, 85, 105, 0.10);
+}
+
+[data-theme="dark"] {
+  --cemp-accent: #0ea5e9;
+  --cemp-accent-hover: #38bdf8;
+  --cemp-accent-soft: rgba(14, 165, 233, 0.14);
+  --cemp-accent-fg: #082f49;
+
+  --cemp-bg: #0b1120;
+  --cemp-surface: #111827;
+  --cemp-surface-muted: #1e293b;
+  --cemp-surface-elevated: #172033;
+  --cemp-border: #1f2937;
+  --cemp-border-strong: #334155;
+
+  --cemp-text: #f1f5f9;
+  --cemp-text-secondary: #cbd5e1;
+  --cemp-text-muted: #94a3b8;
+
+  --cemp-success: #22c55e;
+  --cemp-success-bg: rgba(34, 197, 94, 0.14);
+  --cemp-warning: #f59e0b;
+  --cemp-warning-bg: rgba(245, 158, 11, 0.14);
+  --cemp-danger: #ef4444;
+  --cemp-danger-bg: rgba(239, 68, 68, 0.14);
+  --cemp-info: #38bdf8;
+  --cemp-info-bg: rgba(56, 189, 248, 0.14);
+  --cemp-neutral: #94a3b8;
+  --cemp-neutral-bg: rgba(148, 163, 184, 0.14);
+}

@@ -1,4 +1,6 @@
 pub mod catalog;
+pub mod desktop_introspection;
+pub mod http_transport;
 pub mod stdio_transport;
 pub mod tools;
 pub mod tools_cad_h3;

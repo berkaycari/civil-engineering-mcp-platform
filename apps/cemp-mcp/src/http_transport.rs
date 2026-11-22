@@ -1,0 +1,522 @@
+//! Desktop-managed local Streamable HTTP MCP transport and security middleware.
+//!
+//! Binds strictly to loopback (`127.0.0.1` by default), validates `Host` (DNS rebinding
+//! protection) and `Origin` headers, enforces constant-time Bearer token authentication,
+//! and serves official MCP Streamable HTTP (`rmcp::transport::streamable_http_server`).
+
+use crate::CempServer;
+use axum::{
+    extract::{Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{any, get},
+    Json, Router,
+};
+use cemp_adapter_api::McpProfile;
+use futures::Stream;
+use rmcp::model::ClientJsonRpcMessage;
+use rmcp::transport::common::server_side_http::ServerSseMessage;
+use rmcp::transport::streamable_http_server::{
+    session::local::{LocalSessionManager, LocalSessionManagerError},
+    session::SessionManager,
+    StreamableHttpServerConfig, StreamableHttpService,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tower_service::Service;
+
+/// Environment variable supplying the per-launch HTTP bearer token.
+pub const ENV_HTTP_TOKEN: &str = "CEMP_MCP_HTTP_TOKEN";
+
+/// Default bind host (loopback IPv4 only).
+pub const DEFAULT_HTTP_HOST: &str = "127.0.0.1";
+
+#[derive(Debug, Clone)]
+pub struct HttpTransportConfig {
+    pub host: String,
+    pub port: u16,
+    pub workspace: PathBuf,
+    pub initial_profiles: BTreeSet<McpProfile>,
+    pub auth_token: String,
+    pub allow_non_loopback: bool,
+    pub exit_on_stdin_eof: bool,
+    pub ready_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpHealthResponse {
+    pub status: String,
+    pub service: String,
+    pub version: String,
+    pub transport: String,
+    pub endpoint: String,
+    pub workspace: String,
+    pub active_profiles: Vec<McpProfile>,
+    pub total_tool_count: usize,
+    pub active_tool_count: usize,
+    pub active_sessions: usize,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpReadinessInfo {
+    pub endpoint: String,
+    pub health_url: String,
+    pub host: String,
+    pub port: u16,
+    pub pid: u32,
+    pub auth_required: bool,
+}
+
+/// Session manager wrapper around `LocalSessionManager` that tracks live MCP HTTP sessions.
+#[derive(Debug, Default)]
+pub struct TrackingSessionManager {
+    inner: LocalSessionManager,
+    active_sessions: AtomicUsize,
+}
+
+impl TrackingSessionManager {
+    pub fn active_count(&self) -> usize {
+        self.active_sessions.load(Ordering::Acquire)
+    }
+}
+
+impl SessionManager for TrackingSessionManager {
+    type Error = LocalSessionManagerError;
+    type Transport = <LocalSessionManager as SessionManager>::Transport;
+
+    async fn create_session(
+        &self,
+    ) -> Result<
+        (
+            rmcp::transport::streamable_http_server::SessionId,
+            Self::Transport,
+        ),
+        Self::Error,
+    > {
+        let res = self.inner.create_session().await?;
+        self.active_sessions.fetch_add(1, Ordering::AcqRel);
+        Ok(res)
+    }
+
+    async fn initialize_session(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+        message: ClientJsonRpcMessage,
+    ) -> Result<rmcp::model::ServerJsonRpcMessage, Self::Error> {
+        self.inner.initialize_session(id, message).await
+    }
+
+    async fn close_session(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+    ) -> Result<(), Self::Error> {
+        let existed = self.inner.has_session(id).await.unwrap_or(false);
+        self.inner.close_session(id).await?;
+        if existed {
+            let mut cur = self.active_sessions.load(Ordering::Acquire);
+            while cur > 0 {
+                match self.active_sessions.compare_exchange_weak(
+                    cur,
+                    cur - 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn has_session(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+    ) -> Result<bool, Self::Error> {
+        self.inner.has_session(id).await
+    }
+
+    async fn create_stream(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+        message: ClientJsonRpcMessage,
+    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        self.inner.create_stream(id, message).await
+    }
+
+    async fn create_standalone_stream(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        self.inner.create_standalone_stream(id).await
+    }
+
+    async fn resume(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+        last_event_id: String,
+    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        self.inner.resume(id, last_event_id).await
+    }
+
+    async fn accept_message(
+        &self,
+        id: &rmcp::transport::streamable_http_server::SessionId,
+        message: ClientJsonRpcMessage,
+    ) -> Result<(), Self::Error> {
+        self.inner.accept_message(id, message).await
+    }
+}
+
+#[derive(Clone)]
+struct HttpAppState {
+    expected_token: Arc<String>,
+    bound_port: u16,
+    endpoint: String,
+    shared_server: CempServer,
+    session_manager: Arc<TrackingSessionManager>,
+}
+
+/// Generates a 256-bit cryptographically random hex token (64 lowercase hex characters).
+pub fn generate_http_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Constant-time byte-slice equality check to prevent timing side channels on bearer tokens.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Validates that the HTTP `Host` header refers strictly to loopback (DNS rebinding defense).
+pub fn is_valid_loopback_host(host_header: &str, expected_port: u16) -> bool {
+    let trimmed = host_header.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let allowed_exact = [
+        "127.0.0.1".to_string(),
+        format!("127.0.0.1:{expected_port}"),
+        "localhost".to_string(),
+        format!("localhost:{expected_port}"),
+        "[::1]".to_string(),
+        format!("[::1]:{expected_port}"),
+    ];
+    allowed_exact.iter().any(|allowed| allowed == &trimmed)
+}
+
+/// Validates an optional `Origin` header, rejecting untrusted browser origins.
+pub fn is_allowed_origin(origin_header: &str) -> bool {
+    let trimmed = origin_header.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if matches!(
+        trimmed.as_str(),
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.contains('/') || rest.contains('@') {
+        return false;
+    }
+    if let Some(after) = rest.strip_prefix("[::1]") {
+        return after.is_empty() || (after.starts_with(':') && after[1..].parse::<u16>().is_ok());
+    }
+    let (host, port_opt) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if !matches!(host, "127.0.0.1" | "localhost") {
+        return false;
+    }
+    match port_opt {
+        None => true,
+        Some(p) => p.parse::<u16>().is_ok(),
+    }
+}
+
+async fn security_middleware(
+    State(state): State<HttpAppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // 1. Validate Host header (DNS rebinding protection)
+    let host_ok = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|h| is_valid_loopback_host(h, state.bound_port));
+    if !host_ok {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden_host",
+                "message": "Host header rejected by DNS rebinding protection"
+            })),
+        )
+            .into_response();
+    }
+
+    // 2. Validate Origin header when present
+    if let Some(origin) = request.headers().get(header::ORIGIN) {
+        let origin_ok = origin.to_str().ok().is_some_and(is_allowed_origin);
+        if !origin_ok {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "forbidden_origin",
+                    "message": "Origin header rejected by local MCP security policy"
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    // 3. Validate Bearer token in constant time (never log token)
+    let auth_ok = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|tok| constant_time_eq(tok.as_bytes(), state.expected_token.as_bytes()));
+
+    if !auth_ok {
+        let mut resp = (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "unauthorized",
+                "message": "Valid Bearer token required"
+            })),
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"cemp-mcp\""),
+        );
+        return resp;
+    }
+
+    next.run(request).await
+}
+
+async fn health_handler(State(state): State<HttpAppState>) -> Json<HttpHealthResponse> {
+    let active_profiles: Vec<McpProfile> =
+        state.shared_server.active_profiles().into_iter().collect();
+    let total_tool_count = state.shared_server.catalog().len();
+    let active_tool_count = state.shared_server.list_active_tools().len();
+    Json(HttpHealthResponse {
+        status: "ok".to_string(),
+        service: "cemp-mcp".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        transport: "streamable_http".to_string(),
+        endpoint: state.endpoint.clone(),
+        workspace: state.shared_server.workspace.to_string_lossy().to_string(),
+        active_profiles,
+        total_tool_count,
+        active_tool_count,
+        active_sessions: state.session_manager.active_count(),
+        pid: std::process::id(),
+    })
+}
+
+pub struct BoundHttpServer {
+    pub readiness: HttpReadinessInfo,
+    pub shared_server: CempServer,
+    pub session_manager: Arc<TrackingSessionManager>,
+    listener: TcpListener,
+    app: Router,
+}
+
+impl BoundHttpServer {
+    /// Validates bind address, binds the TCP listener, and builds the secured Axum router.
+    pub async fn bind(config: HttpTransportConfig) -> Result<Self, String> {
+        let ip: IpAddr = config
+            .host
+            .parse()
+            .map_err(|e| format!("Invalid HTTP bind host '{}': {e}", config.host))?;
+        if !config.allow_non_loopback && !ip.is_loopback() {
+            return Err(format!(
+                "Refusing to bind CEMP MCP HTTP server to non-loopback address '{}'",
+                config.host
+            ));
+        }
+        if config.auth_token.trim().len() < 16 {
+            return Err("HTTP bearer token must be at least 16 characters".to_string());
+        }
+
+        let bind_addr = SocketAddr::new(ip, config.port);
+        let listener = TcpListener::bind(bind_addr)
+            .await
+            .map_err(|e| format!("Failed to bind HTTP listener on {bind_addr}: {e}"))?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to query bound socket address: {e}"))?;
+        let bound_port = local_addr.port();
+
+        let host_label = match local_addr.ip() {
+            IpAddr::V6(_) => format!("[{}]", local_addr.ip()),
+            IpAddr::V4(v4) => v4.to_string(),
+        };
+        let base_url = format!("http://{host_label}:{bound_port}");
+        let endpoint = format!("{base_url}/mcp");
+        let health_url = format!("{base_url}/health");
+
+        let shared_server = CempServer::with_profiles(config.workspace, config.initial_profiles);
+        let session_manager = Arc::new(TrackingSessionManager::default());
+
+        let factory_server = shared_server.clone();
+        let mut mcp_service = StreamableHttpService::new(
+            move || Ok(factory_server.clone()),
+            session_manager.clone(),
+            StreamableHttpServerConfig {
+                sse_keep_alive: Some(Duration::from_secs(15)),
+                stateful_mode: true,
+            },
+        );
+
+        let app_state = HttpAppState {
+            expected_token: Arc::new(config.auth_token),
+            bound_port,
+            endpoint: endpoint.clone(),
+            shared_server: shared_server.clone(),
+            session_manager: session_manager.clone(),
+        };
+
+        let mcp_handler = any(move |req: Request| async move { mcp_service.call(req).await });
+
+        let app = Router::new()
+            .route("/health", get(health_handler))
+            .route("/mcp", mcp_handler)
+            .with_state(app_state.clone())
+            .layer(middleware::from_fn_with_state(
+                app_state,
+                security_middleware,
+            ));
+
+        let readiness = HttpReadinessInfo {
+            endpoint,
+            health_url,
+            host: host_label,
+            port: bound_port,
+            pid: std::process::id(),
+            auth_required: true,
+        };
+
+        if let Some(ready_path) = config.ready_file {
+            if let Some(parent) = ready_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let tmp = ready_path.with_extension("json.tmp");
+            let json = serde_json::to_string_pretty(&readiness)
+                .map_err(|e| format!("Failed to serialize readiness file: {e}"))?;
+            std::fs::write(&tmp, json)
+                .map_err(|e| format!("Failed to write readiness file: {e}"))?;
+            std::fs::rename(&tmp, &ready_path)
+                .map_err(|e| format!("Failed to commit readiness file: {e}"))?;
+        }
+
+        Ok(Self {
+            readiness,
+            shared_server,
+            session_manager,
+            listener,
+            app,
+        })
+    }
+
+    /// Runs the HTTP server until `shutdown_rx` signals `true`.
+    pub async fn serve_until(
+        self,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<(), std::io::Error> {
+        let server = self.shared_server;
+        let res = axum::serve(self.listener, self.app)
+            .with_graceful_shutdown(async move {
+                while !*shutdown_rx.borrow() {
+                    if shutdown_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+        server
+            .shutdown_workers("streamable http server shutdown")
+            .await;
+        res
+    }
+}
+
+/// Runs the Streamable HTTP server CLI entrypoint with Ctrl+C and optional stdin-EOF shutdown.
+pub async fn run_http_server(
+    config: HttpTransportConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exit_on_stdin_eof = config.exit_on_stdin_eof;
+    let bound = BoundHttpServer::bind(config)
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+
+    let ready_json = serde_json::to_string(&bound.readiness)?;
+    eprintln!("[cemp-mcp] STREAMABLE_HTTP_READY {ready_json}");
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    if exit_on_stdin_eof {
+        let tx = shutdown_tx.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut stdin = tokio::io::stdin();
+            let mut buf = [0u8; 64];
+            loop {
+                match stdin.read(&mut buf).await {
+                    Ok(0) | Err(_) => {
+                        eprintln!(
+                            "[cemp-mcp] Stdin EOF received; initiating graceful HTTP shutdown."
+                        );
+                        let _ = tx.send(true);
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+    }
+
+    let tx_sig = shutdown_tx.clone();
+    tokio::spawn(async move {
+        if let Ok(()) = tokio::signal::ctrl_c().await {
+            eprintln!("[cemp-mcp] Shutdown signal received; stopping HTTP server.");
+            let _ = tx_sig.send(true);
+        }
+    });
+
+    bound.serve_until(shutdown_rx).await?;
+    Ok(())
+}

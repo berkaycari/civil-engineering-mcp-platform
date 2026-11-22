@@ -1,0 +1,493 @@
+use cemp_desktop_lib::agents::{
+    self, antigravity, create_config_backup, read_existing_json_object, restore_backup,
+    AgentClientId,
+};
+use cemp_desktop_lib::state::{
+    redact_secrets, validate_settings, AgentScope, DesktopLogStore, DesktopPaths, DesktopSettings,
+};
+use cemp_desktop_lib::supervisor::{ServerLifecycleState, ServerSupervisor};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+fn test_paths(root: &TempDir) -> DesktopPaths {
+    let base = root.path().to_path_buf();
+    let cfg = base.join("config");
+    let data = base.join("data");
+    let logs = data.join("logs");
+    let backups = data.join("backups");
+    fs::create_dir_all(&cfg).unwrap();
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&backups).unwrap();
+    DesktopPaths {
+        config_dir: cfg.clone(),
+        data_dir: data,
+        log_dir: logs,
+        settings_file: cfg.join("settings.json"),
+        token_file: cfg.join("mcp-http-token.secret"),
+        backups_dir: backups,
+        resource_dir: None,
+    }
+}
+
+fn build_cemp_mcp_for_tests() -> PathBuf {
+    // Ensure cemp-mcp binary is compiled in target/debug or target/release
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let exe_name = if cfg!(windows) {
+        "cemp-mcp.exe"
+    } else {
+        "cemp-mcp"
+    };
+    let rel = repo_root.join("target").join("release").join(exe_name);
+    if rel.is_file() {
+        return rel;
+    }
+    let dbg = repo_root.join("target").join("debug").join(exe_name);
+    if dbg.is_file() {
+        return dbg;
+    }
+    let status = std::process::Command::new("cargo")
+        .args(["build", "-p", "cemp-mcp", "--bin", "cemp-mcp"])
+        .current_dir(repo_root)
+        .status()
+        .expect("build cemp-mcp binary");
+    assert!(status.success(), "cargo build cemp-mcp must succeed");
+    assert!(
+        dbg.is_file(),
+        "built cemp-mcp must exist at {}",
+        dbg.display()
+    );
+    dbg
+}
+
+#[test]
+fn secret_redaction_strips_tokens_and_keys() {
+    let token = "0123456789abcdef0123456789abcdef";
+    let input = format!("Authorization: Bearer {token} failed on CEMP_RFEM_API_KEY=supersecret99");
+    let redacted = redact_secrets(&input, &[token]);
+    assert!(!redacted.contains(token));
+    assert!(!redacted.contains("supersecret99"));
+    assert!(redacted.contains("[REDACTED]"));
+}
+
+#[test]
+fn settings_validation_rejects_relative_workspace_and_privileged_port() {
+    let mut s = DesktopSettings {
+        workspace_path: "relative/path".to_string(),
+        ..Default::default()
+    };
+    assert!(validate_settings(&s).is_err());
+
+    let tmp = TempDir::new().unwrap();
+    s.workspace_path = tmp.path().to_string_lossy().to_string();
+    s.auto_port = false;
+    s.http_port = 80;
+    assert!(validate_settings(&s).is_err());
+
+    s.http_port = 43120;
+    let valid = validate_settings(&s).unwrap();
+    assert!(PathBuf::from(&valid.workspace_path).is_dir());
+}
+
+#[tokio::test]
+async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigravity_flow() {
+    let _bin = build_cemp_mcp_for_tests();
+    let root = TempDir::new().unwrap();
+    let workspace = root.path().join("eng-workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let settings = DesktopSettings {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        auto_port: true,
+        ..Default::default()
+    };
+    let settings = validate_settings(&settings).unwrap();
+
+    let supervisor = ServerSupervisor::new(
+        paths.clone(),
+        logs.clone(),
+        &settings,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+    );
+
+    assert_eq!(
+        supervisor.status().await.state,
+        ServerLifecycleState::Stopped
+    );
+
+    // 1. Start server -> verifies /health + MCP initialize + tools/list before RUNNING
+    let running = supervisor.start(&settings).await.expect("start server");
+    assert_eq!(running.state, ServerLifecycleState::Running);
+    let endpoint = running.endpoint.clone().expect("endpoint");
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    assert!(endpoint.ends_with("/mcp"));
+    assert!(running.pid.is_some());
+    assert!(running.verified_tool_count.unwrap_or(0) >= 60);
+
+    // 2. Duplicate start must be rejected
+    let dup_err = supervisor
+        .start(&settings)
+        .await
+        .expect_err("duplicate start rejected");
+    assert!(dup_err.contains("already running"));
+
+    // 3. Antigravity workspace config merge preserves unrelated entries, creates backup, validates, and disconnects cleanly
+    let agy_ws_cfg = antigravity::antigravity_workspace_config_path(&workspace);
+    fs::create_dir_all(agy_ws_cfg.parent().unwrap()).unwrap();
+    let pre_existing = json!({
+        "mcpServers": {
+            "existing-unrelated": {
+                "command": "node",
+                "args": ["server.js"]
+            }
+        }
+    });
+    fs::write(
+        &agy_ws_cfg,
+        serde_json::to_string_pretty(&pre_existing).unwrap(),
+    )
+    .unwrap();
+
+    // Unauthorized connect must be rejected
+    let token = supervisor.auth_token().await.unwrap();
+    let unauth_res = agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Antigravity,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: false,
+            overwrite_existing: false,
+        },
+        &paths,
+        &settings,
+        &running,
+        &token,
+        &logs,
+    );
+    assert!(unauth_res.is_err());
+
+    // Authorized connect merges cemp entry safely
+    let conn = agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Antigravity,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: false,
+        },
+        &paths,
+        &settings,
+        &running,
+        &token,
+        &logs,
+    )
+    .expect("connect antigravity");
+    assert_eq!(conn.action_taken, "installed");
+
+    let merged = read_existing_json_object(&agy_ws_cfg).unwrap();
+    let servers = merged["mcpServers"].as_object().unwrap();
+    assert!(servers.contains_key("existing-unrelated"));
+    assert_eq!(
+        servers["cemp"]["serverUrl"],
+        Value::String(endpoint.clone())
+    );
+    assert_eq!(
+        servers["cemp"]["headers"]["Authorization"],
+        Value::String(format!("Bearer {token}"))
+    );
+
+    // Duplicate connect without overwrite_existing must reject rather than creating duplicates
+    let dup_agent = agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Antigravity,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: false,
+        },
+        &paths,
+        &settings,
+        &running,
+        &token,
+        &logs,
+    );
+    assert!(dup_agent.is_err());
+    assert!(dup_agent.err().unwrap().contains("CONFLICT"));
+
+    // Validate configuration report
+    let validation = agents::validate_client_config(
+        AgentClientId::Antigravity,
+        AgentScope::Workspace,
+        &workspace,
+        "cemp",
+        &running,
+    );
+    assert!(validation.valid_json);
+    assert!(validation.has_cemp_entry);
+    assert!(validation.entry_matches_server);
+    assert_eq!(validation.unrelated_entries, vec!["existing-unrelated"]);
+
+    // Disconnect removes only CEMP entry and preserves unrelated entries
+    let disconn = agents::disconnect_client(
+        &agents::DisconnectAgentRequest {
+            client_id: AgentClientId::Antigravity,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+        },
+        &paths,
+        &settings,
+        &running,
+        &logs,
+    )
+    .expect("disconnect antigravity");
+    assert_eq!(disconn.action_taken, "disconnected");
+    let after_disc = read_existing_json_object(&agy_ws_cfg).unwrap();
+    let after_servers = after_disc["mcpServers"].as_object().unwrap();
+    assert!(!after_servers.contains_key("cemp"));
+    assert!(after_servers.contains_key("existing-unrelated"));
+
+    // Restore backup brings back the pre-disconnect state
+    let restored = restore_backup(&disconn.backup.backup_id, &paths.backups_dir, &logs)
+        .expect("restore backup");
+    assert_eq!(restored.backup_id, disconn.backup.backup_id);
+    let after_restore = read_existing_json_object(&agy_ws_cfg).unwrap();
+    assert!(after_restore["mcpServers"]
+        .as_object()
+        .unwrap()
+        .contains_key("cemp"));
+
+    // Verify token never appeared in desktop logs
+    for entry in logs.list() {
+        assert!(!entry.message.contains(&token));
+        if let Some(d) = entry.details {
+            assert!(!d.contains(&token));
+        }
+    }
+
+    // 4. Restart server cleanly replaces PID without duplicate processes
+    let restarted = supervisor.restart(&settings).await.expect("restart server");
+    assert_eq!(restarted.state, ServerLifecycleState::Running);
+    assert_ne!(restarted.pid, running.pid);
+
+    // 5. Stop server cleanly transitions to STOPPED
+    let stopped = supervisor.stop().await.expect("stop server");
+    assert_eq!(stopped.state, ServerLifecycleState::Stopped);
+    assert!(stopped.pid.is_none());
+
+    // 6. Backup helper sanity check for non-existent target
+    let missing = root.path().join("nonexistent-config.json");
+    let bak = create_config_backup(AgentClientId::Cursor, &missing, &paths.backups_dir).unwrap();
+    assert!(!bak.existed_before);
+}
+
+#[test]
+fn packaged_binary_discovery_prefers_resource_dir_without_dev_tools() {
+    let root = TempDir::new().unwrap();
+    let res_dir = root.path().join("resources");
+    let staged_bin_dir = res_dir.join("staged").join("bin");
+    fs::create_dir_all(&staged_bin_dir).unwrap();
+    let exe_name = if cfg!(windows) {
+        "cemp-mcp.exe"
+    } else {
+        "cemp-mcp"
+    };
+    let fake_bin = staged_bin_dir.join(exe_name);
+    fs::write(&fake_bin, b"binary-placeholder").unwrap();
+
+    let mut paths = test_paths(&root);
+    paths.resource_dir = Some(res_dir);
+
+    let resolved = cemp_desktop_lib::supervisor::resolve_cemp_mcp_binary(&paths)
+        .expect("resolve packaged binary");
+    assert_eq!(resolved.path, fake_bin);
+    assert_eq!(resolved.source, "packaged:staged/bin");
+}
+
+#[test]
+fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
+    let root = TempDir::new().unwrap();
+    let workspace = root.path().join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let settings = DesktopSettings {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let settings = validate_settings(&settings).unwrap();
+
+    let status = cemp_desktop_lib::supervisor::ServerStatusSnapshot {
+        state: ServerLifecycleState::Running,
+        transport: "streamable_http".to_string(),
+        endpoint: Some("http://127.0.0.1:44444/mcp".to_string()),
+        health_url: Some("http://127.0.0.1:44444/health".to_string()),
+        pid: Some(9999),
+        cemp_version: "0.1.0".to_string(),
+        binary_path: None,
+        binary_source: "test".to_string(),
+        workspace_path: settings.workspace_path.clone(),
+        active_profiles: settings.profiles.clone(),
+        uptime_seconds: Some(1),
+        started_at: None,
+        last_message: None,
+        last_error: None,
+        connected_sessions: 0,
+        verified_tool_count: Some(84),
+        protocol_version: Some("2025-03-26".to_string()),
+    };
+
+    // Pre-populate .cursor/mcp.json and .vscode/mcp.json
+    let cursor_cfg = workspace.join(".cursor").join("mcp.json");
+    fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &cursor_cfg,
+        r#"{"mcpServers":{"other":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+
+    let vscode_cfg = workspace.join(".vscode").join("mcp.json");
+    fs::create_dir_all(vscode_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &vscode_cfg,
+        r#"{"servers":{"other-vsc":{"type":"stdio","command":"echo"}}}"#,
+    )
+    .unwrap();
+
+    let token = "abcdef0123456789abcdef0123456789";
+
+    agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Cursor,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: false,
+        },
+        &paths,
+        &settings,
+        &status,
+        token,
+        &logs,
+    )
+    .expect("connect cursor");
+    let c_obj = read_existing_json_object(&cursor_cfg).unwrap();
+    assert!(c_obj["mcpServers"]["other"].is_object());
+    assert_eq!(
+        c_obj["mcpServers"]["cemp"]["url"],
+        "http://127.0.0.1:44444/mcp"
+    );
+
+    agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Vscode,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: false,
+        },
+        &paths,
+        &settings,
+        &status,
+        token,
+        &logs,
+    )
+    .expect("connect vscode");
+    let v_obj = read_existing_json_object(&vscode_cfg).unwrap();
+    assert!(v_obj["servers"]["other-vsc"].is_object());
+    assert_eq!(v_obj["servers"]["cemp"]["type"], "http");
+    assert_eq!(
+        v_obj["servers"]["cemp"]["url"],
+        "http://127.0.0.1:44444/mcp"
+    );
+
+    agents::disconnect_client(
+        &agents::DisconnectAgentRequest {
+            client_id: AgentClientId::Vscode,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+        },
+        &paths,
+        &settings,
+        &status,
+        &logs,
+    )
+    .expect("disconnect vscode");
+    let v_after = read_existing_json_object(&vscode_cfg).unwrap();
+    assert!(!v_after["servers"].as_object().unwrap().contains_key("cemp"));
+    assert!(v_after["servers"]["other-vsc"].is_object());
+}
+
+#[tokio::test]
+async fn unexpected_server_exit_is_detected_and_reported_as_failed() {
+    let _bin = build_cemp_mcp_for_tests();
+    let root = TempDir::new().unwrap();
+    let workspace = root.path().join("crash-ws");
+    fs::create_dir_all(&workspace).unwrap();
+
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let settings = DesktopSettings {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        auto_port: true,
+        ..Default::default()
+    };
+    let settings = validate_settings(&settings).unwrap();
+
+    let supervisor =
+        ServerSupervisor::new(paths, logs, &settings, Arc::new(|_| {}), Arc::new(|_| {}));
+
+    let running = supervisor.start(&settings).await.expect("start server");
+    let pid = running.pid.expect("running pid");
+
+    // Simulate unexpected external termination of the managed server process
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output();
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .output();
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let st = supervisor.status().await;
+        if st.state == ServerLifecycleState::Failed {
+            assert!(st.pid.is_none());
+            assert!(st.last_error.is_some());
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!(
+                "Supervisor did not detect unexpected exit; state={:?}",
+                st.state
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+}

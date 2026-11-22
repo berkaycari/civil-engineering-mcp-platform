@@ -1205,6 +1205,29 @@ pub fn locate_autocad_worker_exe() -> Option<PathBuf> {
     }
 
     let mut candidates = Vec::new();
+    if let Ok(cur) = std::env::current_exe() {
+        let mut dir = cur.parent();
+        while let Some(d) = dir {
+            candidates.push(d.join("Cemp.AutoCad.Worker.exe"));
+            candidates.push(d.join("autocad-worker").join("Cemp.AutoCad.Worker.exe"));
+            candidates.push(
+                d.join("workers")
+                    .join("autocad-dotnet")
+                    .join("Cemp.AutoCad.Worker.exe"),
+            );
+            candidates.push(
+                d.join("workers")
+                    .join("autocad-dotnet")
+                    .join("src")
+                    .join("Cemp.AutoCad.Worker")
+                    .join("bin")
+                    .join("Release")
+                    .join("net10.0")
+                    .join("Cemp.AutoCad.Worker.exe"),
+            );
+            dir = d.parent();
+        }
+    }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
         candidates.extend([

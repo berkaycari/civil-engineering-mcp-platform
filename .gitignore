@@ -54,3 +54,11 @@ Desktop.ini
 
 # Temporary local CE491 course files (never commit)
 /docs/ce491-local/
+
+# CEMP Desktop build & staged runtime outputs
+/apps/cemp-desktop/node_modules/
+/apps/cemp-desktop/dist/
+/apps/cemp-desktop/src-tauri/target/
+/apps/cemp-desktop/src-tauri/gen/
+/apps/cemp-desktop/src-tauri/staged/bin/
+/apps/cemp-desktop/src-tauri/staged/workers/

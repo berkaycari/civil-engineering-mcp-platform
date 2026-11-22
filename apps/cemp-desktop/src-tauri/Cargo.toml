@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "cemp-desktop"
+version = "0.1.0"
+edition = "2021"
+authors = ["CEMP Architecture Team"]
+license = "MIT"
+description = "CEMP Desktop — Cross-platform MCP server manager and one-click AI agent integration"
+
+[lib]
+name = "cemp_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cemp-adapter-api = { path = "../../../crates/cemp-adapter-api" }
+cemp-mcp = { path = "../../cemp-mcp" }
+
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.15", features = ["v4"] }
+thiserror = "2.0"
+dirs = "6.0"
+
+[dev-dependencies]
+tempfile = "3"

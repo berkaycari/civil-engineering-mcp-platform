@@ -232,6 +232,14 @@ cargo run -p cemp-mcp -- --system-info
 
 ---
 
+## CEMP Desktop
+
+**CEMP Desktop** (`apps/cemp-desktop`) provides a native cross-platform GUI built with **Tauri 2, Rust, React, TypeScript, and Tailwind CSS** so engineers can manage the CEMP MCP server, browse the live tool catalog and host integration readiness, and configure AI coding agents such as **Google Antigravity** with one click — without needing Rust, Cargo, or manual JSON editing.
+
+See [CEMP Desktop Documentation](docs/desktop/README.md) for architecture, security model, one-click agent integration, and build/packaging instructions.
+
+---
+
 ## Security & Reliability Model
 
 - **Local Loopback Enforcement:** All external application connections (RFEM gRPC on port 9000, AutoCAD named pipes) are strictly restricted to local loopback (`127.0.0.1`, `::1`, `localhost`). External IP addresses and remote hostnames fail closed by design.
