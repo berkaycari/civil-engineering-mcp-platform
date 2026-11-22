@@ -96,6 +96,12 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
 {
     public const string Sap2000ProgId = Sap2000AssemblyLoader.Sap2000ProgId;
     private readonly StaDispatcher _sta = new();
+    private Sap2000ApiBinding? _ownedBinding;
+    private object? _ownedHelper;
+    private object? _ownedSapObj;
+    private string? _ownedModelPath;
+    private string? _ownedModelSha;
+    private HashSet<int>? _ownedPreLaunchPids;
 
     public bool IsMockMode => false;
 
@@ -613,27 +619,30 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         object? sapModel = null;
         object? fileObj = null;
         var ownership = Sap2000SessionOwnership.None;
-        HashSet<int>? preLaunchPids = null;
 
         try
         {
-            helper = Activator.CreateInstance(binding.HelperClass)
-                ?? throw new InvalidOperationException("Failed to instantiate SAP2000v1.Helper.");
-            var oapiVersion = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetOAPIVersionNumber") as double?;
-
-            var compat = Sap2000CompatibilityPolicy.Evaluate(
-                isWindows: true,
-                RuntimeInformation.OSArchitecture,
-                sap2000Installed: true,
-                productVersion: exeVersion,
-                oapiVersion: oapiVersion);
-            if (compat.Status is Sap2000CompatibilityStatus.UNSUPPORTED or Sap2000CompatibilityStatus.BLOCKED)
-            {
-                throw new Sap2000BlockedException("SAP2000_UNSUPPORTED_VERSION", compat.Detail);
-            }
+            var sdbShaBefore = !attachToRunning
+                ? Sap2000ModelInspector.TryComputeFileSha256(fullModelPath)
+                : null;
 
             if (attachToRunning)
             {
+                helper = Activator.CreateInstance(binding.HelperClass)
+                    ?? throw new InvalidOperationException("Failed to instantiate SAP2000v1.Helper.");
+                var oapiVersion = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetOAPIVersionNumber") as double?;
+
+                var compat = Sap2000CompatibilityPolicy.Evaluate(
+                    isWindows: true,
+                    RuntimeInformation.OSArchitecture,
+                    sap2000Installed: true,
+                    productVersion: exeVersion,
+                    oapiVersion: oapiVersion);
+                if (compat.Status is Sap2000CompatibilityStatus.UNSUPPORTED or Sap2000CompatibilityStatus.BLOCKED)
+                {
+                    throw new Sap2000BlockedException("SAP2000_UNSUPPORTED_VERSION", compat.Detail);
+                }
+
                 sapObj = processId is int pid
                     ? Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetObjectProcess", Sap2000ProgId, pid)
                     : Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "GetObject", Sap2000ProgId);
@@ -644,6 +653,17 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                         "No attachable running SAP2000 COM ROT instance was found.");
                 }
                 ownership = Sap2000SessionOwnership.AttachedUserOwned;
+                sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj)
+                    ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
+
+                var infoArgs = new object?[] { null, null, null };
+                string? programVersion = null;
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
+                {
+                    programVersion = (infoArgs[1] as string)?.Trim();
+                }
+
+                return action(binding, sapModel, fileObj, fullModelPath, sdbShaBefore, programVersion, oapiVersion, ownership);
             }
             else
             {
@@ -651,73 +671,88 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 {
                     throw new Sap2000BlockedException("SAP2000_NOT_INSTALLED", "SAP2000.exe path could not be resolved.");
                 }
-                preLaunchPids = Process.GetProcessesByName("SAP2000").Select(p => p.Id).ToHashSet();
-                sapObj = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, helper, "CreateObject", exePath)
-                    ?? throw new Sap2000BlockedException("SAP2000_LAUNCH_FAILED", $"CreateObject('{exePath}') returned null.");
+
+                // Reuse persistent CEMP-launched SAP2000 instance on the STA thread across inspect/preview/run/extract.
+                if (_ownedSapObj is not null)
+                {
+                    try
+                    {
+                        _ = binding.OapiInterface.GetProperty("SapModel")?.GetValue(_ownedSapObj);
+                    }
+                    catch
+                    {
+                        CloseOwnedSessionOnSta();
+                    }
+                }
+
+                if (_ownedSapObj is null)
+                {
+                    _ownedHelper = Activator.CreateInstance(binding.HelperClass)
+                        ?? throw new InvalidOperationException("Failed to instantiate SAP2000v1.Helper.");
+                    var oapiVerCheck = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, _ownedHelper, "GetOAPIVersionNumber") as double?;
+                    var compat = Sap2000CompatibilityPolicy.Evaluate(
+                        isWindows: true,
+                        RuntimeInformation.OSArchitecture,
+                        sap2000Installed: true,
+                        productVersion: exeVersion,
+                        oapiVersion: oapiVerCheck);
+                    if (compat.Status is Sap2000CompatibilityStatus.UNSUPPORTED or Sap2000CompatibilityStatus.BLOCKED)
+                    {
+                        throw new Sap2000BlockedException("SAP2000_UNSUPPORTED_VERSION", compat.Detail);
+                    }
+
+                    _ownedPreLaunchPids = Process.GetProcessesByName("SAP2000").Select(p => p.Id).ToHashSet();
+                    _ownedSapObj = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, _ownedHelper, "CreateObject", exePath)
+                        ?? throw new Sap2000BlockedException("SAP2000_LAUNCH_FAILED", $"CreateObject('{exePath}') returned null.");
+                    _ownedBinding = binding;
+                    _ownedModelPath = null;
+                    _ownedModelSha = null;
+
+                    var unitsVal = Enum.ToObject(binding.UnitsEnum, initialUnitsCode);
+                    Sap2000AssemblyLoader.InvokeIntReturn(binding.OapiInterface, _ownedSapObj, "ApplicationStart", unitsVal, false, "");
+                }
+
                 ownership = Sap2000SessionOwnership.CempLaunchedOwned;
+                var oapiVersion = _ownedHelper is not null
+                    ? Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, _ownedHelper, "GetOAPIVersionNumber") as double?
+                    : null;
 
-                var unitsVal = Enum.ToObject(binding.UnitsEnum, initialUnitsCode);
-                Sap2000AssemblyLoader.InvokeIntReturn(binding.OapiInterface, sapObj, "ApplicationStart", unitsVal, false, "");
-            }
-
-            sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj)
-                ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
-
-            var sdbShaBefore = ownership == Sap2000SessionOwnership.CempLaunchedOwned
-                ? Sap2000ModelInspector.TryComputeFileSha256(fullModelPath)
-                : null;
-
-            if (ownership == Sap2000SessionOwnership.CempLaunchedOwned)
-            {
+                sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(_ownedSapObj)
+                    ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
                 fileObj = binding.SapModelInterface.GetProperty("File")?.GetValue(sapModel)
                     ?? throw new InvalidOperationException("cSapModel.File returned null.");
-                Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "OpenFile", fullModelPath);
-            }
 
-            var infoArgs = new object?[] { null, null, null };
-            string? programVersion = null;
-            if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
-            {
-                programVersion = (infoArgs[1] as string)?.Trim();
-            }
+                var alreadyOpenSameFile =
+                    string.Equals(_ownedModelPath, fullModelPath, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(_ownedModelSha, sdbShaBefore, StringComparison.OrdinalIgnoreCase);
 
-            return action(binding, sapModel, fileObj, fullModelPath, sdbShaBefore, programVersion, oapiVersion, ownership);
+                if (!alreadyOpenSameFile)
+                {
+                    Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "OpenFile", fullModelPath);
+                    _ownedModelPath = fullModelPath;
+                    _ownedModelSha = sdbShaBefore;
+                }
+
+                var infoArgs = new object?[] { null, null, null };
+                string? programVersion = null;
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
+                {
+                    programVersion = (infoArgs[1] as string)?.Trim();
+                }
+
+                var result = action(binding, sapModel, fileObj, fullModelPath, sdbShaBefore, programVersion, oapiVersion, ownership);
+                _ownedModelSha = Sap2000ModelInspector.TryComputeFileSha256(fullModelPath);
+                return result;
+            }
         }
         finally
         {
-            Sap2000AssemblyLoader.SafeFinalReleaseComObject(fileObj);
-            Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapModel);
-            if (sapObj is not null && Sap2000OwnershipGuard.ShouldCallApplicationExit(ownership))
+            if (ownership == Sap2000SessionOwnership.AttachedUserOwned)
             {
-                try
-                {
-                    Sap2000AssemblyLoader.InvokeMethod(binding.OapiInterface, sapObj, "ApplicationExit", false);
-                }
-                catch
-                {
-                    // Best-effort exit on CEMP-owned scratch instance.
-                }
-            }
-            Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapObj);
-            Sap2000AssemblyLoader.SafeFinalReleaseComObject(helper);
-
-            if (preLaunchPids is not null && Sap2000OwnershipGuard.ShouldCallApplicationExit(ownership))
-            {
-                foreach (var proc in Process.GetProcessesByName("SAP2000"))
-                {
-                    if (!preLaunchPids.Contains(proc.Id))
-                    {
-                        try
-                        {
-                            proc.WaitForExit(10_000);
-                        }
-                        catch
-                        {
-                            // Best-effort wait for CEMP-launched SAP2000 process flush.
-                        }
-                    }
-                    proc.Dispose();
-                }
+                Sap2000AssemblyLoader.SafeFinalReleaseComObject(fileObj);
+                Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapModel);
+                Sap2000AssemblyLoader.SafeFinalReleaseComObject(sapObj);
+                Sap2000AssemblyLoader.SafeFinalReleaseComObject(helper);
             }
         }
     }
@@ -799,8 +834,62 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         }
     }
 
+    private void CloseOwnedSessionOnSta()
+    {
+        if (_ownedSapObj is not null && _ownedBinding is not null)
+        {
+            try
+            {
+                Sap2000AssemblyLoader.InvokeMethod(_ownedBinding.OapiInterface, _ownedSapObj, "ApplicationExit", false);
+            }
+            catch
+            {
+                // Best-effort exit on CEMP-owned scratch instance.
+            }
+        }
+        Sap2000AssemblyLoader.SafeFinalReleaseComObject(_ownedSapObj);
+        Sap2000AssemblyLoader.SafeFinalReleaseComObject(_ownedHelper);
+        _ownedSapObj = null;
+        _ownedHelper = null;
+        _ownedBinding = null;
+        _ownedModelPath = null;
+        _ownedModelSha = null;
+
+        if (_ownedPreLaunchPids is not null && OperatingSystem.IsWindows())
+        {
+            foreach (var proc in Process.GetProcessesByName("SAP2000"))
+            {
+                if (!_ownedPreLaunchPids.Contains(proc.Id))
+                {
+                    try
+                    {
+                        proc.WaitForExit(10_000);
+                    }
+                    catch
+                    {
+                        // Best-effort wait for CEMP-launched SAP2000 process flush.
+                    }
+                }
+                proc.Dispose();
+            }
+            _ownedPreLaunchPids = null;
+        }
+    }
+
     public void Dispose()
     {
+        try
+        {
+            _sta.Invoke(() =>
+            {
+                CloseOwnedSessionOnSta();
+                return true;
+            });
+        }
+        catch
+        {
+            // Ignore STA teardown errors during shutdown.
+        }
         _sta.Dispose();
     }
 }

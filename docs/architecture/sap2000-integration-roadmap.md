@@ -699,7 +699,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Proves SAP2000's balsa frame + orthotropic shell + modal solver math matches independent theory and RFEM 6 before touching competition predictions. |
 | **Risks** | RFEM vs SAP2000 differences in Timoshenko shear correction (`As2/As3`) or thin vs thick shell formulation causing apparent discrepancy if not harmonized. |
 | **Exit criteria** | Zero unexplained benchmark deviations; signed `SAP-5` live acceptance record. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-5 Acceptance Record](../milestones/SAP-5-acceptance-record.md) |
 
 ### Milestone SAP-6 — DASK Dynamic Analysis Readiness (`KYH1`/`KYH2` Time-History & KPI Pipeline)
 | Field | Specification |

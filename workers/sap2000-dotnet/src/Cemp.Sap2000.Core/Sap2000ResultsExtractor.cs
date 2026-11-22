@@ -129,15 +129,15 @@ internal static class Sap2000ResultsExtractor
                 Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "SetComboSelectedForOutput", cb, true);
             }
 
-            var itemTypeObjElm = Enum.ToObject(binding.ItemTypeElmEnum, 0);
-            var jointDisplRows = ExtractJointDispl(binding, resultsObj, itemTypeObjElm);
-            var jointReactRows = ExtractJointReact(binding, resultsObj, itemTypeObjElm);
+            var itemTypeGroupAll = Enum.ToObject(binding.ItemTypeElmEnum, 2); // eItemTypeElm.GroupElm ("ALL")
+            var jointDisplRows = ExtractJointDispl(binding, resultsObj, itemTypeGroupAll);
+            var jointReactRows = ExtractJointReact(binding, resultsObj, itemTypeGroupAll);
             var baseReactRows = ExtractBaseReact(binding, resultsObj);
-            var frameForceRows = ExtractFrameForce(binding, resultsObj, itemTypeObjElm);
-            var areaForceRows = ExtractAreaForceShell(binding, resultsObj, itemTypeObjElm);
+            var frameForceRows = ExtractFrameForce(binding, resultsObj, itemTypeGroupAll);
+            var areaForceRows = ExtractAreaForceShell(binding, resultsObj, itemTypeGroupAll);
             var modalPeriodRows = ExtractModalPeriodsAndMassRatios(binding, resultsObj);
             var modeShapeRows = request.IncludeModeShapes
-                ? ExtractModeShape(binding, resultsObj, itemTypeObjElm)
+                ? ExtractModeShape(binding, resultsObj, itemTypeGroupAll)
                 : [];
 
             var crossCheck = request.IncludeDatabaseTablesCrossCheck
@@ -202,7 +202,7 @@ internal static class Sap2000ResultsExtractor
     {
         var args = new object?[]
         {
-            "", itemTypeObjElm, 0,
+            "ALL", itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
@@ -256,7 +256,7 @@ internal static class Sap2000ResultsExtractor
     {
         var args = new object?[]
         {
-            "", itemTypeObjElm, 0,
+            "ALL", itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
@@ -350,7 +350,7 @@ internal static class Sap2000ResultsExtractor
     {
         var args = new object?[]
         {
-            "", itemTypeObjElm, 0,
+            "ALL", itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(),
@@ -402,7 +402,7 @@ internal static class Sap2000ResultsExtractor
     {
         var args = new object?[]
         {
-            "", itemTypeObjElm, 0,
+            "ALL", itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
@@ -533,7 +533,7 @@ internal static class Sap2000ResultsExtractor
     {
         var args = new object?[]
         {
-            "", itemTypeObjElm, 0,
+            "ALL", itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),

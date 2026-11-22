@@ -204,8 +204,15 @@ internal static class Sap2000AnalysisRunner
                     "SAP2000 RunAnalysis returned 0, but GetModelIsLocked() is false.");
             }
 
-            // Persist the locked solved .sdb so downstream SAP-4 extraction sees the saved results.
-            Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "Save", fullModelPath);
+            // Persist the locked solved .sdb in place (empty filename = Save in-place without Save-As unlock).
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "Save", "");
+            var postSaveLocked = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelIsLocked") is bool lk3 && lk3;
+            if (!postSaveLocked)
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_MODEL_UNLOCKED_BY_SAVE",
+                    $"SAP2000 File.Save('{fullModelPath}') unlocked the model!");
+            }
             var sdbShaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPath);
 
             return new Sap2000AnalysisResponse

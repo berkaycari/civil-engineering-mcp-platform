@@ -29,7 +29,6 @@ use cemp_units::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -1053,10 +1052,39 @@ pub fn map_sap2000_snapshot_to_extended_model(
         let mid = member_id;
         member_id += 1;
         name_map.frames.insert(fr.name.clone(), mid);
+        let member_type = match fr.frame_type.as_deref().map(str::trim) {
+            Some(ft) if ft.eq_ignore_ascii_case("column") => crate::MemberType::Column,
+            Some(ft) if ft.eq_ignore_ascii_case("beam") => crate::MemberType::Beam,
+            Some(ft) if ft.eq_ignore_ascii_case("brace") || ft.eq_ignore_ascii_case("truss") => {
+                crate::MemberType::Truss
+            }
+            _ => {
+                let n1 = name_map
+                    .joints
+                    .get(&fr.point1)
+                    .and_then(|id| nodes.iter().find(|n| n.id == *id));
+                let n2 = name_map
+                    .joints
+                    .get(&fr.point2)
+                    .and_then(|id| nodes.iter().find(|n| n.id == *id));
+                match (n1, n2) {
+                    (Some(a), Some(b)) => {
+                        let dz = (b.z.value() - a.z.value()).abs();
+                        let dxy = (b.x.value() - a.x.value()).hypot(b.y.value() - a.y.value());
+                        if dz > dxy {
+                            crate::MemberType::Column
+                        } else {
+                            crate::MemberType::Beam
+                        }
+                    }
+                    _ => crate::MemberType::Beam,
+                }
+            }
+        };
         members.push(StructuralMember {
             id: mid,
             line_id: lid,
-            member_type: crate::MemberType::Other,
+            member_type,
             section_id: sec_id,
             start_hinge_id,
             end_hinge_id,
@@ -1568,11 +1596,7 @@ pub fn map_sap2000_results_to_bundles(
         let node_id =
             resolve_or_assign_id(&mut local_map.joints, &r.joint_name, &mut next_joint_id);
         loading_names.insert(r.load_case.clone());
-        let step_tag = row_step_tag(r.step_type.as_deref(), r.step_num);
-        let tag = Some(match step_tag {
-            Some(t) => format!("reaction_on_structure:{t}"),
-            None => "reaction_on_structure".to_string(),
-        });
+        let tag = row_step_tag(r.step_type.as_deref(), r.step_num);
         support_reactions.push(StructuralSupportReaction {
             loading: r.load_case.clone(),
             node_id,
@@ -1737,8 +1761,9 @@ pub fn map_sap2000_results_to_bundles(
     result_bundle
         .validate()
         .map_err(|e| format!("SAP2000 StructuralResultBundle validation failed: {e}"))?;
-    let bundle_bytes = serde_json::to_vec(&result_bundle).map_err(|e| e.to_string())?;
-    let result_bundle_sha256 = format!("{:x}", Sha256::digest(&bundle_bytes));
+    let result_bundle_sha256 = result_bundle
+        .canonical_sha256()
+        .map_err(|e| format!("Failed to compute canonical StructuralResultBundle SHA-256: {e}"))?;
 
     let (dynamic_result_bundle, dynamic_result_bundle_sha256) = if !raw.modal_period_rows.is_empty()
     {

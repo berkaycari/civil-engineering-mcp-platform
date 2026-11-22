@@ -859,6 +859,7 @@ pub async fn handle_sap2000_results_extract_with_slot(
         model_sha,
     )?;
 
+    let mut effective_bundle_sha = mapped.result_bundle_sha256.clone();
     if let Some(ref out_rel) = params.output_bundle_path {
         let out_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
             .map_err(|e| format!("Invalid output_bundle_path '{}': {e}", out_rel))?;
@@ -868,6 +869,11 @@ pub async fn handle_sap2000_results_extract_with_slot(
         let bytes = serde_json::to_vec_pretty(&mapped.result_bundle).map_err(|e| e.to_string())?;
         cemp_project::write_file_atomically(&out_path, &bytes)
             .map_err(|e| format!("Failed to persist SAP2000 result bundle: {e}"))?;
+        let persisted: cemp_structural::StructuralResultBundle =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        effective_bundle_sha = persisted
+            .canonical_sha256()
+            .map_err(|e| format!("Failed to compute persisted bundle SHA-256: {e}"))?;
     }
 
     if let Some(obj) = raw.as_object_mut() {
@@ -877,7 +883,7 @@ pub async fn handle_sap2000_results_extract_with_slot(
         );
         obj.insert(
             "result_bundle_sha256".to_string(),
-            json!(mapped.result_bundle_sha256),
+            json!(effective_bundle_sha),
         );
         if let Some(dyn_bundle) = &mapped.dynamic_result_bundle {
             obj.insert(
@@ -923,10 +929,9 @@ pub fn handle_sap2000_analysis_provenance(
     let parsed_bundle: cemp_structural::StructuralResultBundle =
         serde_json::from_slice(&bundle_bytes)
             .map_err(|e| format!("Result bundle JSON invalid: {e}"))?;
-    let canonical_bundle_sha = format!(
-        "{:x}",
-        Sha256::digest(&serde_json::to_vec(&parsed_bundle).map_err(|e| e.to_string())?)
-    );
+    let canonical_bundle_sha = parsed_bundle
+        .canonical_sha256()
+        .map_err(|e| format!("Failed to compute canonical bundle SHA-256: {e}"))?;
     if params.result_bundle_sha256 != canonical_bundle_sha
         && params.result_bundle_sha256 != actual_bundle_sha
     {
@@ -954,13 +959,14 @@ pub fn handle_sap2000_analysis_provenance(
     let mut manifest = cemp_project::ArtifactManifest::load_from_file(&manifest_path)
         .map_err(|e| format!("Failed to reload manifest.json: {e}"))?;
 
-    let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| e.to_string())?;
-    let manifest_sha256 = format!("{:x}", Sha256::digest(&manifest_bytes));
+    let manifest_sha256 = manifest
+        .canonical_manifest_sha256()
+        .map_err(|e| format!("Failed to compute manifest canonical SHA-256: {e}"))?;
 
     let mut result_units = std::collections::BTreeMap::new();
     result_units.insert("length".to_string(), "m".to_string());
     result_units.insert("force".to_string(), "N".to_string());
-    result_units.insert("moment".to_string(), "Nm".to_string());
+    result_units.insert("moment".to_string(), "N*m".to_string());
     result_units.insert("angle".to_string(), "rad".to_string());
 
     let mut solver_extensions = std::collections::BTreeMap::new();
