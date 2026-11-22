@@ -350,6 +350,31 @@ fn test_system_info_detects_non_c_drive_apps_and_env_overrides() {
         .contains("CEMP_PRIMAVERA_EXE"));
 }
 
+#[test]
+fn test_primavera_detection_covers_versioned_subfolder() {
+    let p6_base = PathBuf::from(r"C:\Program Files\Oracle\Primavera P6\P6 Professional");
+    let p6_exe = p6_base.join("25.12.0").join("PM.exe");
+    let mock = MockDetector {
+        os: "windows",
+        arch: "x86_64",
+        files: vec![p6_exe],
+        dirs: vec![p6_base.clone()],
+        dir_entries: vec![(p6_base, vec!["25.12.0".into()])],
+    };
+
+    let report = detect_system_info(&mock, Path::new("workspace"));
+    assert!(report.primavera_installed);
+    let details = report
+        .primavera_details
+        .unwrap()
+        .replace("\\/", "\\")
+        .replace('/', "\\");
+    assert!(
+        details.contains(r"C:\Program Files\Oracle\Primavera P6\P6 Professional\25.12.0\PM.exe"),
+        "{details}"
+    );
+}
+
 struct RegistrySapMockDetector {
     base: MockDetector,
     env_vars: Vec<(&'static str, String)>,

@@ -903,13 +903,22 @@ fn detect_primavera_windows(env: &dyn EnvironmentDetector) -> (bool, Option<Stri
             drive.join("Primavera").join("P6"),
         ];
         for base in candidates {
-            for bin_name in ["PM.exe", "P6Professional.exe"] {
-                let exe = base.join(bin_name);
-                if env.check_file_exists(&exe) {
-                    return (
-                        true,
-                        Some(format!("Oracle Primavera P6 verified at {}", exe.display())),
-                    );
+            let mut search_dirs = vec![base.clone()];
+            if env.check_dir_exists(&base) {
+                let mut subdirs = env.read_dir_entries(&base);
+                subdirs.sort();
+                subdirs.reverse();
+                search_dirs.extend(subdirs.into_iter().map(|sub| base.join(sub)));
+            }
+            for dir in search_dirs {
+                for bin_name in ["PM.exe", "P6Professional.exe"] {
+                    let exe = dir.join(bin_name);
+                    if env.check_file_exists(&exe) {
+                        return (
+                            true,
+                            Some(format!("Oracle Primavera P6 verified at {}", exe.display())),
+                        );
+                    }
                 }
             }
         }
