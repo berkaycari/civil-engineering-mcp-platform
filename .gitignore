@@ -62,3 +62,4 @@ Desktop.ini
 /apps/cemp-desktop/src-tauri/gen/
 /apps/cemp-desktop/src-tauri/staged/bin/
 /apps/cemp-desktop/src-tauri/staged/workers/
+*.key

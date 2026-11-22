@@ -1,9 +1,4 @@
-export type NavSection =
-  | "dashboard"
-  | "catalog"
-  | "integrations"
-  | "logs"
-  | "settings";
+export type AppScreen = "home" | "tools" | "agents" | "settings";
 
 export type ServerLifecycleState =
   | "STOPPED"
@@ -55,6 +50,7 @@ export type TransportPreference = "streamable_http" | "stdio";
 export type AgentScope = "global" | "workspace";
 
 export interface DesktopSettings {
+  settings_version: number;
   workspace_path: string;
   profiles: string[];
   transport_mode: TransportPreference;
@@ -67,12 +63,10 @@ export interface DesktopSettings {
   agent_server_name: string;
 }
 
-export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
-
 export interface DesktopLogEntry {
   id: number;
   timestamp: string;
-  level: LogLevel;
+  level: "DEBUG" | "INFO" | "WARN" | "ERROR";
   subsystem: string;
   message: string;
   details?: string | null;
@@ -270,4 +264,18 @@ export interface AgentConfigValidationReport {
   entry_matches_server: boolean;
   unrelated_entries: string[];
   errors: string[];
+}
+
+export interface UpdateCheckResult {
+  available: boolean;
+  offline: boolean;
+  current_version: string;
+  latest_version: string | null;
+  notes: string | null;
+  published_at: string | null;
+}
+
+export interface UpdateProgressEvent {
+  downloaded: number;
+  total: number | null;
 }

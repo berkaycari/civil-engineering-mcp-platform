@@ -261,6 +261,56 @@ pub async fn open_config_dir(
 }
 
 #[tauri::command]
+pub async fn open_log_dir(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir_str = state.paths.log_dir.to_string_lossy().to_string();
+    app.opener()
+        .open_path(dir_str, None::<&str>)
+        .map_err(|e| format!("Failed to open log directory: {e}"))
+}
+
+#[tauri::command]
+pub async fn check_for_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+) -> Result<crate::updater::UpdateCheckResult, String> {
+    let (res, err_reason) = crate::updater::check(&app).await;
+    if res.offline {
+        state.logs.push(
+            LogLevel::Info,
+            "updater",
+            &format!(
+                "Update check skipped (offline): {}",
+                err_reason.as_deref().unwrap_or("unreachable")
+            ),
+            None,
+        );
+    } else if res.available {
+        state.logs.push(
+            LogLevel::Info,
+            "updater",
+            &format!(
+                "Update available: {}",
+                res.latest_version.as_deref().unwrap_or("unknown")
+            ),
+            None,
+        );
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+) -> Result<(), String> {
+    crate::updater::install(&app, &state.supervisor).await
+}
+
+#[tauri::command]
 pub async fn detect_agent_clients(
     state: tauri::State<'_, AppRuntime>,
 ) -> Result<Vec<AgentClientInfo>, String> {

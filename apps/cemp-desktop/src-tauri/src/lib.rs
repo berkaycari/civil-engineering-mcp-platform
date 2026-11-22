@@ -4,6 +4,7 @@ pub mod integrations;
 pub mod mcp_client;
 pub mod state;
 pub mod supervisor;
+pub mod updater;
 
 use commands::AppRuntime;
 use state::{load_or_init_settings, DesktopLogStore, DesktopPaths, LogLevel};
@@ -18,6 +19,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             let resource_dir = app.path().resource_dir().ok();
             let paths = DesktopPaths::resolve(resource_dir);
             let settings = load_or_init_settings(&paths.settings_file);
@@ -73,6 +78,9 @@ pub fn run() {
             commands::update_settings,
             commands::select_workspace,
             commands::open_config_dir,
+            commands::open_log_dir,
+            commands::check_for_update,
+            commands::install_update,
             commands::detect_agent_clients,
             commands::get_agent_status,
             commands::connect_agent,

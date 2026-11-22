@@ -17,6 +17,8 @@ import type {
   ProfileOptionInfo,
   ServerStatusSnapshot,
   ToolCatalogResponse,
+  UpdateCheckResult,
+  UpdateProgressEvent,
 } from "../types/cemp";
 
 export interface CempBackendApi {
@@ -36,6 +38,9 @@ export interface CempBackendApi {
   selectWorkspace(workspacePath: string): Promise<DesktopSettings>;
   pickWorkspaceDirectory(defaultPath?: string): Promise<string | null>;
   openConfigDir(): Promise<void>;
+  openLogDir(): Promise<void>;
+  checkForUpdate(): Promise<UpdateCheckResult>;
+  installUpdate(): Promise<void>;
   detectAgentClients(): Promise<AgentClientInfo[]>;
   getAgentStatus(clientId: AgentClientId, scope: AgentScope): Promise<AgentClientInfo>;
   connectAgent(request: ConnectAgentRequest): Promise<ConnectAgentResult>;
@@ -49,8 +54,8 @@ export interface CempBackendApi {
     scope: AgentScope
   ): Promise<AgentClientInfo>;
   onServerStatus(cb: (snapshot: ServerStatusSnapshot) => void): Promise<UnlistenFn>;
-  onLogEntry(cb: (entry: DesktopLogEntry) => void): Promise<UnlistenFn>;
   onAgentChanged(cb: (client: AgentClientInfo) => void): Promise<UnlistenFn>;
+  onUpdateProgress(cb: (progress: UpdateProgressEvent) => void): Promise<UnlistenFn>;
 }
 
 export const tauriApi: CempBackendApi = {
@@ -81,6 +86,9 @@ export const tauriApi: CempBackendApi = {
     return typeof selected === "string" ? selected : null;
   },
   openConfigDir: () => invoke<void>("open_config_dir"),
+  openLogDir: () => invoke<void>("open_log_dir"),
+  checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update"),
+  installUpdate: () => invoke<void>("install_update"),
   detectAgentClients: () => invoke<AgentClientInfo[]>("detect_agent_clients"),
   getAgentStatus: (clientId: AgentClientId, scope: AgentScope) =>
     invoke<AgentClientInfo>("get_agent_status", { clientId, scope }),
@@ -97,8 +105,8 @@ export const tauriApi: CempBackendApi = {
     invoke<AgentClientInfo>("restore_agent_configuration", { backupId, scope }),
   onServerStatus: (cb) =>
     listen<ServerStatusSnapshot>("cemp://server-status", (ev) => cb(ev.payload)),
-  onLogEntry: (cb) =>
-    listen<DesktopLogEntry>("cemp://log-entry", (ev) => cb(ev.payload)),
   onAgentChanged: (cb) =>
     listen<AgentClientInfo>("cemp://agent-changed", (ev) => cb(ev.payload)),
+  onUpdateProgress: (cb) =>
+    listen<UpdateProgressEvent>("cemp://update-progress", (ev) => cb(ev.payload)),
 };

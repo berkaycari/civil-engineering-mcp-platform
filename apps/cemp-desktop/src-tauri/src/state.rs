@@ -55,6 +55,8 @@ pub enum AgentScope {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopSettings {
+    #[serde(default)]
+    pub settings_version: u32,
     pub workspace_path: String,
     pub profiles: Vec<String>,
     pub transport_mode: TransportPreference,
@@ -70,13 +72,14 @@ pub struct DesktopSettings {
 impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
+            settings_version: 1,
             workspace_path: default_workspace_dir().to_string_lossy().to_string(),
             profiles: McpProfile::ALL
                 .iter()
                 .map(|p| p.as_str().to_string())
                 .collect(),
             transport_mode: TransportPreference::StreamableHttp,
-            auto_port: true,
+            auto_port: false,
             http_port: 43120,
             theme: DesktopTheme::Dark,
             language: "en".to_string(),
@@ -207,6 +210,7 @@ pub fn validate_settings(input: &DesktopSettings) -> Result<DesktopSettings, Str
         return Err("Agent MCP server name must be non-empty alphanumeric, '-' or '_'".to_string());
     }
     Ok(DesktopSettings {
+        settings_version: input.settings_version,
         workspace_path: ws.to_string_lossy().to_string(),
         profiles: profiles
             .into_iter()
@@ -229,8 +233,16 @@ pub fn validate_settings(input: &DesktopSettings) -> Result<DesktopSettings, Str
 
 pub fn load_or_init_settings(path: &Path) -> DesktopSettings {
     if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(parsed) = serde_json::from_str::<DesktopSettings>(&raw) {
-            if let Ok(valid) = validate_settings(&parsed) {
+        if let Ok(mut parsed) = serde_json::from_str::<DesktopSettings>(&raw) {
+            if parsed.settings_version < 1 {
+                parsed.auto_port = false;
+                parsed.http_port = 43120;
+                parsed.settings_version = 1;
+                if let Ok(valid) = validate_settings(&parsed) {
+                    let _ = save_settings_atomic(path, &valid);
+                    return valid;
+                }
+            } else if let Ok(valid) = validate_settings(&parsed) {
                 return valid;
             }
         }

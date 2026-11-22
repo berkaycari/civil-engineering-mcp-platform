@@ -1,24 +1,24 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { Sidebar } from "./components/Sidebar";
-import { DashboardPage } from "./pages/DashboardPage";
-import { IntegrationsPage } from "./pages/IntegrationsPage";
-import { LogsPage } from "./pages/LogsPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { ToolCatalogPage } from "./pages/ToolCatalogPage";
+import { Drawer } from "./components/Drawer";
+import { TopBar } from "./components/TopBar";
+import { UpdateDialog } from "./components/UpdateDialog";
+import { AgentsScreen } from "./screens/AgentsScreen";
+import { HomeScreen } from "./screens/HomeScreen";
+import { SettingsScreen } from "./screens/SettingsScreen";
+import { ToolsScreen } from "./screens/ToolsScreen";
 import { tauriApi, type CempBackendApi } from "./services/tauriApi";
 import type {
   AgentClientInfo,
   AgentScope,
   AppInfoResponse,
-  DesktopLogEntry,
+  AppScreen,
   DesktopSettings,
-  DesktopTheme,
-  NavSection,
   PlatformIntegrationsReport,
   ProfileOptionInfo,
   ServerStatusSnapshot,
   ToolCatalogResponse,
+  UpdateCheckResult,
 } from "./types/cemp";
 
 interface AppProps {
@@ -30,7 +30,6 @@ type PendingConfirmation =
       kind: "connect";
       client: AgentClientInfo;
       scope: AgentScope;
-      overwriteExisting: boolean;
     }
   | {
       kind: "disconnect";
@@ -39,24 +38,32 @@ type PendingConfirmation =
     };
 
 export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
-  const [section, setSection] = useState<NavSection>("dashboard");
-  const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null);
+  const [screen, setScreen] = useState<AppScreen>("home");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
   const [appInfo, setAppInfo] = useState<AppInfoResponse | null>(null);
   const [settings, setSettings] = useState<DesktopSettings | null>(null);
-  const [serverStatus, setServerStatus] = useState<ServerStatusSnapshot | null>(null);
+  const [serverStatus, setServerStatus] = useState<ServerStatusSnapshot | null>(
+    null
+  );
   const [catalog, setCatalog] = useState<ToolCatalogResponse | null>(null);
-  const [integrations, setIntegrations] = useState<PlatformIntegrationsReport | null>(null);
+  const [integrations, setIntegrations] =
+    useState<PlatformIntegrationsReport | null>(null);
   const [profiles, setProfiles] = useState<ProfileOptionInfo[]>([]);
   const [agents, setAgents] = useState<AgentClientInfo[]>([]);
-  const [logs, setLogs] = useState<DesktopLogEntry[]>([]);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [busyAgentAction, setBusyAgentAction] = useState<string | null>(null);
-  const [banner, setBanner] = useState<{ tone: "info" | "error"; text: string } | null>(null);
-  const [confirmState, setConfirmState] = useState<PendingConfirmation | null>(null);
+  const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<PendingConfirmation | null>(
+    null
+  );
+  const [availableUpdate, setAvailableUpdate] =
+    useState<UpdateCheckResult | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [info, cfg, status, cat, integ, profs, logList, agentList] =
+      const [info, cfg, status, cat, integ, profs, agentList] =
         await Promise.all([
           api.getAppInfo(),
           api.getSettings(),
@@ -64,7 +71,6 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
           api.getToolCatalog(),
           api.getIntegrations(),
           api.getProfiles(),
-          api.getServerLogs(),
           api.detectAgentClients(),
         ]);
       setAppInfo(info);
@@ -73,13 +79,9 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       setCatalog(cat);
       setIntegrations(integ);
       setProfiles(profs);
-      setLogs(logList);
       setAgents(agentList);
     } catch (err) {
-      setBanner({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
+      setErrorBanner(err instanceof Error ? err.message : String(err));
     }
   }, [api]);
 
@@ -87,7 +89,17 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     void loadAll();
   }, [loadAll]);
 
-  // Subscribe to real-time backend Tauri events
+  // Startup-only update check: if an update is available show dialog; offline errors are swallowed.
+  useEffect(() => {
+    void api
+      .checkForUpdate()
+      .then((res) => {
+        if (res.available) setAvailableUpdate(res);
+      })
+      .catch(() => {});
+  }, [api]);
+
+  // Real-time backend status & agent updates
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     void api
@@ -95,13 +107,6 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
         setServerStatus(snap);
         void api.getToolCatalog().then(setCatalog).catch(() => {});
         void api.detectAgentClients().then(setAgents).catch(() => {});
-      })
-      .then((u) => unlisteners.push(u))
-      .catch(() => {});
-
-    void api
-      .onLogEntry((entry) => {
-        setLogs((prev) => [...prev.slice(-1499), entry]);
       })
       .then((u) => unlisteners.push(u))
       .catch(() => {});
@@ -120,7 +125,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     };
   }, [api]);
 
-  // Apply theme token attribute
+  // Apply theme attribute to document root
   useEffect(() => {
     const theme = settings?.theme ?? "dark";
     const resolved =
@@ -132,18 +137,13 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     document.documentElement.setAttribute("data-theme", resolved);
   }, [settings?.theme]);
 
-  const handleToggleTheme = async () => {
-    if (!settings) return;
-    const nextTheme: DesktopTheme = settings.theme === "light" ? "dark" : "light";
-    const updated = await api.updateSettings({ ...settings, theme: nextTheme });
-    setSettings(updated);
-  };
-
-  const handleStartServer = async () => {
-    setBusyAction("start");
-    setBanner(null);
+  const handleToggleServer = async () => {
+    const state = serverStatus?.state ?? "STOPPED";
+    setBusyAction("server");
+    setErrorBanner(null);
     try {
-      const snap = await api.startServer();
+      const snap =
+        state === "RUNNING" ? await api.stopServer() : await api.startServer();
       setServerStatus(snap);
       const [cat, agentList] = await Promise.all([
         api.getToolCatalog(),
@@ -152,40 +152,15 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       setCatalog(cat);
       setAgents(agentList);
     } catch (err) {
-      setBanner({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleStopServer = async () => {
-    setBusyAction("stop");
-    setBanner(null);
-    try {
-      const snap = await api.stopServer();
-      setServerStatus(snap);
-      const [cat, agentList] = await Promise.all([
-        api.getToolCatalog(),
-        api.detectAgentClients(),
-      ]);
-      setCatalog(cat);
-      setAgents(agentList);
-    } catch (err) {
-      setBanner({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
+      setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleRestartServer = async () => {
-    setBusyAction("restart");
-    setBanner(null);
+    setBusyAction("server");
+    setErrorBanner(null);
     try {
       const snap = await api.restartServer();
       setServerStatus(snap);
@@ -196,41 +171,36 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       setCatalog(cat);
       setAgents(agentList);
     } catch (err) {
-      setBanner({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
+      setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleConfirmAction = async () => {
+  const handleConfirmAgent = async () => {
     if (!confirmState || !settings) return;
     const current = confirmState;
     setConfirmState(null);
-    setBusyAgentAction(current.client.id);
-    setBanner(null);
+    setBusyAgentId(current.client.id);
+    setErrorBanner(null);
     try {
       if (current.kind === "connect") {
-        const result = await api.connectAgent({
+        await api.connectAgent({
           client_id: current.client.id,
           scope: current.scope,
           workspace_path: settings.workspace_path,
           server_name: settings.agent_server_name,
           authorized: true,
-          overwrite_existing: current.overwriteExisting,
+          overwrite_existing: current.client.configured,
         });
-        setBanner({ tone: "info", text: result.message });
       } else {
-        const result = await api.disconnectAgent({
+        await api.disconnectAgent({
           client_id: current.client.id,
           scope: current.scope,
           workspace_path: settings.workspace_path,
           server_name: settings.agent_server_name,
           authorized: true,
         });
-        setBanner({ tone: "info", text: result.message });
       }
       const [status, agentList] = await Promise.all([
         api.getServerStatus(),
@@ -239,209 +209,144 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       setServerStatus(status);
       setAgents(agentList);
     } catch (err) {
-      setBanner({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
+      setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyAgentAction(null);
+      setBusyAgentId(null);
     }
   };
 
-  const handleRestoreBackup = async (backupId: string, scope: AgentScope) => {
-    setBanner(null);
-    try {
-      await api.restoreAgentConfiguration(backupId, scope);
-      const agentList = await api.detectAgentClients();
-      setAgents(agentList);
-      setBanner({
-        tone: "info",
-        text: `Restored agent configuration from backup ${backupId}.`,
-      });
-    } catch (err) {
-      setBanner({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
-
-  const handleQuickConnectAntigravity = () => {
-    const agy = agents.find((a) => a.id === "antigravity");
-    if (!agy) {
-      setSection("integrations");
-      return;
-    }
-    setConfirmState({
-      kind: "connect",
-      client: agy,
-      scope: settings?.default_agent_scope ?? "global",
-      overwriteExisting: agy.configured,
-    });
-  };
+  const toolCount = catalog ? catalog.snapshot.total_tools : null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      <Sidebar
-        activeSection={section}
-        onSelect={(s) => setSection(s)}
-        serverStatus={serverStatus}
-        theme={settings?.theme ?? "dark"}
-        onToggleTheme={handleToggleTheme}
-        cempVersion={appInfo?.cemp_version ?? "0.1.0"}
+    <div className="flex h-screen w-screen flex-col overflow-hidden">
+      <TopBar
+        onOpenMenu={() => setDrawerOpen(true)}
+        toolCount={toolCount}
       />
 
-      <main className="flex-1 min-w-0 overflow-y-auto p-5 flex flex-col space-y-4">
-        {banner && (
-          <div
-            className="flex items-center justify-between gap-3 rounded border px-3 py-2 text-xs"
-            style={{
-              backgroundColor:
-                banner.tone === "error"
-                  ? "var(--cemp-danger-bg)"
-                  : "var(--cemp-info-bg)",
-              borderColor:
-                banner.tone === "error"
-                  ? "var(--cemp-danger)"
-                  : "var(--cemp-info)",
-              color:
-                banner.tone === "error"
-                  ? "var(--cemp-danger)"
-                  : "var(--cemp-text)",
-            }}
+      {errorBanner && (
+        <div
+          className="px-4 py-2 border-b flex items-center justify-between gap-2 text-xs"
+          style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
+        >
+          <span className="truncate" title={errorBanner}>
+            {errorBanner}
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="text-[11px] underline shrink-0"
           >
-            <span>{banner.text}</span>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="font-semibold hover:opacity-75"
-            >
-              Dismiss
-            </button>
-          </div>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <main className="flex flex-1 flex-col min-h-0">
+        {screen === "home" && (
+          <HomeScreen
+            integrations={integrations?.integrations ?? []}
+            serverStatus={serverStatus}
+            agents={agents}
+            busyAction={busyAction}
+            onToggleServer={() => void handleToggleServer()}
+            onConnectAntigravity={(client) =>
+              setConfirmState({
+                kind: "connect",
+                client,
+                scope: settings?.default_agent_scope ?? "global",
+              })
+            }
+          />
         )}
 
-        <div className="flex-1 min-h-0">
-          {section === "dashboard" && (
-            <DashboardPage
-              serverStatus={serverStatus}
-              settings={settings}
-              catalog={catalog}
-              integrations={integrations}
-              profiles={profiles}
-              agents={agents}
-              busyAction={busyAction}
-              onStartServer={handleStartServer}
-              onStopServer={handleStopServer}
-              onRestartServer={handleRestartServer}
-              onNavigate={(sec, integId) => {
-                if (integId) setSelectedIntegrationId(integId);
-                setSection(sec);
-              }}
-              onQuickConnectAntigravity={handleQuickConnectAntigravity}
-            />
-          )}
+        {screen === "tools" && <ToolsScreen catalog={catalog} />}
 
-          {section === "catalog" && <ToolCatalogPage catalog={catalog} />}
+        {screen === "agents" && (
+          <AgentsScreen
+            agents={agents}
+            settings={settings}
+            busyAgentId={busyAgentId}
+            onConnect={(client, scope) =>
+              setConfirmState({ kind: "connect", client, scope })
+            }
+            onDisconnect={(client, scope) =>
+              setConfirmState({ kind: "disconnect", client, scope })
+            }
+          />
+        )}
 
-          {section === "integrations" && (
-            <IntegrationsPage
-              integrations={integrations}
-              agents={agents}
-              settings={settings}
-              selectedIntegrationId={selectedIntegrationId}
-              busyAgentAction={busyAgentAction}
-              onSelectIntegration={(id) => setSelectedIntegrationId(id)}
-              onRefresh={() => void loadAll()}
-              onRequestConnectAgent={(client, scope, overwriteExisting) =>
-                setConfirmState({
-                  kind: "connect",
-                  client,
-                  scope,
-                  overwriteExisting,
-                })
-              }
-              onRequestDisconnectAgent={(client, scope) =>
-                setConfirmState({ kind: "disconnect", client, scope })
-              }
-              onRestoreBackup={(id, scope) => void handleRestoreBackup(id, scope)}
-            />
-          )}
-
-          {section === "logs" && (
-            <LogsPage
-              logs={logs}
-              logDir={appInfo?.log_dir ?? ""}
-              onClearDisplay={() => {
-                void api.clearServerLogs();
-                setLogs([]);
-              }}
-            />
-          )}
-
-          {section === "settings" && (
-            <SettingsPage
-              settings={settings}
-              appInfo={appInfo}
-              profiles={profiles}
-              onPickWorkspace={() =>
-                api.pickWorkspaceDirectory(settings?.workspace_path)
-              }
-              onSaveSettings={async (updated) => {
-                const saved = await api.updateSettings(updated);
-                setSettings(saved);
-                const [cat, integ, agentList] = await Promise.all([
-                  api.getToolCatalog(),
-                  api.getIntegrations(),
-                  api.detectAgentClients(),
-                ]);
-                setCatalog(cat);
-                setIntegrations(integ);
-                setAgents(agentList);
-              }}
-              onOpenConfigDir={() => void api.openConfigDir()}
-            />
-          )}
-        </div>
+        {screen === "settings" && (
+          <SettingsScreen
+            settings={settings}
+            appInfo={appInfo}
+            profiles={profiles}
+            onPickWorkspace={() =>
+              api.pickWorkspaceDirectory(settings?.workspace_path)
+            }
+            onSaveSettings={async (updated) => {
+              const saved = await api.updateSettings(updated);
+              setSettings(saved);
+              const [cat, integ, agentList] = await Promise.all([
+                api.getToolCatalog(),
+                api.getIntegrations(),
+                api.detectAgentClients(),
+              ]);
+              setCatalog(cat);
+              setIntegrations(integ);
+              setAgents(agentList);
+            }}
+            onRestartServer={handleRestartServer}
+            onCheckForUpdate={() => api.checkForUpdate()}
+            onOpenUpdateDialog={(res) => setAvailableUpdate(res)}
+            onOpenConfigDir={() => void api.openConfigDir()}
+            onOpenLogDir={() => void api.openLogDir()}
+          />
+        )}
       </main>
+
+      <Drawer
+        open={drawerOpen}
+        activeScreen={screen}
+        appVersion={appInfo?.app_version ?? "0.1.0"}
+        onSelect={(next) => setScreen(next)}
+        onClose={() => setDrawerOpen(false)}
+      />
 
       <ConfirmDialog
         open={confirmState !== null}
         title={
           confirmState?.kind === "disconnect"
-            ? `Disconnect CEMP from ${confirmState.client.name}?`
-            : `Authorize ${confirmState?.client.name ?? "Agent"} Configuration Change`
+            ? `Disconnect ${confirmState.client.name}?`
+            : `Authorize ${confirmState?.client.name ?? "Agent"} configuration`
         }
         description={
           confirmState?.kind === "disconnect"
-            ? "This removes only the CEMP MCP entry from the selected configuration file. All unrelated MCP servers are preserved and a recovery backup is created first. Note: stopping the CEMP server itself disconnects all active clients."
-            : "CEMP Desktop will verify/start the managed CEMP server, create a timestamped backup of the target configuration file, safely merge only the CEMP entry, and validate the resulting JSON."
+            ? "Removes only the CEMP entry. Unrelated MCP servers remain intact and a backup is saved."
+            : "Creates a backup, merges only the CEMP entry, and verifies the resulting configuration."
         }
         details={
           confirmState
             ? [
                 `Client: ${confirmState.client.name}`,
                 `Scope: ${confirmState.scope}`,
-                `Target file: ${
-                  (confirmState.scope === "workspace"
-                    ? confirmState.client.workspace_config_path
-                    : confirmState.client.global_config_path) ?? "default"
-                }`,
-                `Server entry name: ${settings?.agent_server_name ?? "cemp"}`,
-                `Transport: ${confirmState.client.preferred_transport}`,
+                `Entry: ${settings?.agent_server_name ?? "cemp"}`,
               ]
             : []
         }
         confirmLabel={
-          confirmState?.kind === "disconnect"
-            ? "Remove CEMP Entry"
-            : confirmState?.overwriteExisting
-            ? "Authorize Update / Repair"
-            : "Authorize & Connect"
+          confirmState?.kind === "disconnect" ? "Disconnect" : "Authorize"
         }
         danger={confirmState?.kind === "disconnect"}
-        onConfirm={() => void handleConfirmAction()}
+        onConfirm={() => void handleConfirmAgent()}
         onCancel={() => setConfirmState(null)}
+      />
+
+      <UpdateDialog
+        update={availableUpdate}
+        onLater={() => setAvailableUpdate(null)}
+        onInstall={() => api.installUpdate()}
+        onSubscribeProgress={(cb) => api.onUpdateProgress(cb)}
       />
     </div>
   );

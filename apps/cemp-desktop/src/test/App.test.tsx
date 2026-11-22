@@ -4,16 +4,15 @@ import App from "../App";
 import type { CempBackendApi } from "../services/tauriApi";
 import type {
   AgentClientInfo,
-  DesktopLogEntry,
   DesktopSettings,
   ServerStatusSnapshot,
   ToolCatalogResponse,
+  UpdateCheckResult,
 } from "../types/cemp";
 
-function createMockApi(): {
-  api: CempBackendApi;
-  setRunning: (running: boolean) => void;
-} {
+function createMockApi(
+  updateOverride?: Partial<UpdateCheckResult>
+): CempBackendApi {
   let serverStatus: ServerStatusSnapshot = {
     state: "STOPPED",
     transport: "streamable_http",
@@ -35,10 +34,11 @@ function createMockApi(): {
   };
 
   let settings: DesktopSettings = {
+    settings_version: 1,
     workspace_path: "C:\\workspace",
     profiles: ["core", "cad"],
     transport_mode: "streamable_http",
-    auto_port: true,
+    auto_port: false,
     http_port: 43120,
     theme: "dark",
     language: "en",
@@ -69,22 +69,11 @@ function createMockApi(): {
       configured_transport: null,
       unrelated_server_count: 1,
       status: "NOT_CONFIGURED",
-      status_detail: "Antigravity detected; click Connect to Agent.",
+      status_detail: "Antigravity detected.",
       reload_guidance: "Reload MCP Servers in Antigravity.",
       latest_backup: null,
       config_valid: true,
       validation_error: null,
-    },
-  ];
-
-  const logs: DesktopLogEntry[] = [
-    {
-      id: 1,
-      timestamp: "2026-11-22T12:00:00.000Z",
-      level: "INFO",
-      subsystem: "desktop",
-      message: "CEMP Desktop initialized",
-      details: null,
     },
   ];
 
@@ -121,17 +110,7 @@ function createMockApi(): {
           required_parameters: [],
           optional_parameters: [],
           input_schema: { type: "object", properties: {} },
-          operations: [
-            {
-              operation_id: "core.system_info.host_probe",
-              tool_name: "cemp_system_info",
-              action_selector: "call",
-              summary: "Probe host",
-              permission_scope: "ReadOnly",
-              risk_class: "read_only",
-              tags: ["system"],
-            },
-          ],
+          operations: [],
         },
         {
           tool_name: "cemp_dxf_inspect",
@@ -172,7 +151,17 @@ function createMockApi(): {
     },
   };
 
-  const api: CempBackendApi = {
+  const defaultUpdate: UpdateCheckResult = {
+    available: false,
+    offline: true,
+    current_version: "0.1.0",
+    latest_version: null,
+    notes: null,
+    published_at: null,
+    ...updateOverride,
+  };
+
+  return {
     getAppInfo: vi.fn(async () => ({
       app_name: "CEMP Desktop",
       app_version: "0.1.0",
@@ -189,12 +178,12 @@ function createMockApi(): {
       serverStatus = {
         ...serverStatus,
         state: "RUNNING",
-        endpoint: "http://127.0.0.1:45120/mcp",
-        health_url: "http://127.0.0.1:45120/health",
+        endpoint: "http://127.0.0.1:43120/mcp",
+        health_url: "http://127.0.0.1:43120/health",
         pid: 4242,
         uptime_seconds: 1,
         verified_tool_count: 2,
-        last_message: "Verified MCP handshake (2 tools active)",
+        last_message: "Verified MCP handshake",
       };
       catalog.mode = "live";
       return serverStatus;
@@ -212,7 +201,7 @@ function createMockApi(): {
       return serverStatus;
     }),
     restartServer: vi.fn(async () => serverStatus),
-    getServerLogs: vi.fn(async () => logs),
+    getServerLogs: vi.fn(async () => []),
     clearServerLogs: vi.fn(async () => {}),
     getToolCatalog: vi.fn(async () => ({ ...catalog })),
     getToolDetails: vi.fn(async (name) => catalog.snapshot.tools.find((t) => t.tool_name === name)!),
@@ -226,14 +215,14 @@ function createMockApi(): {
       dotnet_sdk_installed: true,
       python_runtime_available: true,
       python_version: "3.12.0",
-      total_integrations: 1,
-      detected_applications_count: 0,
-      available_workers_count: 1,
+      total_integrations: 2,
+      detected_applications_count: 1,
+      available_workers_count: 2,
       integrations: [
         {
           id: "autocad",
           name: "Autodesk AutoCAD",
-          category: "CAD / Drafting",
+          category: "CAD",
           profile: "cad",
           cemp_supported: true,
           supported_oses: ["windows"],
@@ -242,21 +231,43 @@ function createMockApi(): {
           detected_version: null,
           detected_path: null,
           worker_available: true,
-          worker_path: "C:\\Cemp.AutoCad.Worker.exe",
+          worker_path: null,
           runtime_available: true,
-          runtime_details: ".NET Runtime available",
+          runtime_details: "OK",
           connected_and_operational: false,
           configuration_required: false,
-          configuration_requirements: ["Licensed Autodesk AutoCAD on Windows"],
+          configuration_requirements: [],
           status_code: "NOT_INSTALLED",
-          explanation: "AutoCAD is not installed on this machine.",
+          explanation: "Not installed",
           related_tool_count: 14,
+        },
+        {
+          id: "headless_dxf",
+          name: "Headless DXF",
+          category: "CAD",
+          profile: "cad",
+          cemp_supported: true,
+          supported_oses: ["windows"],
+          os_supported: true,
+          installed_on_machine: true,
+          detected_version: "0.1.0",
+          detected_path: null,
+          worker_available: true,
+          worker_path: null,
+          runtime_available: true,
+          runtime_details: "OK",
+          connected_and_operational: true,
+          configuration_required: false,
+          configuration_requirements: [],
+          status_code: "OPERATIONAL",
+          explanation: "Ready",
+          related_tool_count: 5,
         },
       ],
     })),
     getProfiles: vi.fn(async () => [
       { id: "core", label: "Core", description: "Core tools" },
-      { id: "cad", label: "CAD / DXF", description: "CAD tools" },
+      { id: "cad", label: "CAD", description: "CAD tools" },
     ]),
     getSettings: vi.fn(async () => settings),
     updateSettings: vi.fn(async (next) => {
@@ -269,6 +280,9 @@ function createMockApi(): {
     }),
     pickWorkspaceDirectory: vi.fn(async () => null),
     openConfigDir: vi.fn(async () => {}),
+    openLogDir: vi.fn(async () => {}),
+    checkForUpdate: vi.fn(async () => defaultUpdate),
+    installUpdate: vi.fn(async () => {}),
     detectAgentClients: vi.fn(async () => agents),
     getAgentStatus: vi.fn(async () => agents[0]),
     connectAgent: vi.fn(async () => {
@@ -277,9 +291,8 @@ function createMockApi(): {
           ...agents[0],
           configured: true,
           configured_server_name: "cemp",
-          configured_endpoint: "http://127.0.0.1:45120/mcp",
+          configured_endpoint: "http://127.0.0.1:43120/mcp",
           status: "RESTART_REQUIRED",
-          status_detail: "Configuration installed. Reload Antigravity.",
         },
       ];
       return {
@@ -294,7 +307,7 @@ function createMockApi(): {
         },
         action_taken: "installed",
         requires_restart: true,
-        message: "CEMP entry 'cemp' installed in Antigravity.",
+        message: "Installed",
       };
     }),
     disconnectAgent: vi.fn(async () => {
@@ -317,112 +330,153 @@ function createMockApi(): {
         },
         action_taken: "disconnected",
         requires_restart: true,
-        message: "Removed 'cemp' from Antigravity.",
+        message: "Removed",
       };
     }),
     validateAgentConfiguration: vi.fn(async () => ({
       client_id: "antigravity" as const,
-      config_path: "C:\\Users\\test\\.gemini\\config\\mcp_config.json",
+      config_path: "C:\\cfg\\mcp_config.json",
       exists: true,
       valid_json: true,
       has_cemp_entry: true,
       entry_matches_server: true,
-      unrelated_entries: ["other-server"],
+      unrelated_entries: [],
       errors: [],
     })),
     restoreAgentConfiguration: vi.fn(async () => agents[0]),
     onServerStatus: vi.fn(async () => () => {}),
-    onLogEntry: vi.fn(async () => () => {}),
     onAgentChanged: vi.fn(async () => () => {}),
-  };
-
-  return {
-    api,
-    setRunning: () => {},
+    onUpdateProgress: vi.fn(async () => () => {}),
   };
 }
 
-describe("CEMP Desktop UI", () => {
-  it("renders dashboard and transitions server status on Start/Stop", async () => {
-    const { api } = createMockApi();
+describe("CEMP Desktop compact UI", () => {
+  it("shows tool count, integration names, and toggles server via dial", async () => {
+    const api = createMockApi();
     render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByText("MCP Server Control")).toBeInTheDocument();
+      expect(screen.getByText("2")).toBeInTheDocument();
     });
-    expect(screen.getAllByText("STOPPED").length).toBeGreaterThan(0);
+    expect(screen.getByText("AutoCAD")).toBeInTheDocument();
+    expect(screen.getByText("DXF")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Start Server/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Start server" }));
     await waitFor(() => {
-      expect(screen.getAllByText("RUNNING").length).toBeGreaterThan(0);
+      expect(screen.getByText(/RUNNING · 127\.0\.0\.1:43120/)).toBeInTheDocument();
     });
-    expect(screen.getAllByText("http://127.0.0.1:45120/mcp").length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole("button", { name: /Stop Server/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop server" }));
     await waitFor(() => {
-      expect(screen.getAllByText("STOPPED").length).toBeGreaterThan(0);
+      expect(screen.getByText(/— STOPPED/)).toBeInTheDocument();
     });
   });
 
-  it("filters Tool Catalog and displays required parameters and JSON schema", async () => {
-    const { api } = createMockApi();
+  it("shows update popup when available and allows declining via Later", async () => {
+    const api = createMockApi({
+      available: true,
+      offline: false,
+      latest_version: "0.2.0",
+      notes: "New release notes",
+    });
     render(<App api={api} />);
 
-    await waitFor(() => screen.getByRole("button", { name: /Tool Catalog/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Tool Catalog/i }));
-
     await waitFor(() => {
-      expect(screen.getByText("OFFLINE CANONICAL REGISTRY")).toBeInTheDocument();
+      expect(screen.getByText("Update available")).toBeInTheDocument();
     });
 
-    const searchInput = screen.getByLabelText("Search MCP tools");
-    fireEvent.change(searchInput, { target: { value: "dxf" } });
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    expect(screen.queryByText("Update available")).not.toBeInTheDocument();
 
-    expect(screen.getAllByText("cemp_dxf_inspect").length).toBeGreaterThan(0);
-    expect(screen.getByText("input_file")).toBeInTheDocument();
-    expect(screen.getByText("JSON Input Schema")).toBeInTheDocument();
+    // App still operates normally after declining
+    fireEvent.click(screen.getByRole("button", { name: "Start server" }));
+    await waitFor(() => {
+      expect(screen.getByText(/RUNNING/)).toBeInTheDocument();
+    });
   });
 
-  it("authorizes and runs one-click Antigravity connect and disconnect", async () => {
-    const { api } = createMockApi();
+  it("suppresses update popup when offline", async () => {
+    const api = createMockApi({ available: false, offline: true });
     render(<App api={api} />);
 
-    await waitFor(() => screen.getByRole("button", { name: /Integrations/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Integrations/i }));
+    await waitFor(() => {
+      expect(screen.getByText("2")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Update available")).not.toBeInTheDocument();
+  });
+
+  it("calls installUpdate when Update now is clicked", async () => {
+    const api = createMockApi({
+      available: true,
+      offline: false,
+      latest_version: "0.2.0",
+    });
+    render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Google Antigravity")).toBeInTheDocument();
+      expect(screen.getByText("Update available")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() => {
+      expect(api.installUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("filters tools in Tools screen and reveals required params on expand", async () => {
+    const api = createMockApi();
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: /Tools/ }));
+
+    fireEvent.change(screen.getByLabelText("Search tools"), {
+      target: { value: "dxf" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Connect to Agent/i }));
+    const rowBtn = await screen.findByText("cemp_dxf_inspect");
+    fireEvent.click(rowBtn);
+    expect(screen.getByText(/input_file/)).toBeInTheDocument();
+  });
+
+  it("connects and disconnects Antigravity in Agents screen with confirmation", async () => {
+    const api = createMockApi();
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: /Agents/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Reload needed")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Disconnect" })[1]);
+
+    await waitFor(() => {
+      expect(screen.getByText("Not connected")).toBeInTheDocument();
+    });
+  });
+
+  it("validates non-empty workspace path on Settings save", async () => {
+    const api = createMockApi();
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+
+    fireEvent.change(screen.getByLabelText("Workspace path"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
     expect(
-      screen.getByText(/Authorize Google Antigravity Configuration Change/i)
+      screen.getByText("Workspace path cannot be empty.")
     ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Authorize & Connect/i }));
-    await waitFor(() => {
-      expect(screen.getByText("RESTART_REQUIRED")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /Disconnect/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Remove CEMP Entry/i }));
-    await waitFor(() => {
-      expect(screen.getByText("NOT_CONFIGURED")).toBeInTheDocument();
-    });
-  });
-
-  it("renders Logs and validates Settings", async () => {
-    const { api } = createMockApi();
-    render(<App api={api} />);
-
-    await waitFor(() => screen.getByRole("button", { name: /Logs/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Logs/i }));
-    expect(screen.getByText(/CEMP Desktop initialized/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
-    const wsInput = screen.getByLabelText("Workspace path");
-    fireEvent.change(wsInput, { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: /Save Settings/i }));
-    expect(screen.getByText(/Workspace path cannot be empty/i)).toBeInTheDocument();
   });
 });

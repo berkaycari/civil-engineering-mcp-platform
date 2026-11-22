@@ -3,7 +3,8 @@ use cemp_desktop_lib::agents::{
     AgentClientId,
 };
 use cemp_desktop_lib::state::{
-    redact_secrets, validate_settings, AgentScope, DesktopLogStore, DesktopPaths, DesktopSettings,
+    load_or_init_settings, redact_secrets, validate_settings, AgentScope, DesktopLogStore,
+    DesktopPaths, DesktopSettings,
 };
 use cemp_desktop_lib::supervisor::{ServerLifecycleState, ServerSupervisor};
 use serde_json::{json, Value};
@@ -33,7 +34,6 @@ fn test_paths(root: &TempDir) -> DesktopPaths {
 }
 
 fn build_cemp_mcp_for_tests() -> PathBuf {
-    // Ensure cemp-mcp binary is compiled in target/debug or target/release
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
         .parent()
@@ -47,25 +47,20 @@ fn build_cemp_mcp_for_tests() -> PathBuf {
     } else {
         "cemp-mcp"
     };
-    let rel = repo_root.join("target").join("release").join(exe_name);
-    if rel.is_file() {
-        return rel;
-    }
     let dbg = repo_root.join("target").join("debug").join(exe_name);
-    if dbg.is_file() {
-        return dbg;
+    if !dbg.is_file() {
+        let status = std::process::Command::new("cargo")
+            .args(["build", "-p", "cemp-mcp", "--bin", "cemp-mcp"])
+            .current_dir(repo_root)
+            .status()
+            .expect("build cemp-mcp binary");
+        assert!(status.success(), "cargo build cemp-mcp must succeed");
+        assert!(
+            dbg.is_file(),
+            "built cemp-mcp must exist at {}",
+            dbg.display()
+        );
     }
-    let status = std::process::Command::new("cargo")
-        .args(["build", "-p", "cemp-mcp", "--bin", "cemp-mcp"])
-        .current_dir(repo_root)
-        .status()
-        .expect("build cemp-mcp binary");
-    assert!(status.success(), "cargo build cemp-mcp must succeed");
-    assert!(
-        dbg.is_file(),
-        "built cemp-mcp must exist at {}",
-        dbg.display()
-    );
     dbg
 }
 
@@ -490,4 +485,37 @@ async fn unexpected_server_exit_is_detected_and_reported_as_failed() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
+}
+
+#[test]
+fn legacy_settings_migrates_to_stable_port_43120() {
+    let root = TempDir::new().unwrap();
+    let ws = root.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let cfg_file = root.path().join("settings.json");
+
+    let legacy = serde_json::json!({
+        "workspace_path": ws.to_string_lossy(),
+        "profiles": ["core", "cad"],
+        "transport_mode": "streamable_http",
+        "auto_port": true,
+        "http_port": 51234,
+        "theme": "dark",
+        "language": "en",
+        "autostart": false,
+        "default_agent_scope": "global",
+        "agent_server_name": "cemp"
+    });
+    fs::write(&cfg_file, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+
+    let migrated = load_or_init_settings(&cfg_file);
+    assert!(!migrated.auto_port);
+    assert_eq!(migrated.http_port, 43120);
+    assert_eq!(migrated.settings_version, 1);
+
+    let on_disk: DesktopSettings =
+        serde_json::from_str(&fs::read_to_string(&cfg_file).unwrap()).unwrap();
+    assert!(!on_disk.auto_port);
+    assert_eq!(on_disk.http_port, 43120);
+    assert_eq!(on_disk.settings_version, 1);
 }

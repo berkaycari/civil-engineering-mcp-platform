@@ -11,21 +11,48 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--cemp-bg);
-  color: var(--cemp-text);
-  font-family: var(--cemp-font-sans);
-  font-size: 13.5px;
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
 
-.font-mono-code {
-  font-family: var(--cemp-font-mono);
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.micro-label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+@keyframes dial-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dial-sweep-ring {
+  transform-origin: center;
+  animation: dial-sweep 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dial-sweep-ring {
+    animation: none;
+  }
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -33,6 +60,6 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--cemp-border-strong);
-  border-radius: 4px;
+  background: var(--rule);
+  border-radius: 1px;
 }

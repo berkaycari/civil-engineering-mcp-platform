@@ -12,11 +12,12 @@
   "app": {
     "windows": [
       {
-        "title": "CEMP Desktop — Civil Engineering MCP Platform",
-        "width": 1280,
-        "height": 840,
-        "minWidth": 1024,
-        "minHeight": 680,
+        "title": "CEMP",
+        "width": 400,
+        "height": 760,
+        "minWidth": 380,
+        "minHeight": 640,
+        "maxWidth": 520,
         "resizable": true,
         "fullscreen": false
       }
@@ -27,6 +28,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis", "msi", "dmg", "appimage", "deb"],
     "icon": [
       "icons/32x32.png",
@@ -47,6 +49,17 @@
     "linux": {
       "deb": {
         "depends": []
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4OUNGNUI3OUM1NTFGOEEKUldTS0gxV2N0L1djR0FTeTlpV2E3QTduamJIZXZZUHZjR1BYVFNSUXhEM1o1QXJZZ1VlUnlwUi8K",
+      "endpoints": [
+        "https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
