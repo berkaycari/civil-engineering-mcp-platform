@@ -136,6 +136,9 @@ public sealed record Sap2000ModelInspectRequest
 
     [JsonPropertyName("process_id")]
     public int? ProcessId { get; init; }
+
+    [JsonPropertyName("include_model_data")]
+    public bool IncludeModelData { get; init; } = true;
 }
 
 public sealed record Sap2000ModelInspectResponse
@@ -199,6 +202,357 @@ public sealed record Sap2000ModelInspectResponse
 
     [JsonPropertyName("coord_system")]
     public string? CoordSystem { get; init; }
+
+    [JsonPropertyName("sdb_sha256_before")]
+    public string? SdbSha256Before { get; init; }
+
+    [JsonPropertyName("sdb_sha256_after")]
+    public string? SdbSha256After { get; init; }
+
+    [JsonPropertyName("model_snapshot")]
+    public Sap2000ExtractedSnapshot? ModelSnapshot { get; init; }
+}
+
+public sealed record Sap2000JointDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("x")]
+    public required double X { get; init; }
+
+    [JsonPropertyName("y")]
+    public required double Y { get; init; }
+
+    [JsonPropertyName("z")]
+    public required double Z { get; init; }
+
+    [JsonPropertyName("restraint")]
+    public required bool[] Restraint { get; init; }
+
+    [JsonPropertyName("spring")]
+    public required double[] Spring { get; init; }
+
+    [JsonPropertyName("mass")]
+    public required double[] Mass { get; init; }
+
+    [JsonPropertyName("local_axes_deg")]
+    public required double[] LocalAxesDeg { get; init; }
+
+    [JsonPropertyName("local_axes_advanced")]
+    public bool LocalAxesAdvanced { get; init; }
+}
+
+public sealed record Sap2000FrameDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("point1")]
+    public required string Point1 { get; init; }
+
+    [JsonPropertyName("point2")]
+    public required string Point2 { get; init; }
+
+    [JsonPropertyName("section_name")]
+    public required string SectionName { get; init; }
+
+    [JsonPropertyName("auto_select_list")]
+    public string? AutoSelectList { get; init; }
+
+    [JsonPropertyName("frame_type")]
+    public string? FrameType { get; init; }
+
+    [JsonPropertyName("release_i")]
+    public required bool[] ReleaseI { get; init; }
+
+    [JsonPropertyName("release_j")]
+    public required bool[] ReleaseJ { get; init; }
+
+    [JsonPropertyName("release_start_stiffness")]
+    public required double[] ReleaseStartStiffness { get; init; }
+
+    [JsonPropertyName("release_end_stiffness")]
+    public required double[] ReleaseEndStiffness { get; init; }
+
+    [JsonPropertyName("local_axis_angle_deg")]
+    public required double LocalAxisAngleDeg { get; init; }
+
+    [JsonPropertyName("local_axes_advanced")]
+    public bool LocalAxesAdvanced { get; init; }
+}
+
+public sealed record Sap2000AreaDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("point_names")]
+    public required List<string> PointNames { get; init; }
+
+    [JsonPropertyName("property_name")]
+    public required string PropertyName { get; init; }
+
+    [JsonPropertyName("local_axis_angle_deg")]
+    public required double LocalAxisAngleDeg { get; init; }
+
+    [JsonPropertyName("local_axes_advanced")]
+    public bool LocalAxesAdvanced { get; init; }
+}
+
+public sealed record Sap2000MaterialDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("mat_type")]
+    public required string MatType { get; init; }
+
+    [JsonPropertyName("sym_type")]
+    public required int SymType { get; init; }
+
+    [JsonPropertyName("unit_weight")]
+    public required double UnitWeight { get; init; }
+
+    [JsonPropertyName("mass_density")]
+    public required double MassDensity { get; init; }
+
+    [JsonPropertyName("e")]
+    public double? E { get; init; }
+
+    [JsonPropertyName("nu")]
+    public double? Nu { get; init; }
+
+    [JsonPropertyName("alpha")]
+    public double? Alpha { get; init; }
+
+    [JsonPropertyName("g")]
+    public double? G { get; init; }
+
+    [JsonPropertyName("e_ortho")]
+    public double[]? EOrtho { get; init; }
+
+    [JsonPropertyName("nu_ortho")]
+    public double[]? NuOrtho { get; init; }
+
+    [JsonPropertyName("alpha_ortho")]
+    public double[]? AlphaOrtho { get; init; }
+
+    [JsonPropertyName("g_ortho")]
+    public double[]? GOrtho { get; init; }
+}
+
+public sealed record Sap2000FrameSectionDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("prop_type")]
+    public required string PropType { get; init; }
+
+    [JsonPropertyName("material_name")]
+    public string? MaterialName { get; init; }
+
+    [JsonPropertyName("area")]
+    public required double Area { get; init; }
+
+    [JsonPropertyName("as2")]
+    public required double As2 { get; init; }
+
+    [JsonPropertyName("as3")]
+    public required double As3 { get; init; }
+
+    [JsonPropertyName("torsion")]
+    public required double Torsion { get; init; }
+
+    [JsonPropertyName("i22")]
+    public required double I22 { get; init; }
+
+    [JsonPropertyName("i33")]
+    public required double I33 { get; init; }
+}
+
+public sealed record Sap2000AreaSectionDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("prop_type_code")]
+    public required int PropTypeCode { get; init; }
+
+    [JsonPropertyName("shell_type_code")]
+    public required int ShellTypeCode { get; init; }
+
+    [JsonPropertyName("include_drilling_dof")]
+    public required bool IncludeDrillingDof { get; init; }
+
+    [JsonPropertyName("material_name")]
+    public required string MaterialName { get; init; }
+
+    [JsonPropertyName("mat_angle_deg")]
+    public required double MatAngleDeg { get; init; }
+
+    [JsonPropertyName("thickness")]
+    public required double Thickness { get; init; }
+
+    [JsonPropertyName("bending_thickness")]
+    public required double BendingThickness { get; init; }
+}
+
+public sealed record Sap2000LoadPatternDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("pattern_type")]
+    public required string PatternType { get; init; }
+
+    [JsonPropertyName("self_weight_multiplier")]
+    public required double SelfWeightMultiplier { get; init; }
+}
+
+public sealed record Sap2000LoadCaseDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("case_type")]
+    public required string CaseType { get; init; }
+
+    [JsonPropertyName("sub_type")]
+    public required int SubType { get; init; }
+}
+
+public sealed record Sap2000LoadComboItemDto
+{
+    [JsonPropertyName("cname_type")]
+    public required string CNameType { get; init; }
+
+    [JsonPropertyName("cname")]
+    public required string CName { get; init; }
+
+    [JsonPropertyName("scale_factor")]
+    public required double ScaleFactor { get; init; }
+}
+
+public sealed record Sap2000LoadComboDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("combo_type_code")]
+    public required int ComboTypeCode { get; init; }
+
+    [JsonPropertyName("items")]
+    public required List<Sap2000LoadComboItemDto> Items { get; init; }
+}
+
+public sealed record Sap2000MassSourceLoadDto
+{
+    [JsonPropertyName("load_pattern")]
+    public required string LoadPattern { get; init; }
+
+    [JsonPropertyName("scale_factor")]
+    public required double ScaleFactor { get; init; }
+}
+
+public sealed record Sap2000MassSourceDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("mass_from_elements")]
+    public required bool MassFromElements { get; init; }
+
+    [JsonPropertyName("mass_from_masses")]
+    public required bool MassFromMasses { get; init; }
+
+    [JsonPropertyName("mass_from_loads")]
+    public required bool MassFromLoads { get; init; }
+
+    [JsonPropertyName("is_default")]
+    public required bool IsDefault { get; init; }
+
+    [JsonPropertyName("loads")]
+    public required List<Sap2000MassSourceLoadDto> Loads { get; init; }
+}
+
+public sealed record Sap2000DatabaseTablesCrossCheckDto
+{
+    [JsonPropertyName("joint_coordinates_table_available")]
+    public required bool JointCoordinatesTableAvailable { get; init; }
+
+    [JsonPropertyName("joint_coordinates_row_count")]
+    public required int JointCoordinatesRowCount { get; init; }
+
+    [JsonPropertyName("matches_oapi_joint_count")]
+    public required bool MatchesOapiJointCount { get; init; }
+
+    [JsonPropertyName("detail")]
+    public required string Detail { get; init; }
+}
+
+public sealed record Sap2000RawUnsupportedNoticeDto
+{
+    [JsonPropertyName("kind")]
+    public required string Kind { get; init; }
+
+    [JsonPropertyName("entity_id")]
+    public string? EntityId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+}
+
+public sealed record Sap2000ExtractedSnapshot
+{
+    [JsonPropertyName("database_eunits_code")]
+    public required int DatabaseEUnitsCode { get; init; }
+
+    [JsonPropertyName("present_eunits_code")]
+    public required int PresentEUnitsCode { get; init; }
+
+    [JsonPropertyName("coord_system")]
+    public required string CoordSystem { get; init; }
+
+    [JsonPropertyName("joints")]
+    public required List<Sap2000JointDto> Joints { get; init; }
+
+    [JsonPropertyName("frames")]
+    public required List<Sap2000FrameDto> Frames { get; init; }
+
+    [JsonPropertyName("areas")]
+    public required List<Sap2000AreaDto> Areas { get; init; }
+
+    [JsonPropertyName("materials")]
+    public required List<Sap2000MaterialDto> Materials { get; init; }
+
+    [JsonPropertyName("frame_sections")]
+    public required List<Sap2000FrameSectionDto> FrameSections { get; init; }
+
+    [JsonPropertyName("area_sections")]
+    public required List<Sap2000AreaSectionDto> AreaSections { get; init; }
+
+    [JsonPropertyName("load_patterns")]
+    public required List<Sap2000LoadPatternDto> LoadPatterns { get; init; }
+
+    [JsonPropertyName("load_cases")]
+    public required List<Sap2000LoadCaseDto> LoadCases { get; init; }
+
+    [JsonPropertyName("load_combos")]
+    public required List<Sap2000LoadComboDto> LoadCombos { get; init; }
+
+    [JsonPropertyName("mass_sources")]
+    public required List<Sap2000MassSourceDto> MassSources { get; init; }
+
+    [JsonPropertyName("database_tables_cross_check")]
+    public Sap2000DatabaseTablesCrossCheckDto? DatabaseTablesCrossCheck { get; init; }
+
+    [JsonPropertyName("unsupported_notices")]
+    public required List<Sap2000RawUnsupportedNoticeDto> UnsupportedNotices { get; init; }
 }
 
 public sealed record Sap2000AnalysisRequest

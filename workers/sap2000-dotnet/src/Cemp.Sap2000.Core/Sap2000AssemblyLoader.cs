@@ -23,7 +23,20 @@ public sealed class Sap2000ApiBinding
     public required Type PointObjInterface { get; init; }
     public required Type FrameObjInterface { get; init; }
     public required Type AreaObjInterface { get; init; }
+    public required Type PropMaterialInterface { get; init; }
+    public required Type PropFrameInterface { get; init; }
+    public required Type PropAreaInterface { get; init; }
+    public required Type LoadPatternsInterface { get; init; }
+    public required Type LoadCasesInterface { get; init; }
+    public required Type ComboInterface { get; init; }
+    public required Type MassSourceInterface { get; init; }
+    public required Type DatabaseTablesInterface { get; init; }
     public required Type UnitsEnum { get; init; }
+    public required Type MatTypeEnum { get; init; }
+    public required Type FramePropTypeEnum { get; init; }
+    public required Type LoadPatternTypeEnum { get; init; }
+    public required Type LoadCaseTypeEnum { get; init; }
+    public required Type CNameTypeEnum { get; init; }
 }
 
 public static class Sap2000AssemblyLoader
@@ -193,7 +206,20 @@ public static class Sap2000AssemblyLoader
                 PointObjInterface = RequireType(asm, "SAP2000v1.cPointObj"),
                 FrameObjInterface = RequireType(asm, "SAP2000v1.cFrameObj"),
                 AreaObjInterface = RequireType(asm, "SAP2000v1.cAreaObj"),
+                PropMaterialInterface = RequireType(asm, "SAP2000v1.cPropMaterial"),
+                PropFrameInterface = RequireType(asm, "SAP2000v1.cPropFrame"),
+                PropAreaInterface = RequireType(asm, "SAP2000v1.cPropArea"),
+                LoadPatternsInterface = RequireType(asm, "SAP2000v1.cLoadPatterns"),
+                LoadCasesInterface = RequireType(asm, "SAP2000v1.cLoadCases"),
+                ComboInterface = RequireType(asm, "SAP2000v1.cCombo"),
+                MassSourceInterface = RequireType(asm, "SAP2000v1.cMassSource"),
+                DatabaseTablesInterface = RequireType(asm, "SAP2000v1.cDatabaseTables"),
                 UnitsEnum = RequireType(asm, "SAP2000v1.eUnits"),
+                MatTypeEnum = RequireType(asm, "SAP2000v1.eMatType"),
+                FramePropTypeEnum = RequireType(asm, "SAP2000v1.eFramePropType"),
+                LoadPatternTypeEnum = RequireType(asm, "SAP2000v1.eLoadPatternType"),
+                LoadCaseTypeEnum = RequireType(asm, "SAP2000v1.eLoadCaseType"),
+                CNameTypeEnum = RequireType(asm, "SAP2000v1.eCNameType"),
             };
 
             _cachedBinding = binding;

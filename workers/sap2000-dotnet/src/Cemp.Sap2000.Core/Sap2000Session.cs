@@ -402,6 +402,9 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj)
                 ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
 
+            var fullModelPathForHash = !request.AttachToRunning ? Path.GetFullPath(request.ModelFile) : null;
+            var sdbShaBefore = Sap2000ModelInspector.TryComputeFileSha256(fullModelPathForHash);
+
             if (ownership == Sap2000SessionOwnership.CempLaunchedOwned)
             {
                 var fullModelPath = Path.GetFullPath(request.ModelFile);
@@ -429,7 +432,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             var dbUnits = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetDatabaseUnits"));
             var presentUnits = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentUnits"));
             var isLocked = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelIsLocked") as bool?;
-            var coordSys = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentCoordSystem") as string;
+            var coordSys = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentCoordSystem") as string ?? "GLOBAL";
 
             pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
             frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
@@ -445,6 +448,14 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.AreaObjInterface, areaObj, "Count"))
                 : 0;
 
+            Sap2000ExtractedSnapshot? snapshot = null;
+            if (request.IncludeModelData)
+            {
+                snapshot = Sap2000ModelInspector.Extract(binding, sapModel, dbUnits, presentUnits, coordSys);
+            }
+
+            var sdbShaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPathForHash);
+
             return new Sap2000ModelInspectResponse
             {
                 ModelFile = modelPath,
@@ -453,9 +464,9 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 JointCount = jointCount,
                 FrameCount = frameCount,
                 AreaCount = areaCount,
-                LoadPatterns = [],
-                LoadCases = [],
-                LoadCombos = [],
+                LoadPatterns = snapshot?.LoadPatterns.Select(p => p.Name).ToList() ?? [],
+                LoadCases = snapshot?.LoadCases.Select(c => c.Name).ToList() ?? [],
+                LoadCombos = snapshot?.LoadCombos.Select(c => c.Name).ToList() ?? [],
                 IsMockData = false,
                 VerificationLevel = "ApiSuccess",
                 ProgramName = programName,
@@ -467,6 +478,9 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 PresentEUnitsCode = presentUnits,
                 IsLocked = isLocked,
                 CoordSystem = coordSys,
+                SdbSha256Before = sdbShaBefore,
+                SdbSha256After = sdbShaAfter,
+                ModelSnapshot = snapshot,
             };
         }
         finally
@@ -550,19 +564,64 @@ public sealed class MockSap2000Session : ISap2000Session
     {
         ValidateModelFileName(request.ModelFile);
         var eunits = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
+        Sap2000ExtractedSnapshot? snapshot = request.IncludeModelData
+            ? new Sap2000ExtractedSnapshot
+            {
+                DatabaseEUnitsCode = eunits,
+                PresentEUnitsCode = eunits,
+                CoordSystem = "GLOBAL",
+                Joints =
+                [
+                    new Sap2000JointDto { Name = "1", X = 0.0, Y = 0.0, Z = 0.0, Restraint = [true, true, true, true, true, true], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                    new Sap2000JointDto { Name = "2", X = 0.0, Y = 0.0, Z = 3.0, Restraint = new bool[6], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                ],
+                Frames =
+                [
+                    new Sap2000FrameDto { Name = "1", Point1 = "1", Point2 = "2", SectionName = "W10X49", ReleaseI = new bool[6], ReleaseJ = new bool[6], ReleaseStartStiffness = new double[6], ReleaseEndStiffness = new double[6], LocalAxisAngleDeg = 0.0 },
+                ],
+                Areas = [],
+                Materials =
+                [
+                    new Sap2000MaterialDto { Name = "A992Fy50", MatType = "Steel", SymType = 0, UnitWeight = 76.9729, MassDensity = 7.849, E = 199947978.0, Nu = 0.3, Alpha = 1.17e-5, G = 76903068.0 },
+                ],
+                FrameSections =
+                [
+                    new Sap2000FrameSectionDto { Name = "W10X49", PropType = "I", MaterialName = "A992Fy50", Area = 0.00929, As2 = 0.00219, As3 = 0.00599, Torsion = 5.78e-7, I22 = 3.89e-5, I33 = 1.13e-4 },
+                ],
+                AreaSections = [],
+                LoadPatterns =
+                [
+                    new Sap2000LoadPatternDto { Name = "DEAD", PatternType = "Dead", SelfWeightMultiplier = 1.0 },
+                ],
+                LoadCases =
+                [
+                    new Sap2000LoadCaseDto { Name = "DEAD", CaseType = "LinearStatic", SubType = 1 },
+                ],
+                LoadCombos =
+                [
+                    new Sap2000LoadComboDto { Name = "1.4DEAD", ComboTypeCode = 0, Items = [new Sap2000LoadComboItemDto { CNameType = "LoadCase", CName = "DEAD", ScaleFactor = 1.4 }] },
+                ],
+                MassSources = [],
+                UnsupportedNotices = [],
+            }
+            : null;
         return new Sap2000ModelInspectResponse
         {
             ModelFile = request.ModelFile,
             UnitPreset = request.UnitPreset,
             Sap2000EUnitsCode = eunits,
-            JointCount = 12,
-            FrameCount = 18,
-            AreaCount = 4,
+            JointCount = snapshot?.Joints.Count ?? 12,
+            FrameCount = snapshot?.Frames.Count ?? 18,
+            AreaCount = snapshot?.Areas.Count ?? 4,
             LoadPatterns = ["DEAD", "LIVE", "EQX"],
             LoadCases = ["DEAD", "LIVE", "MODAL", "EQX"],
             LoadCombos = ["1.4DEAD", "1.2DEAD+1.6LIVE"],
             IsMockData = true,
             VerificationLevel = "ContractVerified",
+            DatabaseEUnitsCode = eunits,
+            PresentEUnitsCode = eunits,
+            CoordSystem = "GLOBAL",
+            ModelSnapshot = snapshot,
         };
     }
 

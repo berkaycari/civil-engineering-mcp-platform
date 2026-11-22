@@ -20,7 +20,8 @@ public static class Program
         TestMockHostIpcHandshakeHealthInspectAnalysisAndResults();
         TestStrictJsonRejectsUnknownFields();
         TestArtifactTransportRoundtripAndTamperRejection();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 9 tests passed.");
+        TestMockModelInspectIncludesSnapshot();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 10 tests passed.");
         return 0;
     }
 
@@ -252,6 +253,23 @@ public static class Program
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    private static void TestMockModelInspectIncludesSnapshot()
+    {
+        var mock = new MockSap2000Session();
+        var resp = mock.InspectModel(new Sap2000ModelInspectRequest
+        {
+            ModelFile = "tower.sdb",
+            UnitPreset = "kn_meter_c",
+            IncludeModelData = true,
+        });
+        Assert(resp.ModelSnapshot is not null, "Mock inspect with IncludeModelData=true must populate ModelSnapshot.");
+        Assert(resp.ModelSnapshot!.Joints.Count == 2, "Expected 2 mock joints.");
+        Assert(resp.ModelSnapshot!.Frames.Count == 1, "Expected 1 mock frame.");
+        var json = JsonSerializer.Serialize(resp, Sap2000ProtocolConstants.StrictJsonOptions);
+        var roundtrip = JsonSerializer.Deserialize<Sap2000ModelInspectResponse>(json, Sap2000ProtocolConstants.StrictJsonOptions);
+        Assert(roundtrip?.ModelSnapshot?.Frames.Count == 1, "StrictJsonOptions roundtrip failed.");
     }
 
     private static void Assert(bool cond, string message)

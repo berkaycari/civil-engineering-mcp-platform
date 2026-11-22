@@ -645,7 +645,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | Allows CEMP to inspect any existing DASK `.sdb` model (e.g., team-authored models) and verify mass/stiffness/load-case parity. |
 | **Risks** | Non-prismatic sections, `Section Designer` custom sections, coupled point springs, or auto-meshed areas without explicit mesh metadata. |
 | **Exit criteria** | `ExtendedStructuralModel::validate()` passes on live inspected frame & shell `.sdb` files; all unmapped entities surfaced as `UnsupportedEntityNotice`. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-2 Acceptance Record](../milestones/SAP-2-acceptance-record.md) |
 
 ### Milestone SAP-3 — Analysis Lifecycle, Previews & Reconciliation
 | Field | Specification |

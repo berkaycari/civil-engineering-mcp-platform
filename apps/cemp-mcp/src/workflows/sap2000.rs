@@ -60,6 +60,9 @@ pub struct Sap2000ModelInspectParams {
     /// Optional explicit `SAP2000.exe` process ID when `attach_to_running` is `true`.
     #[serde(default)]
     pub process_id: Option<i32>,
+    /// Extracts complete geometry/materials/sections/loads and maps to SI `ExtendedStructuralModel`.
+    #[serde(default = "default_true")]
+    pub include_model_data: bool,
     #[serde(default)]
     pub allow_mock_host: bool,
 }
@@ -226,7 +229,7 @@ pub async fn handle_sap2000_model_inspect_with_slot(
     } else {
         params.model_file.clone()
     };
-    run_sap2000_capability(
+    let mut raw = run_sap2000_capability(
         workspace,
         slot,
         params.allow_mock_host,
@@ -237,9 +240,65 @@ pub async fn handle_sap2000_model_inspect_with_slot(
             "unit_preset": unit_str,
             "attach_to_running": params.attach_to_running,
             "process_id": params.process_id,
+            "include_model_data": params.include_model_data,
         }),
     )
-    .await
+    .await?;
+
+    if params.include_model_data {
+        if let Some(snapshot_val) = raw.get("model_snapshot").cloned().filter(|v| !v.is_null()) {
+            let snapshot: cemp_structural::Sap2000RawModelSnapshot =
+                serde_json::from_value(snapshot_val)
+                    .map_err(|e| format!("Failed to deserialize SAP2000 model_snapshot: {e}"))?;
+            let model_file_name = raw
+                .get("model_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&params.model_file);
+            let version_hint = raw.get("program_version").and_then(|v| v.as_str());
+            let is_mock = raw
+                .get("is_mock_data")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(params.allow_mock_host);
+            let mapped = cemp_structural::map_sap2000_snapshot_to_extended_model(
+                model_file_name,
+                version_hint,
+                is_mock,
+                &snapshot,
+            )?;
+            if let Some(obj) = raw.as_object_mut() {
+                obj.insert(
+                    "extended_model".to_string(),
+                    serde_json::to_value(&mapped.extended_model).map_err(|e| e.to_string())?,
+                );
+                obj.insert(
+                    "extended_model_summary".to_string(),
+                    serde_json::to_value(mapped.extended_model.summary())
+                        .map_err(|e| e.to_string())?,
+                );
+                obj.insert(
+                    "sap2000_metadata".to_string(),
+                    serde_json::to_value(&mapped.sap2000_metadata).map_err(|e| e.to_string())?,
+                );
+                obj.insert(
+                    "name_map".to_string(),
+                    serde_json::to_value(&mapped.name_map).map_err(|e| e.to_string())?,
+                );
+                obj.insert(
+                    "unsupported_entities".to_string(),
+                    serde_json::to_value(&mapped.unsupported_entities)
+                        .map_err(|e| e.to_string())?,
+                );
+                if let Some(cross_check) = &mapped.database_tables_cross_check {
+                    obj.insert(
+                        "database_tables_cross_check".to_string(),
+                        serde_json::to_value(cross_check).map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(raw)
 }
 
 pub async fn handle_sap2000_analysis_preview_with_slot(

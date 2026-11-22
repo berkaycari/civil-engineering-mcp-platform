@@ -47,6 +47,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
                 unit_preset: Sap2000UnitPreset::KnMeterC,
                 attach_to_running: false,
                 process_id: None,
+                include_model_data: false,
                 allow_mock_host: false,
             },
         )
@@ -81,6 +82,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
                 unit_preset: Sap2000UnitPreset::KnMeterC,
                 attach_to_running: false,
                 process_id: None,
+                include_model_data: false,
                 allow_mock_host: false,
             },
         )
@@ -134,6 +136,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             unit_preset: Sap2000UnitPreset::KnMeterC,
             attach_to_running: false,
             process_id: None,
+            include_model_data: false,
             allow_mock_host: true,
         },
     )
@@ -143,6 +146,27 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     assert_eq!(insp["sap2000_eunits_code"], 6);
     assert_eq!(insp["joint_count"], 12);
 
+    let insp_full = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &mock_slot,
+        &Sap2000ModelInspectParams {
+            model_file: "tower.sdb".to_string(),
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            attach_to_running: false,
+            process_id: None,
+            include_model_data: true,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("mock full inspect succeeds");
+    let mock_ext: cemp_structural::ExtendedStructuralModel =
+        serde_json::from_value(insp_full["extended_model"].clone())
+            .expect("deserialize mock extended_model");
+    mock_ext.validate().expect("mock extended_model validates");
+    assert_eq!(mock_ext.base.nodes.len(), 2);
+    assert_eq!(mock_ext.base.members.len(), 1);
+
     let insp_cm = handle_sap2000_model_inspect_with_slot(
         ws.path(),
         &mock_slot,
@@ -151,6 +175,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             unit_preset: Sap2000UnitPreset::KnCmC,
             attach_to_running: false,
             process_id: None,
+            include_model_data: false,
             allow_mock_host: true,
         },
     )
@@ -166,6 +191,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             unit_preset: Sap2000UnitPreset::LbInF,
             attach_to_running: false,
             process_id: None,
+            include_model_data: false,
             allow_mock_host: true,
         },
     )
@@ -258,6 +284,7 @@ async fn sap1_live_oapi_health_and_isolated_sdb_metadata_smoke() {
             unit_preset: Sap2000UnitPreset::KnMeterC,
             attach_to_running: false,
             process_id: None,
+            include_model_data: false,
             allow_mock_host: false,
         },
     )
@@ -276,4 +303,98 @@ async fn sap1_live_oapi_health_and_isolated_sdb_metadata_smoke() {
     assert!(inspect["joint_count"].as_i64().unwrap_or(0) > 0);
 
     slot.shutdown("sap1 live smoke done").await;
+}
+
+#[tokio::test]
+#[ignore = "live SAP2000 SAP-2 test; inspects copied CSI Example 1-001.sdb (frame) and Example 2-001-thin.sdb (shell) into validated ExtendedStructuralModel"]
+async fn sap2_live_model_inspect_maps_frame_and_shell_sdb_to_validated_extended_model() {
+    if !cfg!(windows) || locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+
+    let frame_src = std::path::Path::new(r"D:\Verification\Analysis Examples\Example 1-001.sdb");
+    let shell_src =
+        std::path::Path::new(r"D:\Verification\Analysis Examples\Example 2-001-thin.sdb");
+    if !frame_src.is_file() || !shell_src.is_file() {
+        return;
+    }
+
+    let ws = tempfile::tempdir().expect("tempdir");
+    std::fs::copy(frame_src, ws.path().join("Example_1_001.sdb")).expect("copy frame sdb");
+    std::fs::copy(shell_src, ws.path().join("Example_2_001_thin.sdb")).expect("copy shell sdb");
+
+    let slot = PersistentWorkerSlot::new();
+
+    for (file_name, expect_frames, expect_areas) in [
+        ("Example_1_001.sdb", true, false),
+        ("Example_2_001_thin.sdb", false, true),
+    ] {
+        let resp = handle_sap2000_model_inspect_with_slot(
+            ws.path(),
+            &slot,
+            &Sap2000ModelInspectParams {
+                model_file: file_name.to_string(),
+                unit_preset: Sap2000UnitPreset::KnMeterC,
+                attach_to_running: false,
+                process_id: None,
+                include_model_data: true,
+                allow_mock_host: false,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("live SAP-2 inspect failed for {file_name}: {e}"));
+
+        assert_eq!(resp["is_mock_data"], false);
+        assert_eq!(resp["session_ownership"], "CempLaunchedOwned");
+        assert_eq!(resp["verification_level"], "ApiSuccess");
+        assert!(resp["sdb_sha256_before"].is_string());
+        assert_eq!(resp["sdb_sha256_before"], resp["sdb_sha256_after"]);
+        assert_eq!(
+            resp["database_tables_cross_check"]["matches_oapi_joint_count"],
+            true
+        );
+
+        let ext: cemp_structural::ExtendedStructuralModel =
+            serde_json::from_value(resp["extended_model"].clone())
+                .unwrap_or_else(|e| panic!("deserialize extended_model for {file_name}: {e}"));
+        ext.validate().unwrap_or_else(|e| {
+            panic!("ExtendedStructuralModel::validate failed for {file_name}: {e}")
+        });
+        assert!(!ext.base.nodes.is_empty(), "{file_name} must have nodes");
+        println!(
+            "SAP-2 LIVE {}: counts=(joints={}, frames={}, areas={}, mats={}, fsecs={}, asecs={}), unsupported={}",
+            file_name,
+            resp["model_snapshot"]["joints"].as_array().map(|a| a.len()).unwrap_or(0),
+            resp["model_snapshot"]["frames"].as_array().map(|a| a.len()).unwrap_or(0),
+            resp["model_snapshot"]["areas"].as_array().map(|a| a.len()).unwrap_or(0),
+            resp["model_snapshot"]["materials"].as_array().map(|a| a.len()).unwrap_or(0),
+            resp["model_snapshot"]["frame_sections"].as_array().map(|a| a.len()).unwrap_or(0),
+            resp["model_snapshot"]["area_sections"].as_array().map(|a| a.len()).unwrap_or(0),
+            serde_json::to_string(&resp["unsupported_entities"]).unwrap(),
+        );
+        if expect_frames {
+            assert!(
+                !ext.base.members.is_empty(),
+                "{file_name} must have members"
+            );
+            assert!(
+                !ext.base.cross_sections.is_empty(),
+                "{file_name} must have cross_sections"
+            );
+        }
+        if expect_areas {
+            assert!(!ext.surfaces.is_empty(), "{file_name} must have surfaces");
+            assert!(
+                !ext.surface_thicknesses.is_empty(),
+                "{file_name} must have surface_thicknesses"
+            );
+        }
+        println!(
+            "SAP-2 LIVE {}: summary={}",
+            file_name,
+            serde_json::to_string(&resp["extended_model_summary"]).unwrap()
+        );
+    }
+
+    slot.shutdown("sap2 live test done").await;
 }

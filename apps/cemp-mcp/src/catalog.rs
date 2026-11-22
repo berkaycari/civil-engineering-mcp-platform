@@ -3275,7 +3275,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_sap2000_analysis_preview"),
-        summary: "Inspect CSI SAP2000 `.sdb` model metadata, program license level, locked `Sap2000UnitPreset`, and entity counts via persistent STA .NET 10 worker.",
+        summary: "Read-only inspect CSI SAP2000 `.sdb` model into validated SI `ExtendedStructuralModel`, `Sap2000NameMap`, `DatabaseTables` cross-check, and `UnsupportedEntityNotice` items via persistent STA .NET 10 worker.",
         preconditions: &["Explicit `unit_preset` is mandatory; live calls fail closed when SAP2000 is absent."],
         tags: &["sap2000", "inspect", "sdb", "units"],
         operations: op_list("cemp_sap2000_model_inspect", ToolRiskClass::ReadOnly, &[
