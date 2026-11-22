@@ -91,6 +91,7 @@ async fn sap5_offline_mock_extract_provenance_and_verify_blocks_level7() {
             project_id: Some(proj.id.clone()),
             project_revision: Some(proj.revision),
             name_map: None,
+            target_group: None,
             allow_mock_host: true,
         },
     )
@@ -307,6 +308,7 @@ async fn sap5_live_windows_benchmark_b_suite_and_verify() {
                 project_id: Some(proj.id.clone()),
                 project_revision: Some(proj.revision),
                 name_map: None,
+                target_group: None,
                 allow_mock_host: false,
             },
         )

@@ -8,24 +8,26 @@ use crate::verification::{
     UnsupportedEntityNotice,
 };
 use crate::{
-    CombinationType, ExtendedStructuralModel, LineType, LoadActionCategory, LoadCombinationItem,
-    MaterialCategory, MaterialReference, RawResultUnitMetadata, RotationalDofBehavior,
-    StructuralCrossSection, StructuralDynamicResultBundle, StructuralDynamicResultSet,
-    StructuralLine, StructuralLoadCase, StructuralLoadCombination, StructuralLoadingMetadata,
-    StructuralMaterial, StructuralMember, StructuralMemberHinge, StructuralMemberInternalForce,
-    StructuralModalModeResult, StructuralModalModeShapeNode, StructuralModalResultSet,
-    StructuralModel, StructuralModelMetadata, StructuralNodalDisplacement, StructuralNodalSupport,
-    StructuralNode, StructuralOrthotropicMaterial, StructuralResultBundle, StructuralResultSet,
+    CombinationType, DampingModel, ExcitationAxis, ExtendedStructuralModel, LineType,
+    LoadActionCategory, LoadCombinationItem, MaterialCategory, MaterialReference,
+    RawResultUnitMetadata, RotationalDofBehavior, StructuralCrossSection,
+    StructuralDynamicResultBundle, StructuralDynamicResultSet, StructuralLine, StructuralLoadCase,
+    StructuralLoadCombination, StructuralLoadingMetadata, StructuralMaterial, StructuralMember,
+    StructuralMemberHinge, StructuralMemberInternalForce, StructuralModalModeResult,
+    StructuralModalModeShapeNode, StructuralModalResultSet, StructuralModel,
+    StructuralModelMetadata, StructuralNodalDisplacement, StructuralNodalSupport, StructuralNode,
+    StructuralOrthotropicMaterial, StructuralResultBundle, StructuralResultSet,
     StructuralResultSource, StructuralSupportReaction, StructuralSurface,
     StructuralSurfaceClassification, StructuralSurfaceInternalForce, StructuralSurfaceLocalAxes,
-    StructuralSurfaceThickness, SurfaceStiffnessType, TranslationalDofBehavior,
+    StructuralSurfaceThickness, StructuralTimeHistoryResultSet, SurfaceStiffnessType,
+    TimeHistoryPeakResponse, TimeHistoryStepPoint, TimeHistoryStepSeries, TranslationalDofBehavior,
     STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION, STRUCTURAL_RESULTS_SCHEMA_VERSION,
 };
 use cemp_units::{
-    AngleRad, AngularFrequencyRadS, AreaM2, DensityKgM3, FiniteFactor, ForceN, ForcePerLengthNM,
-    FrequencyHz, LengthMeter, MomentNm, MomentPerLengthNmM, PoissonRatio, RotationalStiffnessNmRad,
-    SecondMomentOfAreaM4, SpecificWeightNM3, StressPa, ThermalExpansionPerK, TimeS,
-    TranslationalStiffnessNM,
+    AccelerationMps2, AngleRad, AngularFrequencyRadS, AreaM2, DensityKgM3, FiniteFactor, ForceN,
+    ForcePerLengthNM, FrequencyHz, LengthMeter, MomentNm, MomentPerLengthNmM, PoissonRatio,
+    RotationalStiffnessNmRad, SecondMomentOfAreaM4, SpecificWeightNM3, StressPa,
+    ThermalExpansionPerK, TimeS, TranslationalStiffnessNM,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1469,6 +1471,25 @@ pub struct Sap2000RawModeShapeRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawJointAccAbsRow {
+    pub joint_name: String,
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub u1: f64,
+    pub u2: f64,
+    pub u3: f64,
+    #[serde(default)]
+    pub r1: f64,
+    #[serde(default)]
+    pub r2: f64,
+    #[serde(default)]
+    pub r3: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sap2000RawResultsSnapshot {
     pub model_file: String,
     pub present_eunits_code: i32,
@@ -1490,6 +1511,8 @@ pub struct Sap2000RawResultsSnapshot {
     pub modal_period_rows: Vec<Sap2000RawModalPeriodRow>,
     #[serde(default)]
     pub mode_shape_rows: Vec<Sap2000RawModeShapeRow>,
+    #[serde(default)]
+    pub joint_acc_abs_rows: Vec<Sap2000RawJointAccAbsRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1765,57 +1788,235 @@ pub fn map_sap2000_results_to_bundles(
         .canonical_sha256()
         .map_err(|e| format!("Failed to compute canonical StructuralResultBundle SHA-256: {e}"))?;
 
+    let is_th_step_type = |st: Option<&str>| -> bool {
+        st.is_some_and(|s| s.eq_ignore_ascii_case("Time") || s.eq_ignore_ascii_case("StepByStep"))
+    };
+    let has_th_steps = raw
+        .joint_displ_rows
+        .iter()
+        .any(|r| is_th_step_type(r.step_type.as_deref()))
+        || raw
+            .joint_acc_abs_rows
+            .iter()
+            .any(|r| is_th_step_type(r.step_type.as_deref()));
+
     let (dynamic_result_bundle, dynamic_result_bundle_sha256) = if !raw.modal_period_rows.is_empty()
+        || has_th_steps
     {
-        let modes: Vec<StructuralModalModeResult> = raw
-            .modal_period_rows
-            .iter()
-            .map(|m| StructuralModalModeResult {
-                modal_setting_id: 1,
-                mode_number: m.mode_num.max(1) as u32,
-                frequency: FrequencyHz::new(m.frequency_hz),
-                period: TimeS::new(m.period_s),
-                angular_frequency: AngularFrequencyRadS::new(m.circ_freq_rad_s),
-                effective_mass_factor_x: m.ux,
-                effective_mass_factor_y: m.uy,
-                effective_mass_factor_z: m.uz,
-                cumulative_mass_factor_x: m.sum_ux,
-                cumulative_mass_factor_y: m.sum_uy,
-                cumulative_mass_factor_z: m.sum_uz,
-            })
-            .collect();
+        let modal_results = if !raw.modal_period_rows.is_empty() {
+            let modes: Vec<StructuralModalModeResult> = raw
+                .modal_period_rows
+                .iter()
+                .map(|m| StructuralModalModeResult {
+                    modal_setting_id: 1,
+                    mode_number: m.mode_num.max(1) as u32,
+                    frequency: FrequencyHz::new(m.frequency_hz),
+                    period: TimeS::new(m.period_s),
+                    angular_frequency: AngularFrequencyRadS::new(m.circ_freq_rad_s),
+                    effective_mass_factor_x: m.ux,
+                    effective_mass_factor_y: m.uy,
+                    effective_mass_factor_z: m.uz,
+                    cumulative_mass_factor_x: m.sum_ux,
+                    cumulative_mass_factor_y: m.sum_uy,
+                    cumulative_mass_factor_z: m.sum_uz,
+                })
+                .collect();
 
-        let mode_shapes: Vec<StructuralModalModeShapeNode> = raw
-            .mode_shape_rows
-            .iter()
-            .map(|ms| {
-                let node_id =
-                    resolve_or_assign_id(&mut local_map.joints, &ms.joint_name, &mut next_joint_id);
-                StructuralModalModeShapeNode {
-                    mode_number: ms.mode_num.max(1) as u32,
-                    node_id,
-                    u_x: LengthMeter::new(ms.u1 * f.length_to_m),
-                    u_y: LengthMeter::new(ms.u2 * f.length_to_m),
-                    u_z: LengthMeter::new(ms.u3 * f.length_to_m),
-                    phi_x: Some(AngleRad::new(ms.r1)),
-                    phi_y: Some(AngleRad::new(ms.r2)),
-                    phi_z: Some(AngleRad::new(ms.r3)),
-                }
-            })
-            .collect();
+            let mode_shapes: Vec<StructuralModalModeShapeNode> = raw
+                .mode_shape_rows
+                .iter()
+                .map(|ms| {
+                    let node_id = resolve_or_assign_id(
+                        &mut local_map.joints,
+                        &ms.joint_name,
+                        &mut next_joint_id,
+                    );
+                    StructuralModalModeShapeNode {
+                        mode_number: ms.mode_num.max(1) as u32,
+                        node_id,
+                        u_x: LengthMeter::new(ms.u1 * f.length_to_m),
+                        u_y: LengthMeter::new(ms.u2 * f.length_to_m),
+                        u_z: LengthMeter::new(ms.u3 * f.length_to_m),
+                        phi_x: Some(AngleRad::new(ms.r1)),
+                        phi_y: Some(AngleRad::new(ms.r2)),
+                        phi_z: Some(AngleRad::new(ms.r3)),
+                    }
+                })
+                .collect();
 
-        let dyn_set = StructuralDynamicResultSet {
-            schema_version: STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION.to_string(),
-            source,
-            modal_results: vec![StructuralModalResultSet {
+            vec![StructuralModalResultSet {
                 modal_setting_id: 1,
                 total_participating_mass_x: None,
                 total_participating_mass_y: None,
                 total_participating_mass_z: None,
                 modes,
                 mode_shapes,
-            }],
-            time_history_results: Vec::new(),
+            }]
+        } else {
+            Vec::new()
+        };
+
+        let mut time_history_results = Vec::new();
+        if has_th_steps {
+            let mut th_case_ids: BTreeMap<String, u32> = BTreeMap::new();
+            let mut next_th_id = local_map.load_cases.values().copied().max().unwrap_or(0) + 1;
+            let mut acc_by_key: BTreeMap<(String, u32, i64), (f64, f64, f64)> = BTreeMap::new();
+            for ar in &raw.joint_acc_abs_rows {
+                if !is_th_step_type(ar.step_type.as_deref()) {
+                    continue;
+                }
+                let nid =
+                    resolve_or_assign_id(&mut local_map.joints, &ar.joint_name, &mut next_joint_id);
+                let t_key = (ar.step_num * 1_000_000.0).round() as i64;
+                acc_by_key.insert(
+                    (ar.load_case.clone(), nid, t_key),
+                    (
+                        ar.u1 * f.length_to_m,
+                        ar.u2 * f.length_to_m,
+                        ar.u3 * f.length_to_m,
+                    ),
+                );
+            }
+
+            let mut series_by_case_node: BTreeMap<(u32, u32), Vec<TimeHistoryStepPoint>> =
+                BTreeMap::new();
+            for dr in &raw.joint_displ_rows {
+                if !is_th_step_type(dr.step_type.as_deref()) {
+                    continue;
+                }
+                let nid =
+                    resolve_or_assign_id(&mut local_map.joints, &dr.joint_name, &mut next_joint_id);
+                let th_id = *th_case_ids.entry(dr.load_case.clone()).or_insert_with(|| {
+                    resolve_or_assign_id(&mut local_map.load_cases, &dr.load_case, &mut next_th_id)
+                });
+                let t_key = (dr.step_num * 1_000_000.0).round() as i64;
+                let acc = acc_by_key.get(&(dr.load_case.clone(), nid, t_key)).copied();
+                series_by_case_node
+                    .entry((th_id, nid))
+                    .or_default()
+                    .push(TimeHistoryStepPoint {
+                        time: TimeS::new(dr.step_num),
+                        displacement_x: LengthMeter::new(dr.u1 * f.length_to_m),
+                        displacement_y: LengthMeter::new(dr.u2 * f.length_to_m),
+                        displacement_z: LengthMeter::new(dr.u3 * f.length_to_m),
+                        acceleration_x: acc.map(|a| AccelerationMps2::new(a.0)),
+                        acceleration_y: acc.map(|a| AccelerationMps2::new(a.1)),
+                        acceleration_z: acc.map(|a| AccelerationMps2::new(a.2)),
+                    });
+            }
+
+            // If only JointAccAbs rows were returned without matching JointDispl, populate from JointAccAbs
+            if series_by_case_node.is_empty() {
+                for ar in &raw.joint_acc_abs_rows {
+                    if !is_th_step_type(ar.step_type.as_deref()) {
+                        continue;
+                    }
+                    let nid = resolve_or_assign_id(
+                        &mut local_map.joints,
+                        &ar.joint_name,
+                        &mut next_joint_id,
+                    );
+                    let th_id = *th_case_ids.entry(ar.load_case.clone()).or_insert_with(|| {
+                        resolve_or_assign_id(
+                            &mut local_map.load_cases,
+                            &ar.load_case,
+                            &mut next_th_id,
+                        )
+                    });
+                    series_by_case_node.entry((th_id, nid)).or_default().push(
+                        TimeHistoryStepPoint {
+                            time: TimeS::new(ar.step_num),
+                            displacement_x: LengthMeter::new(0.0),
+                            displacement_y: LengthMeter::new(0.0),
+                            displacement_z: LengthMeter::new(0.0),
+                            acceleration_x: Some(AccelerationMps2::new(ar.u1 * f.length_to_m)),
+                            acceleration_y: Some(AccelerationMps2::new(ar.u2 * f.length_to_m)),
+                            acceleration_z: Some(AccelerationMps2::new(ar.u3 * f.length_to_m)),
+                        },
+                    );
+                }
+            }
+
+            let mut sets_by_case: BTreeMap<
+                u32,
+                (Vec<TimeHistoryPeakResponse>, Vec<TimeHistoryStepSeries>),
+            > = BTreeMap::new();
+            for ((th_id, nid), mut pts) in series_by_case_node {
+                pts.sort_by(|a, b| a.time.value().total_cmp(&b.time.value()));
+                let mut peak_t = [0.0_f64; 3];
+                let mut max_abs_u = [0.0_f64; 3];
+                let mut max_abs_a = [0.0_f64; 3];
+                let mut has_acc = false;
+                let mut min_u = [f64::INFINITY; 3];
+                let mut max_u = [f64::NEG_INFINITY; 3];
+                for pt in &pts {
+                    let t = pt.time.value();
+                    let u = [
+                        pt.displacement_x.value(),
+                        pt.displacement_y.value(),
+                        pt.displacement_z.value(),
+                    ];
+                    for ax in 0..3 {
+                        if u[ax].abs() >= max_abs_u[ax] {
+                            max_abs_u[ax] = u[ax].abs();
+                            peak_t[ax] = t;
+                        }
+                        min_u[ax] = min_u[ax].min(u[ax]);
+                        max_u[ax] = max_u[ax].max(u[ax]);
+                    }
+                    if let (Some(ax), Some(ay), Some(az)) =
+                        (pt.acceleration_x, pt.acceleration_y, pt.acceleration_z)
+                    {
+                        has_acc = true;
+                        max_abs_a[0] = max_abs_a[0].max(ax.value().abs());
+                        max_abs_a[1] = max_abs_a[1].max(ay.value().abs());
+                        max_abs_a[2] = max_abs_a[2].max(az.value().abs());
+                    }
+                }
+                let entry = sets_by_case.entry(th_id).or_default();
+                entry.0.push(TimeHistoryPeakResponse {
+                    time_history_case_id: th_id,
+                    node_id: nid,
+                    peak_time_u_x: TimeS::new(peak_t[0]),
+                    peak_time_u_y: TimeS::new(peak_t[1]),
+                    peak_time_u_z: TimeS::new(peak_t[2]),
+                    max_abs_displacement_x: LengthMeter::new(max_abs_u[0]),
+                    max_abs_displacement_y: LengthMeter::new(max_abs_u[1]),
+                    max_abs_displacement_z: LengthMeter::new(max_abs_u[2]),
+                    max_abs_velocity_x: None,
+                    max_abs_velocity_y: None,
+                    max_abs_velocity_z: None,
+                    max_abs_acceleration_x: has_acc.then(|| AccelerationMps2::new(max_abs_a[0])),
+                    max_abs_acceleration_y: has_acc.then(|| AccelerationMps2::new(max_abs_a[1])),
+                    max_abs_acceleration_z: has_acc.then(|| AccelerationMps2::new(max_abs_a[2])),
+                    min_displacement_x: Some(LengthMeter::new(min_u[0])),
+                    max_displacement_x: Some(LengthMeter::new(max_u[0])),
+                    min_displacement_y: Some(LengthMeter::new(min_u[1])),
+                    max_displacement_y: Some(LengthMeter::new(max_u[1])),
+                    min_displacement_z: Some(LengthMeter::new(min_u[2])),
+                    max_displacement_z: Some(LengthMeter::new(max_u[2])),
+                });
+                entry.1.push(TimeHistoryStepSeries {
+                    time_history_case_id: th_id,
+                    node_id: nid,
+                    points: pts,
+                });
+            }
+
+            for (th_id, (nodal_peaks, step_series)) in sets_by_case {
+                time_history_results.push(StructuralTimeHistoryResultSet {
+                    time_history_case_id: th_id,
+                    nodal_peaks,
+                    step_series,
+                });
+            }
+        }
+
+        let dyn_set = StructuralDynamicResultSet {
+            schema_version: STRUCTURAL_DYNAMIC_RESULTS_SCHEMA_VERSION.to_string(),
+            source,
+            modal_results,
+            time_history_results,
             warnings: Vec::new(),
         };
         let dyn_bundle = StructuralDynamicResultBundle::build_si(
@@ -1842,6 +2043,564 @@ pub fn map_sap2000_results_to_bundles(
         dynamic_result_bundle_sha256,
         reaction_convention: SupportReactionConvention::ReactionOnStructure,
         base_reactions_si,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildThFunc {
+    pub name: String,
+    pub times_s: Vec<f64>,
+    pub values_mps2: Vec<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildModalCase {
+    pub name: String,
+    pub max_modes: i32,
+    pub mass_source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildThCase {
+    pub name: String,
+    pub is_direct_history: bool,
+    pub modal_case_name: Option<String>,
+    pub th_func_name: String,
+    pub direction_dof: String,
+    pub scale_factor: f64,
+    pub num_steps: i32,
+    pub step_size_s: f64,
+    pub damping_ratio: f64,
+    pub rayleigh_alpha: Option<f64>,
+    pub rayleigh_beta: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildNodalForce {
+    pub joint_name: String,
+    pub load_pattern: String,
+    pub fx_n: f64,
+    pub fy_n: f64,
+    pub fz_n: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildGroupAssign {
+    pub group_name: String,
+    pub joint_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000ModelBuildSpec {
+    pub merge_tol_m: f64,
+    pub materials: Vec<Sap2000RawMaterial>,
+    pub frame_sections: Vec<Sap2000RawFrameSection>,
+    pub area_sections: Vec<Sap2000RawAreaSection>,
+    pub joints: Vec<Sap2000RawJoint>,
+    pub frames: Vec<Sap2000RawFrame>,
+    pub areas: Vec<Sap2000RawArea>,
+    pub load_patterns: Vec<Sap2000RawLoadPattern>,
+    pub nodal_forces: Vec<Sap2000BuildNodalForce>,
+    pub mass_sources: Vec<Sap2000RawMassSource>,
+    pub load_combos: Vec<Sap2000RawLoadCombo>,
+    pub modal_cases: Vec<Sap2000BuildModalCase>,
+    pub th_functions: Vec<Sap2000BuildThFunc>,
+    pub th_cases: Vec<Sap2000BuildThCase>,
+    pub groups: Vec<Sap2000BuildGroupAssign>,
+}
+
+fn trans_is_fixed(b: TranslationalDofBehavior) -> bool {
+    matches!(b, TranslationalDofBehavior::Fixed)
+}
+
+fn trans_spring(b: TranslationalDofBehavior) -> f64 {
+    match b {
+        TranslationalDofBehavior::Spring(k) => k.value(),
+        _ => 0.0,
+    }
+}
+
+fn rot_is_fixed(b: RotationalDofBehavior) -> bool {
+    matches!(b, RotationalDofBehavior::Fixed)
+}
+
+fn rot_spring(b: RotationalDofBehavior) -> f64 {
+    match b {
+        RotationalDofBehavior::Spring(k) => k.value(),
+        _ => 0.0,
+    }
+}
+
+/// Converts a validated SI [`ExtendedStructuralModel`] into a deterministic
+/// [`Sap2000ModelBuildSpec`] for CSI SAP2000 OAPI model creation (`N_m_C`).
+pub fn build_sap2000_model_build_spec(
+    ext: &ExtendedStructuralModel,
+    extra_groups: Vec<Sap2000BuildGroupAssign>,
+) -> Result<Sap2000ModelBuildSpec, String> {
+    ext.validate()
+        .map_err(|e| format!("ExtendedStructuralModel validation failed: {e}"))?;
+
+    let mut materials = Vec::new();
+    let mut mat_names: BTreeMap<u32, String> = BTreeMap::new();
+    for m in &ext.base.materials {
+        let mtype = match m.category {
+            MaterialCategory::Steel => "Steel",
+            MaterialCategory::Concrete => "Concrete",
+            MaterialCategory::Aluminum => "Aluminum",
+            MaterialCategory::Masonry => "Masonry",
+            MaterialCategory::Timber | MaterialCategory::Other => "Other",
+        };
+        mat_names.insert(m.id, m.name.clone());
+        materials.push(Sap2000RawMaterial {
+            name: m.name.clone(),
+            mat_type: mtype.to_string(),
+            sym_type: 0,
+            unit_weight: m.unit_weight.value(),
+            mass_density: m
+                .density
+                .map(|d| d.value())
+                .unwrap_or(m.unit_weight.value() / 9.80665),
+            e: Some(m.elastic_modulus.value()),
+            nu: Some(m.poisson_ratio.value()),
+            alpha: m.thermal_expansion_coefficient.map(|a| a.value()),
+            g: m.shear_modulus.map(|g| g.value()),
+            e_ortho: None,
+            nu_ortho: None,
+            alpha_ortho: None,
+            g_ortho: None,
+        });
+    }
+    let mut ortho_names: BTreeMap<u32, String> = BTreeMap::new();
+    for om in &ext.orthotropic_materials {
+        let mname = if mat_names.values().any(|n| n == &om.name) {
+            format!("{}_ORTHO_{}", om.name, om.id)
+        } else {
+            om.name.clone()
+        };
+        ortho_names.insert(om.id, mname.clone());
+        materials.push(Sap2000RawMaterial {
+            name: mname,
+            mat_type: "Other".to_string(),
+            sym_type: 1,
+            unit_weight: om.unit_weight.value(),
+            mass_density: om
+                .density
+                .map(|d| d.value())
+                .unwrap_or(om.unit_weight.value() / 9.80665),
+            e: None,
+            nu: None,
+            alpha: None,
+            g: None,
+            e_ortho: Some([om.e1.value(), om.e2.value(), om.e3.unwrap_or(om.e2).value()]),
+            nu_ortho: Some([
+                om.nu12.value(),
+                om.nu13.unwrap_or(om.nu12).value(),
+                om.nu23.unwrap_or(om.nu12).value(),
+            ]),
+            alpha_ortho: Some([1.0e-5, 1.0e-5, 1.0e-5]),
+            g_ortho: Some([
+                om.g12.value(),
+                om.g13.unwrap_or(om.g12).value(),
+                om.g23.unwrap_or(om.g12).value(),
+            ]),
+        });
+    }
+
+    let mut sec_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut frame_sections = Vec::new();
+    for s in &ext.base.cross_sections {
+        sec_names.insert(s.id, s.name.clone());
+        frame_sections.push(Sap2000RawFrameSection {
+            name: s.name.clone(),
+            prop_type: s.shape_type.clone(),
+            material_name: mat_names.get(&s.material_id).cloned(),
+            area: s.area.value(),
+            as2: s.shear_area_y.map(|a| a.value()).unwrap_or(0.0),
+            as3: s.shear_area_z.map(|a| a.value()).unwrap_or(0.0),
+            torsion: s.torsion_constant.value(),
+            i22: s.moment_of_inertia_z.value(),
+            i33: s.moment_of_inertia_y.value(),
+        });
+    }
+
+    let mut thick_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut area_sections = Vec::new();
+    for st in &ext.surface_thicknesses {
+        let mat_name = match st.material {
+            MaterialReference::Isotropic(material_id) => mat_names
+                .get(&material_id)
+                .cloned()
+                .ok_or_else(|| format!("Missing isotropic material {material_id}"))?,
+            MaterialReference::Orthotropic(material_id) => {
+                ortho_names
+                    .get(&material_id)
+                    .cloned()
+                    .ok_or_else(|| format!("Missing orthotropic material {material_id}"))?
+            }
+        };
+        thick_names.insert(st.id, st.name.clone());
+        area_sections.push(Sap2000RawAreaSection {
+            name: st.name.clone(),
+            prop_type_code: 1,
+            shell_type_code: 1, // ShellThin default; surface stiffness overrides if needed
+            include_drilling_dof: true,
+            material_name: mat_name,
+            mat_angle_deg: st.orthotropic_rotation_rad.value().to_degrees(),
+            thickness: st.thickness.value(),
+            bending_thickness: st.thickness.value(),
+        });
+    }
+
+    let support_by_id: BTreeMap<u32, &StructuralNodalSupport> =
+        ext.base.nodal_supports.iter().map(|s| (s.id, s)).collect();
+    let mut support_by_node_id: BTreeMap<u32, &StructuralNodalSupport> = BTreeMap::new();
+    for s in &ext.base.nodal_supports {
+        for &nid in &s.node_ids {
+            support_by_node_id.insert(nid, s);
+        }
+    }
+    let mut mass_by_node: BTreeMap<u32, [f64; 6]> = BTreeMap::new();
+    for nm in &ext.nodal_masses {
+        let e = mass_by_node.entry(nm.node_id).or_insert([0.0; 6]);
+        e[0] += nm.mass_x.value();
+        e[1] += nm.mass_y.value();
+        e[2] += nm.mass_z.value();
+        e[3] += nm.inertia_xx_kg_m2.map(|v| v.value()).unwrap_or(0.0);
+        e[4] += nm.inertia_yy_kg_m2.map(|v| v.value()).unwrap_or(0.0);
+        e[5] += nm.inertia_zz_kg_m2.map(|v| v.value()).unwrap_or(0.0);
+    }
+
+    let mut joints = Vec::with_capacity(ext.base.nodes.len());
+    for n in &ext.base.nodes {
+        let resolved_support = n
+            .support_id
+            .and_then(|id| support_by_id.get(&id).copied())
+            .or_else(|| support_by_node_id.get(&n.id).copied());
+        let (restraint, spring) = if let Some(sid) = resolved_support {
+            (
+                [
+                    trans_is_fixed(sid.translation_x),
+                    trans_is_fixed(sid.translation_y),
+                    trans_is_fixed(sid.translation_z),
+                    rot_is_fixed(sid.rotation_x),
+                    rot_is_fixed(sid.rotation_y),
+                    rot_is_fixed(sid.rotation_z),
+                ],
+                [
+                    trans_spring(sid.translation_x),
+                    trans_spring(sid.translation_y),
+                    trans_spring(sid.translation_z),
+                    rot_spring(sid.rotation_x),
+                    rot_spring(sid.rotation_y),
+                    rot_spring(sid.rotation_z),
+                ],
+            )
+        } else {
+            ([false; 6], [0.0; 6])
+        };
+        joints.push(Sap2000RawJoint {
+            name: n.id.to_string(),
+            x: n.x.value(),
+            y: n.y.value(),
+            z: n.z.value(),
+            restraint,
+            spring,
+            mass: mass_by_node.get(&n.id).copied().unwrap_or([0.0; 6]),
+            local_axes_deg: [0.0; 3],
+            local_axes_advanced: false,
+        });
+    }
+
+    let line_by_id: BTreeMap<u32, &StructuralLine> =
+        ext.base.lines.iter().map(|l| (l.id, l)).collect();
+    let hinge_by_id: BTreeMap<u32, &StructuralMemberHinge> =
+        ext.base.member_hinges.iter().map(|h| (h.id, h)).collect();
+    let mut frames = Vec::with_capacity(ext.base.members.len());
+    for m in &ext.base.members {
+        let line = line_by_id
+            .get(&m.line_id)
+            .ok_or_else(|| format!("Missing line {} for member {}", m.line_id, m.id))?;
+        let p1 = line.node_ids.first().ok_or("Empty line")?.to_string();
+        let p2 = line.node_ids.last().ok_or("Empty line")?.to_string();
+        let sec = sec_names
+            .get(&m.section_id)
+            .cloned()
+            .ok_or_else(|| format!("Missing section {} for member {}", m.section_id, m.id))?;
+        let (rel_i, stiff_i) = if let Some(h) = m.start_hinge_id.and_then(|id| hinge_by_id.get(&id))
+        {
+            (
+                [
+                    !trans_is_fixed(h.axial_x),
+                    !trans_is_fixed(h.shear_y),
+                    !trans_is_fixed(h.shear_z),
+                    !rot_is_fixed(h.torsion_x),
+                    !rot_is_fixed(h.bending_y),
+                    !rot_is_fixed(h.bending_z),
+                ],
+                [
+                    trans_spring(h.axial_x),
+                    trans_spring(h.shear_y),
+                    trans_spring(h.shear_z),
+                    rot_spring(h.torsion_x),
+                    rot_spring(h.bending_y),
+                    rot_spring(h.bending_z),
+                ],
+            )
+        } else {
+            ([false; 6], [0.0; 6])
+        };
+        let (rel_j, stiff_j) = if let Some(h) = m.end_hinge_id.and_then(|id| hinge_by_id.get(&id)) {
+            (
+                [
+                    !trans_is_fixed(h.axial_x),
+                    !trans_is_fixed(h.shear_y),
+                    !trans_is_fixed(h.shear_z),
+                    !rot_is_fixed(h.torsion_x),
+                    !rot_is_fixed(h.bending_y),
+                    !rot_is_fixed(h.bending_z),
+                ],
+                [
+                    trans_spring(h.axial_x),
+                    trans_spring(h.shear_y),
+                    trans_spring(h.shear_z),
+                    rot_spring(h.torsion_x),
+                    rot_spring(h.bending_y),
+                    rot_spring(h.bending_z),
+                ],
+            )
+        } else {
+            ([false; 6], [0.0; 6])
+        };
+        frames.push(Sap2000RawFrame {
+            name: m.id.to_string(),
+            point1: p1,
+            point2: p2,
+            section_name: sec,
+            auto_select_list: None,
+            frame_type: Some(format!("{:?}", m.member_type)),
+            release_i: rel_i,
+            release_j: rel_j,
+            release_start_stiffness: stiff_i,
+            release_end_stiffness: stiff_j,
+            local_axis_angle_deg: m.rotation_angle_rad.value().to_degrees(),
+            local_axes_advanced: false,
+        });
+    }
+
+    let mut areas = Vec::with_capacity(ext.surfaces.len());
+    for sf in &ext.surfaces {
+        let tname = thick_names.get(&sf.thickness_id).cloned().ok_or_else(|| {
+            format!(
+                "Missing surface_thickness {} for surface {}",
+                sf.thickness_id, sf.id
+            )
+        })?;
+        let ang = sf.local_axes.local_rotation_rad.value().to_degrees();
+        areas.push(Sap2000RawArea {
+            name: sf.id.to_string(),
+            point_names: sf
+                .boundary_node_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            property_name: tname,
+            local_axis_angle_deg: ang,
+            local_axes_advanced: false,
+        });
+    }
+
+    let mut lc_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut load_patterns = Vec::new();
+    for lc in &ext.base.load_cases {
+        lc_names.insert(lc.id, lc.name.clone());
+        let ptype = match lc.action_category {
+            LoadActionCategory::Permanent => "Dead",
+            LoadActionCategory::Variable => "Live",
+            LoadActionCategory::Wind => "Wind",
+            LoadActionCategory::Seismic => "Quake",
+            LoadActionCategory::Snow
+            | LoadActionCategory::Temperature
+            | LoadActionCategory::Accidental
+            | LoadActionCategory::Other => "Other",
+        };
+        load_patterns.push(Sap2000RawLoadPattern {
+            name: lc.name.clone(),
+            pattern_type: ptype.to_string(),
+            self_weight_multiplier: if lc.self_weight_active {
+                lc.self_weight_factor[2].value().abs()
+            } else {
+                0.0
+            },
+        });
+    }
+
+    let mut nodal_forces = Vec::new();
+    for nf in &ext.base.nodal_forces {
+        let lp_name = lc_names.get(&nf.load_case_id).cloned().ok_or_else(|| {
+            format!(
+                "Missing load_case {} for nodal_force {}",
+                nf.load_case_id, nf.id
+            )
+        })?;
+        nodal_forces.push(Sap2000BuildNodalForce {
+            joint_name: nf.node_id.to_string(),
+            load_pattern: lp_name,
+            fx_n: nf.fx.value(),
+            fy_n: nf.fy.value(),
+            fz_n: nf.fz.value(),
+        });
+    }
+
+    let mut mass_sources = Vec::new();
+    if !ext.load_to_mass_conversions.is_empty() || !ext.nodal_masses.is_empty() {
+        let mut loads = Vec::new();
+        for ltm in &ext.load_to_mass_conversions {
+            if ltm.factor.value() > 0.0 {
+                if let Some(lp) = lc_names.get(&ltm.load_case_id) {
+                    loads.push(Sap2000RawMassSourceLoad {
+                        load_pattern: lp.clone(),
+                        scale_factor: ltm.factor.value(),
+                    });
+                }
+            }
+        }
+        mass_sources.push(Sap2000RawMassSource {
+            name: "MSSSRC1".to_string(),
+            mass_from_elements: ext.nodal_masses.is_empty(),
+            mass_from_masses: !ext.nodal_masses.is_empty(),
+            mass_from_loads: !loads.is_empty(),
+            is_default: true,
+            loads,
+        });
+    }
+
+    let mut modal_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut modal_cases = Vec::new();
+    for mc in &ext.modal_analysis_settings {
+        modal_names.insert(mc.id, mc.name.clone());
+        modal_cases.push(Sap2000BuildModalCase {
+            name: mc.name.clone(),
+            max_modes: mc.mode_count.max(1) as i32,
+            mass_source_name: mass_sources.first().map(|m| m.name.clone()),
+        });
+    }
+
+    let mut acc_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut th_functions = Vec::new();
+    for acc in &ext.accelerograms {
+        acc_names.insert(acc.id, acc.name.clone());
+        th_functions.push(Sap2000BuildThFunc {
+            name: acc.name.clone(),
+            times_s: acc.samples.iter().map(|s| s.time.value()).collect(),
+            values_mps2: acc.samples.iter().map(|s| s.acceleration.value()).collect(),
+        });
+    }
+
+    let damp_by_id: BTreeMap<u32, &DampingModel> = ext
+        .damping_definitions
+        .iter()
+        .map(|d| (d.id, &d.model))
+        .collect();
+    let th_set_by_id: BTreeMap<u32, &crate::StructuralTimeHistoryAnalysisSettings> = ext
+        .time_history_analysis_settings
+        .iter()
+        .map(|s| (s.id, s))
+        .collect();
+
+    let mut th_cases = Vec::new();
+    for thc in &ext.time_history_cases {
+        let th_set = th_set_by_id
+            .get(&thc.analysis_setting_id)
+            .ok_or_else(|| format!("Missing time_history_setting {}", thc.analysis_setting_id))?;
+        let ex = thc
+            .excitations
+            .first()
+            .ok_or_else(|| format!("Time-history case '{}' has no excitations", thc.name))?;
+        let func_name = acc_names
+            .get(&ex.accelerogram_id)
+            .cloned()
+            .ok_or_else(|| format!("Missing accelerogram {}", ex.accelerogram_id))?;
+        let is_direct = matches!(
+            th_set.integration_scheme,
+            crate::TimeIntegrationScheme::NewmarkBeta { .. }
+                | crate::TimeIntegrationScheme::HhtAlpha { .. }
+                | crate::TimeIntegrationScheme::LinearAcceleration
+        );
+        let dir_dof = match ex.direction {
+            ExcitationAxis::GlobalX => "U1",
+            ExcitationAxis::GlobalY => "U2",
+            ExcitationAxis::GlobalZ => "U3",
+            ExcitationAxis::ArbitraryVector(_) => "U1",
+        };
+        let (zeta, r_alpha, r_beta) = match damp_by_id.get(&th_set.damping_id) {
+            Some(DampingModel::ConstantModalDamping { damping_ratio }) => {
+                (damping_ratio.value(), None, None)
+            }
+            Some(DampingModel::RayleighDamping {
+                alpha_mass_coeff,
+                beta_stiffness_coeff,
+                ..
+            }) => (
+                0.02,
+                Some(alpha_mass_coeff.value()),
+                Some(beta_stiffness_coeff.value()),
+            ),
+            _ => (0.02, None, None),
+        };
+        let num_steps =
+            ((th_set.duration.value() / th_set.time_step.value()).round() as i32).max(1);
+        th_cases.push(Sap2000BuildThCase {
+            name: thc.name.clone(),
+            is_direct_history: is_direct,
+            modal_case_name: th_set
+                .modal_analysis_setting_id
+                .and_then(|id| modal_names.get(&id).cloned()),
+            th_func_name: func_name,
+            direction_dof: dir_dof.to_string(),
+            scale_factor: ex.scale_factor.value(),
+            num_steps,
+            step_size_s: th_set.time_step.value(),
+            damping_ratio: zeta,
+            rayleigh_alpha: r_alpha,
+            rayleigh_beta: r_beta,
+        });
+    }
+
+    let mut load_combos = Vec::new();
+    for cb in &ext.base.load_combinations {
+        let mut items = Vec::new();
+        for it in &cb.items {
+            if let Some(cname) = lc_names.get(&it.load_case_id) {
+                items.push(Sap2000RawLoadComboItem {
+                    cname_type: "LoadCase".to_string(),
+                    cname: cname.clone(),
+                    scale_factor: it.factor.value(),
+                });
+            }
+        }
+        load_combos.push(Sap2000RawLoadCombo {
+            name: cb.name.clone(),
+            combo_type_code: 0,
+            items,
+        });
+    }
+
+    Ok(Sap2000ModelBuildSpec {
+        merge_tol_m: 1.0e-4,
+        materials,
+        frame_sections,
+        area_sections,
+        joints,
+        frames,
+        areas,
+        load_patterns,
+        nodal_forces,
+        mass_sources,
+        load_combos,
+        modal_cases,
+        th_functions,
+        th_cases,
+        groups: extra_groups,
     })
 }
 
@@ -2191,6 +2950,7 @@ mod tests {
                 r2: 0.0,
                 r3: 0.0,
             }],
+            joint_acc_abs_rows: vec![],
         };
 
         let mapped = map_sap2000_results_to_bundles(

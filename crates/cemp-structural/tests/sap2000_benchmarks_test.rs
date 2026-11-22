@@ -370,6 +370,7 @@ fn b1_simply_supported_beam_euler_bernoulli_and_chk10() {
         area_force_rows: Vec::new(),
         modal_period_rows: Vec::new(),
         mode_shape_rows: Vec::new(),
+        joint_acc_abs_rows: Vec::new(),
     };
 
     let model_sha = mapped.extended_model.canonical_sha256().expect("model sha");
@@ -574,6 +575,7 @@ fn b2_cantilever_analytical_level7_and_negative_tamper_and_gating() {
         area_force_rows: Vec::new(),
         modal_period_rows: Vec::new(),
         mode_shape_rows: Vec::new(),
+        joint_acc_abs_rows: Vec::new(),
     };
 
     let model_sha = mapped.extended_model.canonical_sha256().expect("model sha");
@@ -912,6 +914,7 @@ fn b3_portal_m63_cross_solver_rfem_sap2000_parity() {
         area_force_rows: Vec::new(),
         modal_period_rows: Vec::new(),
         mode_shape_rows: Vec::new(),
+        joint_acc_abs_rows: Vec::new(),
     };
 
     let model_sha = mapped.extended_model.canonical_sha256().expect("model sha");
@@ -1136,6 +1139,7 @@ fn b4_navier_thin_plate_shell_equilibrium_and_deflection() {
         }],
         modal_period_rows: Vec::new(),
         mode_shape_rows: Vec::new(),
+        joint_acc_abs_rows: Vec::new(),
     };
 
     let model_sha = mapped.extended_model.canonical_sha256().expect("model sha");
@@ -1256,6 +1260,7 @@ fn b5_modal_2dof_eigenvalues_and_mass_participation() {
                 r3: 0.0,
             },
         ],
+        joint_acc_abs_rows: Vec::new(),
     };
 
     let mapped_res = map_sap2000_results_to_bundles(
@@ -1285,4 +1290,149 @@ fn b5_modal_2dof_eigenvalues_and_mass_participation() {
         factor: 1.0,
     };
     let _ = verify_dynamic_structural_engineering;
+}
+
+/// Independent Newmark-Beta average-acceleration (`gamma=0.5, beta=0.25`) SDOF solver
+/// returning `(peak_rel_disp_m, peak_abs_acc_mps2, time_series)`.
+fn solve_sdof_newmark_beta(
+    m_kg: f64,
+    k_n_per_m: f64,
+    zeta: f64,
+    dt_s: f64,
+    ag_mps2: &[f64],
+) -> (f64, f64, Vec<(f64, f64, f64)>) {
+    let omega_n = (k_n_per_m / m_kg).sqrt();
+    let c = 2.0 * zeta * omega_n * m_kg;
+    let gamma = 0.5_f64;
+    let beta = 0.25_f64;
+
+    let a0 = 1.0 / (beta * dt_s * dt_s);
+    let a1 = gamma / (beta * dt_s);
+    let a2 = 1.0 / (beta * dt_s);
+    let a3 = 1.0 / (2.0 * beta) - 1.0;
+    let a4 = gamma / beta - 1.0;
+    let a5 = 0.5 * dt_s * (gamma / beta - 2.0);
+    let k_eff = k_n_per_m + a0 * m_kg + a1 * c;
+
+    let mut u = 0.0_f64;
+    let mut v = 0.0_f64;
+    let mut a = -ag_mps2[0]; // m*a + c*v + k*u = -m*ag
+
+    let mut peak_u = u.abs();
+    let mut peak_a_abs = (a + ag_mps2[0]).abs();
+    let mut series = Vec::with_capacity(ag_mps2.len());
+    series.push((0.0, u, a + ag_mps2[0]));
+
+    for (i, &ag_next) in ag_mps2.iter().enumerate().skip(1) {
+        let p_eff =
+            -m_kg * ag_next + m_kg * (a0 * u + a2 * v + a3 * a) + c * (a1 * u + a4 * v + a5 * a);
+        let u_next = p_eff / k_eff;
+        let a_next = a0 * (u_next - u) - a2 * v - a3 * a;
+        let v_next = v + dt_s * ((1.0 - gamma) * a + gamma * a_next);
+        u = u_next;
+        v = v_next;
+        a = a_next;
+        let a_abs = a + ag_next;
+        peak_u = peak_u.max(u.abs());
+        peak_a_abs = peak_a_abs.max(a_abs.abs());
+        series.push(((i as f64) * dt_s, u, a_abs));
+    }
+
+    (peak_u, peak_a_abs, series)
+}
+
+#[test]
+fn b6_sdof_time_history_duhamel_and_joint_acc_abs() {
+    // B6: SDOF oscillator f_n = 2.0 Hz, zeta = 0.02, dt = 0.002 s, harmonic base excitation
+    let f_n = 2.0_f64;
+    let m_kg = 10_000.0_f64;
+    let omega_n = 2.0 * std::f64::consts::PI * f_n;
+    let k_n_per_m = omega_n * omega_n * m_kg;
+    let zeta = 0.02_f64;
+    let dt_s = 0.002_f64;
+    let n_steps = 500;
+    let ag: Vec<f64> = (0..=n_steps)
+        .map(|i| {
+            let t = (i as f64) * dt_s;
+            0.2 * 9.80665 * (omega_n * t).sin()
+        })
+        .collect();
+
+    let (ref_peak_u, ref_peak_a_abs, series) =
+        solve_sdof_newmark_beta(m_kg, k_n_per_m, zeta, dt_s, &ag);
+    assert!(ref_peak_u > 0.01 && ref_peak_a_abs > 1.0);
+
+    let joint_displ_rows: Vec<cemp_structural::Sap2000RawJointDisplRow> = series
+        .iter()
+        .map(|&(t, u, _)| cemp_structural::Sap2000RawJointDisplRow {
+            joint_name: "2".to_string(),
+            load_case: "TH-HARMONIC".to_string(),
+            step_type: Some("StepByStep".to_string()),
+            step_num: t,
+            u1: u,
+            u2: 0.0,
+            u3: 0.0,
+            r1: 0.0,
+            r2: 0.0,
+            r3: 0.0,
+        })
+        .collect();
+
+    let joint_acc_abs_rows: Vec<cemp_structural::Sap2000RawJointAccAbsRow> = series
+        .iter()
+        .map(|&(t, _, a_abs)| cemp_structural::Sap2000RawJointAccAbsRow {
+            joint_name: "2".to_string(),
+            load_case: "TH-HARMONIC".to_string(),
+            step_type: Some("StepByStep".to_string()),
+            step_num: t,
+            u1: a_abs,
+            u2: 0.0,
+            u3: 0.0,
+            r1: 0.0,
+            r2: 0.0,
+            r3: 0.0,
+        })
+        .collect();
+
+    let raw_results = cemp_structural::Sap2000RawResultsSnapshot {
+        model_file: "b6_sdof_th.sdb".to_string(),
+        present_eunits_code: 10, // N, m, C
+        program_version: Some("26.2.0.3006".to_string()),
+        oapi_version: Some(2.006),
+        joint_displ_rows,
+        joint_react_rows: Vec::new(),
+        base_react_rows: Vec::new(),
+        frame_force_rows: Vec::new(),
+        area_force_rows: Vec::new(),
+        modal_period_rows: Vec::new(),
+        mode_shape_rows: Vec::new(),
+        joint_acc_abs_rows,
+    };
+
+    let mapped = map_sap2000_results_to_bundles(
+        &raw_results,
+        None,
+        Some("PROJ-SAP6-B6".to_string()),
+        Some(1),
+        None,
+    )
+    .expect("map b6 th");
+
+    let dyn_bundle = mapped
+        .dynamic_result_bundle
+        .as_ref()
+        .expect("dynamic bundle present for TH");
+    let th_set = dyn_bundle
+        .result_set
+        .time_history_results
+        .first()
+        .expect("time_history_results present");
+    let peak = th_set.nodal_peaks.first().expect("nodal peak present");
+    assert!((peak.max_abs_displacement_x.value() - ref_peak_u).abs() / ref_peak_u <= 1e-6);
+    assert!(
+        (peak.max_abs_acceleration_x.expect("acc_x").value() - ref_peak_a_abs).abs()
+            / ref_peak_a_abs
+            <= 1e-6
+    );
+    assert_eq!(th_set.step_series[0].points.len(), series.len());
 }

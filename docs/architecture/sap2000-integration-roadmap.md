@@ -717,7 +717,7 @@ All milestones start in status **`PLANNED`** and follow `AGENTS.md` §6–§7 (`
 | **DASK relevance** | **Direct competition delivery milestone** — unlocks reliable Day-1 `KYH1` (by 17:00) and `KYH2` predictions independent of RFEM API quota. |
 | **Risks** | Large time-history result arrays (`2,758` nodes × `400+` steps) exceeding COM/memory limits if extracted for *all* nodes instead of roof/target-group nodes (`eItemTypeElm.GroupElm`) -> **mitigate by supporting group-filtered extraction (`DASK_ROOF_MONITOR`, `DASK_BASE_SUPPORT`) alongside full-model mode**. |
 | **Exit criteria** | `B6` passes within `<= 1.5%`; isolated `R05` live solve & extraction pass; non-mutation of DASK workspace verified by SHA-256. |
-| **Status** | `PLANNED` |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-6 Acceptance Record](../milestones/SAP-6-acceptance-record.md) |
 
 ### Milestone SAP-7 — Controlled Model Creation & Bounded Mutation (`ExtendedStructuralModel -> .sdb`)
 | Field | Specification |

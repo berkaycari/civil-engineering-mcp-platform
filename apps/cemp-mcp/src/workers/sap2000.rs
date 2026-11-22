@@ -23,6 +23,7 @@ pub const CAP_SAP2000_ANALYSIS_RUN: &str = "cemp.sap2000.analysis.run.v1";
 pub const CAP_SAP2000_ANALYSIS_RECONCILE: &str = "cemp.sap2000.analysis.reconcile.v1";
 pub const CAP_SAP2000_RESULTS_PREVIEW: &str = "cemp.sap2000.results.preview.v1";
 pub const CAP_SAP2000_RESULTS_EXTRACT: &str = "cemp.sap2000.results.extract.v1";
+pub const CAP_SAP2000_MODEL_APPLY: &str = "cemp.sap2000.model.apply.v1";
 
 pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
     vec![
@@ -115,6 +116,19 @@ pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
             output_schema_id: "cemp.sap2000.results.extract.out.v1".to_string(),
             idempotency: IdempotencyClassification::IdempotentReadOnly,
             retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: Vec::new(),
+        },
+        CapabilityContract {
+            id: CAP_SAP2000_MODEL_APPLY.to_string(),
+            description: "Create or populate an isolated SAP2000 .sdb model from typed SI spec."
+                .to_string(),
+            required_permission: PermissionScope::MutationApply,
+            requires_approval: true,
+            supports_preview: true,
+            input_schema_id: "cemp.sap2000.model.apply.in.v1".to_string(),
+            output_schema_id: "cemp.sap2000.model.apply.out.v1".to_string(),
+            idempotency: IdempotencyClassification::NonIdempotentMutation,
+            retry_policy: RetryClassification::NeverRetryAutomatically,
             platform_constraints: Vec::new(),
         },
     ]

@@ -122,6 +122,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
                 project_id: None,
                 project_revision: None,
                 name_map: None,
+                target_group: None,
                 allow_mock_host: false,
             },
         )
@@ -252,6 +253,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             project_id: Some("PROJ-MOCK".to_string()),
             project_revision: Some(1),
             name_map: None,
+            target_group: None,
             allow_mock_host: true,
         },
     )
@@ -788,6 +790,7 @@ async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
             project_id: Some("PROJ-SAP4".to_string()),
             project_revision: Some(1),
             name_map: None,
+            target_group: None,
             allow_mock_host: false,
         },
     )
@@ -815,6 +818,7 @@ async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
             project_id: Some("PROJ-SAP4".to_string()),
             project_revision: Some(1),
             name_map: None,
+            target_group: None,
             allow_mock_host: false,
         },
     )

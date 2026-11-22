@@ -31,6 +31,7 @@ public interface ISap2000Session
     Sap2000AnalysisResponse RunAnalysis(Sap2000AnalysisRequest request);
     Sap2000AnalysisReconcileResponse ReconcileAnalysis(Sap2000AnalysisReconcileRequest request);
     Sap2000ResultsExtractResponse ExtractResults(Sap2000ResultsExtractRequest request);
+    Sap2000ModelApplyResponse ApplyModel(Sap2000ModelApplyRequest request);
 }
 
 public static class Sap2000UnitPresetMapper
@@ -196,6 +197,21 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         return _sta.Invoke(() =>
             OperatingSystem.IsWindows()
                 ? ExtractResultsOnSta(request, eunits)
+                : throw new PlatformNotSupportedException());
+    }
+
+    public Sap2000ModelApplyResponse ApplyModel(Sap2000ModelApplyRequest request)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                "BLOCKED (SAP2000 not installed): Windows STA COM is unavailable on non-Windows hosts.");
+        }
+
+        return _sta.Invoke(() =>
+            OperatingSystem.IsWindows()
+                ? ApplyModelOnSta(request)
                 : throw new PlatformNotSupportedException());
     }
 
@@ -809,6 +825,102 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     oapiVersion,
                     ownership));
 
+    [SupportedOSPlatform("windows")]
+    private Sap2000ModelApplyResponse ApplyModelOnSta(Sap2000ModelApplyRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.ModelFile) || request.ModelFile.Contains('\0'))
+        {
+            throw new InvalidOperationException("Invalid model_file path.");
+        }
+
+        var fullModelPath = Path.GetFullPath(request.ModelFile);
+        if (fullModelPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            fullModelPath = fullModelPath[4..];
+        }
+
+        if (File.Exists(fullModelPath) && !request.Overwrite)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_MODEL_EXISTS",
+                $"Target model '{fullModelPath}' already exists and overwrite=false.");
+        }
+
+        var (exePath, exeVersion, dllPath) = Sap2000AssemblyLoader.DiscoverInstallation();
+        if (dllPath is null || exePath is null)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_NOT_INSTALLED",
+                "BLOCKED (SAP2000 not installed): SAP2000.exe or SAP2000v1.dll not found.");
+        }
+
+        var binding = Sap2000AssemblyLoader.LoadOrGetBinding(dllPath);
+        if (_ownedSapObj is not null)
+        {
+            try
+            {
+                _ = binding.OapiInterface.GetProperty("SapModel")?.GetValue(_ownedSapObj);
+            }
+            catch
+            {
+                CloseOwnedSessionOnSta();
+            }
+        }
+
+        if (_ownedSapObj is null)
+        {
+            _ownedHelper = Activator.CreateInstance(binding.HelperClass)
+                ?? throw new InvalidOperationException("Failed to instantiate SAP2000v1.Helper.");
+            var oapiVerCheck = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, _ownedHelper, "GetOAPIVersionNumber") as double?;
+            var compat = Sap2000CompatibilityPolicy.Evaluate(
+                isWindows: true,
+                RuntimeInformation.OSArchitecture,
+                sap2000Installed: true,
+                productVersion: exeVersion,
+                oapiVersion: oapiVerCheck);
+            if (compat.Status is Sap2000CompatibilityStatus.UNSUPPORTED or Sap2000CompatibilityStatus.BLOCKED)
+            {
+                throw new Sap2000BlockedException("SAP2000_UNSUPPORTED_VERSION", compat.Detail);
+            }
+
+            _ownedPreLaunchPids = Process.GetProcessesByName("SAP2000").Select(p => p.Id).ToHashSet();
+            _ownedSapObj = Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, _ownedHelper, "CreateObject", exePath)
+                ?? throw new Sap2000BlockedException("SAP2000_LAUNCH_FAILED", $"CreateObject('{exePath}') returned null.");
+            _ownedBinding = binding;
+
+            var unitsVal = Enum.ToObject(binding.UnitsEnum, 10); // N_m_C
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.OapiInterface, _ownedSapObj, "ApplicationStart", unitsVal, false, "");
+        }
+
+        var oapiVersion = _ownedHelper is not null
+            ? Sap2000AssemblyLoader.InvokeMethod(binding.HelperInterface, _ownedHelper, "GetOAPIVersionNumber") as double?
+            : null;
+        var sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(_ownedSapObj)
+            ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
+        var fileObj = binding.SapModelInterface.GetProperty("File")?.GetValue(sapModel)
+            ?? throw new InvalidOperationException("cSapModel.File returned null.");
+
+        var infoArgs = new object?[] { null, null, null };
+        string? programVersion = null;
+        if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
+        {
+            programVersion = (infoArgs[1] as string)?.Trim();
+        }
+
+        var res = Sap2000ModelBuilder.BuildAndSave(
+            binding,
+            sapModel,
+            fileObj,
+            request,
+            fullModelPath,
+            programVersion,
+            oapiVersion);
+
+        _ownedModelPath = fullModelPath;
+        _ownedModelSha = res.SdbSha256After;
+        return res;
+    }
+
     private void EnsureInstalledOnStaOrThrow()
     {
         if (!OperatingSystem.IsWindows())
@@ -1085,6 +1197,31 @@ public sealed class MockSap2000Session : ISap2000Session
                 new Sap2000RawModalPeriodRowDto { LoadCase = "MODAL", ModeNum = 1, PeriodS = 0.5, FrequencyHz = 2.0, CircFreqRadS = 12.5663706, EigenValue = 157.91367, Ux = 0.85, SumUx = 0.85 },
             ],
             ModeShapeRows = [],
+            JointAccAbsRows = request.DryRun ? null :
+            [
+                new Sap2000RawJointAccAbsRowDto { JointName = "2", LoadCase = caseName, StepType = "StepByStep", StepNum = 0.0, U1 = 0.0, U2 = 0.0, U3 = 0.0 },
+                new Sap2000RawJointAccAbsRowDto { JointName = "2", LoadCase = caseName, StepType = "StepByStep", StepNum = 0.5, U1 = 2.45, U2 = 0.0, U3 = 0.0 },
+            ],
+        };
+    }
+
+    public Sap2000ModelApplyResponse ApplyModel(Sap2000ModelApplyRequest request)
+    {
+        ValidateModelFileName(request.ModelFile);
+        return new Sap2000ModelApplyResponse
+        {
+            ModelFile = request.ModelFile,
+            IsMockData = true,
+            VerificationLevel = "ContractVerified",
+            ProgramVersion = "26.2.0-mock",
+            OapiVersion = 2.006,
+            SdbSha256After = "0".PadRight(64, '0'),
+            JointCount = request.Spec.Joints.Count,
+            FrameCount = request.Spec.Frames.Count,
+            AreaCount = request.Spec.Areas.Count,
+            ModalCaseCount = request.Spec.ModalCases.Count,
+            ThCaseCount = request.Spec.ThCases.Count,
+            MergeTolM = request.Spec.MergeTolM,
         };
     }
 

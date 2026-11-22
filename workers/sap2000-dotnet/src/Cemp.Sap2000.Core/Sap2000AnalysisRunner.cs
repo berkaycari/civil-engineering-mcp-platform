@@ -190,9 +190,14 @@ internal static class Sap2000AnalysisRunner
                 var st = postStatuses.FirstOrDefault(s => string.Equals(s.CaseName, tc, StringComparison.Ordinal));
                 if (st is null || st.StatusCode != 4)
                 {
+                    var allSummary = string.Join(", ", postStatuses.Select(s => $"{s.CaseName}(run={s.RunFlag},status={s.StatusCode}:{s.StatusLabel})"));
+                    var logPath = Path.ChangeExtension(fullModelPath, ".LOG");
+                    var logSnippet = File.Exists(logPath)
+                        ? string.Join(" | ", File.ReadLines(logPath).TakeLast(30))
+                        : "no .LOG file";
                     throw new Sap2000BlockedException(
                         "SAP2000_SOLVER_CASE_INCOMPLETE",
-                        $"Target case '{tc}' did not reach Finished (4); observed status={st?.StatusLabel ?? "Missing"} ({st?.StatusCode.ToString() ?? "null"}).");
+                        $"Target case '{tc}' did not reach Finished (4); observed status={st?.StatusLabel ?? "Missing"} ({st?.StatusCode.ToString() ?? "null"}). All cases: [{allSummary}]. LOG: [{logSnippet}]");
                 }
             }
 

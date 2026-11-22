@@ -152,6 +152,8 @@ pub struct Sap2000ResultsExtractParams {
     #[serde(default)]
     pub name_map: Option<cemp_structural::Sap2000NameMap>,
     #[serde(default)]
+    pub target_group: Option<String>,
+    #[serde(default)]
     pub allow_mock_host: bool,
 }
 
@@ -793,6 +795,7 @@ pub async fn handle_sap2000_results_extract_with_slot(
             "include_mode_shapes": params.include_mode_shapes,
             "include_database_tables_cross_check": params.include_database_tables_cross_check,
             "expected_sdb_sha256": expected_sha,
+            "target_group": params.target_group,
             "dry_run": false,
         }),
     )
@@ -851,6 +854,12 @@ pub async fn handle_sap2000_results_extract_with_slot(
                 .unwrap_or_else(|| json!([])),
         )
         .map_err(|e| format!("Invalid mode_shape_rows: {e}"))?,
+        joint_acc_abs_rows: serde_json::from_value(
+            raw.get("joint_acc_abs_rows")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|e| format!("Invalid joint_acc_abs_rows: {e}"))?,
     };
 
     let model_sha = raw["sdb_sha256"].as_str().map(ToString::to_string);
@@ -1042,4 +1051,41 @@ pub fn handle_sap2000_analysis_provenance(
         "result_bundle_sha256": record.result_bundle_sha256,
         "manifest_registered": true,
     }))
+}
+
+/// Builds an isolated `.sdb` model on disk from a typed [`cemp_structural::Sap2000ModelBuildSpec`]
+/// using `cemp.sap2000.model.apply.v1`.
+pub async fn build_sap2000_scratch_model_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    model_file: &str,
+    spec: &cemp_structural::Sap2000ModelBuildSpec,
+    overwrite: bool,
+    allow_mock_host: bool,
+) -> Result<Value, String> {
+    let resolved_model_file = if !allow_mock_host {
+        let safe = cemp_project::manifest::resolve_safe_workspace_path(workspace, model_file)
+            .map_err(|e| format!("Invalid SAP2000 model_file '{model_file}': {e}"))?;
+        safe.to_string_lossy().to_string()
+    } else {
+        model_file.to_string()
+    };
+
+    run_sap2000_capability_ext(
+        workspace,
+        slot,
+        allow_mock_host,
+        crate::workers::sap2000::CAP_SAP2000_MODEL_APPLY,
+        PermissionScope::MutationApply,
+        true,
+        Some("sap6_scratch_model_build".to_string()),
+        180_000,
+        json!({
+            "model_file": resolved_model_file,
+            "spec": spec,
+            "dry_run": false,
+            "overwrite": overwrite,
+        }),
+    )
+    .await
 }

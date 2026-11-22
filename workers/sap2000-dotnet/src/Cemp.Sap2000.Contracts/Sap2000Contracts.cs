@@ -21,6 +21,8 @@ public static class Sap2000ProtocolConstants
     public const string CapAnalysisReconcile = "cemp.sap2000.analysis.reconcile.v1";
     public const string CapResultsPreview = "cemp.sap2000.results.preview.v1";
     public const string CapResultsExtract = "cemp.sap2000.results.extract.v1";
+    public const string CapModelPreview = "cemp.sap2000.model.preview.v1";
+    public const string CapModelApply = "cemp.sap2000.model.apply.v1";
 
     public static readonly JsonSerializerOptions StrictJsonOptions = new()
     {
@@ -722,6 +724,9 @@ public sealed record Sap2000ResultsExtractRequest
     [JsonPropertyName("expected_sdb_sha256")]
     public string? ExpectedSdbSha256 { get; init; }
 
+    [JsonPropertyName("target_group")]
+    public string? TargetGroup { get; init; }
+
     [JsonPropertyName("dry_run")]
     public bool DryRun { get; init; } = false;
 
@@ -1023,6 +1028,231 @@ public sealed record Sap2000ResultsExtractResponse
     [JsonPropertyName("mode_shape_rows")]
     public List<Sap2000RawModeShapeRowDto>? ModeShapeRows { get; init; }
 
+    [JsonPropertyName("joint_acc_abs_rows")]
+    public List<Sap2000RawJointAccAbsRowDto>? JointAccAbsRows { get; init; }
+
     [JsonPropertyName("database_tables_cross_check")]
     public Sap2000ResultsDatabaseCrossCheckDto? DatabaseTablesCrossCheck { get; init; }
+}
+
+public sealed record Sap2000RawJointAccAbsRowDto
+{
+    [JsonPropertyName("joint_name")]
+    public required string JointName { get; init; }
+
+    [JsonPropertyName("load_case")]
+    public required string LoadCase { get; init; }
+
+    [JsonPropertyName("step_type")]
+    public string? StepType { get; init; }
+
+    [JsonPropertyName("step_num")]
+    public double StepNum { get; init; }
+
+    [JsonPropertyName("u1")]
+    public double U1 { get; init; }
+
+    [JsonPropertyName("u2")]
+    public double U2 { get; init; }
+
+    [JsonPropertyName("u3")]
+    public double U3 { get; init; }
+
+    [JsonPropertyName("r1")]
+    public double R1 { get; init; }
+
+    [JsonPropertyName("r2")]
+    public double R2 { get; init; }
+
+    [JsonPropertyName("r3")]
+    public double R3 { get; init; }
+}
+
+public sealed record Sap2000BuildThFuncDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("times_s")]
+    public required List<double> TimesS { get; init; }
+
+    [JsonPropertyName("values_mps2")]
+    public required List<double> ValuesMps2 { get; init; }
+}
+
+public sealed record Sap2000BuildModalCaseDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("max_modes")]
+    public int MaxModes { get; init; } = 12;
+
+    [JsonPropertyName("mass_source_name")]
+    public string? MassSourceName { get; init; }
+}
+
+public sealed record Sap2000BuildThCaseDto
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("is_direct_history")]
+    public bool IsDirectHistory { get; init; }
+
+    [JsonPropertyName("modal_case_name")]
+    public string? ModalCaseName { get; init; }
+
+    [JsonPropertyName("th_func_name")]
+    public required string ThFuncName { get; init; }
+
+    [JsonPropertyName("direction_dof")]
+    public required string DirectionDof { get; init; } // "U1", "U2", "U3"
+
+    [JsonPropertyName("scale_factor")]
+    public double ScaleFactor { get; init; } = 1.0;
+
+    [JsonPropertyName("num_steps")]
+    public int NumSteps { get; init; }
+
+    [JsonPropertyName("step_size_s")]
+    public double StepSizeS { get; init; }
+
+    [JsonPropertyName("damping_ratio")]
+    public double DampingRatio { get; init; } = 0.02;
+
+    [JsonPropertyName("rayleigh_alpha")]
+    public double? RayleighAlpha { get; init; }
+
+    [JsonPropertyName("rayleigh_beta")]
+    public double? RayleighBeta { get; init; }
+}
+
+public sealed record Sap2000BuildNodalForceDto
+{
+    [JsonPropertyName("joint_name")]
+    public required string JointName { get; init; }
+
+    [JsonPropertyName("load_pattern")]
+    public required string LoadPattern { get; init; }
+
+    [JsonPropertyName("fx_n")]
+    public double FxN { get; init; }
+
+    [JsonPropertyName("fy_n")]
+    public double FyN { get; init; }
+
+    [JsonPropertyName("fz_n")]
+    public double FzN { get; init; }
+}
+
+public sealed record Sap2000BuildGroupAssignDto
+{
+    [JsonPropertyName("group_name")]
+    public required string GroupName { get; init; }
+
+    [JsonPropertyName("joint_names")]
+    public List<string> JointNames { get; init; } = [];
+}
+
+public sealed record Sap2000ModelBuildSpecDto
+{
+    [JsonPropertyName("merge_tol_m")]
+    public double MergeTolM { get; init; } = 1.0e-4;
+
+    [JsonPropertyName("materials")]
+    public List<Sap2000MaterialDto> Materials { get; init; } = [];
+
+    [JsonPropertyName("frame_sections")]
+    public List<Sap2000FrameSectionDto> FrameSections { get; init; } = [];
+
+    [JsonPropertyName("area_sections")]
+    public List<Sap2000AreaSectionDto> AreaSections { get; init; } = [];
+
+    [JsonPropertyName("joints")]
+    public List<Sap2000JointDto> Joints { get; init; } = [];
+
+    [JsonPropertyName("frames")]
+    public List<Sap2000FrameDto> Frames { get; init; } = [];
+
+    [JsonPropertyName("areas")]
+    public List<Sap2000AreaDto> Areas { get; init; } = [];
+
+    [JsonPropertyName("load_patterns")]
+    public List<Sap2000LoadPatternDto> LoadPatterns { get; init; } = [];
+
+    [JsonPropertyName("nodal_forces")]
+    public List<Sap2000BuildNodalForceDto> NodalForces { get; init; } = [];
+
+    [JsonPropertyName("mass_sources")]
+    public List<Sap2000MassSourceDto> MassSources { get; init; } = [];
+
+    [JsonPropertyName("load_combos")]
+    public List<Sap2000LoadComboDto> LoadCombos { get; init; } = [];
+
+    [JsonPropertyName("modal_cases")]
+    public List<Sap2000BuildModalCaseDto> ModalCases { get; init; } = [];
+
+    [JsonPropertyName("th_functions")]
+    public List<Sap2000BuildThFuncDto> ThFunctions { get; init; } = [];
+
+    [JsonPropertyName("th_cases")]
+    public List<Sap2000BuildThCaseDto> ThCases { get; init; } = [];
+
+    [JsonPropertyName("groups")]
+    public List<Sap2000BuildGroupAssignDto> Groups { get; init; } = [];
+}
+
+public sealed record Sap2000ModelApplyRequest
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("spec")]
+    public required Sap2000ModelBuildSpecDto Spec { get; init; }
+
+    [JsonPropertyName("dry_run")]
+    public bool DryRun { get; init; } = false;
+
+    [JsonPropertyName("overwrite")]
+    public bool Overwrite { get; init; } = false;
+}
+
+public sealed record Sap2000ModelApplyResponse
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("verification_level")]
+    public required string VerificationLevel { get; init; }
+
+    [JsonPropertyName("program_version")]
+    public string? ProgramVersion { get; init; }
+
+    [JsonPropertyName("oapi_version")]
+    public double? OapiVersion { get; init; }
+
+    [JsonPropertyName("sdb_sha256_after")]
+    public string? SdbSha256After { get; init; }
+
+    [JsonPropertyName("joint_count")]
+    public int JointCount { get; init; }
+
+    [JsonPropertyName("frame_count")]
+    public int FrameCount { get; init; }
+
+    [JsonPropertyName("area_count")]
+    public int AreaCount { get; init; }
+
+    [JsonPropertyName("modal_case_count")]
+    public int ModalCaseCount { get; init; }
+
+    [JsonPropertyName("th_case_count")]
+    public int ThCaseCount { get; init; }
+
+    [JsonPropertyName("merge_tol_m")]
+    public double MergeTolM { get; init; }
 }

@@ -119,6 +119,8 @@ internal static class Sap2000ResultsExtractor
             Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "DeselectAllCasesAndCombosForOutput");
             Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "SetOptionMultiValuedCombo", 2);
             Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "SetOptionModeShape", 1, 0, true);
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "SetOptionDirectHist", 2); // 2 = Step-by-Step
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "SetOptionModalHist", 2); // 2 = Step-by-Step
 
             foreach (var c in selectedCases)
             {
@@ -129,15 +131,17 @@ internal static class Sap2000ResultsExtractor
                 Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsSetupInterface, setupObj, "SetComboSelectedForOutput", cb, true);
             }
 
-            var itemTypeGroupAll = Enum.ToObject(binding.ItemTypeElmEnum, 2); // eItemTypeElm.GroupElm ("ALL")
-            var jointDisplRows = ExtractJointDispl(binding, resultsObj, itemTypeGroupAll);
-            var jointReactRows = ExtractJointReact(binding, resultsObj, itemTypeGroupAll);
+            var targetGroup = string.IsNullOrWhiteSpace(request.TargetGroup) ? "ALL" : request.TargetGroup.Trim();
+            var itemTypeGroupAll = Enum.ToObject(binding.ItemTypeElmEnum, 2); // eItemTypeElm.GroupElm
+            var jointDisplRows = ExtractJointDispl(binding, resultsObj, targetGroup, itemTypeGroupAll);
+            var jointAccAbsRows = ExtractJointAccAbs(binding, resultsObj, targetGroup, itemTypeGroupAll);
+            var jointReactRows = ExtractJointReact(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var baseReactRows = ExtractBaseReact(binding, resultsObj);
-            var frameForceRows = ExtractFrameForce(binding, resultsObj, itemTypeGroupAll);
-            var areaForceRows = ExtractAreaForceShell(binding, resultsObj, itemTypeGroupAll);
+            var frameForceRows = ExtractFrameForce(binding, resultsObj, targetGroup, itemTypeGroupAll);
+            var areaForceRows = ExtractAreaForceShell(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var modalPeriodRows = ExtractModalPeriodsAndMassRatios(binding, resultsObj);
             var modeShapeRows = request.IncludeModeShapes
-                ? ExtractModeShape(binding, resultsObj, itemTypeGroupAll)
+                ? ExtractModeShape(binding, resultsObj, targetGroup, itemTypeGroupAll)
                 : [];
 
             var crossCheck = request.IncludeDatabaseTablesCrossCheck
@@ -169,6 +173,7 @@ internal static class Sap2000ResultsExtractor
                 AreaForceRows = areaForceRows,
                 ModalPeriodRows = modalPeriodRows,
                 ModeShapeRows = modeShapeRows,
+                JointAccAbsRows = jointAccAbsRows,
                 DatabaseTablesCrossCheck = crossCheck,
             };
         }
@@ -198,11 +203,12 @@ internal static class Sap2000ResultsExtractor
     private static List<Sap2000RawJointDisplRowDto> ExtractJointDispl(
         Sap2000ApiBinding binding,
         object resultsObj,
+        string groupName,
         object itemTypeObjElm)
     {
         var args = new object?[]
         {
-            "ALL", itemTypeObjElm, 0,
+            groupName, itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
@@ -249,14 +255,68 @@ internal static class Sap2000ResultsExtractor
         return list;
     }
 
-    private static List<Sap2000RawJointReactRowDto> ExtractJointReact(
+    private static List<Sap2000RawJointAccAbsRowDto> ExtractJointAccAbs(
         Sap2000ApiBinding binding,
         object resultsObj,
+        string groupName,
         object itemTypeObjElm)
     {
         var args = new object?[]
         {
-            "ALL", itemTypeObjElm, 0,
+            groupName, itemTypeObjElm, 0,
+            Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+            Array.Empty<string>(), Array.Empty<double>(),
+            Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
+            Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
+        };
+        var ret = Sap2000AssemblyLoader.InvokeMethod(binding.ResultsInterface, resultsObj, "JointAccAbs", args);
+        if (ret is not int rc || rc != 0)
+        {
+            return [];
+        }
+
+        var n = args[2] is int cnt ? cnt : 0;
+        if (n <= 0) return [];
+        var obj = RequireArr<string>(args[3], n, "JointAccAbs.Obj");
+        var lc = RequireArr<string>(args[5], n, "JointAccAbs.LoadCase");
+        var st = RequireArr<string>(args[6], n, "JointAccAbs.StepType");
+        var sn = RequireArr<double>(args[7], n, "JointAccAbs.StepNum");
+        var u1 = RequireArr<double>(args[8], n, "JointAccAbs.U1");
+        var u2 = RequireArr<double>(args[9], n, "JointAccAbs.U2");
+        var u3 = RequireArr<double>(args[10], n, "JointAccAbs.U3");
+        var r1 = RequireArr<double>(args[11], n, "JointAccAbs.R1");
+        var r2 = RequireArr<double>(args[12], n, "JointAccAbs.R2");
+        var r3 = RequireArr<double>(args[13], n, "JointAccAbs.R3");
+
+        var list = new List<Sap2000RawJointAccAbsRowDto>(n);
+        for (var i = 0; i < n; i++)
+        {
+            list.Add(new Sap2000RawJointAccAbsRowDto
+            {
+                JointName = obj[i],
+                LoadCase = lc[i],
+                StepType = string.IsNullOrWhiteSpace(st[i]) ? null : st[i],
+                StepNum = Finite(sn[i], "JointAccAbs.StepNum"),
+                U1 = Finite(u1[i], "JointAccAbs.U1"),
+                U2 = Finite(u2[i], "JointAccAbs.U2"),
+                U3 = Finite(u3[i], "JointAccAbs.U3"),
+                R1 = Finite(r1[i], "JointAccAbs.R1"),
+                R2 = Finite(r2[i], "JointAccAbs.R2"),
+                R3 = Finite(r3[i], "JointAccAbs.R3"),
+            });
+        }
+        return list;
+    }
+
+    private static List<Sap2000RawJointReactRowDto> ExtractJointReact(
+        Sap2000ApiBinding binding,
+        object resultsObj,
+        string groupName,
+        object itemTypeObjElm)
+    {
+        var args = new object?[]
+        {
+            groupName, itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
@@ -346,11 +406,12 @@ internal static class Sap2000ResultsExtractor
     private static List<Sap2000RawFrameForceRowDto> ExtractFrameForce(
         Sap2000ApiBinding binding,
         object resultsObj,
+        string groupName,
         object itemTypeObjElm)
     {
         var args = new object?[]
         {
-            "ALL", itemTypeObjElm, 0,
+            groupName, itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(),
@@ -398,11 +459,12 @@ internal static class Sap2000ResultsExtractor
     private static List<Sap2000RawAreaForceShellRowDto> ExtractAreaForceShell(
         Sap2000ApiBinding binding,
         object resultsObj,
+        string groupName,
         object itemTypeObjElm)
     {
         var args = new object?[]
         {
-            "ALL", itemTypeObjElm, 0,
+            groupName, itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
@@ -529,11 +591,12 @@ internal static class Sap2000ResultsExtractor
     private static List<Sap2000RawModeShapeRowDto> ExtractModeShape(
         Sap2000ApiBinding binding,
         object resultsObj,
+        string groupName,
         object itemTypeObjElm)
     {
         var args = new object?[]
         {
-            "ALL", itemTypeObjElm, 0,
+            groupName, itemTypeObjElm, 0,
             Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
             Array.Empty<string>(), Array.Empty<double>(),
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
