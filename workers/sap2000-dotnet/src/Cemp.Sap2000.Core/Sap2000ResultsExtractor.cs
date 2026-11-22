@@ -209,7 +209,12 @@ internal static class Sap2000ResultsExtractor
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
         };
         var ret = Sap2000AssemblyLoader.InvokeMethod(binding.ResultsInterface, resultsObj, "JointDispl", args);
-        if (ret is not int rc || rc != 0) return [];
+        if (ret is not int rc || rc != 0)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_RESULTS_QUERY_FAILED",
+                $"Results.JointDispl failed with return code {ret ?? "null"}.");
+        }
 
         var n = args[2] is int cnt ? cnt : 0;
         if (n <= 0) return [];
