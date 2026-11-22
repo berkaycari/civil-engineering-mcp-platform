@@ -350,6 +350,115 @@ fn test_system_info_detects_non_c_drive_apps_and_env_overrides() {
         .contains("CEMP_PRIMAVERA_EXE"));
 }
 
+struct RegistrySapMockDetector {
+    base: MockDetector,
+    env_vars: Vec<(&'static str, String)>,
+    registry_exe: Option<PathBuf>,
+}
+
+impl EnvironmentDetector for RegistrySapMockDetector {
+    fn os(&self) -> &str {
+        self.base.os()
+    }
+    fn arch(&self) -> &str {
+        self.base.arch()
+    }
+    fn check_file_exists(&self, path: &Path) -> bool {
+        self.base.check_file_exists(path)
+    }
+    fn check_dir_exists(&self, path: &Path) -> bool {
+        self.base.check_dir_exists(path)
+    }
+    fn read_dir_entries(&self, path: &Path) -> Vec<String> {
+        self.base.read_dir_entries(path)
+    }
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.env_vars
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.clone())
+    }
+    fn windows_registry_sap2000_exe(&self) -> Option<PathBuf> {
+        self.registry_exe.clone()
+    }
+}
+
+#[test]
+fn test_sap2000_detection_covers_flat_drive_root_registry_and_env_overrides() {
+    // 1. Flat drive root D:\SAP2000.exe with D:\SAP2000v1.dll
+    let flat_mock = MockDetector {
+        os: "windows",
+        arch: "x86_64",
+        files: vec![
+            PathBuf::from(r"D:\SAP2000.exe"),
+            PathBuf::from(r"D:\SAP2000v1.dll"),
+        ],
+        dirs: vec![],
+        dir_entries: vec![],
+    };
+    let flat_report = detect_system_info(&flat_mock, Path::new("workspace"));
+    assert!(flat_report.sap2000_installed);
+    let flat_msg = flat_report
+        .sap2000_details
+        .unwrap()
+        .replace("\\/", "\\")
+        .replace('/', "\\");
+    assert!(flat_msg.contains(r"D:\SAP2000.exe"), "{flat_msg}");
+    assert!(flat_msg.contains("SAP2000v1.dll present"), "{flat_msg}");
+
+    // 2. Registry LocalServer32 discovery
+    let reg_mock = RegistrySapMockDetector {
+        base: MockDetector {
+            os: "windows",
+            arch: "x86_64",
+            files: vec![PathBuf::from(r"F:\CustomCsi\SAP2000.exe")],
+            dirs: vec![],
+            dir_entries: vec![],
+        },
+        env_vars: vec![],
+        registry_exe: Some(PathBuf::from(r"F:\CustomCsi\SAP2000.exe")),
+    };
+    let reg_report = detect_system_info(&reg_mock, Path::new("workspace"));
+    assert!(reg_report.sap2000_installed);
+    assert!(reg_report
+        .sap2000_details
+        .unwrap()
+        .contains("Registry LocalServer32"));
+
+    // 3. CEMP_SAP2000_INSTALL_DIR override
+    let dir_mock = RegistrySapMockDetector {
+        base: MockDetector {
+            os: "windows",
+            arch: "x86_64",
+            files: vec![PathBuf::from(r"Z:\SapBin\SAP2000.exe")],
+            dirs: vec![],
+            dir_entries: vec![],
+        },
+        env_vars: vec![("CEMP_SAP2000_INSTALL_DIR", r"Z:\SapBin".into())],
+        registry_exe: None,
+    };
+    let dir_report = detect_system_info(&dir_mock, Path::new("workspace"));
+    assert!(dir_report.sap2000_installed);
+    assert!(dir_report
+        .sap2000_details
+        .unwrap()
+        .contains("CEMP_SAP2000_INSTALL_DIR"));
+
+    // 4. reg.exe REG_SZ parser handles quoted and unquoted output
+    let parsed_unquoted = tools::parse_reg_query_local_server_exe(
+        "\r\nHKEY_CLASSES_ROOT\\CLSID\\{B6B21850-FB75-41DE-85EC-BC9DBEC69BD3}\\LocalServer32\r\n    (Default)    REG_SZ    D:\\SAP2000.exe\r\n",
+    );
+    assert_eq!(parsed_unquoted, Some(PathBuf::from(r"D:\SAP2000.exe")));
+
+    let parsed_quoted = tools::parse_reg_query_local_server_exe(
+        "    (Varsayilan)    REG_SZ    \"C:\\Program Files\\CSI\\SAP2000.exe\"\r\n",
+    );
+    assert_eq!(
+        parsed_quoted,
+        Some(PathBuf::from(r"C:\Program Files\CSI\SAP2000.exe"))
+    );
+}
+
 #[test]
 fn test_project_init_validation_and_overwrite_protection() {
     let test_dir = std::env::temp_dir().join(format!("cemp_tools_test_{}", uuid::Uuid::new_v4()));

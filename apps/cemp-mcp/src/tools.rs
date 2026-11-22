@@ -449,6 +449,11 @@ pub trait EnvironmentDetector {
     fn env_var(&self, _name: &str) -> Option<String> {
         None
     }
+
+    /// Reads the registered SAP2000 executable path from Windows COM Registry (`LocalServer32`), if present.
+    fn windows_registry_sap2000_exe(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub struct SystemEnvironment;
@@ -488,6 +493,45 @@ impl EnvironmentDetector for SystemEnvironment {
     fn env_var(&self, name: &str) -> Option<String> {
         env::var(name).ok().filter(|v| !v.trim().is_empty())
     }
+    fn windows_registry_sap2000_exe(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("reg.exe")
+                .args([
+                    "query",
+                    r"HKCR\CLSID\{B6B21850-FB75-41DE-85EC-BC9DBEC69BD3}\LocalServer32",
+                    "/ve",
+                ])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            parse_reg_query_local_server_exe(&stdout)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
+/// Parses `reg.exe query ... /ve` stdout for a `REG_SZ` executable path (quoted or unquoted).
+pub fn parse_reg_query_local_server_exe(stdout: &str) -> Option<PathBuf> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(pos) = trimmed.find("REG_SZ") {
+            let value = trimmed[pos + "REG_SZ".len()..]
+                .trim()
+                .trim_matches('"')
+                .trim();
+            if !value.is_empty() {
+                return Some(PathBuf::from(value));
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -877,44 +921,104 @@ fn detect_primavera_windows(env: &dyn EnvironmentDetector) -> (bool, Option<Stri
     )
 }
 
+fn format_sap2000_verified_detail(
+    env: &dyn EnvironmentDetector,
+    source_label: &str,
+    exe_path: &Path,
+) -> String {
+    let oapi_dll_present = exe_path
+        .parent()
+        .is_some_and(|dir| env.check_file_exists(&dir.join("SAP2000v1.dll")));
+    let api_note = if oapi_dll_present {
+        "SAP2000v1.dll present; live OAPI session was not attached"
+    } else {
+        "CSI API/OAPI availability was not verified"
+    };
+    format!(
+        "SAP2000{source_label} executable verified at {}; {api_note}",
+        exe_path.display()
+    )
+}
+
 fn detect_sap2000_windows(env: &dyn EnvironmentDetector) -> (bool, Option<String>) {
     if let Some(exe_override) = env.env_var("CEMP_SAP2000_EXE") {
         let exe_path = PathBuf::from(exe_override.trim());
         if env.check_file_exists(&exe_path) {
             return (
                 true,
-                Some(format!(
-                    "SAP2000 executable verified at {}; CSI API/OAPI availability was not verified",
-                    exe_path.display()
+                Some(format_sap2000_verified_detail(
+                    env,
+                    " (CEMP_SAP2000_EXE)",
+                    &exe_path,
+                )),
+            );
+        }
+    }
+
+    if let Some(dir_override) = env.env_var("CEMP_SAP2000_INSTALL_DIR") {
+        let exe_path = PathBuf::from(dir_override.trim()).join("SAP2000.exe");
+        if env.check_file_exists(&exe_path) {
+            return (
+                true,
+                Some(format_sap2000_verified_detail(
+                    env,
+                    " (CEMP_SAP2000_INSTALL_DIR)",
+                    &exe_path,
+                )),
+            );
+        }
+    }
+
+    if let Some(reg_exe) = env.windows_registry_sap2000_exe() {
+        if env.check_file_exists(&reg_exe) {
+            return (
+                true,
+                Some(format_sap2000_verified_detail(
+                    env,
+                    " (Registry LocalServer32)",
+                    &reg_exe,
                 )),
             );
         }
     }
 
     // Crucial: Computers and Structures folder presence ALONE is NOT proof of SAP2000!
-    // Search specifically for the actual SAP2000.exe binary across mounted drives.
+    // Search specifically for the actual SAP2000.exe binary across mounted drives,
+    // including flat root installations (e.g. D:\SAP2000.exe) and standard CSI directories.
     for drive in env.windows_drive_roots() {
+        for direct_exe in [
+            drive.join("SAP2000.exe"),
+            drive.join("SAP2000").join("SAP2000.exe"),
+        ] {
+            if env.check_file_exists(&direct_exe) {
+                return (
+                    true,
+                    Some(format_sap2000_verified_detail(env, "", &direct_exe)),
+                );
+            }
+        }
+
         let csi_dirs = [
             drive.join("Program Files").join("Computers and Structures"),
             drive
                 .join("Program Files (x86)")
                 .join("Computers and Structures"),
             drive.join("Computers and Structures"),
+            drive.join("CSI"),
         ];
 
         for csi_dir in csi_dirs {
             if env.check_dir_exists(&csi_dir) {
-                let entries = env.read_dir_entries(&csi_dir);
+                let mut entries = env.read_dir_entries(&csi_dir);
+                entries.sort();
+                entries.reverse();
                 for entry in entries {
                     if entry.starts_with("SAP2000") {
                         let exe_path = csi_dir.join(&entry).join("SAP2000.exe");
                         if env.check_file_exists(&exe_path) {
                             return (
                                 true,
-                                Some(format!(
-                                    "SAP2000 executable verified at {}; CSI API/OAPI availability was not verified",
-                                    exe_path.display()
-                                )),
+                                Some(format_sap2000_verified_detail(env, "", &exe_path)),
                             );
                         }
                     }

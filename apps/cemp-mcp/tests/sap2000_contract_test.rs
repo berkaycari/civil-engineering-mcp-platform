@@ -1,3 +1,4 @@
+use cemp_mcp::tools::{detect_system_info, SystemEnvironment};
 use cemp_mcp::workers::runtime::PersistentWorkerSlot;
 use cemp_mcp::workers::sap2000::locate_sap2000_worker_exe;
 use cemp_mcp::workflows::sap2000::{
@@ -17,7 +18,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
 
     let ws = tempfile::tempdir().expect("tempdir");
 
-    // 1. Live mode (allow_mock_host = false): health reports BLOCKED (SAP2000 not installed)
+    // 1. Live mode (allow_mock_host = false): verify honest BLOCKED vs installed fail-closed status
     let live_slot = PersistentWorkerSlot::new();
     let health = handle_sap2000_health_with_slot(
         ws.path(),
@@ -28,7 +29,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         },
     )
     .await
-    .expect("live health probe should return structured BLOCKED status");
+    .expect("live health probe should return structured status");
     assert_eq!(health["is_mock_data"], false);
     if health["sap2000_installed"] == false {
         assert_eq!(health["status"], "BLOCKED");
@@ -50,6 +51,36 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         .expect_err("live model inspect must fail closed when SAP2000 is not installed");
         assert!(
             err.contains("SAP2000_NOT_INSTALLED"),
+            "unexpected err: {err}"
+        );
+    } else {
+        assert_eq!(health["sap2000_installed"], true);
+        assert_eq!(health["status"], "available");
+
+        if cfg!(windows) {
+            let sys = detect_system_info(&SystemEnvironment, ws.path());
+            assert!(
+                sys.sap2000_installed,
+                "cemp_system_info must not report a false negative when SAP2000 COM ProgID is present: {:?}",
+                sys.sap2000_details
+            );
+        }
+
+        let err = handle_sap2000_model_inspect_with_slot(
+            ws.path(),
+            &live_slot,
+            &Sap2000ModelInspectParams {
+                model_file: "tower.sdb".to_string(),
+                unit_preset: Sap2000UnitPreset::KnMeterC,
+                allow_mock_host: false,
+            },
+        )
+        .await
+        .expect_err(
+            "live model inspect must fail closed until SAP-1/SAP-2 live automation is implemented",
+        );
+        assert!(
+            err.contains("SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED"),
             "unexpected err: {err}"
         );
     }
@@ -84,6 +115,32 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     assert_eq!(insp["is_mock_data"], true);
     assert_eq!(insp["sap2000_eunits_code"], 6);
     assert_eq!(insp["joint_count"], 12);
+
+    let insp_cm = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &mock_slot,
+        &Sap2000ModelInspectParams {
+            model_file: "tower.sdb".to_string(),
+            unit_preset: Sap2000UnitPreset::KnCmC,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("mock inspect succeeds for KnCmC");
+    assert_eq!(insp_cm["sap2000_eunits_code"], 13);
+
+    let insp_lb = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &mock_slot,
+        &Sap2000ModelInspectParams {
+            model_file: "tower.sdb".to_string(),
+            unit_preset: Sap2000UnitPreset::LbInF,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("mock inspect succeeds for LbInF");
+    assert_eq!(insp_lb["sap2000_eunits_code"], 1);
 
     let analysis = handle_sap2000_analysis_preview_with_slot(
         ws.path(),

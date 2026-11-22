@@ -11,15 +11,16 @@ public static class Program
 {
     public static int Main()
     {
-        TestLiveComProbeReportsBlockedWhenSap2000NotInstalled();
+        TestLiveComProbeReportsBlockedOrAvailableDeterministically();
+        TestAllSixteenEUnitsPresetsRoundTripAndRejectInvalid();
         TestMockHostIpcHandshakeHealthInspectAnalysisAndResults();
         TestStrictJsonRejectsUnknownFields();
         TestArtifactTransportRoundtripAndTamperRejection();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 4 tests passed.");
+        Console.WriteLine("Cemp.Sap2000.Tests: all 5 tests passed.");
         return 0;
     }
 
-    private static void TestLiveComProbeReportsBlockedWhenSap2000NotInstalled()
+    private static void TestLiveComProbeReportsBlockedOrAvailableDeterministically()
     {
         var session = new StaComSap2000Session();
         var health = session.ProbeHealth(new Sap2000HealthRequest());
@@ -39,6 +40,55 @@ public static class Program
             }
             Assert(threw, "Live InspectModel must fail closed with SAP2000_NOT_INSTALLED.");
         }
+        else
+        {
+            Assert(health.Status == "available", $"Expected available when installed, got {health.Status}");
+            var threw = false;
+            try
+            {
+                session.InspectModel(new Sap2000ModelInspectRequest { ModelFile = "model.sdb" });
+            }
+            catch (Sap2000BlockedException ex)
+            {
+                threw = ex.ErrorCode == "SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED";
+            }
+            Assert(threw, "Live InspectModel must fail closed with SAP2000_LIVE_AUTOMATION_UNIMPLEMENTED during SAP-0.");
+        }
+    }
+
+    private static void TestAllSixteenEUnitsPresetsRoundTripAndRejectInvalid()
+    {
+        for (var code = 1; code <= 16; code++)
+        {
+            var preset = Sap2000UnitPresetMapper.FromEUnitsCode(code);
+            var roundTrip = Sap2000UnitPresetMapper.ToEUnitsCode(preset);
+            Assert(roundTrip == code, $"eUnits roundtrip failed for code {code}: preset={preset}, got={roundTrip}");
+        }
+
+        foreach (var badCode in new[] { 0, 17, -1 })
+        {
+            var threw = false;
+            try
+            {
+                Sap2000UnitPresetMapper.FromEUnitsCode(badCode);
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+            Assert(threw, $"FromEUnitsCode must reject invalid code {badCode}.");
+        }
+
+        var unknownThrew = false;
+        try
+        {
+            Sap2000UnitPresetMapper.ToEUnitsCode("unknown_unit");
+        }
+        catch (InvalidOperationException)
+        {
+            unknownThrew = true;
+        }
+        Assert(unknownThrew, "ToEUnitsCode must reject unknown unit preset.");
     }
 
     private static void TestMockHostIpcHandshakeHealthInspectAnalysisAndResults()

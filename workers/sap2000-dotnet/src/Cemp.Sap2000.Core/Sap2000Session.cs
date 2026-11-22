@@ -26,15 +26,44 @@ public static class Sap2000UnitPresetMapper
 {
     public static int ToEUnitsCode(string unitPreset) => unitPreset switch
     {
+        "lb_in_f" => 1,
+        "lb_ft_f" => 2,
         "kip_in_f" => 3,
         "kip_ft_f" => 4,
         "kn_mm_c" => 5,
         "kn_meter_c" => 6,
+        "kgf_mm_c" => 7,
         "kgf_meter_c" => 8,
         "n_mm_c" => 9,
         "n_meter_c" => 10,
+        "ton_mm_c" => 11,
         "ton_meter_c" => 12,
+        "kn_cm_c" => 13,
+        "kgf_cm_c" => 14,
+        "n_cm_c" => 15,
+        "ton_cm_c" => 16,
         _ => throw new InvalidOperationException($"Unsupported SAP2000 unit_preset '{unitPreset}'.")
+    };
+
+    public static string FromEUnitsCode(int code) => code switch
+    {
+        1 => "lb_in_f",
+        2 => "lb_ft_f",
+        3 => "kip_in_f",
+        4 => "kip_ft_f",
+        5 => "kn_mm_c",
+        6 => "kn_meter_c",
+        7 => "kgf_mm_c",
+        8 => "kgf_meter_c",
+        9 => "n_mm_c",
+        10 => "n_meter_c",
+        11 => "ton_mm_c",
+        12 => "ton_meter_c",
+        13 => "kn_cm_c",
+        14 => "kgf_cm_c",
+        15 => "n_cm_c",
+        16 => "ton_cm_c",
+        _ => throw new InvalidOperationException($"Unsupported SAP2000 eUnits code '{code}'.")
     };
 }
 
