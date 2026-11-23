@@ -11,7 +11,7 @@ import type {
 } from "../types/cemp";
 
 interface HomeScreenProps {
-  integrations: IntegrationInventoryItem[];
+  integrations: IntegrationInventoryItem[] | null | "unavailable";
   serverStatus: ServerStatusSnapshot | null;
   agents: AgentClientInfo[];
   logs: DesktopLogEntry[];

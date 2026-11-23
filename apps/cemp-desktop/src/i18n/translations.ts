@@ -12,6 +12,10 @@ export interface TranslationDict {
   };
   home: {
     scanningIntegrations: string;
+    integrationsUnavailable: string;
+    noIntegrationResults: string;
+    installationDetected: string;
+    installationNotDetected: string;
     stateRunning: string;
     stateStarting: string;
     stateStopping: string;
@@ -132,6 +136,10 @@ const TR: TranslationDict = {
   },
   home: {
     scanningIntegrations: "Entegrasyonlar taranıyor…",
+    integrationsUnavailable: "Entegrasyon taraması tamamlanamadı.",
+    noIntegrationResults: "Entegrasyon sonucu bulunamadı.",
+    installationDetected: "Kurulum bulundu",
+    installationNotDetected: "Kurulum bulunamadı",
     stateRunning: "Çalışıyor",
     stateStarting: "Başlatılıyor",
     stateStopping: "Durduruluyor",
@@ -254,6 +262,10 @@ const EN: TranslationDict = {
   },
   home: {
     scanningIntegrations: "Scanning integrations…",
+    integrationsUnavailable: "Integration scan failed.",
+    noIntegrationResults: "No integration results.",
+    installationDetected: "Installation detected",
+    installationNotDetected: "Installation not detected",
     stateRunning: "Running",
     stateStarting: "Starting",
     stateStopping: "Stopping",

@@ -101,3 +101,58 @@ body,
   background: var(--outline-variant);
   border-radius: 9999px;
 }
+
+.integration-scan-mark {
+  position: relative;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  overflow: hidden;
+  border: 1px solid var(--outline-variant);
+  border-radius: 2px;
+}
+
+.integration-scan-mark > span {
+  position: absolute;
+  top: 1px;
+  inset-inline: 1px;
+  height: 2px;
+  background: var(--primary);
+  box-shadow: 0 0 4px var(--primary);
+  animation: integration-scan 0.75s ease-in-out infinite alternate both;
+}
+
+.integration-result-mark {
+  animation: integration-result 200ms ease-out both;
+}
+
+.integration-scan-exit {
+  position: absolute;
+  inset: 0;
+  animation: integration-scan-exit 1ms step-end both;
+}
+
+@keyframes integration-scan {
+  from { transform: translateY(0); }
+  to { transform: translateY(6px); }
+}
+
+@keyframes integration-result {
+  from { opacity: 0; transform: scale(.65); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes integration-scan-exit {
+  to { visibility: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .integration-scan-mark > span,
+  .integration-result-mark {
+    animation: none;
+  }
+
+  .integration-scan-exit {
+    display: none;
+  }
+}

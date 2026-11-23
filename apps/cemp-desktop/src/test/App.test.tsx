@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "../App";
 import type { CempBackendApi } from "../services/tauriApi";
 import type {
@@ -351,16 +351,15 @@ function createMockApi(
 }
 
 describe("CEMP Desktop Stitch UI", () => {
-  it("shows the logo, tool count, and integrations and toggles the server via the dial", async () => {
+  it("shows the logo and tool count and toggles the server via the dial", async () => {
     const api = createMockApi();
     render(<App api={api} />);
+    expect(screen.getByText("Scanning integrations…")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText("2 Tools")).toBeInTheDocument();
     });
     expect(screen.getByRole("img", { name: "Civil Engineering MCP Platform" })).toBeVisible();
-    expect(screen.getByText("AutoCAD")).toBeInTheDocument();
-    expect(screen.getByText("DXF")).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
     await waitFor(() => {
@@ -372,6 +371,50 @@ describe("CEMP Desktop Stitch UI", () => {
     await waitFor(() => {
       expect(screen.getByText("Server Stopped")).toBeInTheDocument();
     });
+  });
+
+  it("keeps a fast scan visible and staggers the installed and missing results", async () => {
+    const api = createMockApi();
+    const report = await api.getIntegrations();
+    const [host, engine] = report.integrations;
+    api.getIntegrations = async () => ({
+      ...report,
+      integrations: [
+        { ...host, installed_on_machine: true, status_code: "WORKER_MISSING" },
+        { ...engine, id: "excel", name: "Microsoft Excel", installed_on_machine: false },
+      ],
+    });
+    vi.useFakeTimers();
+    try {
+      render(<App api={api} />);
+      await act(async () => vi.advanceTimersByTimeAsync(2399));
+      expect(screen.getByText("Scanning integrations…")).toBeInTheDocument();
+      expect(screen.queryByTitle(/Autodesk AutoCAD: Installation detected/)).not.toBeInTheDocument();
+
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      const found = screen.getByTitle(/Autodesk AutoCAD: Installation detected/);
+      const missing = screen.getByTitle(/Microsoft Excel: Installation not detected/);
+      expect(found.querySelector(".lucide-check")).toHaveStyle({ animationDelay: "0ms" });
+      expect(missing.querySelector(".lucide-x")).toHaveStyle({ animationDelay: "75ms" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends the scan if integration discovery fails", async () => {
+    const api = createMockApi();
+    api.getIntegrations = async () => {
+      throw new Error("Detection failed");
+    };
+    vi.useFakeTimers();
+    try {
+      render(<App api={api} />);
+      await act(async () => vi.advanceTimersByTimeAsync(2400));
+      expect(screen.getByText("Integration scan failed.")).toBeVisible();
+      expect(screen.getByText("2 Tools")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows update popup when available and allows declining via Later", async () => {

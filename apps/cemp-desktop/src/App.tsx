@@ -28,6 +28,8 @@ interface AppProps {
   api?: CempBackendApi;
 }
 
+const MIN_INTEGRATION_SCAN_MS = 2400;
+
 type PendingConfirmation =
   | {
       kind: "connect";
@@ -50,7 +52,8 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
   );
   const [catalog, setCatalog] = useState<ToolCatalogResponse | null>(null);
   const [integrations, setIntegrations] =
-    useState<PlatformIntegrationsReport | null>(null);
+    useState<PlatformIntegrationsReport | null | "unavailable">(null);
+  const integrationScan = useRef(0);
   const [profiles, setProfiles] = useState<ProfileOptionInfo[]>([]);
   const [agents, setAgents] = useState<AgentClientInfo[]>([]);
   const [logs, setLogs] = useState<DesktopLogEntry[]>([]);
@@ -116,13 +119,12 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
 
   const loadAll = useCallback(async () => {
     try {
-      const [info, cfg, status, cat, integ, profs, agentList, logList] =
+      const [info, cfg, status, cat, profs, agentList, logList] =
         await Promise.all([
           api.getAppInfo(),
           api.getSettings(),
           api.getServerStatus(),
           api.getToolCatalog(),
-          api.getIntegrations(),
           api.getProfiles(),
           api.detectAgentClients(),
           api.getServerLogs().catch(() => [] as DesktopLogEntry[]),
@@ -131,7 +133,6 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       setSettings(cfg);
       setServerStatus(status);
       setCatalog(cat);
-      setIntegrations(integ);
       setProfiles(profs);
       setAgents(agentList);
       setLogs(logList);
@@ -143,6 +144,23 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const scanIntegrations = useCallback(async () => {
+    const request = ++integrationScan.current;
+    setIntegrations(null);
+    const [report] = await Promise.all([
+      api.getIntegrations().catch(() => "unavailable" as const),
+      new Promise<void>(resolve => window.setTimeout(resolve, MIN_INTEGRATION_SCAN_MS)),
+    ]);
+    if (request === integrationScan.current) setIntegrations(report);
+  }, [api]);
+
+  useEffect(() => {
+    void scanIntegrations();
+    return () => {
+      integrationScan.current += 1;
+    };
+  }, [scanIntegrations]);
 
   // Startup-only update check: if an update is available show dialog; offline errors are swallowed.
   useEffect(() => {
@@ -315,7 +333,9 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
 
         {screen === "home" && (
           <HomeScreen
-            integrations={integrations?.integrations ?? []}
+            integrations={
+              integrations === "unavailable" ? integrations : integrations?.integrations ?? null
+            }
             serverStatus={serverStatus}
             agents={agents}
             logs={logs}
@@ -356,13 +376,12 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onSaveSettings={async (updated) => {
               const saved = await api.updateSettings(updated);
               setSettings(saved);
-              const [cat, integ, agentList] = await Promise.all([
+              void scanIntegrations();
+              const [cat, agentList] = await Promise.all([
                 api.getToolCatalog(),
-                api.getIntegrations(),
                 api.detectAgentClients(),
               ]);
               setCatalog(cat);
-              setIntegrations(integ);
               setAgents(agentList);
             }}
             onRestartServer={handleRestartServer}
