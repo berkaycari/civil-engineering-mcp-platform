@@ -286,7 +286,7 @@ pub async fn check_for_update(
             LogLevel::Info,
             "updater",
             &format!(
-                "Update check skipped (offline): {}",
+                "Update check unavailable: {}",
                 err_reason.as_deref().unwrap_or("unreachable")
             ),
             None,

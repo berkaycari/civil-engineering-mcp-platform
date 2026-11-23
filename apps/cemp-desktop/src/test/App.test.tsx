@@ -473,9 +473,11 @@ describe("CEMP Desktop Stitch UI", () => {
     await waitFor(() => {
       expect(screen.getByText("Update Available")).toBeInTheDocument();
     });
+    expect(api.installUpdate).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
     expect(screen.queryByText("Update Available")).not.toBeInTheDocument();
+    expect(api.installUpdate).not.toHaveBeenCalled();
 
     // App still operates normally after declining
     fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);

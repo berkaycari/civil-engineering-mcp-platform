@@ -344,6 +344,7 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
         .expect("built-in Python worker registry is always valid");
     let py_runtime = py_mgr.inspect_runtime(false).await;
     let py_worker_ready = py_runtime.worker_root_exists;
+    let py_diagnostic = py_runtime.discovery_diagnostics.first();
     let py_version = py_runtime
         .selected_interpreter
         .as_ref()
@@ -359,11 +360,12 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             py_exe.as_deref().unwrap_or("unknown")
         )
     } else {
-        py_runtime
-            .discovery_diagnostics
-            .first()
-            .map(|d| d.message.clone())
-            .unwrap_or_else(|| "Compatible Python 3.10+ interpreter not detected.".to_string())
+        py_diagnostic.map(|d| d.message.clone()).unwrap_or_else(|| {
+            format!(
+                "Compatible Python interpreter ({}) not detected.",
+                py_runtime.supported_version_range
+            )
+        })
     };
 
     let autocad_live_instances = if is_windows {
@@ -726,18 +728,22 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
 
     // 7. Python Engineering Worker Runtime
     {
-        let (status_code, config_req, explanation) = if !py_runtime.available {
-            ("NOT_INSTALLED", true, py_diag_summary.clone())
-        } else if !py_worker_ready {
+        let operational = py_runtime.available && py_runtime.execution_enabled;
+        let (status_code, explanation) = if !py_worker_ready
+            || py_diagnostic
+                .is_some_and(|d| d.code == cemp_python_runtime::codes::ERR_PYTHON_WORKER_NOT_FOUND)
+        {
+            ("WORKER_MISSING", py_diag_summary.clone())
+        } else if !py_runtime.available {
+            ("NOT_INSTALLED", py_diag_summary.clone())
+        } else if !py_runtime.execution_enabled {
             (
-                "WORKER_MISSING",
-                true,
-                "Python interpreter found, but CEMP Python worker scripts (workers/python-runtime) were not located or failed integrity check.".to_string(),
+                "REQUIRES_CONFIGURATION",
+                "Python worker execution is disabled by CEMP_PYTHON_DISABLE_EXECUTION.".to_string(),
             )
         } else {
             (
                 "OPERATIONAL",
-                false,
                 format!(
                     "Isolated Python engineering worker runtime ready (Python {}).",
                     py_version.as_deref().unwrap_or("unknown")
@@ -751,20 +757,25 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             category: "Parametric & Scientific".to_string(),
             profile: McpProfile::Python,
             cemp_supported: true,
-            supported_oses: vec!["windows".to_string(), "macos".to_string(), "linux".to_string()],
+            supported_oses: vec![
+                "windows".to_string(),
+                "macos".to_string(),
+                "linux".to_string(),
+            ],
             os_supported: true,
-            installed_on_machine: py_runtime.available,
+            installed_on_machine: py_runtime.selected_interpreter.is_some(),
             detected_version: py_version.clone(),
             detected_path: py_exe.clone(),
             worker_available: py_worker_ready,
             worker_path: py_runtime.worker_root.clone(),
             runtime_available: py_runtime.available,
             runtime_details: py_diag_summary,
-            connected_and_operational: py_runtime.available && py_worker_ready,
-            configuration_required: config_req,
-            configuration_requirements: vec![
-                "Python 3.10+ interpreter (or packaged portable runtime) and workers/python-runtime".to_string(),
-            ],
+            connected_and_operational: operational,
+            configuration_required: !operational,
+            configuration_requirements: vec![format!(
+                "Python interpreter ({}) and CEMP Python worker files",
+                py_runtime.supported_version_range
+            )],
             status_code: status_code.to_string(),
             explanation,
             related_tool_count: count_tools_for_integration(&catalog, "python_runtime"),

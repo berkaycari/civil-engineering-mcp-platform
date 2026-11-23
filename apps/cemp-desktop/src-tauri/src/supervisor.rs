@@ -498,7 +498,12 @@ impl ServerSupervisor {
         }
         prepare_std_command(cmd.as_std_mut());
 
-        let mut child = match cmd.spawn() {
+        // Windows may spend significant time creating the process before HTTP startup begins.
+        let launch_started = Instant::now();
+        let spawn_result = tokio::task::spawn_blocking(move || cmd.spawn())
+            .await
+            .unwrap_or_else(|err| Err(std::io::Error::other(err)));
+        let mut child = match spawn_result {
             Ok(c) => c,
             Err(e) => {
                 let err_msg = format!("Failed to spawn CEMP server '{}': {e}", bin.path.display());
@@ -512,6 +517,7 @@ impl ServerSupervisor {
                 return Err(err_msg);
             }
         };
+        let launch_elapsed = launch_started.elapsed();
 
         let pid = child.id();
         #[cfg(windows)]
@@ -680,7 +686,11 @@ impl ServerSupervisor {
                 pid.unwrap_or(0),
                 handshake.tool_count
             ),
-            None,
+            Some(format!(
+                "Process creation took {} ms; startup and MCP verification took {} ms after creation",
+                launch_elapsed.as_millis(),
+                launch_started.elapsed().saturating_sub(launch_elapsed).as_millis()
+            )),
         );
 
         self.spawn_exit_monitor().await;

@@ -40,7 +40,8 @@
     "resources": ["staged/**/*"],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/setup.ico"
       }
     },
     "macOS": {

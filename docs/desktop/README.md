@@ -20,8 +20,8 @@ CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520
 
 - **Startup check:** On launch, `updater::check` queries `https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest/download/latest.json`. The automatic check runs again on the next launch. Settings also provides a manual check.
 - **Private releases:** The current client requests this endpoint without GitHub credentials. Installers from a private release can be downloaded manually by repository readers. Automatic updates require a feed and signed assets accessible to the installed client and a release version higher than that client's version.
-- **Optional prompt:** When a newer version exists, a bottom sheet (`Update available`) lets the user choose **Later** (continue on current version; prompts again next launch) or **Update now**.
-- **Offline-safe:** Any network, DNS, or HTTP error is caught in Rust, logged once as `INFO updater "Update check skipped (offline): ..."`, and never blocks or errors the UI.
+- **Optional prompt:** When the feed returns a newer version, `Update available` offers **Later** or **Update now**. A startup check reads release metadata. Only **Update now** downloads and installs the update. **Later** keeps the current version and the prompt can appear again at the next launch.
+- **Unavailable feed:** Network, DNS, and HTTP errors are logged as `INFO updater "Update check unavailable: ..."`. The desktop and local MCP server continue to work.
 - **Safe Windows upgrade:** Before `download_and_install` runs, `updater::install` stops the supervised `cemp-mcp` process (`supervisor.stop()`) to avoid Windows file locks on `staged/bin/cemp-mcp.exe`, verifies the minisign signature, emits download progress, and restarts the app.
 
 ---
@@ -29,6 +29,8 @@ CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520
 ## 3. Release Signing & Publishing
 
 Updates are verified against an embedded **minisign** public key in `apps/cemp-desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+
+Windows publisher verification uses Authenticode. Configure [Tauri Windows code signing](https://v2.tauri.app/distribute/sign/windows/) with a trusted publisher identity to sign future Windows installers. Microsoft Defender SmartScreen also evaluates download reputation and may warn on a newly signed installer.
 
 ### Generate signing keys (one-time)
 ```powershell
@@ -47,6 +49,10 @@ Add these repository secrets before running `.github/workflows/desktop-release.y
 2. Verify CI and build a clean Windows package with the AutoCAD and SAP2000 workers. Smoke-test the installer and server startup. For automatic updates, verify a signed update from an older installation over the intended distribution channel.
 3. Commit on `main` and push tag `cemp-vX.Y.Z`.
 4. Wait for `.github/workflows/desktop-release.yml` to build the bundles, signatures, and `latest.json` into a draft. Verify the assets before publishing and check feed access from the intended clients.
+
+For standard Windows x64 installation, download the asset ending in `x64-setup.exe`. GitHub automatically includes the tag's source ZIP and tarball; installers are listed separately.
+
+The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** badge (`icons/setup.ico`). The installed application uses the standard square icon.
 
 ---
 
@@ -83,3 +89,5 @@ npx tauri build --bundles nsis
 ```
 
 Proprietary external software (AutoCAD, RFEM 6, SAP2000, Microsoft Excel, Primavera P6) is never bundled and must be installed and licensed by the user on supported platforms.
+
+The Python integration verifies a supported Python 3.12 or 3.13 interpreter and the packaged Python worker files. Windows bundles stage those files in `staged/workers/python-runtime`. The shipped worker scripts use an existing Python installation.
