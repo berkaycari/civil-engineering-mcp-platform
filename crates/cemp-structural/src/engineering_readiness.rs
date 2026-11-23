@@ -578,6 +578,16 @@ pub fn audit_physical_topology(
         }
     }
 
+    for group in &ext.rigid_body_node_groups {
+        for pair in group.windows(2) {
+            if let (Some(&a), Some(&b)) =
+                (node_idx_by_id.get(&pair[0]), node_idx_by_id.get(&pair[1]))
+            {
+                raw_dsu.union(a, b);
+            }
+        }
+    }
+
     let mut surface_axis_mismatches = Vec::new();
     for sf in &ext.surfaces {
         for win in sf.boundary_node_ids.windows(2) {

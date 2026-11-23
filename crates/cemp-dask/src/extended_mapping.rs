@@ -109,7 +109,7 @@ pub struct DaskExtendedConversionOptions {
     /// Material constitutive overrides keyed by DASK material name (e.g. `"balsa"`).
     #[serde(default)]
     pub orthotropic_materials: BTreeMap<String, DaskOrthotropicMaterialOverride>,
-    /// Optional explicit floor plate thickness in meters when `floorPlates` lacks `thicknessMm`.
+    /// Explicit structural floor opt-in and thickness in meters. Without it, floorPlates are architectural contours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_plate_thickness_m: Option<f64>,
     /// Provenance attached to `floor_plate_thickness_m`.
@@ -301,6 +301,37 @@ pub fn convert_dask_intermediate_to_extended(
 
     let inter = &base_output.intermediate_model;
     let mut base_model = base_output.partial_structural_model.clone();
+    let rod_stations = crate::analysis_inputs::rod_stations(inter, &base_output.entity_id_map)?;
+    let structural_floors = options.floor_plate_thickness_m.is_some();
+    if !structural_floors {
+        let retained_nodes: BTreeSet<_> = base_model
+            .lines
+            .iter()
+            .flat_map(|line| line.node_ids.iter().copied())
+            .chain(rod_stations.values().flatten().map(|(node, _)| *node))
+            .chain(
+                inter
+                    .wall_panels
+                    .iter()
+                    .chain(&inter.gusset_panels)
+                    .flat_map(|panel| panel.polygon_node_cemp_ids.iter().copied()),
+            )
+            .collect();
+        let contour_nodes: BTreeSet<_> = inter
+            .floor_plates
+            .iter()
+            .flat_map(|floor| &floor.polygon_node_ids)
+            .filter_map(|node| {
+                base_output
+                    .entity_id_map
+                    .get_cemp_id(DaskEntityKind::Node, node)
+            })
+            .collect();
+        base_model
+            .nodes
+            .retain(|node| !contour_nodes.contains(&node.id) || retained_nodes.contains(&node.id));
+    }
+
     let mut provenance_records: Vec<PropertyProvenanceRecord> = base_output
         .provenance_records
         .iter()
@@ -346,7 +377,7 @@ pub fn convert_dask_intermediate_to_extended(
     for p in &inter.gusset_panels {
         surface_keys.push(format!("panel:{}", p.dask_id));
     }
-    for fp in &inter.floor_plates {
+    for fp in inter.floor_plates.iter().filter(|_| structural_floors) {
         surface_keys.push(format!("floor:{}", fp.id));
     }
 
@@ -356,7 +387,9 @@ pub fn convert_dask_intermediate_to_extended(
         .map(|gd| {
             gd.openings
                 .iter()
-                .filter(|op| options.coplanar_opening_polygons.contains_key(&op.dask_id))
+                .filter(|op| {
+                    structural_floors && options.coplanar_opening_polygons.contains_key(&op.dask_id)
+                })
                 .map(|op| op.dask_id.clone())
                 .collect()
         })
@@ -426,15 +459,81 @@ pub fn convert_dask_intermediate_to_extended(
     // First build preliminary semi-rigid joint specs keyed by canonical ID string.
     let mut pending_joints = Vec::new();
     for joint in &inter.joints {
-        if joint.kind == "other" {
+        if joint.extra_fields.contains_key("rigidNodePairs")
+            || joint.extra_fields.contains_key("rigidOffsetNodePairs")
+        {
+            if options
+                .joint_stiffness_overrides
+                .contains_key(&joint.dask_id)
+            {
+                return Err(DaskError::InvalidValue {
+                    entity: "joint",
+                    id: joint.dask_id.clone(),
+                    field: "rigidNodePairs".into(),
+                    reason: "Conflicting rigid contact and calibrated spring assignments".into(),
+                });
+            }
+            entity_dispositions.push(EntityConversionRecord {
+                entity_kind: DaskEntityKind::Joint,
+                dask_id: joint.dask_id.clone(),
+                cemp_id: Some(joint.cemp_id),
+                target_cemp_refs: vec![],
+                status: EntityDispositionStatus::Complete,
+                reason: "Explicit rigid contact mapped to solver connectivity".into(),
+            });
+            continue;
+        }
+        if joint.kind == "other"
+            && !options
+                .joint_stiffness_overrides
+                .contains_key(&joint.dask_id)
+        {
             entity_dispositions.push(EntityConversionRecord {
                 entity_kind: DaskEntityKind::Joint,
                 dask_id: joint.dask_id.clone(),
                 cemp_id: Some(joint.cemp_id),
                 target_cemp_refs: vec![format!("intermediate.joint:{}", joint.cemp_id)],
-                status: EntityDispositionStatus::Complete,
-                reason: "Architectural 'other' joint note preserved without phantom spring element"
-                    .into(),
+                status: if joint.part_dask_ids.len() >= 2 {
+                    provenance_records.push(PropertyProvenanceRecord {
+                        entity_type: "joint".into(),
+                        entity_id: Some(joint.cemp_id),
+                        property_name: "contact_connection".into(),
+                        status: InputProvenanceStatus::Unknown,
+                        critical: true,
+                        source_reference: Some(format!("dask:joint:{}", joint.dask_id)),
+                        note: Some(
+                            "Multiple parts listed without an explicit rigid contact mapping"
+                                .into(),
+                        ),
+                    });
+                    EntityDispositionStatus::Partial
+                } else {
+                    EntityDispositionStatus::Complete
+                },
+                reason: "Joint retained without an explicit analysis connection".into(),
+            });
+            continue;
+        }
+        if !options
+            .joint_stiffness_overrides
+            .contains_key(&joint.dask_id)
+        {
+            provenance_records.push(PropertyProvenanceRecord {
+                entity_type: "joint".into(),
+                entity_id: Some(joint.cemp_id),
+                property_name: "contact_connection".into(),
+                status: InputProvenanceStatus::Unknown,
+                critical: true,
+                source_reference: Some(format!("dask:joint:{}", joint.dask_id)),
+                note: Some("Explicit rigid contact or measured stiffness required".into()),
+            });
+            entity_dispositions.push(EntityConversionRecord {
+                entity_kind: DaskEntityKind::Joint,
+                dask_id: joint.dask_id.clone(),
+                cemp_id: Some(joint.cemp_id),
+                target_cemp_refs: vec![],
+                status: EntityDispositionStatus::Partial,
+                reason: "Unresolved contact retained without an assumed spring".into(),
             });
             continue;
         }
@@ -543,6 +642,7 @@ pub fn convert_dask_intermediate_to_extended(
         &base_model,
         &base_output.entity_id_map,
         options,
+        &rod_stations,
         &mut provenance_records,
         &mut diagnostics,
     )?;
@@ -766,7 +866,7 @@ pub fn convert_dask_intermediate_to_extended(
         surfaces.push(surf);
     }
 
-    let floor_tid = if !inter.floor_plates.is_empty() {
+    let floor_tid = if structural_floors && !inter.floor_plates.is_empty() {
         Some(lookup_ext(
             &id_map,
             DaskEntityKind::SurfaceThickness,
@@ -780,6 +880,30 @@ pub fn convert_dask_intermediate_to_extended(
     let mut architectural_clearance_opening_count = 0usize;
 
     for fp in &inter.floor_plates {
+        if !structural_floors {
+            entity_dispositions.push(EntityConversionRecord {
+                entity_kind: DaskEntityKind::FloorPlate,
+                dask_id: fp.id.clone(),
+                cemp_id: None,
+                target_cemp_refs: vec![],
+                status: EntityDispositionStatus::Complete,
+                reason: "Architectural floor contour retained in the intermediate model".into(),
+            });
+            if let Some(openings) = openings_by_floor.get(&fp.id) {
+                for opening in openings {
+                    architectural_clearance_opening_count += 1;
+                    entity_dispositions.push(EntityConversionRecord {
+                        entity_kind: DaskEntityKind::AccessOpening,
+                        dask_id: opening.dask_id.clone(),
+                        cemp_id: Some(opening.cemp_id),
+                        target_cemp_refs: vec![],
+                        status: EntityDispositionStatus::Complete,
+                        reason: "Architectural clearance retained in the intermediate model".into(),
+                    });
+                }
+            }
+            continue;
+        }
         let surf_key = format!("floor:{}", fp.id);
         let surf_id = lookup_ext(&id_map, DaskEntityKind::StructuralSurface, &surf_key)?;
         let mut poly_cemp = Vec::with_capacity(fp.polygon_node_ids.len());
@@ -960,29 +1084,14 @@ pub fn convert_dask_intermediate_to_extended(
             )?);
         }
 
-        let (rot_k, axial_k, j_prov, src_ref) =
-            if let Some(ov) = options.joint_stiffness_overrides.get(&dask_joint.dask_id) {
-                (
-                    ov.rotational_stiffness_nm_rad,
-                    ov.axial_translational_stiffness_n_m,
-                    ov.provenance,
-                    ov.source_reference
-                        .clone()
-                        .unwrap_or_else(|| format!("dask:joint:{}", dask_joint.dask_id)),
-                )
-            } else {
-                let base_status = if dask_joint.behavior_record_ids.is_empty() {
-                    InputProvenanceStatus::Unknown
-                } else {
-                    InputProvenanceStatus::Estimated
-                };
-                (
-                    options.default_semi_rigid_rotational_stiffness_nm_rad,
-                    None,
-                    base_status,
-                    format!("dask:joint:{}", dask_joint.dask_id),
-                )
-            };
+        let override_data = &options.joint_stiffness_overrides[&dask_joint.dask_id];
+        let rot_k = override_data.rotational_stiffness_nm_rad;
+        let axial_k = override_data.axial_translational_stiffness_n_m;
+        let j_prov = override_data.provenance;
+        let src_ref = override_data
+            .source_reference
+            .clone()
+            .unwrap_or_else(|| format!("dask:joint:{}", dask_joint.dask_id));
 
         let trans_behavior = match axial_k {
             Some(k) => TranslationalDofBehavior::Spring(TranslationalStiffnessNM::new(k)),
@@ -1260,13 +1369,30 @@ pub fn convert_dask_intermediate_to_extended(
         ),
     }];
 
+    let expected_axis = crate::analysis_inputs::bridge_excitation_axis(inter)?;
+    for (case, input) in [
+        ("KYH1", options.kyh1.as_ref()),
+        ("KYH2", options.kyh2.as_ref()),
+    ] {
+        if let (Some(expected), Some(input)) = (expected_axis, input) {
+            if input.direction != expected {
+                return Err(DaskError::InvalidValue {
+                    entity: "accelerogram",
+                    id: case.into(),
+                    field: "direction".into(),
+                    reason: format!("Bridge-parallel excitation requires {expected:?}"),
+                });
+            }
+        }
+    }
+    let placeholder_axis = expected_axis.unwrap_or(ExcitationAxis::GlobalX);
     let kyh1_id = lookup_ext(&id_map, DaskEntityKind::Accelerogram, "KYH1")?;
     let kyh2_id = lookup_ext(&id_map, DaskEntityKind::Accelerogram, "KYH2")?;
 
     let (kyh1_th, kyh1_dir, kyh1_scale) = build_accelerogram(
         kyh1_id,
         "KYH1",
-        ExcitationAxis::GlobalX,
+        placeholder_axis,
         options.kyh1.as_ref(),
         &mut provenance_records,
         &mut diagnostics,
@@ -1274,7 +1400,7 @@ pub fn convert_dask_intermediate_to_extended(
     let (kyh2_th, kyh2_dir, kyh2_scale) = build_accelerogram(
         kyh2_id,
         "KYH2",
-        ExcitationAxis::GlobalY,
+        placeholder_axis,
         options.kyh2.as_ref(),
         &mut provenance_records,
         &mut diagnostics,
@@ -1395,7 +1521,7 @@ pub fn convert_dask_intermediate_to_extended(
         inter.scenario_id
     ));
 
-    let extended_model = ExtendedStructuralModel {
+    let mut extended_model = ExtendedStructuralModel {
         base: base_model,
         orthotropic_materials,
         surface_thicknesses,
@@ -1403,6 +1529,7 @@ pub fn convert_dask_intermediate_to_extended(
         line_supports,
         semi_rigid_joints,
         nodal_masses,
+        nodal_mass_includes_elements: true,
         load_to_mass_conversions,
         damping_definitions,
         modal_analysis_settings,
@@ -1411,6 +1538,39 @@ pub fn convert_dask_intermediate_to_extended(
         time_history_cases,
         ..Default::default()
     };
+
+    let segment_members = crate::analysis_inputs::split_rods(&rod_stations, &mut extended_model);
+    for entry in &mut entity_dispositions {
+        if entry.entity_kind != DaskEntityKind::RodPart {
+            continue;
+        }
+        let member = id_map.get_cemp_id(DaskEntityKind::StructuralMember, &entry.dask_id);
+        if let Some(segments) = member.and_then(|id| segment_members.get(&id)) {
+            entry
+                .target_cemp_refs
+                .extend(segments.iter().skip(1).map(|id| format!("member:{id}")));
+        }
+    }
+    let aliases = crate::analysis_inputs::apply_rigid_contacts(
+        inter,
+        &id_map,
+        &mut extended_model,
+        &rod_stations,
+    )?;
+    let active_nodes: BTreeSet<_> = extended_model.base.nodes.iter().map(|n| n.id).collect();
+    for entry in &mut entity_dispositions {
+        if entry.entity_kind == DaskEntityKind::Node {
+            if let Some(target) = entry.cemp_id.and_then(|id| aliases.get(&id)) {
+                entry.target_cemp_refs = vec![format!("node:{target}")];
+                entry.reason =
+                    "Source node shares an analysis node through explicit rigid contact".into();
+            } else if entry.cemp_id.is_some_and(|id| !active_nodes.contains(&id)) {
+                entry.target_cemp_refs.clear();
+                entry.reason =
+                    "Architectural contour node retained in the intermediate model".into();
+            }
+        }
+    }
 
     extended_model
         .validate()
@@ -1445,7 +1605,12 @@ pub fn convert_dask_intermediate_to_extended(
         floor_surface_count,
         surface_opening_count,
         architectural_clearance_opening_count,
-        base_supported_node_count: base_node_ids.len(),
+        base_supported_node_count: extended_model
+            .base
+            .nodal_supports
+            .iter()
+            .map(|s| s.node_ids.len())
+            .sum(),
         line_support_count: ext_summary.line_support_count,
         semi_rigid_joint_count: ext_summary.semi_rigid_joint_count,
         nodal_mass_count: ext_summary.nodal_mass_count,
@@ -1474,6 +1639,23 @@ pub fn convert_dask_intermediate_to_extended(
 }
 
 fn validate_options(options: &DaskExtendedConversionOptions) -> Result<(), DaskError> {
+    for (field, value) in [
+        ("floor_plate_thickness_m", options.floor_plate_thickness_m),
+        (
+            "fallback_volume_density_kg_m3",
+            options.fallback_volume_density_kg_m3.map(|(rho, _)| rho),
+        ),
+    ] {
+        if value.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+            return Err(DaskError::InvalidValue {
+                entity: "options",
+                id: field.into(),
+                field: field.into(),
+                reason: "must be finite and positive".into(),
+            });
+        }
+    }
+
     if !options.damping_ratio.is_finite()
         || options.damping_ratio < 0.0
         || options.damping_ratio >= 1.0
@@ -1537,56 +1719,16 @@ fn collect_surface_thickness_keys(
         keys.insert(format!("panel_mm:{:.6}", t_mm_canonical(t_m)));
     }
 
-    let (floor_t_m, floor_status, floor_src) = if !inter.floor_plates.is_empty() {
-        keys.insert("floor_default".to_string());
-        if let Some(t_m) = options.floor_plate_thickness_m {
-            if !t_m.is_finite() || t_m <= 0.0 {
-                return Err(DaskError::InvalidValue {
-                    entity: "options",
-                    id: "floor_plate_thickness_m".into(),
-                    field: "floor_plate_thickness_m".into(),
-                    reason: "must be finite positive".into(),
-                });
-            }
+    let (floor_t_m, floor_status, floor_src) = match options.floor_plate_thickness_m {
+        Some(thickness) if !inter.floor_plates.is_empty() => {
+            keys.insert("floor_default".to_string());
             (
-                t_m,
+                thickness,
                 options.floor_plate_thickness_provenance,
                 "options:floor_plate_thickness_m".into(),
             )
-        } else {
-            let mut sheet_thicknesses: Vec<(String, f64)> = inter
-                .stocks
-                .iter()
-                .filter(|s| s.kind.eq_ignore_ascii_case("sheet"))
-                .map(|s| (s.dask_id.clone(), s.thickness_m.value()))
-                .collect();
-            if let Some((sid, t0)) = sheet_thicknesses.pop() {
-                if sheet_thicknesses
-                    .iter()
-                    .all(|(_, t)| (*t - t0).abs() <= 1.0e-6)
-                {
-                    (
-                        t0,
-                        InputProvenanceStatus::Assumed,
-                        format!("dask:stock:{sid} (uniform sheet thickness)"),
-                    )
-                } else {
-                    (
-                        0.003,
-                        InputProvenanceStatus::Unknown,
-                        "nominal:3mm_sheet_fallback".into(),
-                    )
-                }
-            } else {
-                (
-                    0.003,
-                    InputProvenanceStatus::Unknown,
-                    "nominal:3mm_sheet_fallback".into(),
-                )
-            }
         }
-    } else {
-        (0.003, InputProvenanceStatus::Unknown, "unused".into())
+        _ => (0.0, InputProvenanceStatus::Unknown, "unused".into()),
     };
 
     Ok((
@@ -1702,7 +1844,9 @@ fn build_orthotropic_material(
     }
 
     // Nominal thermodynamic reference balsa values flagged Unknown so missing test data is never obscured.
-    let rho = 150.0;
+    let (rho, density_provenance) = options
+        .fallback_volume_density_kg_m3
+        .unwrap_or((160.0, InputProvenanceStatus::Estimated));
     let e1 = 3.2e9;
     (
         StructuralOrthotropicMaterial {
@@ -1725,9 +1869,10 @@ fn build_orthotropic_material(
             perpendicular_strength: None,
             shear_strength: None,
             provenance: Some(InputProvenanceStatus::Unknown),
-            property_provenance: Some(OrthotropicPropertyProvenance::uniform(
-                InputProvenanceStatus::Unknown,
-            )),
+            property_provenance: Some(OrthotropicPropertyProvenance {
+                density: density_provenance,
+                ..OrthotropicPropertyProvenance::uniform(InputProvenanceStatus::Unknown)
+            }),
             comment: Some(format!(
                 "PROVISIONAL_UNMEASURED_ORTHOTROPIC dask_material={mat_name}; requires coupon measurement"
             )),
@@ -1890,6 +2035,7 @@ fn accumulate_nodal_masses(
     base_model: &cemp_structural::StructuralModel,
     id_map: &DaskEntityIdMap,
     options: &DaskExtendedConversionOptions,
+    rod_stations: &BTreeMap<u32, Vec<(u32, f64)>>,
     provenance_records: &mut Vec<PropertyProvenanceRecord>,
     diagnostics: &mut Vec<DaskDiagnostic>,
 ) -> Result<MassAccumulationReport, DaskError> {
@@ -1983,6 +2129,7 @@ fn accumulate_nodal_masses(
         .or_else(|| {
             options
                 .fallback_volume_density_kg_m3
+                .or(Some((160.0, InputProvenanceStatus::Estimated)))
                 .and_then(|(rho, prov)| {
                     let len_m = rod.cut_length_m.map(|l| l.value()).unwrap_or_else(|| {
                         let pa = node_coords[&rod.node_a_cemp_id];
@@ -2004,13 +2151,26 @@ fn accumulate_nodal_masses(
 
         if let Some((m_kg, prov, label)) = resolved {
             total_source_mass_kg += m_kg;
-            add_to_nodes(
-                &mut by_node,
-                &[rod.node_a_cemp_id, rod.node_b_cemp_id],
-                m_kg,
-                prov,
-                &label,
-            );
+            if let Some(stations) = rod_stations.get(&rod.cemp_member_id) {
+                for pair in stations.windows(2) {
+                    let segment_mass = m_kg * (pair[1].1 - pair[0].1);
+                    add_to_nodes(
+                        &mut by_node,
+                        &[pair[0].0, pair[1].0],
+                        segment_mass,
+                        prov,
+                        &label,
+                    );
+                }
+            } else {
+                add_to_nodes(
+                    &mut by_node,
+                    &[rod.node_a_cemp_id, rod.node_b_cemp_id],
+                    m_kg,
+                    prov,
+                    &label,
+                );
+            }
         } else {
             unmassed_rods += 1;
         }
@@ -2056,6 +2216,7 @@ fn accumulate_nodal_masses(
         .or_else(|| {
             options
                 .fallback_volume_density_kg_m3
+                .or(Some((160.0, InputProvenanceStatus::Estimated)))
                 .and_then(|(rho, prov)| {
                     let t_m = panel.thickness_m?.value();
                     let (area_m2, _) =
@@ -2091,6 +2252,7 @@ fn accumulate_nodal_masses(
                 .node_dask_ids
                 .iter()
                 .filter_map(|nid| id_map.get_cemp_id(DaskEntityKind::Node, nid))
+                .filter(|nid| node_coords.contains_key(nid))
                 .collect();
             if !target_nodes.is_empty() {
                 total_source_mass_kg += m_kg;
@@ -2099,31 +2261,81 @@ fn accumulate_nodal_masses(
         }
     }
 
-    // Hardware boxes (weight rods / roof plates when supplied with explicit overrides or floor overrides)
-    if let Some(gd) = &inter.geometry_details {
-        for hw in &gd.hardware {
-            if let Some((m_kg, prov)) = options.hardware_mass_overrides_kg.get(&hw.dask_id) {
-                let target_pt = [
-                    hw.center_m[0].value(),
-                    hw.center_m[1].value(),
-                    hw.center_m[2].value(),
-                ];
-                if let Some(nearest) = find_nearest_node_id(&node_coords, target_pt) {
-                    total_source_mass_kg += *m_kg;
-                    add_to_nodes(
-                        &mut by_node,
-                        &[nearest],
-                        *m_kg,
-                        *prov,
-                        &format!("{}:hardware_override", hw.dask_id),
-                    );
-                }
+    if let Some(geometry) = &inter.geometry_details {
+        for hw in &geometry.hardware {
+            let Some(&(mass, status)) = options.hardware_mass_overrides_kg.get(&hw.dask_id) else {
+                provenance_records.push(PropertyProvenanceRecord {
+                    entity_type: "hardware".into(),
+                    entity_id: hw.cemp_id,
+                    property_name: "hardware_mass".into(),
+                    status: InputProvenanceStatus::Unknown,
+                    critical: true,
+                    source_reference: Some(format!("dask:hardware:{}", hw.dask_id)),
+                    note: Some(
+                        "Provide the assembled hardware mass for this test configuration".into(),
+                    ),
+                });
+                continue;
+            };
+            let invalid = |reason: String| DaskError::InvalidValue {
+                entity: "hardware",
+                id: hw.dask_id.clone(),
+                field: "massAttachmentFractions".into(),
+                reason,
+            };
+            if !mass.is_finite() || mass <= 0.0 {
+                return Err(invalid(
+                    "Installed hardware requires a finite positive mass".into(),
+                ));
             }
+            let fractions: BTreeMap<String, f64> = serde_json::from_value(
+                hw.extra_fields.get("massAttachmentFractions").cloned()
+                    .ok_or_else(|| invalid("Explicit structural attachments are required for a positive hardware mass".into()))?
+            ).map_err(|e| invalid(e.to_string()))?;
+            let sum: f64 = fractions.values().sum();
+            if fractions.values().any(|f| !f.is_finite() || *f <= 0.0) || (sum - 1.0).abs() > 1e-9 {
+                return Err(invalid(
+                    "Positive attachment fractions must sum to 1".into(),
+                ));
+            }
+            let mut centroid = [0.0; 3];
+            for (source, fraction) in fractions {
+                let node = id_map
+                    .get_cemp_id(DaskEntityKind::Node, &source)
+                    .filter(|id| node_coords.contains_key(id))
+                    .ok_or_else(|| invalid(format!("'{source}' is not an active analysis node")))?;
+                for (axis, coordinate) in centroid.iter_mut().enumerate() {
+                    *coordinate += node_coords[&node][axis] * fraction / sum;
+                }
+                add_to_nodes(
+                    &mut by_node,
+                    &[node],
+                    mass * fraction / sum,
+                    status,
+                    &format!("{}:hardware_override", hw.dask_id),
+                );
+            }
+            // An eccentric center must be represented by an explicit reference node
+            // and rigid offset; silently translating inertia changes the modal model.
+            if centroid
+                .iter()
+                .zip(hw.center_m)
+                .any(|(x, center)| (x - center.value()).abs() > 1.0e-6)
+            {
+                return Err(invalid(
+                    "Attachment fractions must reproduce the documented hardware center".into(),
+                ));
+            }
+            total_source_mass_kg += mass;
         }
     }
 
     // Explicit floor-plate mass overrides when provided
-    for fp in &inter.floor_plates {
+    for fp in inter
+        .floor_plates
+        .iter()
+        .filter(|_| options.floor_plate_thickness_m.is_some())
+    {
         if let Some((m_kg, prov)) = options.part_mass_overrides_kg.get(&fp.id) {
             let poly: Vec<u32> = fp
                 .polygon_node_ids
@@ -2188,21 +2400,6 @@ fn accumulate_nodal_masses(
         by_node,
         total_source_mass_kg,
     })
-}
-
-fn find_nearest_node_id(node_coords: &BTreeMap<u32, [f64; 3]>, target_m: [f64; 3]) -> Option<u32> {
-    let mut best: Option<(u32, f64)> = None;
-    for (&nid, pt) in node_coords {
-        let dx = pt[0] - target_m[0];
-        let dy = pt[1] - target_m[1];
-        let dz = pt[2] - target_m[2];
-        let d2 = dx * dx + dy * dy + dz * dz;
-        match best {
-            Some((_, best_d2)) if d2 >= best_d2 => {}
-            _ => best = Some((nid, d2)),
-        }
-    }
-    best.map(|(nid, _)| nid)
 }
 
 fn build_accelerogram(

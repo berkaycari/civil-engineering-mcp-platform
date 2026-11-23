@@ -189,7 +189,7 @@ pub fn cross_check_dask_source_vs_extended(
         && modeled_total_translational_mass_kg < 1.0
     {
         Some(format!(
-            "{} competition hardware boxes (roof steel/ply plates, threaded weight rods, accelerometer block; typically ~3.5+ kg) appear in geometryDetails.hardware, while ExtendedStructuralModel.nodal_masses sums to only {:.4} kg (balsa panels only).",
+            "{} competition hardware boxes appear in geometryDetails.hardware, while ExtendedStructuralModel.nodal_masses sums to only {:.4} kg. Verify the hardware mass inventory for the active test configuration.",
             hardware_items.len(),
             modeled_total_translational_mass_kg
         ))
@@ -212,13 +212,7 @@ pub fn cross_check_dask_source_vs_extended(
         }
         let span_x = (max_x - min_x).max(0.0);
         let span_y = (max_y - min_y).max(0.0);
-        let inferred = if span_x > span_y * 1.15 {
-            Some(ExcitationAxis::GlobalX)
-        } else if span_y > span_x * 1.15 {
-            Some(ExcitationAxis::GlobalY)
-        } else {
-            None
-        };
+        let inferred = crate::analysis_inputs::span_axis(span_x, span_y);
         DaskBridgeAxisInference {
             bridge_part_count,
             inferred_span_axis: inferred,

@@ -10,6 +10,10 @@
   - [`earthquake-record-validation-report.md`](earthquake-record-validation-report.md)
   - [`earthquake-acquisition-register.json`](earthquake-acquisition-register.json)
 
+## Design baseline for the next revision (2026-11-23)
+
+Use architectural floor contours, explicitly attested rigid glue contacts, a six-DOF fixed base, and estimated 160 kg/m³ balsa density. Preserve the separate bridge pieces. R05 has 56 gusset plates arranged in 28 two-sided sets, and 12 assembled weight sets across both towers. The roof mass for KYH1/KYH2 is nominally 1.10 kg per tower. Use bridge-parallel GlobalX in the R05 layout. Actual hardware attachments, as-built geometry, material and joint measurements, verified earthquake records, and numerical readback remain required for engineering acceptance.
+
 ---
 
 ## 1. Existing Documented Design Assumptions (Not Unknown)

@@ -234,6 +234,7 @@ fn synthetic_dask_1_3_json(wall_approved: bool) -> String {
             "hardware": [
                 {
                     "id": "ROOF-WEIGHT",
+                    "massAttachmentFractions": { "T00": 0.5, "T11": 0.5 },
                     "role": "weight-rod",
                     "tower": "A",
                     "levelId": "L1",
@@ -379,9 +380,9 @@ fn test_default_unmeasured_mapping_honestly_flags_unknown_provenance_and_validat
     assert!(out.summary.critical_unmeasured_property_count >= 3);
     assert_eq!(out.summary.wall_surface_count, 1);
     assert_eq!(out.summary.gusset_surface_count, 1);
-    assert_eq!(out.summary.floor_surface_count, 1);
+    assert_eq!(out.summary.floor_surface_count, 0);
     assert_eq!(out.summary.line_support_count, 1);
-    assert_eq!(out.summary.semi_rigid_joint_count, 2);
+    assert_eq!(out.summary.semi_rigid_joint_count, 0);
     assert_eq!(out.summary.accelerogram_count, 2);
     assert_eq!(out.summary.time_history_case_count, 2);
 
@@ -394,7 +395,7 @@ fn test_default_unmeasured_mapping_honestly_flags_unknown_provenance_and_validat
         .accelerograms
         .iter()
         .all(|a| a.provenance == InputProvenanceStatus::Unknown));
-    assert!(!out.unsupported_notices.is_empty());
+    assert_eq!(out.intermediate_model.floor_plates.len(), 1);
 }
 
 #[test]
@@ -564,16 +565,160 @@ fn test_real_dask_workspace_extended_mapping_read_only_when_present() {
             out.summary.wall_surface_count + out.summary.gusset_surface_count,
             expected_panels
         );
-        assert_eq!(out.summary.floor_surface_count, expected_floors);
+        assert_eq!(out.summary.floor_surface_count, 0);
+        assert_eq!(out.intermediate_model.floor_plates.len(), expected_floors);
         assert!(out.summary.mass_conservation_residual_kg < 1.0e-12);
         assert!(out.summary.critical_unmeasured_property_count > 0);
         if rel.ends_with("Orgu_Avlu_R04_Model.json") {
             assert_eq!(out.summary.wall_surface_count, 16);
             assert_eq!(out.summary.gusset_surface_count, 56);
-            assert_eq!(out.summary.floor_surface_count, 44);
-            assert_eq!(out.extended_model.surfaces.len(), 116);
+            assert_eq!(out.summary.floor_surface_count, 0);
+            assert_eq!(out.extended_model.surfaces.len(), 72);
             assert_eq!(out.summary.base_supported_node_count, 52);
             assert!(out.summary.total_distributed_nodal_mass_kg > 0.0);
         }
     }
+}
+
+#[test]
+fn explicit_rigid_contacts_preserve_source_ids_and_reject_eccentric_merges() {
+    let mut document: serde_json::Value =
+        serde_json::from_str(&synthetic_dask_1_3_json(false)).unwrap();
+    document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "id": "BASE-COPY", "position": [0, 0, 0] }));
+    document["parts"][0]["nodeA"] = serde_json::json!("BASE-COPY");
+    document["joints"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "J-RIGID",
+            "kind": "other",
+            "partIds": ["BASE-SILL", "C01"],
+            "nodeIds": ["N00", "BASE-COPY"],
+        "adhesiveMass": { "basis": "unknown" },
+            "rigidNodePairs": [["N00", "BASE-COPY"]]
+        }));
+    let options = DaskExtendedConversionOptions::default();
+    let output = parse_and_convert_dask_to_extended_str(&document.to_string(), &options).unwrap();
+    let ids = &output.entity_id_map;
+    let a = ids.get_cemp_id(DaskEntityKind::Node, "N00").unwrap();
+    let b = ids.get_cemp_id(DaskEntityKind::Node, "BASE-COPY").unwrap();
+    let lines = &output.extended_model.base.lines;
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.node_ids.contains(&a.min(b)))
+            .count(),
+        2
+    );
+    assert!(!output
+        .extended_model
+        .base
+        .nodes
+        .iter()
+        .any(|node| node.id == a.max(b)));
+    assert_eq!(output.summary.semi_rigid_joint_count, 0);
+
+    let last = document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    last["position"][0] = serde_json::json!(3);
+    let error =
+        parse_and_convert_dask_to_extended_str(&document.to_string(), &options).unwrap_err();
+    assert!(error.to_string().contains("eccentric connection"));
+    let joint = document["joints"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    joint["rigidOffsetNodePairs"] = joint
+        .as_object_mut()
+        .unwrap()
+        .remove("rigidNodePairs")
+        .unwrap();
+    let offset = parse_and_convert_dask_to_extended_str(&document.to_string(), &options).unwrap();
+    assert_eq!(
+        offset.extended_model.rigid_body_node_groups,
+        vec![vec![a.min(b), a.max(b)]]
+    );
+}
+
+#[test]
+fn weight_overrides_require_attachment_fractions() {
+    let mut document: serde_json::Value =
+        serde_json::from_str(&synthetic_dask_1_3_json(true)).unwrap();
+    document["geometryDetails"]["hardware"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("massAttachmentFractions");
+    let error = parse_and_convert_dask_to_extended_str(&document.to_string(), &measured_options())
+        .unwrap_err();
+    assert!(error.to_string().contains("massAttachmentFractions"));
+}
+
+#[test]
+fn explicit_station_splits_a_rod_without_changing_physical_mass() {
+    let json = synthetic_dask_1_3_json(false);
+    let options = DaskExtendedConversionOptions::default();
+    let original = parse_and_convert_dask_to_extended_str(&json, &options).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    doc["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "C01-MID", "position": [0, 0, 50]
+        }));
+    doc["parts"][0]["analysisStationNodeIds"] = serde_json::json!(["C01-MID"]);
+    let split = parse_and_convert_dask_to_extended_str(&doc.to_string(), &options).unwrap();
+    assert_eq!(
+        split.extended_model.base.members.len(),
+        original.extended_model.base.members.len() + 1
+    );
+    let node = split
+        .entity_id_map
+        .get_cemp_id(DaskEntityKind::Node, "C01-MID")
+        .unwrap();
+    assert_eq!(
+        split
+            .extended_model
+            .base
+            .lines
+            .iter()
+            .filter(|line| line.node_ids.contains(&node))
+            .count(),
+        2
+    );
+    assert!(split
+        .extended_model
+        .nodal_masses
+        .iter()
+        .any(|mass| mass.node_id == node));
+    assert!(
+        (split.summary.total_source_mass_kg - original.summary.total_source_mass_kg).abs() < 1e-12
+    );
+    assert!(split.summary.mass_conservation_residual_kg < 1e-12);
+}
+
+#[test]
+fn bridge_geometry_sets_both_competition_axes_and_rejects_transverse_input() {
+    let mut doc: serde_json::Value = serde_json::from_str(&synthetic_dask_1_3_json(true)).unwrap();
+    doc["geometryDetails"]["bridges"] = serde_json::json!([{
+        "id": "BR", "fromLevelId": "L0", "toLevelId": "L1",
+        "partIds": ["BASE-SILL"]
+    }]);
+    doc["parts"][2]["role"] = serde_json::json!("bridge");
+    let options = DaskExtendedConversionOptions::default();
+    let output = parse_and_convert_dask_to_extended_str(&doc.to_string(), &options).unwrap();
+    assert!(output
+        .extended_model
+        .time_history_cases
+        .iter()
+        .all(|case| case.excitations[0].direction == ExcitationAxis::GlobalX));
+    let error =
+        parse_and_convert_dask_to_extended_str(&doc.to_string(), &measured_options()).unwrap_err();
+    assert!(error.to_string().contains("Bridge-parallel excitation"));
 }

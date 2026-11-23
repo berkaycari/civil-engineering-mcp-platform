@@ -737,6 +737,12 @@ pub struct ExtendedStructuralModel {
     pub semi_rigid_joints: Vec<StructuralSemiRigidJoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodal_masses: Vec<StructuralNodalMass>,
+    /// Nodal masses already include structural element mass and replace automatic element inertia.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nodal_mass_includes_elements: bool,
+    /// Disjoint groups of nodes that move as a rigid body with their original offsets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rigid_body_node_groups: Vec<Vec<u32>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub load_to_mass_conversions: Vec<LoadToMassConversion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -781,6 +787,8 @@ impl ExtendedStructuralModel {
             line_supports: Vec::new(),
             semi_rigid_joints: Vec::new(),
             nodal_masses: Vec::new(),
+            nodal_mass_includes_elements: false,
+            rigid_body_node_groups: Vec::new(),
             load_to_mass_conversions: Vec::new(),
             damping_definitions: Vec::new(),
             modal_analysis_settings: Vec::new(),
@@ -879,6 +887,21 @@ impl ExtendedStructuralModel {
             self.base.members.iter().map(|m| (m.id, m)).collect();
         let line_set: BTreeSet<u32> = line_map.keys().copied().collect();
         let iso_mat_set: BTreeSet<u32> = self.base.materials.iter().map(|m| m.id).collect();
+
+        let mut constrained_nodes = BTreeSet::new();
+        for group in &self.rigid_body_node_groups {
+            if group.len() < 2
+                || group
+                    .iter()
+                    .any(|node| !node_map.contains_key(node) || !constrained_nodes.insert(*node))
+            {
+                return Err(StructuralValidationError::InvalidGeometry {
+                    entity: "rigid_body_node_group",
+                    id: group.first().copied().unwrap_or_default(),
+                    reason: "Each group requires at least two existing nodes, each used once across all groups".into(),
+                });
+            }
+        }
 
         // 1. Orthotropic materials
         let mut ortho_mat_set = BTreeSet::new();

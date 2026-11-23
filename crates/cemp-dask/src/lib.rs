@@ -4,6 +4,7 @@
 //! (`1.0.0`–`1.4.0`) models. Keeps generic CEMP core crates (`cemp-structural`,
 //! `cemp-adapter-api`, `cemp-project`) independent of DASK-specific conventions.
 
+mod analysis_inputs;
 pub mod assembly_schedule;
 pub mod calibration;
 pub mod converter;

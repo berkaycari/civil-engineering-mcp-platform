@@ -1407,6 +1407,12 @@ pub fn verify_sap2000_model_readback_against_spec(
                 expected.name, expected.section_name, actual.section_name
             ));
         }
+        if actual.release_i != expected.release_i || actual.release_j != expected.release_j {
+            return Err(format!(
+                "frame '{}' end releases differ from the build spec",
+                expected.name
+            ));
+        }
     }
 
     let read_areas: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawArea> = snapshot
@@ -1434,6 +1440,33 @@ pub fn verify_sap2000_model_readback_against_spec(
             return Err(format!(
                 "area '{}' connectivity mismatch (expected {:?}, readback {:?})",
                 expected.name, expected.point_names, actual.point_names
+            ));
+        }
+        let matches_winding = (0..actual.point_names.len()).any(|start| {
+            expected
+                .point_names
+                .iter()
+                .enumerate()
+                .all(|(index, expected)| {
+                    actual.point_names[(start + index) % actual.point_names.len()] == *expected
+                })
+        });
+        if !matches_winding {
+            return Err(format!(
+                "area '{}' vertex order changes its orientation",
+                expected.name
+            ));
+        }
+        let axis_delta = (actual.local_axis_angle_deg - expected.local_axis_angle_deg + 180.0)
+            .rem_euclid(360.0)
+            - 180.0;
+        if !axis_delta.is_finite()
+            || axis_delta.abs() > 1.0e-5
+            || actual.local_axes_advanced != expected.local_axes_advanced
+        {
+            return Err(format!(
+                "area '{}' local axis mismatch (expected {}, readback {})",
+                expected.name, expected.local_axis_angle_deg, actual.local_axis_angle_deg
             ));
         }
         if actual.property_name != expected.property_name {

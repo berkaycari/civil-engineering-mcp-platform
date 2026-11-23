@@ -1199,6 +1199,12 @@ public sealed record Sap2000BuildRsCaseDto
 
 public sealed record Sap2000ModelBuildSpecDto
 {
+    [JsonPropertyName("suppress_automatic_element_mass")]
+    public bool SuppressAutomaticElementMass { get; init; }
+
+    [JsonPropertyName("rigid_body_joint_groups")]
+    public List<List<string>> RigidBodyJointGroups { get; init; } = [];
+
     [JsonPropertyName("merge_tol_m")]
     public double MergeTolM { get; init; } = 1.0e-4;
 

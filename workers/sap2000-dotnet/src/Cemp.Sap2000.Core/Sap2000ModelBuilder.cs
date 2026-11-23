@@ -22,6 +22,14 @@ public static class Sap2000ModelBuilder
                 $"MergeTolM must be finite positive, got {spec.MergeTolM}.");
         }
 
+        var joints = spec.Joints.Select(joint => joint.Name).ToHashSet(StringComparer.Ordinal);
+        var constrainedJoints = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in spec.RigidBodyJointGroups)
+        {
+            if (group.Count < 2 || group.Any(name => !joints.Contains(name) || !constrainedJoints.Add(name)))
+                throw new Sap2000BlockedException("SAP2000_INVALID_BODY_GROUP", "Rigid body groups require at least two existing, disjoint joints.");
+        }
+
         foreach (var mat in spec.Materials)
         {
             if (string.IsNullOrWhiteSpace(mat.Name))
@@ -255,6 +263,22 @@ public static class Sap2000ModelBuilder
         var eItemType = RequireInterface("SAP2000v1.eItemType");
         var itemTypeObject = Enum.ToObject(eItemType, 0); // eItemType.Objects = 0
 
+        void RemoveElementInertia(Type objectType, object element, string name, int modifierCount)
+        {
+            // CSI stores mass and weight in the penultimate and last modifier slots.
+            var getArgs = new object?[] { name, new double[modifierCount] };
+            Sap2000AssemblyLoader.InvokeIntReturn(objectType, element, "GetModifiers", getArgs);
+            if (getArgs[1] is not double[] values || values.Length != modifierCount)
+                throw new InvalidOperationException($"Unexpected modifier layout for '{name}'.");
+
+            values[^2] = 0.0;
+            Sap2000AssemblyLoader.InvokeIntReturn(objectType, element, "SetModifiers", name, values, itemTypeObject);
+            getArgs[1] = new double[modifierCount];
+            Sap2000AssemblyLoader.InvokeIntReturn(objectType, element, "GetModifiers", getArgs);
+            if (getArgs[1] is not double[] readback || !values.SequenceEqual(readback))
+                throw new InvalidOperationException($"Element mass modifier did not persist for '{name}'.");
+        }
+
         var jointNameMap = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var j in spec.Joints)
         {
@@ -310,6 +334,8 @@ public static class Sap2000ModelBuilder
                     $"FrameObj.AddByPoint failed for frame '{fr.Name}' (p1='{p1}', p2='{p2}', sec='{fr.SectionName}'): {ex.Message}");
             }
             var actualName = args[2] as string ?? fr.Name;
+            if (spec.SuppressAutomaticElementMass)
+                RemoveElementInertia(frameType, frameObj, actualName, 8);
             if (fr.ReleaseI.Any(r => r) || fr.ReleaseJ.Any(r => r))
             {
                 var ri = (bool[])fr.ReleaseI.Clone();
@@ -333,9 +359,40 @@ public static class Sap2000ModelBuilder
             var args = new object?[] { pts.Length, pts, ar.Name, ar.PropertyName, ar.Name };
             Sap2000AssemblyLoader.InvokeIntReturn(areaType, areaObj, "AddByPoint", args);
             var actualName = args[2] as string ?? ar.Name;
+            if (spec.SuppressAutomaticElementMass)
+                RemoveElementInertia(areaType, areaObj, actualName, 10);
             if (ar.LocalAxisAngleDeg != 0.0)
             {
                 Sap2000AssemblyLoader.InvokeIntReturn(areaType, areaObj, "SetLocalAxes", actualName, ar.LocalAxisAngleDeg, itemTypeObject);
+            }
+        }
+
+        if (spec.RigidBodyJointGroups.Count > 0)
+        {
+            var definition = binding.SapModelInterface.GetProperty("ConstraintDef")?.GetValue(sapModel)
+                ?? throw new InvalidOperationException("cSapModel.ConstraintDef returned null.");
+            var definitionType = RequireInterface("SAP2000v1.cConstraint");
+            for (var i = 0; i < spec.RigidBodyJointGroups.Count; i++)
+            {
+                var name = $"CEMP_BODY_{i + 1}";
+                var degrees = Enumerable.Repeat(true, 6).ToArray();
+                Sap2000AssemblyLoader.InvokeIntReturn(definitionType, definition, "SetBody", name, degrees, "Global");
+                var definitionArgs = new object?[] { name, new bool[6], "" };
+                Sap2000AssemblyLoader.InvokeIntReturn(definitionType, definition, "GetBody", definitionArgs);
+                if (definitionArgs[1] is not bool[] readDegrees || !degrees.SequenceEqual(readDegrees)
+                    || !string.Equals(definitionArgs[2] as string, "Global", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Rigid body definition '{name}' failed readback.");
+
+                foreach (var joint in spec.RigidBodyJointGroups[i])
+                {
+                    var pointName = jointNameMap[joint];
+                    Sap2000AssemblyLoader.InvokeIntReturn(pointType, pointObj, "SetConstraint", pointName, name, itemTypeObject, true);
+                    var assignmentArgs = new object?[] { pointName, 0, Array.Empty<string>(), Array.Empty<string>(), itemTypeObject };
+                    Sap2000AssemblyLoader.InvokeIntReturn(pointType, pointObj, "GetConstraint", assignmentArgs);
+                    if (assignmentArgs[2] is not string[] readPoints || assignmentArgs[3] is not string[] readNames
+                        || !readPoints.Zip(readNames).Any(pair => pair.First == pointName && pair.Second == name))
+                        throw new InvalidOperationException($"Rigid body assignment '{name}' on joint '{pointName}' failed readback.");
+                }
             }
         }
 

@@ -3111,6 +3111,8 @@ async fn test_h5_extended_model_preview_apply_and_model_file_ipc_offload() {
         line_supports: vec![],
         semi_rigid_joints: vec![],
         nodal_masses: vec![],
+        nodal_mass_includes_elements: false,
+        rigid_body_node_groups: vec![],
         load_to_mass_conversions: vec![],
         damping_definitions: vec![],
         modal_analysis_settings: vec![],

@@ -6,6 +6,19 @@
 - **Read-Only Source Integrity:** All files under `C:\Users\Berkay\Desktop\dask yarışma` remained untouched and SHA-256 identical before and after every offline and live check.
 - **Final Engineering Acceptance Verdict (`Orgu_Avlu_R05`):** **`BLOCKED` (`overall_engineering_checked = false`, `Level 7 EngineeringChecked` NOT granted)**
 
+## Reusable CEMP conversion updates (2026-11-23)
+
+These rules run through the regular DASK extended-model converter. The R05 audit below records the historical export and its existing verdict.
+
+- Architectural floor contours stay in the intermediate model. A project that actually models slabs may opt in with an explicit `floor_plate_thickness_m` and provenance. Contour-only nodes and contour mass are excluded from the default FE model.
+- A source joint can declare `rigidNodePairs` using coincident nodes of its listed physical parts. The FE node aliases are deterministic and the source IDs remain in the intermediate model and conversion records. A verified eccentric connection may declare `rigidOffsetNodePairs` instead. SAP2000 builds and reads back six-degree-of-freedom Body constraints. The RFEM workflow rejects a model carrying these groups until RFEM support is implemented. Unresolved contacts carry unknown provenance. An explicit calibrated stiffness override remains a separate representation.
+- A rod can declare `analysisStationNodeIds` for existing nodes on its open centerline. The converter splits the member at each station and distributes the single physical part mass by segment length. Shell connections require explicit boundary nodes covering the attached edge. Automatic shell remeshing and inference of joint pairs from cut faces remain pending.
+- Map each assembled hardware mass for the active configuration by hardware ID and provenance. `massAttachmentFractions` specifies analysis node IDs and positive fractions that sum to one and reproduce the package center to within 1 micrometre in each Cartesian coordinate. Supply separate conversion options for different physical test configurations. The specification's nominal roof package is 1.10 kg per instrumented roof. An R05 configuration with 12 nominal 0.80 kg weight sets has approximately 11.80 kg of added test hardware. Use measured values when available.
+- The preliminary balsa density is 160 kg/m³ with estimated provenance. SAP2000 uses the DASK nodal inventory for inertia and reads back the zero element-mass modifiers while keeping element weight. The self-weight load case is excluded from the same mass source. SAP readback also verifies frame releases and oriented shell axes. The existing constitutive gate still checks isotropic G consistency.
+- Converted KYH1/KYH2 cases use the horizontal bridge direction where the declared bridge geometry establishes it. An explicit mismatched direction is rejected. R05 uses GlobalX. KYH3 ingestion and verified competition waveforms remain pending.
+
+Offline evidence covers source ID preservation, coincident contact merging, eccentric group mapping, rod station splitting and mass conservation, hardware attachment validation, KYH direction rejection, and simulated SAP2000 readback defects. The .NET worker compiled and its 13-test harness passed. The live SAP2000 smoke and the existing connected-model smoke both returned a null-reference operation error, leaving live modifier and constraint verification pending. The new scope does not close any competition gate.
+
 ---
 
 ## 1. Separation of Verification Layers (`Orgu_Avlu_R05` vs Connected Calibration Scratch Test)

@@ -395,7 +395,7 @@ fn resolve_rfem_input_model(
     inline_model: Option<&cemp_structural::ExtendedStructuralModel>,
     model_file: Option<&str>,
 ) -> Result<cemp_structural::ExtendedStructuralModel, RfemWorkflowError> {
-    match (
+    let model = match (
         inline_model,
         model_file.map(str::trim).filter(|s| !s.is_empty()),
     ) {
@@ -430,7 +430,13 @@ fn resolve_rfem_input_model(
         (None, None) => Err(RfemWorkflowError::ModelValidation(
             "Either inline `model` or workspace `model_file` is required".to_string(),
         )),
+    }?;
+    if !model.rigid_body_node_groups.is_empty() {
+        return Err(RfemWorkflowError::ModelValidation(
+            "RFEM export does not support rigid body node groups".into(),
+        ));
     }
+    Ok(model)
 }
 
 fn estimate_extended_core_requests(model: &cemp_structural::ExtendedStructuralModel) -> u32 {

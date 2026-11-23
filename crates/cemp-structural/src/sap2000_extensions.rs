@@ -2124,6 +2124,10 @@ pub struct Sap2000BuildRsCase {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sap2000ModelBuildSpec {
     pub merge_tol_m: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suppress_automatic_element_mass: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rigid_body_joint_groups: Vec<Vec<String>>,
     pub materials: Vec<Sap2000RawMaterial>,
     pub frame_sections: Vec<Sap2000RawFrameSection>,
     pub area_sections: Vec<Sap2000RawAreaSection>,
@@ -2539,7 +2543,13 @@ pub fn build_sap2000_model_build_spec(
     if !ext.load_to_mass_conversions.is_empty() || !ext.nodal_masses.is_empty() {
         let mut loads = Vec::new();
         for ltm in &ext.load_to_mass_conversions {
-            if ltm.factor.value() > 0.0 {
+            let already_in_nodal_inventory = ext.nodal_mass_includes_elements
+                && ext
+                    .base
+                    .load_cases
+                    .iter()
+                    .any(|case| case.id == ltm.load_case_id && case.self_weight_active);
+            if ltm.factor.value() > 0.0 && !already_in_nodal_inventory {
                 if let Some(lp) = lc_names.get(&ltm.load_case_id) {
                     loads.push(Sap2000RawMassSourceLoad {
                         load_pattern: lp.clone(),
@@ -2734,6 +2744,12 @@ pub fn build_sap2000_model_build_spec(
 
     Ok(Sap2000ModelBuildSpec {
         merge_tol_m: 1.0e-4,
+        suppress_automatic_element_mass: ext.nodal_mass_includes_elements,
+        rigid_body_joint_groups: ext
+            .rigid_body_node_groups
+            .iter()
+            .map(|group| group.iter().map(u32::to_string).collect())
+            .collect(),
         materials,
         frame_sections,
         area_sections,

@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "register_id": "dask-2026-earthquake-acquisition-register",
-  "updated_at": "2026-11-22",
+  "updated_at": "2026-11-23",
   "policy": {
     "allow_synthetic_as_competition_record": false,
     "spec_reference": "DASK 2026 Technical Specification §6.3 (shake-table direction parallel to bridge axes)",
@@ -36,7 +36,7 @@
       "units": null,
       "sampling_interval_s": null,
       "duration_s": null,
-      "component_direction": "CONFIRM_REQUIRED (currently GlobalY in R05 vs GlobalX expected per Spec §6.3)",
+      "component_direction": "GlobalX for the competition configuration (bridge-parallel per Spec §6.3; the archived R05 export uses GlobalY)",
       "scaling_and_processing_history": [],
       "current_model_placeholder": {
         "name": "KYH2_UNMEASURED_PLACEHOLDER",

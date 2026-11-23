@@ -259,6 +259,22 @@ fn readback_accepts_exact_orthotropic_and_mass_match_and_rejects_mismatches() {
             .contains("mass")
     );
 
+    let mut bad_release = snap.clone();
+    bad_release.frames[0].release_i[4] = true;
+    assert!(
+        verify_sap2000_model_readback_against_spec(&bad_release, &spec, 1.0e-6)
+            .unwrap_err()
+            .contains("end releases")
+    );
+
+    let mut bad_axis = snap.clone();
+    bad_axis.areas[0].local_axis_angle_deg += 90.0;
+    assert!(
+        verify_sap2000_model_readback_against_spec(&bad_axis, &spec, 1.0e-6)
+            .unwrap_err()
+            .contains("local axis mismatch")
+    );
+
     // 3. Frame connectivity mismatch
     let mut bad_frame = snap.clone();
     bad_frame.frames[0] = Sap2000RawFrame {
@@ -1106,4 +1122,43 @@ async fn live_sap2000_orgu_avlu_r05_isolated_readback_and_modal_diagnostic() {
 
     assert_eq!(sha256_file_hex(r05_ext_path).unwrap(), ext_sha_before);
     assert_eq!(sha256_file_hex(r05_src_path).unwrap(), src_sha_before);
+}
+
+#[tokio::test]
+#[ignore = "Requires live CSI SAP2000 v26 installation and license on Windows"]
+async fn live_sap2000_rigid_offset_and_lumped_mass_scratch() {
+    configure_test_signing_key();
+    assert!(
+        locate_sap2000_worker_exe().is_some(),
+        "SAP2000 worker is required"
+    );
+    let slot = PersistentWorkerSlot::new();
+    let (mut spec, _) = minimal_readback_fixture();
+    let points = &spec.frames[0];
+    spec.rigid_body_joint_groups = vec![vec![points.point1.clone(), points.point2.clone()]];
+    spec.suppress_automatic_element_mass = true;
+
+    let workspace = tempfile::tempdir().expect("SAP2000 scratch workspace");
+    let project = cemp_project::Project::new(
+        "DASK-RIGID-MASS-SCRATCH",
+        cemp_project::UnitSystemPreset::SiMKn,
+    );
+    project
+        .save_to_file(&workspace.path().join("cemp_project.json"))
+        .unwrap();
+    cemp_project::ArtifactManifest::new(project.id.clone(), project.revision)
+        .save_atomically(&workspace.path().join("manifest.json"))
+        .unwrap();
+
+    let output = build_sap2000_scratch_model_with_slot(
+        workspace.path(),
+        &slot,
+        "rigid_mass.sdb",
+        &spec,
+        true,
+        false,
+    )
+    .await
+    .expect("live rigid constraint and mass modifier readback");
+    assert_eq!(output["is_mock_data"], false);
 }

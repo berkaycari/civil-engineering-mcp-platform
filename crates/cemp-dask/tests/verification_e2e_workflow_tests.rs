@@ -278,6 +278,7 @@ fn calibrated_dask_1_3_json(wall_approved: bool) -> String {
             "hardware": [
                 {
                     "id": "ROOF-WEIGHT",
+                    "massAttachmentFractions": { "T00": 0.5, "T11": 0.5 },
                     "role": "weight-rod",
                     "tower": "A",
                     "levelId": "L1",
