@@ -20,7 +20,8 @@ const SHORT_LABELS: Record<string, string> = {
 };
 
 const DESKTOP_HOSTS = new Set(["autocad", "rfem", "sap2000", "excel", "primavera"]);
-const CHIP_CLASS = "flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 font-mono-num text-[11px] font-medium";
+const GRID_CLASS = "grid grid-cols-3 gap-2 py-1";
+const CHIP_CLASS = "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1 font-mono-num text-[11px] font-medium";
 
 export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
   integrations,
@@ -28,7 +29,7 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
 }) => {
   if (integrations === null) {
     return (
-      <div role="status" className="flex gap-2 overflow-hidden py-1">
+      <div role="status" className={GRID_CLASS}>
         <span className="sr-only">{t.home.scanningIntegrations}</span>
         {Object.entries(SHORT_LABELS).map(([id, label], index) => (
           <span
@@ -40,7 +41,7 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
             <span className="integration-scan-mark">
               <span style={{ animationDelay: `${index * 110}ms` }} />
             </span>
-            {label}
+            <span className="truncate">{label}</span>
           </span>
         ))}
       </div>
@@ -59,10 +60,7 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
   }
 
   return (
-    <div
-      className="flex items-center justify-start sm:justify-center gap-2 overflow-x-auto py-1 no-scrollbar"
-      aria-label="Integrations"
-    >
+    <div role="group" className={GRID_CLASS} aria-label="Integrations">
       {integrations.map((item, index) => {
         const label = SHORT_LABELS[item.id] ?? item.name;
         const host = DESKTOP_HOSTS.has(item.id);
@@ -92,7 +90,7 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
                 style={{ animationDelay, color: available ? "var(--tertiary)" : "var(--error)" }}
               />
             </span>
-            <span>{label}</span>
+            <span className="truncate">{label}</span>
           </div>
         );
       })}

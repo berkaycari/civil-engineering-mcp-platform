@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "../App";
 import type { CempBackendApi } from "../services/tauriApi";
 import type {
@@ -373,7 +373,7 @@ describe("CEMP Desktop Stitch UI", () => {
     });
   });
 
-  it("keeps a fast scan visible and staggers the installed and missing results", async () => {
+  it("uses a three-column grid for scanning and staggered results", async () => {
     const api = createMockApi();
     const report = await api.getIntegrations();
     const [host, engine] = report.integrations;
@@ -382,16 +382,23 @@ describe("CEMP Desktop Stitch UI", () => {
       integrations: [
         { ...host, installed_on_machine: true, status_code: "WORKER_MISSING" },
         { ...engine, id: "excel", name: "Microsoft Excel", installed_on_machine: false },
+        { ...host, id: "rfem", name: "Dlubal RFEM 6" },
+        { ...host, id: "sap2000", name: "CSI SAP2000" },
+        { ...host, id: "primavera", name: "Oracle Primavera P6" },
       ],
     });
     vi.useFakeTimers();
     try {
       render(<App api={api} />);
       await act(async () => vi.advanceTimersByTimeAsync(2399));
-      expect(screen.getByText("Scanning integrations…")).toBeInTheDocument();
+      const scanGrid = screen.getByText("Scanning integrations…").parentElement;
+      expect(scanGrid).toHaveClass("grid", "grid-cols-3");
       expect(screen.queryByTitle(/Autodesk AutoCAD: Installation detected/)).not.toBeInTheDocument();
 
       await act(async () => vi.advanceTimersByTimeAsync(1));
+      const resultGrid = screen.getByRole("group", { name: "Integrations" });
+      expect(resultGrid).toHaveClass("grid", "grid-cols-3");
+      expect(within(resultGrid).getByText("Primavera")).toBeVisible();
       const found = screen.getByTitle(/Autodesk AutoCAD: Installation detected/);
       const missing = screen.getByTitle(/Microsoft Excel: Installation not detected/);
       expect(found.querySelector(".lucide-check")).toHaveStyle({ animationDelay: "0ms" });
