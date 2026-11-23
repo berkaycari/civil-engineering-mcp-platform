@@ -52,7 +52,7 @@ Add these repository secrets before running `.github/workflows/desktop-release.y
 
 For standard Windows x64 installation, download the asset ending in `x64-setup.exe`. GitHub automatically includes the tag's source ZIP and tarball; installers are listed separately.
 
-The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** badge (`icons/setup.ico`). The installed application uses the standard square icon.
+The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** badge (`icons/setup.ico`). The wizard uses the standard CEMP logo on the welcome and finish panels and in the header of intermediate pages. The installed application uses the standard square icon.
 
 ---
 
