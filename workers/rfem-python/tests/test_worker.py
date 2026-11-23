@@ -4078,7 +4078,7 @@ class M685MultiLoadCombinationTests(unittest.TestCase):
         from pathlib import Path
         from lifecycle_acceptance import compute_analysis_provenance_sha256
 
-        fixture_path = Path(__file__).parent / "fixtures" / "m687_provenance_golden.json"
+        fixture_path = Path(__file__).parent / "fixtures" / "analysis_provenance_golden.json"
         data = json.loads(fixture_path.read_text(encoding="utf-8"))
         self.assertEqual(
             compute_analysis_provenance_sha256(data),

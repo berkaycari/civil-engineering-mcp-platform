@@ -1,7 +1,7 @@
 # AutoCAD Native Integration Compatibility Matrix
 
 **Last Updated:** 2026-11-09 (M5.1 Live SDK Compatibility Spike)  
-**Related Documents:** [ADR-004](../adr/ADR-004-autocad-native-worker.md), [M5.1 Acceptance Record](../milestones/M5.1-acceptance-record.md), [Autodesk MCP Evaluation](../research/AUTOCAD-MCP-EVALUATION.md)
+**Related Documents:** [ADR-004](../adr/ADR-004-autocad-native-worker.md), [M5.1 Acceptance Record](../milestones/autocad-sdk-compatibility-acceptance-m5.1.md), [Autodesk MCP Evaluation](../research/AUTOCAD-MCP-EVALUATION.md)
 
 ---
 

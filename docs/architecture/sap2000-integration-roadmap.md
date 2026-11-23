@@ -12,7 +12,7 @@
 
 CSI SAP2000 **v26.2.0** (Build `26.2.0.3006`, 64-bit Windows) is installed on this workstation at `D:\SAP2000.exe` with OAPI `2.006` (`D:\SAP2000v1.dll` / `D:\CSiAPIv1.dll` FileVersion `2.6.0.0`, `.NET Standard 2.0`), registered COM ProgIDs `CSI.SAP2000.API.SapObject` and `SAP2000v1.Helper`, and verified `ProgramLevel = "Ultimate"`.
 
-Milestones **`SAP-0` through `SAP-8`** have been implemented and verified end-to-end against live SAP2000 v26.2.0.3006 (see [`docs/architecture/sap2000-compatibility-matrix.md`](sap2000-compatibility-matrix.md) and [`docs/milestones/SAP-0-acceptance-record.md`](../milestones/SAP-0-acceptance-record.md)–[`SAP-8-acceptance-record.md`](../milestones/SAP-8-acceptance-record.md)):
+Milestones **`SAP-0` through `SAP-8`** have been implemented and verified end-to-end against live SAP2000 v26.2.0.3006 (see [`docs/architecture/sap2000-compatibility-matrix.md`](sap2000-compatibility-matrix.md) and [`docs/milestones/sap2000-discovery-integration-hardening-acceptance-sap-0.md`](../milestones/sap2000-discovery-integration-hardening-acceptance-sap-0.md)–[`sap2000-advanced-capabilities-production-hardening-acceptance-sap-8.md`](../milestones/sap2000-advanced-capabilities-production-hardening-acceptance-sap-8.md)):
 - **Runtime & COM Connectivity (`SAP-0`, `SAP-1`):** Dynamic `AssemblyLoadContext` resolution of `SAP2000v1.dll`, persistent single-thread `StaDispatcher`, `Sap2000CompatibilityPolicy`, explicit `CempLaunchedOwned` vs `AttachedUserOwned` ownership tracking, multi-drive + Windows Registry host discovery in `cemp_system_info`, and all `16` CSI `eUnits` presets.
 - **Model Inspection, Creation, Readback & Analysis (`SAP-2`–`SAP-4`, `SAP-7`):** Full joint/frame/area/material/section/case/combo/mass-source extraction to SI `ExtendedStructuralModel`, closed-loop `.sdb` creation (`Sap2000ModelBuilder`) with readback verification across geometry, restraints, nodal masses, connectivity, and 9-constant orthotropic elasticity, HMAC-approved analysis execution + timeout/reconciliation ledgers, and `cemp.analysis.provenance.v2` sealing.
 - **Benchmarks & Competition Structural Workflows (`SAP-5`, `SAP-6`, `SAP-8`):** Analytical benchmarks `B1`–`B6`, RFEM 6 cross-solver parity (`M6.3`), `ModalEigen` + `ModHistLinear` + `DirHistLinear` + `ResponseSpectrum` (`FuncRS`, `CQC`), group-scoped `JointAccAbs` extraction, Win32 stdout isolation, and `bin/cemp-mcp.exe` + `bin/sap2000-worker/` staging.
@@ -112,7 +112,7 @@ All discoveries below were obtained through **read-only** filesystem, PE header,
 
 ## 4. Initial Pre-Implementation CEMP SAP2000 Audit (`0b3992f` Snapshot — Superseded by `SAP-0`–`SAP-8`)
 
-> The table below preserves the initial pre-implementation audit findings that motivated `SAP-0`–`SAP-8`. Every listed gap has since been resolved in `workers/sap2000-dotnet/`, `crates/cemp-structural/`, and `apps/cemp-mcp/` (see [`SAP-0`–`SAP-8` acceptance records](../milestones/SAP-8-acceptance-record.md) and §21–§26).
+> The table below preserves the initial pre-implementation audit findings that motivated `SAP-0`–`SAP-8`. Every listed gap has since been resolved in `workers/sap2000-dotnet/`, `crates/cemp-structural/`, and `apps/cemp-mcp/` (see [`SAP-0`–`SAP-8` acceptance records](../milestones/sap2000-advanced-capabilities-production-hardening-acceptance-sap-8.md) and §21–§26).
 
 ### 4.1 Audited Component Findings
 
@@ -596,7 +596,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Eliminates false negative tool discovery in DASK `cemp-mcp` sessions. |
 | **Risks** | Breaking existing `sap2000_contract_test.rs` CI assumptions on Linux/uninstalled hosts (mitigate with explicit mode assertions). |
 | **Exit criteria** | Zero false negatives in `cemp_system_info`; 16/16 `eUnits` mapped; `ADR-007` accepted. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [ADR-007](../adr/ADR-007-sap2000-integration-strategy.md) & [SAP-0 Acceptance Record](../milestones/SAP-0-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [ADR-007](../adr/ADR-007-sap2000-integration-strategy.md) & [SAP-0 Acceptance Record](../milestones/sap2000-discovery-integration-hardening-acceptance-sap-0.md) |
 
 ### Milestone SAP-1 — Live OAPI Connectivity, Persistent STA Session & Ownership Proof
 | Field | Specification |
@@ -614,7 +614,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Establishes verified `ProgramLevel` (confirming nonlinear/time-history entitlements) and safe session foundation. |
 | **Risks** | COM load/ALC mismatch between `.NET 10` worker and `.NETStandard 2.0` `SAP2000v1.dll`; splash/dialog hang on startup (`ApplicationStart` timeout handling). |
 | **Exit criteria** | Live `cemp_sap2000_health` passes Levels 1–5; `ProgramLevel` documented; zero leaked processes/RCWs. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-1 Acceptance Record](../milestones/SAP-1-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-1 Acceptance Record](../milestones/sap2000-live-oapi-connectivity-acceptance-sap-1.md) |
 
 ### Milestone SAP-2 — Read-Only Model Inspection & `ExtendedStructuralModel` Mapping
 | Field | Specification |
@@ -632,7 +632,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Allows CEMP to inspect any existing DASK `.sdb` model (e.g., team-authored models) and verify mass/stiffness/load-case parity. |
 | **Risks** | Non-prismatic sections, `Section Designer` custom sections, coupled point springs, or auto-meshed areas without explicit mesh metadata. |
 | **Exit criteria** | `ExtendedStructuralModel::validate()` passes on live inspected frame & shell `.sdb` files; all unmapped entities surfaced as `UnsupportedEntityNotice`. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-2 Acceptance Record](../milestones/SAP-2-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-2 Acceptance Record](../milestones/sap2000-model-inspection-mapping-acceptance-sap-2.md) |
 
 ### Milestone SAP-3 — Analysis Lifecycle, Previews & Reconciliation
 | Field | Specification |
@@ -650,7 +650,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Guarantees deterministic, non-duplicated Day-1 `KYH1` solver runs and clean recovery if Windows/COM stalls. |
 | **Risks** | Large solver runs exceeding default IPC timeouts (`timeout_ms` must be configurable up to `1_800_000 ms` with periodic `OperationProgressPayload` heartbeats from IPC thread). |
 | **Exit criteria** | Zero duplicate retries possible on uncertain runs; full `SolverExecutionEvidence` emitted from live solve. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-3 Acceptance Record](../milestones/SAP-3-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-3 Acceptance Record](../milestones/sap2000-analysis-lifecycle-acceptance-sap-3.md) |
 
 ### Milestone SAP-4 — Result Extraction, SI Normalization & Immutable Provenance
 | Field | Specification |
@@ -668,7 +668,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Produces auditable SI `EngineeringTable`s and provenance bundles ready for DASK verification and post-processing. |
 | **Risks** | Joint local-axis rotations causing `JointDispl`/`JointReact` axis misalignment if not verified via `PointObj.GetLocalAxes`. |
 | **Exit criteria** | Zero `NaN`/missing rows; typed results match `DatabaseTables` within `1e-9`; `record_sha256` verifies cleanly. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-4 Acceptance Record](../milestones/SAP-4-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-4 Acceptance Record](../milestones/sap2000-results-normalization-provenance-acceptance-sap-4.md) |
 
 ### Milestone SAP-5 — Engineering Verification & RFEM Cross-Solver Benchmarking
 | Field | Specification |
@@ -676,7 +676,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **Objective** | Validate SAP2000 results against closed-form analytical benchmarks (`B1`–`B6`) and RFEM 6 (`PORTAL-M63`), wire `cemp_structural_verify` (`CHK-01`–`CHK-16`), and enforce strict `EngineeringChecked` gating. |
 | **Scope** | **In:** Benchmark suite (`B1`–`B5` static/modal + `B6` SDOF once TH helper lands or in `SAP-6`), `cemp_structural_verify` wiring with `ReactionOnStructure`, RFEM 6 vs SAP2000 cross-solver test harness (running against stored RFEM reference or live RFEM when quota permits). |
 | **Dependencies** | `SAP-4`, `cemp_structural_verify`. |
-| **Repository impact** | `crates/cemp-structural/tests/sap2000_benchmarks_test.rs`, `apps/cemp-mcp/tests/sap2000_live_benchmarks_test.rs`, `docs/milestones/SAP-5-acceptance-record.md`. |
+| **Repository impact** | `crates/cemp-structural/tests/sap2000_benchmarks_test.rs`, `apps/cemp-mcp/tests/sap2000_live_benchmarks_test.rs`, `docs/milestones/sap2000-verification-cross-solver-benchmarks-acceptance-sap-5.md`. |
 | **API functions** | Static + modal extraction APIs exercised on deterministic benchmark `.sdb` models. |
 | **MCP capabilities** | `cemp_structural_verify` (`CHK-01`–`CHK-16`, `HumanEngineeringReview` gate). |
 | **Engineering logic** | Equilibrium ($\sum R + \sum F = 0$), beam/cantilever bending/deflection, Navier thin-plate deflection, modal frequency & mass participation sum checks, solver equivalence tolerances. |
@@ -686,7 +686,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Proves SAP2000's balsa frame + orthotropic shell + modal solver math matches independent theory and RFEM 6 before touching competition predictions. |
 | **Risks** | RFEM vs SAP2000 differences in Timoshenko shear correction (`As2/As3`) or thin vs thick shell formulation causing apparent discrepancy if not harmonized. |
 | **Exit criteria** | Zero unexplained benchmark deviations; signed `SAP-5` live acceptance record. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-5 Acceptance Record](../milestones/SAP-5-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-5 Acceptance Record](../milestones/sap2000-verification-cross-solver-benchmarks-acceptance-sap-5.md) |
 
 ### Milestone SAP-6 — DASK Dynamic Analysis Readiness (`KYH1`/`KYH2` Time-History & KPI Pipeline)
 | Field | Specification |
@@ -704,7 +704,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | **Direct competition delivery milestone** — unlocks reliable Day-1 `KYH1` (by 17:00) and `KYH2` predictions independent of RFEM API quota. |
 | **Risks** | Large time-history result arrays (`2,758` nodes × `400+` steps) exceeding COM/memory limits if extracted for *all* nodes instead of roof/target-group nodes (`eItemTypeElm.GroupElm`) -> **mitigate by supporting group-filtered extraction (`DASK_ROOF_MONITOR`, `DASK_BASE_SUPPORT`) alongside full-model mode**. |
 | **Exit criteria** | `B6` passes within `<= 1.5%`; isolated `R05` live solve & extraction pass; non-mutation of DASK workspace verified by SHA-256. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-6 Acceptance Record](../milestones/SAP-6-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-6 Acceptance Record](../milestones/sap2000-dask-dynamic-analysis-acceptance-sap-6.md) |
 
 ### Milestone SAP-7 — Controlled Model Creation & Bounded Mutation (`ExtendedStructuralModel -> .sdb`)
 | Field | Specification |
@@ -722,7 +722,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Automates `.sdb` generation directly from `Orgu_Avlu_R05_ExtendedModel.json` (eliminating manual modeling drift vs RFEM 6). |
 | **Risks** | SAP2000 auto-merging close points if `SetMergeTol` exceeds balsa gusset/splice spacing (`6 mm` offsets vs default tolerance — must explicitly set `SetMergeTol` to `1e-4 m` / `0.1 mm`!). |
 | **Exit criteria** | Readback verification passes `VERIFIED_MATCH`; `SetMergeTol` safety enforced; replay/tamper attacks rejected. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-7 Acceptance Record](../milestones/SAP-7-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-7 Acceptance Record](../milestones/sap2000-model-creation-mutation-acceptance-sap-7.md) |
 
 ### Milestone SAP-8 — Advanced Capabilities, Large-Model Scaling & Production Hardening
 | Field | Specification |
@@ -730,7 +730,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **Objective** | Productionize SAP2000 for full competition & engineering workloads: Response Spectrum (`EK C`), optional Nonlinear/P-Delta (if licensed), large-model batching & memory bounds, packaging, compatibility testing, and failure-recovery certification. |
 | **Scope** | **In:** `cCaseResponseSpectrum` + `cFuncRS`, nonlinear/P-Delta gated by `ProgramLevel`, group-scoped result streaming (`eItemTypeElm.GroupElm`), worker memory/lifetime management, `scripts/install-cemp-bin.ps1` staging integration, long-duration stress + failure-injection suite, final DASK acceptance audit. |
 | **Dependencies** | `SAP-6`, `SAP-7`. |
-| **Repository impact** | `workers/sap2000-dotnet/**`, `apps/cemp-mcp/src/**`, `docs/architecture/sap2000-compatibility-matrix.md`, `docs/milestones/SAP-8-acceptance-record.md`, `CEMP_HARDENING_ROADMAP.md` / `ROADMAP.md`. |
+| **Repository impact** | `workers/sap2000-dotnet/**`, `apps/cemp-mcp/src/**`, `docs/architecture/sap2000-compatibility-matrix.md`, `docs/milestones/sap2000-advanced-capabilities-production-hardening-acceptance-sap-8.md`, `CEMP_HARDENING_ROADMAP.md` / `ROADMAP.md`. |
 | **API functions** | `Func.FuncRS.SetUser`, `LoadCases.ResponseSpectrum.*`, `GroupDef.{SetGroup, SetGroupAssign}`, `Results.*` with `GroupElm`, optional `cCaseStaticNonlinear` / `cCaseDirectHistoryNonlinear` (only if `ProgramLevel` permits). |
 | **MCP capabilities** | Full `10`-tool `McpProfile::Sap2000` suite enabled in `McpProfile::Dask` / default profiles; `catalog.rs` & `SYSTEM_AUDIT` synchronized. |
 | **Engineering logic** | Modal/CQC vs Newmark-Beta TH comparisons, sensitivity study integration with M8 Python `cemp.scientific.parameter_sensitivity_sweep.v1`, multi-MB artifact cleanup policies. |
@@ -740,7 +740,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **DASK relevance** | Delivers competition-ready reliability under Day-1 `KYH1` time pressure. |
 | **Risks** | Large multi-hundred-MB `.sdb` analysis temp folders filling workspace if scratch dirs are not bounded/cleaned properly; COM stability across multi-hour runs. |
 | **Exit criteria** | Zero P0/P1 open risks; all 14 test tiers passing; complete acceptance records for `SAP-0`–`SAP-8`. |
-| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-8 Acceptance Record](../milestones/SAP-8-acceptance-record.md) |
+| **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-8 Acceptance Record](../milestones/sap2000-advanced-capabilities-production-hardening-acceptance-sap-8.md) |
 
 ---
 
@@ -848,5 +848,5 @@ With `SAP-0`–`SAP-8` software integration completed, active competition engine
 - **Host, Catalog & Discovery:** `apps/cemp-mcp/src/{lib.rs, catalog.rs, tools.rs}`, `apps/cemp-mcp/src/workers/runtime.rs`
 - **RFEM 6 Reference Adapter & Docs:** `apps/cemp-mcp/src/{workers,workflows}/rfem.rs`, `workers/rfem-python/{cemp_rfem_worker.py, client.py, compatibility.py, protocol.py}`, `docs/adr/ADR-005-rfem-6-integration-strategy.md`, `docs/architecture/{rfem-6-integration.md, rfem-6-capability-matrix.md, rfem-6-compatibility-matrix.md}`
 - **Shared Domain, Provenance & Verification:** `crates/cemp-structural/src/{lib.rs, results.rs, dynamic_results.rs, verification.rs, solver.rs, dynamic.rs, surfaces_and_connections.rs}`, `crates/cemp-project/src/manifest.rs`, `apps/cemp-mcp/src/workflows/verification.rs`
-- **Roadmaps & Acceptance Records:** `AGENTS.md`, `ROADMAP.md`, `CEMP_HARDENING_ROADMAP.md`, `docs/milestones/{H6-primavera-pdf-sap2000-acceptance.md, H8-dask-e2e-orchestration-acceptance.md}`, `docs/dask-readiness-runbook.md`
+- **Roadmaps & Acceptance Records:** `AGENTS.md`, `ROADMAP.md`, `CEMP_HARDENING_ROADMAP.md`, `docs/milestones/{primavera-pdf-sap2000-acceptance-h6.md, dask-e2e-orchestration-acceptance-h8.md}`, `docs/dask-readiness-runbook.md`
 - **DASK Crate & Read-Only Competition Artifacts:** `crates/cemp-dask/src/**`, `apps/cemp-mcp/src/workflows/dask.rs`, `C:\Users\Berkay\Desktop\dask yarışma\referanslar\2026-DDBTY-Teknik-Sartname.pdf`, `C:\Users\Berkay\Desktop\dask yarışma\RFEM6\R05\{Orgu_Avlu_R05_ExtendedModel.json, RFEM6_DURUM.json}`

@@ -2,7 +2,7 @@
 
 **Document Date:** 2026-11-09
 **Target Environment:** Dlubal RFEM 6 (`6.16.0006.370`, Build `93dd93a295a`, Python 3.12.2, `dlubal.api 2.16.6.370`)
-**Related Documents:** [RFEM 6 Integration Architecture](rfem-6-integration.md), [ADR-005](../adr/ADR-005-rfem-6-integration-strategy.md), [M6.0 Acceptance Record](../milestones/M6.0-acceptance-record.md)
+**Related Documents:** [RFEM 6 Integration Architecture](rfem-6-integration.md), [ADR-005](../adr/ADR-005-rfem-6-integration-strategy.md), [M6.0 Acceptance Record](../milestones/rfem-integration-architecture-acceptance-m6.0.md)
 
 ---
 

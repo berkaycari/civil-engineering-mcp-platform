@@ -4,7 +4,7 @@
 **Status:** Implemented (`M7.1`–`M7.3` accepted; `M7.4`–`M7.8` planned)
 **Related ADR:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)
 **Architecture Context:** [Primavera P6 Integration Architecture](primavera-p6-integration.md), [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](cemp-schedule-cost-and-cashflow-engine.md)
-**Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/M7-primavera-p6-milestone-plan.md)
+**Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/primavera-p6-milestone-plan-m7.md)
 
 ---
 

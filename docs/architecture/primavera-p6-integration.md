@@ -2,7 +2,7 @@
 
 **Status:** Planned (`M7`)  
 **Related ADR:** [ADR-006: Primavera P6 Integration & Canonical Schedule Domain Strategy](../adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md)  
-**Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/M7-primavera-p6-milestone-plan.md)  
+**Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/primavera-p6-milestone-plan-m7.md)<br>
 
 ---
 

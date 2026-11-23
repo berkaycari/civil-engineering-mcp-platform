@@ -340,9 +340,9 @@ fn test_h2_artifact_types_and_multi_solver_provenance() {
         assert_eq!(back, artifact_type);
     }
 
-    // Legacy v1 golden fixture compatibility (exact content from workers/rfem-python/tests/fixtures/m687_provenance_golden.json)
+    // Legacy v1 golden fixture compatibility (exact content from workers/rfem-python/tests/fixtures/analysis_provenance_golden.json)
     let v1_raw =
-        include_str!("../../../workers/rfem-python/tests/fixtures/m687_provenance_golden.json");
+        include_str!("../../../workers/rfem-python/tests/fixtures/analysis_provenance_golden.json");
     let legacy_rec: AnalysisProvenanceRecord = serde_json::from_str(v1_raw).unwrap();
     assert_eq!(
         legacy_rec.schema_version,

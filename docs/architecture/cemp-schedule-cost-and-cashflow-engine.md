@@ -3,7 +3,7 @@
 **Milestone:** M7.3 — Budget, Resource Cost & Cash Flow Engine  
 **Status:** Implemented (`M7.1`–`M7.3` Completed; `M7.4`–`M7.8` Planned)  
 **Architecture Context:** [Canonical Schedule Domain Model](cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](cemp-schedule-cpm-and-calendar-engine.md), [Primavera P6 Integration Architecture](primavera-p6-integration.md)  
-**Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/M7-primavera-p6-milestone-plan.md)
+**Milestone Plan:** [M7 Primavera P6 Milestone Plan](../milestones/primavera-p6-milestone-plan-m7.md)
 
 ---
 

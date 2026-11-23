@@ -53,9 +53,9 @@ analysis integration track. Stage M6.0 (RFEM 6 Integration Research, Architectur
 Roadmap Planning), M6.1 (RFEM Environment & API Connectivity PoC), M6.2 (RFEM Model Inspection Adapter),
 M6.2.1 (RFEM Data Integrity & Security Hardening), M6.2.2 (Live RFEM Read-Only Verification),
 M6.3 (Controlled Model Creation and Batch Mutation), M6.3.1 (Security, Engineering Fidelity & Mutation Reliability Hardening),
-M6.3.1.1 (Approval Ledger & Live Acceptance Harness Hardening), M6.3.1.2 (Staged Approval & Truthful Live Acceptance Harness), M6.3.2 (Live RFEM Scratch Model Acceptance), M6.4 (Live RFEM Solver Execution & Lifecycle Orchestration), and M6.5 (Live Results Extraction, EngineeringTables & Contract Audit — Accepted with Documented Contract Limitations) are completed ([M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md), [M6.1 acceptance record](docs/milestones/M6.1-acceptance-record.md), [M6.2 acceptance record](docs/milestones/M6.2-acceptance-record.md), [M6.2.1 acceptance record](docs/milestones/M6.2.1-acceptance-record.md), [M6.2.2 acceptance record](docs/milestones/M6.2.2-acceptance-record.md), [M6.3 acceptance record](docs/milestones/M6.3-acceptance-record.md), [M6.3.1 acceptance record](docs/milestones/M6.3.1-acceptance-record.md), [M6.3.1.1 acceptance record](docs/milestones/M6.3.1.1-acceptance-record.md), [M6.3.1.2 acceptance record](docs/milestones/M6.3.1.2-acceptance-record.md), [M6.3.2 acceptance record](docs/milestones/M6.3.2-acceptance-record.md), [M6.4 live solver acceptance](docs/milestones/M6.4-live-solver-acceptance.md), [M6.5 live results acceptance](docs/milestones/M6.5-live-results-acceptance.md)).
+M6.3.1.1 (Approval Ledger & Live Acceptance Harness Hardening), M6.3.1.2 (Staged Approval & Truthful Live Acceptance Harness), M6.3.2 (Live RFEM Scratch Model Acceptance), M6.4 (Live RFEM Solver Execution & Lifecycle Orchestration), and M6.5 (Live Results Extraction, EngineeringTables & Contract Audit — Accepted with Documented Contract Limitations) are completed ([M6.0 acceptance record](docs/milestones/rfem-integration-architecture-acceptance-m6.0.md), [M6.1 acceptance record](docs/milestones/rfem-environment-connectivity-acceptance-m6.1.md), [M6.2 acceptance record](docs/milestones/rfem-model-inspection-acceptance-m6.2.md), [M6.2.1 acceptance record](docs/milestones/rfem-data-integrity-security-acceptance-m6.2.1.md), [M6.2.2 acceptance record](docs/milestones/rfem-live-read-only-verification-acceptance-m6.2.2.md), [M6.3 acceptance record](docs/milestones/rfem-model-creation-batch-mutation-acceptance-m6.3.md), [M6.3.1 acceptance record](docs/milestones/rfem-mutation-integrity-reliability-acceptance-m6.3.1.md), [M6.3.1.1 acceptance record](docs/milestones/rfem-approval-ledger-live-harness-acceptance-m6.3.1.1.md), [M6.3.1.2 acceptance record](docs/milestones/rfem-staged-approval-live-harness-acceptance-m6.3.1.2.md), [M6.3.2 acceptance record](docs/milestones/rfem-live-scratch-model-acceptance-m6.3.2.md), [M6.4 live solver acceptance](docs/milestones/rfem-live-solver-acceptance-m6.4.md), [M6.5 live results acceptance](docs/milestones/rfem-live-results-acceptance-m6.5.md)).
 RFEM 6 serves as the pilot structural analysis integration, establishing the unified structural domain model
-and adapter contracts that will subsequently be reused for CSI SAP2000 (M9) and CSI ETABS (M10). Milestones **M6.8**, **M7** (`M7.1`–`M7.7` completed; `M7.8` partial with live Primavera GUI/DB import & Oracle PMXML `.xsd` external boundary documented), and **M8** (Python Engineering Worker Runtime, Parametric Modeling & Scientific Stack) are complete. Post-M8 platform hardening is governed by [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) (`H1`–`H8`): **H1** (Core Security, Trust Boundaries, Manifest Locking, Persistent Runtime & Host Discovery) is completed ([H1 acceptance record](docs/milestones/H1-security-runtime-hardening-acceptance.md)), **H2** (Canonical Core Unification, Units Parity, Large-Payload IPC Transport & Worker Convergence) is completed ([H2 acceptance record](docs/milestones/H2-canonical-core-units-ipc-worker-convergence-acceptance.md)), **H3** (AutoCAD 2027 & Headless DXF Drafting Expansion + Large Drawing Scalability, including 10 new H3 CAD MCP tools and live AutoCAD 2027 `accoreconsole.exe` verification) is completed ([H3 acceptance record](docs/milestones/H3-autocad-dxf-scalability-acceptance.md)), **H4** (Microsoft Excel Preservation Patching, Formula Audit & Office COM Bridge) is completed ([H4 acceptance record](docs/milestones/H4-excel-preservation-patch-com-acceptance.md)), and **H5** (RFEM 6 Extended/Dynamic `ExtendedStructuralModel` MCP Wiring, >1 MiB `H2` File-Ref Model Offload, Loads/Stability/Spectra, Dynamic Results & Mode Shapes, Export Preview/Apply, and Alias Removal totaling `59` MCP tools; offline-verified with live `RFEM6.exe` opt-in when running) is completed ([H5 acceptance record](docs/milestones/H5-rfem-extended-dynamic-live-acceptance.md)), **H6** (Primavera P6 Completeness, Evidence-Backed PDF-to-Schedule Worker & CSI SAP2000 Offline Contract Adapter; live SAP2000 remains `BLOCKED` until installed) is completed ([H6 acceptance record](docs/milestones/H6-primavera-pdf-sap2000-acceptance.md)), and **H7** (MCP Tool Catalog Consolidation, `8` Selective `McpProfile`s, Strict `deny_unknown_fields` & Typed `DxfMutationOp` Schemas, Dynamic Discovery via `cemp_capabilities_search` + `cemp_capability_describe`, and `notifications/tools/list_changed` indexing `61` MCP tools and `342` sub-operations with `99%` `core` schema token reduction) is completed ([H7 acceptance record](docs/milestones/H7-mcp-catalog-profiles-discovery-acceptance.md)), and **H8** (DASK End-to-End Orchestration, Calibration/Mass/Assembly Workflows, `6` `cemp_dask_*` Tools indexing `67` MCP tools and `355` sub-operations, M8 Scientific DASK Workers, `scripts/install-cemp-bin.ps1`, and Real `Orgu_Avlu_R05` E2E Verification with external RFEM 6 quota boundary documented) is completed ([H8 acceptance record](docs/milestones/H8-dask-e2e-orchestration-acceptance.md), [DASK readiness runbook](docs/dask-readiness-runbook.md)).
+and adapter contracts that will subsequently be reused for CSI SAP2000 (M9) and CSI ETABS (M10). Milestones **M6.8**, **M7** (`M7.1`–`M7.7` completed; `M7.8` partial with live Primavera GUI/DB import & Oracle PMXML `.xsd` external boundary documented), and **M8** (Python Engineering Worker Runtime, Parametric Modeling & Scientific Stack) are complete. Post-M8 platform hardening is governed by [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md) (`H1`–`H8`): **H1** (Core Security, Trust Boundaries, Manifest Locking, Persistent Runtime & Host Discovery) is completed ([H1 acceptance record](docs/milestones/security-runtime-hardening-acceptance-h1.md)), **H2** (Canonical Core Unification, Units Parity, Large-Payload IPC Transport & Worker Convergence) is completed ([H2 acceptance record](docs/milestones/canonical-core-units-ipc-worker-convergence-acceptance-h2.md)), **H3** (AutoCAD 2027 & Headless DXF Drafting Expansion + Large Drawing Scalability, including 10 new H3 CAD MCP tools and live AutoCAD 2027 `accoreconsole.exe` verification) is completed ([H3 acceptance record](docs/milestones/autocad-dxf-scalability-acceptance-h3.md)), **H4** (Microsoft Excel Preservation Patching, Formula Audit & Office COM Bridge) is completed ([H4 acceptance record](docs/milestones/excel-preservation-patch-com-acceptance-h4.md)), and **H5** (RFEM 6 Extended/Dynamic `ExtendedStructuralModel` MCP Wiring, >1 MiB `H2` File-Ref Model Offload, Loads/Stability/Spectra, Dynamic Results & Mode Shapes, Export Preview/Apply, and Alias Removal totaling `59` MCP tools; offline-verified with live `RFEM6.exe` opt-in when running) is completed ([H5 acceptance record](docs/milestones/rfem-extended-dynamic-live-acceptance-h5.md)), **H6** (Primavera P6 Completeness, Evidence-Backed PDF-to-Schedule Worker & CSI SAP2000 Offline Contract Adapter; live SAP2000 remains `BLOCKED` until installed) is completed ([H6 acceptance record](docs/milestones/primavera-pdf-sap2000-acceptance-h6.md)), and **H7** (MCP Tool Catalog Consolidation, `8` Selective `McpProfile`s, Strict `deny_unknown_fields` & Typed `DxfMutationOp` Schemas, Dynamic Discovery via `cemp_capabilities_search` + `cemp_capability_describe`, and `notifications/tools/list_changed` indexing `61` MCP tools and `342` sub-operations with `99%` `core` schema token reduction) is completed ([H7 acceptance record](docs/milestones/mcp-catalog-profiles-discovery-acceptance-h7.md)), and **H8** (DASK End-to-End Orchestration, Calibration/Mass/Assembly Workflows, `6` `cemp_dask_*` Tools indexing `67` MCP tools and `355` sub-operations, M8 Scientific DASK Workers, `scripts/install-cemp-bin.ps1`, and Real `Orgu_Avlu_R05` E2E Verification with external RFEM 6 quota boundary documented) is completed ([H8 acceptance record](docs/milestones/dask-e2e-orchestration-acceptance-h8.md), [DASK readiness runbook](docs/dask-readiness-runbook.md)).
 
 Latest completed implementation commits:
 
@@ -97,7 +97,7 @@ is only `Completed` when implementation and verification evidence are available.
 - The repository has an actionable implementation baseline.
 
 **Evidence:** historical planning material consolidated here; detailed baseline
-history is retained in [M1 acceptance](docs/milestones/M1-acceptance-record.md).
+history is retained in [M1 acceptance](docs/milestones/project-foundation-acceptance-m1.md).
 
 ### M1 â€” Rust core and MCP foundation
 
@@ -118,7 +118,7 @@ history is retained in [M1 acceptance](docs/milestones/M1-acceptance-record.md).
 - MCP stdio JSON-RPC lifecycle and initial tools are integration-tested.
 - Project artifacts and hashes are deterministic and typed.
 
-**Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
+**Evidence:** [M1 acceptance record](docs/milestones/project-foundation-acceptance-m1.md),
 commit `0b108c871f398434e04c418d6b0241a2b4d9a6ea`.
 
 ### M1.1 â€” Type safety, containment, and overwrite hardening
@@ -140,7 +140,7 @@ commit `0b108c871f398434e04c418d6b0241a2b4d9a6ea`.
 - Existing artifacts are preserved on collisions and deterministic hashes remain
   stable.
 
-**Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
+**Evidence:** [M1 acceptance record](docs/milestones/project-foundation-acceptance-m1.md),
 commit `6caf1d575df1ee7fe699d2ff90333d02636b0487`.
 
 ### M1.1.1 â€” Resilience and filesystem seam hardening
@@ -160,7 +160,7 @@ commit `6caf1d575df1ee7fe699d2ff90333d02636b0487`.
 - Cleanup failures preserve the original error.
 - Junction/symlink escapes are rejected on the supported CI matrix.
 
-**Evidence:** [M1 acceptance record](docs/milestones/M1-acceptance-record.md),
+**Evidence:** [M1 acceptance record](docs/milestones/project-foundation-acceptance-m1.md),
 commit `4338ec538fcdc9efa203e7a8db48a7b70dd12567`, and the documented 3-platform
 CI verification.
 
@@ -180,7 +180,7 @@ CI verification.
 - The next milestone has explicit scope and acceptance boundaries.
 
 **Evidence:** [system audit](docs/architecture/system-audit.md), [M1 acceptance
-record](docs/milestones/M1-acceptance-record.md), and
+record](docs/milestones/project-foundation-acceptance-m1.md), and
 [ADR-001](docs/adr/ADR-001-headless-dxf-geometry-engine.md).
 
 ### M2.1 â€” Headless geometry core and DXF vertical slice
@@ -205,7 +205,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Unit, geometry, adapter, malformed-input, metadata, and round-trip tests pass.
 - Windows, Ubuntu, and macOS CI pass.
 
-**Evidence:** [M2.1 acceptance record](docs/milestones/M2.1-acceptance-record.md),
+**Evidence:** [M2.1 acceptance record](docs/milestones/headless-geometry-dxf-acceptance-m2.1.md),
 [ADR-001](docs/adr/ADR-001-headless-dxf-geometry-engine.md), commit
 `581801ad600642d918a2baf84f8e4ef0da6b7b2a`.
 
@@ -243,7 +243,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 - Detect closed/open polyline issues and validate geometry topology.
 - Produce deterministic, typed validation reports tied to entity metadata.
 
-**Evidence:** [M2.3 acceptance record](docs/milestones/M2.3-acceptance-record.md).
+**Evidence:** [M2.3 acceptance record](docs/milestones/geometry-validation-measurement-acceptance-m2.3.md).
 
 ### M2.3.1 â€” Geometry validation correctness and test hardening
 
@@ -322,7 +322,7 @@ record](docs/milestones/M1-acceptance-record.md), and
 - No DXF library type leaks through public domain or MCP contracts.
 - Cross-platform headless tests and path/overwrite security tests pass.
 
-**Evidence:** [M2.4 acceptance record](docs/milestones/M2.4-acceptance-record.md).
+**Evidence:** [M2.4 acceptance record](docs/milestones/dxf-workflow-integration-acceptance-m2.4.md).
 
 Preview/diff/apply and revision-aware mutations remain deferred. When a project
 manifest exists, verified DXF exports are registered through an atomic update and
@@ -385,7 +385,7 @@ artifact verification explicit.
 - Third-party workbook types do not cross the `cemp-excel` API boundary.
 - Formula, style, macro, and recalculation limitations are explicit.
 
-**Evidence:** [M3.1 acceptance record](docs/milestones/M3.1-acceptance-record.md),
+**Evidence:** [M3.1 acceptance record](docs/milestones/xlsx-engine-basic-io-acceptance-m3.1.md),
 [ADR-002](docs/adr/ADR-002-excel-engine.md), and commit `6f363b9`.
 
 #### M3.2 â€” Engineering tables and quantity model
@@ -416,7 +416,7 @@ artifact verification explicit.
 - Cross-dimensional validated calculations use checked APIs; legacy operators
   remain compatibility-only and are not suitable for M3.3 calculation paths.
 
-**Evidence:** [M3.2 acceptance record](docs/milestones/M3.2-acceptance-record.md),
+**Evidence:** [M3.2 acceptance record](docs/milestones/engineering-tables-unit-aware-quantities-acceptance-m3.2.md),
 unit and Excel integration tests, and workspace quality gates.
 
 #### M3.3 â€” Quantity takeoff and reporting
@@ -443,7 +443,7 @@ layers, perform full DXF-to-quantity mapping, or automate an end-to-end drawing
 workflow. Those responsibilities belong to M3.5, which will add the explicit
 mapping, exclusions, entity traceability, and verified DXF quantity workflow.
 
-**Evidence:** [M3.3 acceptance record](docs/milestones/M3.3-acceptance-record.md),
+**Evidence:** [M3.3 acceptance record](docs/milestones/quantity-takeoff-reporting-acceptance-m3.3.md),
 quantity and Excel integration tests, and workspace quality gates.
 
 #### M3.3.1 â€” Quantity correctness and reporting hardening
@@ -457,7 +457,7 @@ quantity and Excel integration tests, and workspace quality gates.
 - Verify Excel unit cells, project provenance, row identity/count, and semantic
   report equality after readback. Tampered or incomplete workbooks are rejected.
 
-**Evidence:** [M3.3.1 acceptance record](docs/milestones/M3.3.1-acceptance-record.md),
+**Evidence:** [M3.3.1 acceptance record](docs/milestones/quantity-correctness-reporting-hardening-acceptance-m3.3.1.md),
 hardening regression tests, and workspace quality gates.
 
 #### M3.4 â€” Excel MCP integration
@@ -474,7 +474,7 @@ hardening regression tests, and workspace quality gates.
 - Outputs are reopened/read back and linked to artifact evidence.
 - No arbitrary spreadsheet code or unbounded application execution is exposed.
 
-**Evidence:** [M3.4 acceptance record](docs/milestones/M3.4-acceptance-record.md),
+**Evidence:** [M3.4 acceptance record](docs/milestones/excel-mcp-integration-acceptance-m3.4.md),
 workspace quality gates, and MCP regression tests.
 
 #### M3.4.1 â€” Excel transaction, preservation & recovery hardening
@@ -502,7 +502,7 @@ workspace quality gates, and MCP regression tests.
 - Deterministic failure-injection tests verify temp creation, write, readback, replacement, restoration, manifest update, backup verification, backup cleanup, and concurrency behavior.
 - All workspace quality gates pass deterministically.
 
-**Evidence:** [M3.4.1 acceptance record](docs/milestones/M3.4.1-acceptance-record.md), unit and failure-injection tests, and workspace quality gates.
+**Evidence:** [M3.4.1 acceptance record](docs/milestones/excel-transaction-preservation-recovery-acceptance-m3.4.1.md), unit and failure-injection tests, and workspace quality gates.
 
 #### M3.5 â€” Geometry/DXF quantity integration
 
@@ -519,7 +519,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Implement explicit closed planar area Ã— thickness concrete volume calculation ($V = A \times t$) and direct geometry calculation in `QuantityInput` with checked arithmetic and non-negative finite validation.
 - Extend `QuantitySource` with structured DXF metadata (`SourceArtifactContext`, handle, layer, source entity type, declared/effective units) with lossless round-trip and backward-compatible serialization.
 
-**Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), unit and integration tests in `cemp-dxf` and `cemp-excel`, and workspace quality gates.
+**Evidence:** [M3.5.1 acceptance record](docs/milestones/geometry-measurement-takeoff-engine-acceptance-m3.5.1.md), unit and integration tests in `cemp-dxf` and `cemp-excel`, and workspace quality gates.
 
 ##### M3.5.1.1 â€” Geometry takeoff correctness & provenance hardening
 **Status:** Completed
@@ -529,7 +529,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Document and verify reconciliation semantics for missing independent totals: zero calculated totals are consistent without entries, non-zero calculated totals fail with `MissingIndependentTotal`, and all 7 quantity kinds are verified simultaneously.
 - Clarify public struct-literal source-level compatibility boundaries and exact declared unit types in documentation.
 
-**Evidence:** [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), regression tests in `crates/cemp-excel/tests/quantity_tests.rs`, and workspace quality gates.
+**Evidence:** [M3.5.1 acceptance record](docs/milestones/geometry-measurement-takeoff-engine-acceptance-m3.5.1.md), regression tests in `crates/cemp-excel/tests/quantity_tests.rs`, and workspace quality gates.
 
 ##### M3.5.2 â€” Application workflow orchestration (DXF â†’ Geometry â†’ Quantity â†’ EngineeringTable)
 **Status:** Completed
@@ -551,7 +551,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Reuse existing M3.4 transactional replacement, in-process workbook locking, fail-closed preservation assessment, exclusive temporary files, reopen readback verification, and backup SHA-256 verification.
 - Register verified reports in `manifest.json` under `ArtifactType::ScheduleXlsx`.
 - Add deterministic failure-injection tests for temporary creation, write, readback, replacement, backup restoration, and manifest commit in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs`.
-- Produce [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md).
+- Produce [M3.5 acceptance record](docs/milestones/dxf-to-quantity-workflow-acceptance-m3.5.md).
 - Pass full quality gate: `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo test --workspace --all-targets`, `cargo test --workspace --release`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`.
 
 **Acceptance criteria**
@@ -561,7 +561,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - Report artifacts are reopened, semantically checked, and registered in the artifact manifest under `ScheduleXlsx`.
 - Existing workbooks with unmanaged styles or formulas are protected by fail-closed preservation.
 
-**Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), [M3.5.1 acceptance record](docs/milestones/M3.5.1-acceptance-record.md), commits `9290d50`, `850449a`, and `3cef040`, and workspace quality gates.
+**Evidence:** [M3.5 acceptance record](docs/milestones/dxf-to-quantity-workflow-acceptance-m3.5.md), [M3.5.1 acceptance record](docs/milestones/geometry-measurement-takeoff-engine-acceptance-m3.5.1.md), commits `9290d50`, `850449a`, and `3cef040`, and workspace quality gates.
 
 ##### M3.5.5 â€” DXF source snapshot integrity hardening
 **Status:** Completed
@@ -570,7 +570,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 - In `apply_dxf_quantity_with_filesystem()`, re-resolve the source DXF path, verify existence and regular file status, verify path identity, and recompute SHA-256 against the recomputed preview before any target mutation.
 - Add regression tests covering single-snapshot parsing/hashing, successful apply with unchanged source, source modified after preview, source modified after apply recomputation before pre-replacement validator, source path changes or deletion, target XLSX/manifest non-mutation on failure, and existing M3.4 Excel transaction tests.
 
-**Evidence:** [M3.5 acceptance record](docs/milestones/M3.5-acceptance-record.md), regression tests in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`, and workspace quality gates.
+**Evidence:** [M3.5 acceptance record](docs/milestones/dxf-to-quantity-workflow-acceptance-m3.5.md), regression tests in `apps/cemp-mcp/tests/dxf_quantity_workflow_test.rs` and `apps/cemp-mcp/tests/tools_test.rs`, and workspace quality gates.
 
 ### M4 â€” Worker runtime and process infrastructure
 
@@ -618,7 +618,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
 
 - Add `acknowledge_external_reconciliation` to `WorkerRuntime` for resolving `Uncertain` / `ReconciliationRequired` operations after worker crash/restart via verified out-of-band artifact/manifest evidence.
 - Add deterministic failure-injection test coverage in `apps/cemp-mcp/tests/worker_runtime_test.rs` for handshake failures (identity mismatch, protocol mismatch, malformed JSON, timeout, startup crash), mid-operation crashes, protocol violations (mismatched correlation ID, duplicate response, oversized stdout frame), stderr floods, restart policy bounds (`Never` vs `OnCrash { max_restarts }`), and cross-operation recovery.
-- Document worker runtime architecture and IPC design in [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md) and verification evidence in [M4 acceptance record](docs/milestones/M4-acceptance-record.md).
+- Document worker runtime architecture and IPC design in [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md) and verification evidence in [M4 acceptance record](docs/milestones/worker-runtime-process-infrastructure-acceptance-m4.md).
 
 **Acceptance criteria**
 
@@ -628,7 +628,7 @@ The M3.5 milestone connects the existing geometry and DXF capabilities with the 
   shell execution.
 - Worker compatibility is versioned and capability-driven.
 
-**Evidence:** [M4 acceptance record](docs/milestones/M4-acceptance-record.md), [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md), contract tests in `crates/cemp-adapter-api/tests/adapter_api_test.rs`, and runtime integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
+**Evidence:** [M4 acceptance record](docs/milestones/worker-runtime-process-infrastructure-acceptance-m4.md), [ADR-003](docs/adr/ADR-003-worker-runtime-and-ipc.md), contract tests in `crates/cemp-adapter-api/tests/adapter_api_test.rs`, and runtime integration tests in `apps/cemp-mcp/tests/worker_runtime_test.rs`.
 
 ### M5 — AutoCAD native integration
 
@@ -664,7 +664,7 @@ No arbitrary command/LISP/script/shell/Python exposure; headless DXF remains the
 
 **Status:** Completed
 
-**Evidence:** [M5.1 acceptance record](docs/milestones/M5.1-acceptance-record.md), [AutoCAD compatibility matrix](docs/architecture/autocad-compatibility-matrix.md), [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (`ACCEPTED`), and isolated spike plugin in `workers/autocad-dotnet/spike/`.
+**Evidence:** [M5.1 acceptance record](docs/milestones/autocad-sdk-compatibility-acceptance-m5.1.md), [AutoCAD compatibility matrix](docs/architecture/autocad-compatibility-matrix.md), [ADR-004](docs/adr/ADR-004-autocad-native-worker.md) (`ACCEPTED`), and isolated spike plugin in `workers/autocad-dotnet/spike/`.
 
 **Objective:** Resolve toolchain and platform unknowns with live evidence on AutoCAD 2025 and decide whether ADR-004 is ACCEPTED,
 amended, or rejected, **before** any production bridge code exists.
@@ -697,7 +697,7 @@ document, launching/closing AutoCAD from code, COM automation (a COM probe, if d
 **Expected files**
 
 - `docs/architecture/autocad-compatibility-matrix.md` (live evidence, verification levels per `VerificationLevel`)
-- `docs/milestones/M5.1-acceptance-record.md`
+- `docs/milestones/autocad-sdk-compatibility-acceptance-m5.1.md`
 - `docs/adr/ADR-004-autocad-native-worker.md` (status updated to ACCEPTED/amended)
 - `workers/autocad-dotnet/spike/` (throwaway projects; may be deleted or promoted in M5.2; never part of the production solution)
 
@@ -719,7 +719,7 @@ bundle is exempt from SECURELOAD prompting.
 
 #### M5.2 â€” AutoCAD plugin bootstrap & worker bridge
 
-**Status:** Completed (`docs/milestones/M5.2-acceptance-record.md`)
+**Status:** Completed (`docs/milestones/autocad-plugin-worker-bridge-acceptance-m5.2.md`)
 
 **Objective:** Production-quality shim + plugin skeleton integrated with the M4 runtime: handshake, health, lifecycle, instance
 discovery, authenticated pipe, main-thread dispatcher â€” exposing only instance/document status.
@@ -745,7 +745,7 @@ discovery, authenticated pipe, main-thread dispatcher â€” exposing only ins
 - `apps/cemp-mcp/src/workers/autocad.rs`, `apps/cemp-mcp/src/workers/mod.rs` (module export)
 - `apps/cemp-mcp/tests/autocad_worker_test.rs` (against a fake pipe server and the real shim binary)
 - Golden fixtures (path decided in the milestone) and `.github/workflows/` addition
-- `docs/milestones/M5.2-acceptance-record.md`
+- `docs/milestones/autocad-plugin-worker-bridge-acceptance-m5.2.md`
 
 **Dependencies:** M5.1 accepted ADR; chosen TFMs and dispatcher mechanism.
 
@@ -771,7 +771,7 @@ when the main thread is busy.
 
 #### M5.3 â€” Read-only drawing inspection
 
-**Status:** Completed (`docs/milestones/M5.3-acceptance-record.md`)
+**Status:** Completed (`docs/milestones/autocad-drawing-inspection-acceptance-m5.3.md`)
 
 **Objective:** Typed, bounded, read-only inspection of the active/selected drawing with full provenance and explicit unsupported
 reporting, exposed as MCP tools.
@@ -794,7 +794,7 @@ reporting, exposed as MCP tools.
 - `workers/autocad-dotnet/src/Cemp.AutoCad.Plugin/Inspection/*.cs`, `.../Cemp.AutoCad.Core/Inspection/*.cs`
 - `apps/cemp-mcp/src/workflows/autocad.rs`, additions to `apps/cemp-mcp/src/tools.rs`, `apps/cemp-mcp/src/lib.rs`
 - `apps/cemp-mcp/tests/autocad_inspection_test.rs`, `workers/autocad-dotnet/tests/...`
-- `docs/milestones/M5.3-acceptance-record.md`
+- `docs/milestones/autocad-drawing-inspection-acceptance-m5.3.md`
 
 **Dependencies:** M5.2 (bridge, dispatcher, instance/document identity).
 
@@ -819,9 +819,9 @@ handle stability across save/reopen.
 
 #### M5.4 — Controlled drawing mutations
 
-**Status:** Completed (`docs/milestones/M5.4-acceptance-record.md`)
+**Status:** Completed (`docs/milestones/autocad-drawing-mutations-acceptance-m5.4.md`)
 
-**Evidence:** [M5.4 acceptance record](docs/milestones/M5.4-acceptance-record.md), C# mutation test suites in `workers/autocad-dotnet/tests/`, Rust integration suite in `apps/cemp-mcp/tests/autocad_mutation_test.rs`, and workspace quality gates.
+**Evidence:** [M5.4 acceptance record](docs/milestones/autocad-drawing-mutations-acceptance-m5.4.md), C# mutation test suites in `workers/autocad-dotnet/tests/`, Rust integration suite in `apps/cemp-mcp/tests/autocad_mutation_test.rs`, and workspace quality gates.
 
 **Objective:** Explicit preview/diff/apply with approval, drawing-context and project-revision checks, document locking,
 transaction, in-process readback, and host-verified DXF-copy evidence.
@@ -848,7 +848,7 @@ space, non-active-document writes, saving or overwriting the user's drawing, und
 - `workers/autocad-dotnet/src/Cemp.AutoCad.{Core,Plugin}/Mutation/*.cs`
 - `apps/cemp-mcp/src/workflows/autocad.rs` (extended), `apps/cemp-mcp/src/tools.rs` (mutation tools)
 - `apps/cemp-mcp/tests/autocad_mutation_test.rs`, C# mutation tests, `tools/live/` checklists
-- `docs/milestones/M5.4-acceptance-record.md`; ADR-004 amendment if the spike-confirmed assumptions changed
+- `docs/milestones/autocad-drawing-mutations-acceptance-m5.4.md`; ADR-004 amendment if the spike-confirmed assumptions changed
 
 **Dependencies:** M5.3 (identity, inspection, drawing context); M5.1 edit-signal and undo findings.
 
@@ -878,7 +878,7 @@ headless semantics; layer-name and entity validation rules; XData registration s
 #### M5.5 — Packaging, compatibility & reliability acceptance
 
 **Status:** Completed (2026-11-09)
-**Acceptance Records:** [`docs/milestones/M5.5-acceptance-record.md`](docs/milestones/M5.5-acceptance-record.md), [`docs/milestones/M5.5.1-acceptance-record.md`](docs/milestones/M5.5.1-acceptance-record.md)
+**Acceptance Records:** [`docs/milestones/autocad-packaging-compatibility-reliability-acceptance-m5.5.md`](docs/milestones/autocad-packaging-compatibility-reliability-acceptance-m5.5.md), [`docs/milestones/autocad-final-verification-acceptance-m5.5.1.md`](docs/milestones/autocad-final-verification-acceptance-m5.5.1.md)
 
 **Objective:** Releasable, signed bundle and worker; version detection and refusal logic; security, failure-injection, and recovery
 verification; version-scoped compatibility results; final acceptance record.
@@ -932,7 +932,7 @@ runtime changes (R1); SECURELOAD behavior across user policies.
 ### M6 — RFEM 6 structural analysis integration (Pilot Structural Adapter)
 
 **Status:** **COMPLETED** (M6.0–M6.8.6 Implemented & Verified; M6.5 Accepted with Documented Contract Limitations; Live RFEM 6.16 ApplicationInfo, License/Add-on Discovery, Isolated Synthetic Lifecycle, Linear Static Solver, Multi-Load Combination Readback + Superposition, and Immutable Analysis Provenance + Level 7 Integration Verified)
-**Acceptance Records:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md), [`docs/milestones/M6.1-acceptance-record.md`](docs/milestones/M6.1-acceptance-record.md), [`docs/milestones/M6.2-acceptance-record.md`](docs/milestones/M6.2-acceptance-record.md), [`docs/milestones/M6.2.1-acceptance-record.md`](docs/milestones/M6.2.1-acceptance-record.md), [`docs/milestones/M6.2.2-acceptance-record.md`](docs/milestones/M6.2.2-acceptance-record.md), [`docs/milestones/M6.3-acceptance-record.md`](docs/milestones/M6.3-acceptance-record.md), [`docs/milestones/M6.3.1-acceptance-record.md`](docs/milestones/M6.3.1-acceptance-record.md), [`docs/milestones/M6.3.1.1-acceptance-record.md`](docs/milestones/M6.3.1.1-acceptance-record.md), [`docs/milestones/M6.3.1.2-acceptance-record.md`](docs/milestones/M6.3.1.2-acceptance-record.md), [`docs/milestones/M6.3.2-stage-1-preview-acceptance.md`](docs/milestones/M6.3.2-stage-1-preview-acceptance.md), [`docs/milestones/M6.3.2-stage-2-live-acceptance.md`](docs/milestones/M6.3.2-stage-2-live-acceptance.md), [`docs/milestones/M6.3.2-acceptance-record.md`](docs/milestones/M6.3.2-acceptance-record.md), [`docs/milestones/M6.4-live-solver-acceptance.md`](docs/milestones/M6.4-live-solver-acceptance.md), [`docs/milestones/M6.5-live-results-acceptance.md`](docs/milestones/M6.5-live-results-acceptance.md), [`docs/milestones/M6.6-engineering-verification-acceptance.md`](docs/milestones/M6.6-engineering-verification-acceptance.md)
+**Acceptance Records:** [`docs/milestones/rfem-integration-architecture-acceptance-m6.0.md`](docs/milestones/rfem-integration-architecture-acceptance-m6.0.md), [`docs/milestones/rfem-environment-connectivity-acceptance-m6.1.md`](docs/milestones/rfem-environment-connectivity-acceptance-m6.1.md), [`docs/milestones/rfem-model-inspection-acceptance-m6.2.md`](docs/milestones/rfem-model-inspection-acceptance-m6.2.md), [`docs/milestones/rfem-data-integrity-security-acceptance-m6.2.1.md`](docs/milestones/rfem-data-integrity-security-acceptance-m6.2.1.md), [`docs/milestones/rfem-live-read-only-verification-acceptance-m6.2.2.md`](docs/milestones/rfem-live-read-only-verification-acceptance-m6.2.2.md), [`docs/milestones/rfem-model-creation-batch-mutation-acceptance-m6.3.md`](docs/milestones/rfem-model-creation-batch-mutation-acceptance-m6.3.md), [`docs/milestones/rfem-mutation-integrity-reliability-acceptance-m6.3.1.md`](docs/milestones/rfem-mutation-integrity-reliability-acceptance-m6.3.1.md), [`docs/milestones/rfem-approval-ledger-live-harness-acceptance-m6.3.1.1.md`](docs/milestones/rfem-approval-ledger-live-harness-acceptance-m6.3.1.1.md), [`docs/milestones/rfem-staged-approval-live-harness-acceptance-m6.3.1.2.md`](docs/milestones/rfem-staged-approval-live-harness-acceptance-m6.3.1.2.md), [`docs/milestones/rfem-stage-1-preview-acceptance-m6.3.2.md`](docs/milestones/rfem-stage-1-preview-acceptance-m6.3.2.md), [`docs/milestones/rfem-stage-2-live-acceptance-m6.3.2.md`](docs/milestones/rfem-stage-2-live-acceptance-m6.3.2.md), [`docs/milestones/rfem-live-scratch-model-acceptance-m6.3.2.md`](docs/milestones/rfem-live-scratch-model-acceptance-m6.3.2.md), [`docs/milestones/rfem-live-solver-acceptance-m6.4.md`](docs/milestones/rfem-live-solver-acceptance-m6.4.md), [`docs/milestones/rfem-live-results-acceptance-m6.5.md`](docs/milestones/rfem-live-results-acceptance-m6.5.md), [`docs/milestones/engineering-verification-acceptance-m6.6.md`](docs/milestones/engineering-verification-acceptance-m6.6.md)
 **Technical Specifications:** [RFEM 6 Integration Architecture](docs/architecture/rfem-6-integration.md), [ADR-005](docs/adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](docs/architecture/rfem-6-capability-matrix.md)
 
 **Objective:** Integrate Dlubal RFEM 6 as CEMP's first finite-element structural analysis application adapter.
@@ -942,7 +942,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 #### M6.0 — RFEM 6 integration research and architecture decision
 
 **Status:** Completed (2026-11-09)
-**Acceptance Record:** [`docs/milestones/M6.0-acceptance-record.md`](docs/milestones/M6.0-acceptance-record.md)
+**Acceptance Record:** [`docs/milestones/rfem-integration-architecture-acceptance-m6.0.md`](docs/milestones/rfem-integration-architecture-acceptance-m6.0.md)
 
 - Inspected workstation environment: RFEM 6.16 (`6.16.0006.370`, build `93dd93a295a`, Trial license) at `D:\Dlubal\RFEM 6.16\`,
   bundled with Python 3.12.2 and `dlubal.api 2.16.6.370`.
@@ -956,7 +956,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.1 — RFEM environment and API connectivity PoC
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.1-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-environment-connectivity-acceptance-m6.1.md))
 
 - Evaluated worker execution runtime: verified bundled Python 3.12 at `D:\Dlubal\RFEM 6.16\bin\python.exe` operates cleanly with `dlubal.api` 2.16.6.370 without altering the RFEM installation.
 - Implemented `cemp.worker.ipc` v1.0 JSON Lines communication framing, handshake, and health monitoring in `workers/rfem-python/`.
@@ -967,7 +967,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.2 — RFEM model inspection adapter
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.2-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-model-inspection-acceptance-m6.2.md))
 
 - Established vendor-neutral structural analysis domain model crate `crates/cemp-structural` (`StructuralModel`, topology, properties, boundaries, loading).
 - Added `SecondMomentOfAreaDimension` ($m^4$, $mm^4$, $cm^4$) and `JsonSchema` support to `crates/cemp-units`.
@@ -979,7 +979,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.2.1 — RFEM data integrity and security hardening
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.2.1-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-data-integrity-security-acceptance-m6.2.1.md))
 
 - Eliminated fabricated engineering defaults across 13 property mappings (node coordinates, $E$, $\nu$, $\gamma$, $\rho$, section dimensions, boundary conditions, and analysis classifications).
 - Distinguished physical specific weight $\gamma$ ($\text{N/m}^3$) from mass density $\rho$ ($\text{kg/m}^3$) in domain and unit abstractions (`cemp-units`), with standard gravity conversions ($g_0 = 9.80665\text{ m/s}^2$).
@@ -991,7 +991,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.2.2 — Live RFEM read-only verification
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.2.2-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-live-read-only-verification-acceptance-m6.2.2.md))
 
 - Conducted live workstation environment audit: verified RFEM 6.16 installation at `D:\Dlubal\RFEM 6.16\`, Python 3.12.2 bundled interpreter, and `dlubal.api` 2.16.6.370; documented offline process status without fabricating live data.
 - Built independent verification test harness verifying raw entity conversions against expected hand-calculated values and strict tolerances across 15 engineering properties.
@@ -1001,7 +1001,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.3 — Controlled model creation and batch mutation
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.3-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-model-creation-batch-mutation-acceptance-m6.3.md))
 
 - Implemented 2-phase mutation lifecycle (`cemp_model_preview` -> cryptographic token with 1-hr TTL & plan hash -> explicit user approval -> `cemp_model_apply`).
 - Supported isolated model creation (`app.create_model(name)`) and entity batch generation: nodes, lines, members, materials, cross-sections, nodal supports, and member hinges.
@@ -1013,7 +1013,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.3.1 — Security, engineering fidelity & mutation reliability hardening
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.3.1-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-mutation-integrity-reliability-acceptance-m6.3.1.md))
 
 - Implemented RFC 2104 HMAC-SHA256 signature verification with constant-time equality check (`constant_time_eq`), cryptographically secure random nonces, bounded TTL, and clock skew tolerance.
 - Enforced strict fail-closed production key management requiring `CEMP_RFEM_APPROVAL_KEY` ($\ge 32$ bytes) in production release environments, with test keys strictly isolated.
@@ -1026,7 +1026,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.3.1.1 — Approval ledger & live acceptance harness hardening
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.3.1.1-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-approval-ledger-live-harness-acceptance-m6.3.1.1.md))
 
 - Implemented fail-closed persistence for `ApprovalLedger` using kernel-enforced cross-process file locking (Win32 `dwShareMode = 0` with 5s timeout and backoff) and crash-safe atomic temporary file replacement (`.cemp/rfem_approval_ledger.json.tmp.<uuid>` -> `.cemp/rfem_approval_ledger.json`).
 - Enforced strict fail-closed rejection on corrupt JSON, unsupported schema versions, and mismatched ledger IDs, preserving replay history on disk without silent overwrite.
@@ -1041,7 +1041,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.3.1.2 — Staged approval & truthful live acceptance harness
 
-**Status:** Completed ([Acceptance Record](docs/milestones/M6.3.1.2-acceptance-record.md))
+**Status:** Completed ([Acceptance Record](docs/milestones/rfem-staged-approval-live-harness-acceptance-m6.3.1.2.md))
 
 - Replaced single-step `--approve-live-creation` with a plan-specific, two-stage safety gate (`--preview-only` followed by separate `--apply-live`).
 - Deprecated `--approve-live-creation` with migration guidance (exit code 3).
@@ -1055,16 +1055,16 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.3.2 — Live RFEM scratch model acceptance
 
-**Status:** Completed ([Stage 1 Acceptance Record](docs/milestones/M6.3.2-stage-1-preview-acceptance.md), [Stage 2 Acceptance Record](docs/milestones/M6.3.2-stage-2-live-acceptance.md), [Acceptance Record](docs/milestones/M6.3.2-acceptance-record.md))
+**Status:** Completed ([Stage 1 Acceptance Record](docs/milestones/rfem-stage-1-preview-acceptance-m6.3.2.md), [Stage 2 Acceptance Record](docs/milestones/rfem-stage-2-live-acceptance-m6.3.2.md), [Acceptance Record](docs/milestones/rfem-live-scratch-model-acceptance-m6.3.2.md))
 
-- **Stage 1 (Live RFEM Benchmark Preview Acceptance):** PASS / ACCEPTED ([Stage 1 Acceptance Record](docs/milestones/M6.3.2-stage-1-preview-acceptance.md)).
+- **Stage 1 (Live RFEM Benchmark Preview Acceptance):** PASS / ACCEPTED ([Stage 1 Acceptance Record](docs/milestones/rfem-stage-1-preview-acceptance-m6.3.2.md)).
   - Live preflight verified: RFEM 6.16 process running, gRPC port 9000 reachable, API key and signing key configured in operator environment.
   - Executed non-mutating preview (`cemp-rfem-harness --preview-only --target-model-name CEMP_SCRATCH_M63_20261112`).
   - Canonical plan SHA-256 hash verified: `dad99b721657fa929ea65928370a9442e3093a23e0a6ca845ddc9e3356c426c6`.
   - Entity counts verified: 4 nodes, 3 lines, 3 members, 1 material, 1 section, 2 supports, 1 hinge, 1 analysis setting, 2 load cases, 1 load combo, 1 nodal force, 1 nodal moment, 1 member load.
   - Estimated Core request quota: 15 calls.
   - Confirmed: `mutation_executed: false`, 0 models created, 0 nonces consumed.
-- **Stage 2 (Live Scratch Model Creation & Closed-Loop Verification):** PASS / ACCEPTED ([Stage 2 Acceptance Record](docs/milestones/M6.3.2-stage-2-live-acceptance.md)).
+- **Stage 2 (Live Scratch Model Creation & Closed-Loop Verification):** PASS / ACCEPTED ([Stage 2 Acceptance Record](docs/milestones/rfem-stage-2-live-acceptance-m6.3.2.md)).
   - Executed live model creation interactively with confirmation phrase `CREATE CEMP_SCRATCH_M63_20261112 dad99b72` against RFEM 6.16 (`b9351ca`).
   - Created isolated scratch model `CEMP_SCRATCH_M63_20261112` (`rfem_model_id: guid: "85b552ab-1309-424e-add8-3b5a71fe3be9"`).
   - Closed-loop exact-`ModelId` readback passed all 13 structural and loading categories (`status: VERIFIED_MATCH`, exit code `0`, `tolerance_used: 0.0001`).
@@ -1075,7 +1075,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.4 — Analysis execution and solver lifecycle orchestration
 
-**Status:** **ACCEPTED** ([Offline Preparation](docs/milestones/M6.4-offline-solver-lifecycle-preparation.md), [Live Execution Plan](docs/milestones/M6.4-live-solver-execution-plan.md), [Live Solver Acceptance Record](docs/milestones/M6.4-live-solver-acceptance.md))
+**Status:** **ACCEPTED** ([Offline Preparation](docs/milestones/rfem-offline-solver-lifecycle-preparation-m6.4.md), [Live Execution Plan](docs/milestones/rfem-live-solver-execution-plan-m6.4.md), [Live Solver Acceptance Record](docs/milestones/rfem-live-solver-acceptance-m6.4.md))
 
 - Completed offline solver foundation, hardening, and genuine live RFEM 6.16 solver acceptance:
   - Implemented `cemp-structural::solver` with 11-state `SolverLifecycleState`, transition validator, structured diagnostics, and event audit history.
@@ -1089,7 +1089,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.5 — Results extraction and verification
 
-**Status:** **ACCEPTED WITH DOCUMENTED CONTRACT LIMITATIONS** ([Results Extraction Plan](docs/milestones/M6.5-results-extraction-plan.md), [Live Results Acceptance Record](docs/milestones/M6.5-live-results-acceptance.md))
+**Status:** **ACCEPTED WITH DOCUMENTED CONTRACT LIMITATIONS** ([Results Extraction Plan](docs/milestones/rfem-results-extraction-plan-m6.5.md), [Live Results Acceptance Record](docs/milestones/rfem-live-results-acceptance-m6.5.md))
 
 - Completed offline engineering foundation, workflow contracts, live extraction, persistence, and verification gates:
   - Added `Dimension::Angle` (`rad`, `mrad`, `deg`) and moment/angle `EngineeringUnit` variants (`N·m`, `kN·m`, `rad`, `mrad`, `deg`) in `cemp-units`.
@@ -1101,7 +1101,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 #### M6.6 — Generic Engineering Verification & `EngineeringChecked` (Level 7)
 
-**Status:** **ACCEPTED** ([M6.6 Acceptance Record](docs/milestones/M6.6-engineering-verification-acceptance.md))
+**Status:** **ACCEPTED** ([M6.6 Acceptance Record](docs/milestones/engineering-verification-acceptance-m6.6.md))
 
 - Implemented vendor-neutral `cemp-structural::verification` (`verify_structural_engineering`, `StructuralVerificationReport::verify_freshness`, `StructuralModel::canonical_sha256`, `STRUCTURAL_VERIFICATION_SCHEMA_VERSION = "cemp.structural.verification.v1"`) evaluating all 12 checks (`CHK-01-MODEL-COMPLETENESS` through `CHK-12-UNSUPPORTED-ELEMENTS`) covering model completeness, connectivity, isotropic/orthotropic materials, cross-sections, 3D boundary conditions & collinear spin checks, hinges/connection stiffness, loading & combinations, analysis configuration, units & gravity consistency, solver/result reconciliation (3D equilibrium under `ActionOnSupport`/`ReactionOnStructure` & linear superposition), input provenance (`Measured`/`Estimated`/`Assumed`/`Unknown`), and explicit unsupported-entity preservation (`Surface2D`, `Panel2D`, `WallAssembly`, `GussetPlate`, `LargeDeformation`, etc.).
 - Enforced strict non-bypassable Level 7 (`VerificationLevel::EngineeringChecked`) gate rejecting worker self-certification (`baseline_level >= EngineeringChecked`), stale model/result/revision/manifest digests, fake solvers, critical `Unknown` values, and unreviewed critical `Estimated`/`Assumed` assumptions (requiring SHA-256 bound `HumanEngineeringReview`).
@@ -1112,38 +1112,38 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 **Status:** **COMPLETED** (`M6.7.1`–`M6.7.6` completed)
 
 - ##### M6.7.1 — Isolated DASK `engineering-v1` Converter & Unit/CI Foundation (**COMPLETED**)
-  - Created isolated `crates/cemp-dask` (`cemp-dask`) supporting DASK `engineering-v1` schema versions `1.0.0`–`1.4.0` without introducing any DASK dependency into `cemp-structural`, `cemp-adapter-api`, or `cemp-project` ([M6.7.1 Acceptance Record](docs/milestones/M6.7.1-dask-converter-acceptance.md)).
+  - Created isolated `crates/cemp-dask` (`cemp-dask`) supporting DASK `engineering-v1` schema versions `1.0.0`–`1.4.0` without introducing any DASK dependency into `cemp-structural`, `cemp-adapter-api`, or `cemp-project` ([M6.7.1 Acceptance Record](docs/milestones/dask-converter-acceptance-m6.7.1.md)).
   - Implemented deterministic, strictly reversible, collision-free `DaskEntityIdMap`, schema/referential integrity & finite-value validation, lossless `DaskIntermediateModel` preservation (`extra_fields` + diagnostics), non-coercive 1D `partial_structural_model` projection (`ConversionCompleteness::{Complete, Partial, Unsupported}`), `PropertyProvenanceRecord`, and explicit `UnsupportedEntityNotice` reporting.
   - Extended `cemp-units` with `Dimension::Acceleration` (`m/s²`, `g₀`, `Gal`) and scoped `EngineeringUnit::parse_for_dimension` so gram mass (`g`) and gravitational acceleration (`g₀`) cannot be conflated.
   - Separated offline Python worker unit tests (`workers/rfem-python/tests/test_worker.py`) from live-host checks (`workers/rfem-python/tests/test_rfem_integration.py`) and integrated offline Python tests into the 3-OS `.github/workflows/rust-ci.yml` matrix.
   - Completed read-only MCP binary drift audit distinguishing the pre-M6.6 `target/release/cemp-mcp.exe` (PID 9700, 28 tools) from the active DASK M6.6 `target/m6.6-release/release/cemp-mcp.exe` (PID 29584, 29 tools).
 - ##### M6.7.2 — Generic `cemp-structural` 2D Surfaces, Orthotropic Balsa & Boundary Extensions (**COMPLETED**)
-  - Added `Dimension::RotationalStiffness` (`N·m/rad`, `kN·m/rad`) and corresponding `EngineeringUnit::{NmPerRad, KNmPerRad}` / `RotationalStiffnessNmRad` typed quantity abstractions in `cemp-units` ([M6.7.2 Acceptance Record](docs/milestones/M6.7.2-surfaces-orthotropic-acceptance.md)).
+  - Added `Dimension::RotationalStiffness` (`N·m/rad`, `kN·m/rad`) and corresponding `EngineeringUnit::{NmPerRad, KNmPerRad}` / `RotationalStiffnessNmRad` typed quantity abstractions in `cemp-units` ([M6.7.2 Acceptance Record](docs/milestones/surfaces-orthotropic-acceptance-m6.7.2.md)).
   - Extended generic `cemp-structural` via `ExtendedStructuralModel` (`#[serde(flatten)] pub base: StructuralModel` with backward-compatible empty-vector omission keeping identical canonical SHA-256 on pure 1D models): `StructuralOrthotropicMaterial` (with thermodynamic 2D/3D positive-definiteness and axis checks), `MaterialReference`, `StructuralSurfaceThickness`, `StructuralSurface`, `StructuralSurfaceOpening` (Newell normal/area/coplanarity & containment checks), `StructuralLineSupport`, and `StructuralSemiRigidJoint` (`TranslationalDofBehavior` / `RotationalDofBehavior`).
   - Added `verify_extended_structural_engineering` (`CHK-13-SURFACES-AND-ORTHOTROPY` and `CHK-14-SEMI-RIGID-JOINTS-AND-LINE-SUPPORTS`) preserving all M6.6 verification gates, human-review requirements for non-`Measured` assumptions, and explicit `UnsupportedEntityNotice` preservation without DASK coupling.
 - ##### M6.7.3 — Generic Dynamic Domain Schema (`cemp-structural`) (**COMPLETED**)
-  - Extended `cemp-units` with `Dimension::Time` (`s`, `ms`), `Dimension::Frequency` (`Hz`, `rad/s`), and `Dimension::Velocity` (`m/s`, `mm/s`) typed quantity abstractions and `EngineeringUnit` conversions ([M6.7.3 Acceptance Record](docs/milestones/M6.7.3-dynamic-schema-acceptance.md)).
+  - Extended `cemp-units` with `Dimension::Time` (`s`, `ms`), `Dimension::Frequency` (`Hz`, `rad/s`), and `Dimension::Velocity` (`m/s`, `mm/s`) typed quantity abstractions and `EngineeringUnit` conversions ([M6.7.3 Acceptance Record](docs/milestones/dynamic-schema-acceptance-m6.7.3.md)).
   - Added vendor-neutral dynamic definitions in `crates/cemp-structural/src/dynamic.rs`: `StructuralNodalMass`, `LoadToMassConversion`, `DampingModel` (`ConstantModalDamping`, `RayleighDamping`, `PerModeDamping`), `StructuralDampingDefinition`, `StructuralModalAnalysisSettings`, monotonic SI `AccelerationTimeHistory` accelerograms (`from_uniform_g0`, `from_uniform_mps2`, `canonical_sha256`), `TimeIntegrationScheme` (Newmark stability bounds, HHT-alpha, ModalSuperposition), `StructuralTimeHistoryAnalysisSettings`, and `StructuralTimeHistoryCase` attached via backward-compatible optional vectors on `ExtendedStructuralModel`.
   - Added strictly separated dynamic result bundles in `crates/cemp-structural/src/dynamic_results.rs` (`StructuralModalResultSet`, `StructuralTimeHistoryResultSet`, `StructuralDynamicResultBundle`, `DynamicEngineeringTables` via `cemp-units`) plus `verify_dynamic_structural_engineering` (`CHK-15-DYNAMIC-MODEL-AND-RESULTS`).
 - ##### M6.7.4 — RFEM 6.16 Worker Surface, Orthotropic & Dynamic Capabilities (**COMPLETED**)
-  - Extended `workers/rfem-python` (`client.py`, `cemp_rfem_worker.py`, `tests/test_worker.py`) for `orthotropic_materials` (compliance positive-definiteness), `surface_thicknesses`, `surfaces` & `openings`, `line_supports`, `semi_rigid_joints` (fail-closed `ERR_UNSUPPORTED_DATA` on `NonlinearSpring`), `nodal_masses`, `load_to_mass_conversions`, `damping_definitions`, `modal_analysis_settings`, `accelerograms`, `time_history_analysis_settings`, and `time_history_cases` ([M6.7.4 Acceptance Record](docs/milestones/M6.7.4-rfem-dynamic-worker-acceptance.md)).
+  - Extended `workers/rfem-python` (`client.py`, `cemp_rfem_worker.py`, `tests/test_worker.py`) for `orthotropic_materials` (compliance positive-definiteness), `surface_thicknesses`, `surfaces` & `openings`, `line_supports`, `semi_rigid_joints` (fail-closed `ERR_UNSUPPORTED_DATA` on `NonlinearSpring`), `nodal_masses`, `load_to_mass_conversions`, `damping_definitions`, `modal_analysis_settings`, `accelerograms`, `time_history_analysis_settings`, and `time_history_cases` ([M6.7.4 Acceptance Record](docs/milestones/rfem-dynamic-worker-acceptance-m6.7.4.md)).
   - Added fail-closed `ERR_DYNAMIC_ADDON_UNAVAILABLE` add-on guard, dynamic readback verification, and `normalize_rfem_dynamic_result_tables` / `extract_dynamic_results` (`cemp.structural.dynamic_results.v1`) strictly separated from static `cemp.structural.results.v1`; verified via `60/60` offline Python unit tests.
 - ##### M6.7.5 — Full DASK-to-`StructuralModel` Mapping (**COMPLETED**)
-  - Implemented `crates/cemp-dask/src/extended_mapping.rs` and extended `DaskEntityIdMap` (`OrthotropicMaterial`, `SurfaceThickness`, `StructuralSurface`, `SurfaceOpening`, `NodalSupport`, `LineSupport`, `SemiRigidJoint`, `NodalMass`, `LoadCase`, `LoadCombination`, `LoadToMassConversion`, `DampingDefinition`, `ModalAnalysisSetting`, `Accelerogram`, `TimeHistoryAnalysisSetting`, `TimeHistoryCase`) with strict preservation of M6.7.1 entity IDs ([M6.7.5 Acceptance Record](docs/milestones/M6.7.5-dask-full-mapping-acceptance.md)).
+  - Implemented `crates/cemp-dask/src/extended_mapping.rs` and extended `DaskEntityIdMap` (`OrthotropicMaterial`, `SurfaceThickness`, `StructuralSurface`, `SurfaceOpening`, `NodalSupport`, `LineSupport`, `SemiRigidJoint`, `NodalMass`, `LoadCase`, `LoadCombination`, `LoadToMassConversion`, `DampingDefinition`, `ModalAnalysisSetting`, `Accelerogram`, `TimeHistoryAnalysisSetting`, `TimeHistoryCase`) with strict preservation of M6.7.1 entity IDs ([M6.7.5 Acceptance Record](docs/milestones/dask-full-mapping-acceptance-m6.7.5.md)).
   - Mapped 2D wall panels, gusset plates, and floor plates into `StructuralSurfaceThickness` + `StructuralSurface` (with grain axes and coplanar openings), positive-definite `StructuralOrthotropicMaterial` balsa definitions, base nodal/line supports, incident `StructuralSemiRigidJoint` connectors, tributary `StructuralNodalMass` (`g -> kg` conservation residual `< 1e-12 kg`), Lanczos `StructuralModalAnalysisSettings`, Newmark-Beta `StructuralTimeHistoryAnalysisSettings`, and `KYH1`/`KYH2` `AccelerationTimeHistory` excitations (`g₀ -> m/s²`), verified read-only across `PANEL-SIM`, `Ikili_Yarik_R02`, and `Orgu_Avlu_R04` (`116` surfaces).
 - ##### M6.7.6 — End-to-End DASK Verification, Dynamic `EngineeringChecked` & Cross-Artifact Provenance (**COMPLETED**)
-  - Upgraded MCP `cemp_structural_verify` (`apps/cemp-mcp/src/workflows/verification.rs`, `apps/cemp-mcp/src/lib.rs`) to accept `extended_model` / `extended_model_file` and `dynamic_result_bundle` / `dynamic_result_bundle_file`, routing cleanly across `verify_structural_engineering`, `verify_extended_structural_engineering`, and `verify_dynamic_structural_engineering` (`CHK-01`..`CHK-15`) plus extended/dynamic `freshness_against_previous` validation ([M6.7.6 Acceptance Record](docs/milestones/M6.7.6-dask-e2e-verification-acceptance.md)).
+  - Upgraded MCP `cemp_structural_verify` (`apps/cemp-mcp/src/workflows/verification.rs`, `apps/cemp-mcp/src/lib.rs`) to accept `extended_model` / `extended_model_file` and `dynamic_result_bundle` / `dynamic_result_bundle_file`, routing cleanly across `verify_structural_engineering`, `verify_extended_structural_engineering`, and `verify_dynamic_structural_engineering` (`CHK-01`..`CHK-15`) plus extended/dynamic `freshness_against_previous` validation ([M6.7.6 Acceptance Record](docs/milestones/dask-e2e-verification-acceptance-m6.7.6.md)).
   - Added `crates/cemp-dask/src/provenance_chain.rs` (`verify_dask_extended_workflow`, `verify_and_register_dask_workflow_artifacts`, `verify_dask_cross_artifact_provenance`) binding DASK source JSON, `ExtendedStructuralModel`, `DaskEntityIdMap`, Excel schedule (`.xlsx`), AutoCAD drawing (`.dxf`/`.dwg`), RFEM static and dynamic result bundles, `StructuralVerificationReport`, and `ArtifactManifest` under a unified `project_id`, `project_revision`, and SHA-256 digest chain.
   - Hardened canonical SHA-256 JSON normalization on `ExtendedStructuralModel`, `StructuralResultBundle`, and `StructuralDynamicResultBundle` plus base material shear/yield & Timoshenko shear area propagation in `extended_mapping.rs` so DASK calibrated models promote deterministically to Level 7 `EngineeringChecked` while unmeasured/uncalibrated models (including read-only `Orgu_Avlu_R04_Model.json`) and tampered/stale-revision artifacts fail closed.
 - ##### M6.7.6.1 — Engineering Provenance Hardening (**COMPLETED**)
-  - Added per-property `OrthotropicPropertyProvenance` (`e1..e3`, `g12..g23`, `nu12..nu23`, `density`, `parallel_strength`, `perpendicular_strength`, `shear_strength`) and thickness `provenance` in `cemp-structural`, preventing blanket `Measured` tags from masking unmeasured/omitted parameters (`CHK-03`, `CHK-11`, `CHK-13`) ([M6.7.6.1 Acceptance Record](docs/milestones/M6.7.6.1-engineering-provenance-hardening-acceptance.md)).
+  - Added per-property `OrthotropicPropertyProvenance` (`e1..e3`, `g12..g23`, `nu12..nu23`, `density`, `parallel_strength`, `perpendicular_strength`, `shear_strength`) and thickness `provenance` in `cemp-structural`, preventing blanket `Measured` tags from masking unmeasured/omitted parameters (`CHK-03`, `CHK-11`, `CHK-13`) ([M6.7.6.1 Acceptance Record](docs/milestones/engineering-provenance-hardening-acceptance-m6.7.6.1.md)).
   - Removed silent defaults in `crates/cemp-dask/src/provenance_chain.rs` (`E3=E2`, `nu13=nu12`, `nu23=0.24`, `G13=G12`, `G23=0.25*G12`) and `crates/cemp-dask/src/extended_mapping.rs` (`16 MPa` isotropic yield fallback), emitting individual property provenance records for orthotropic constants, joint stiffness, damping, floor thickness, and nodal mass.
   - Added `AccelerogramSourceKind` (`OfficialRecord`, `Measured`, `SyntheticTest`, `Assumed`, `Unknown`) across `cemp-structural`, `cemp-dask`, and `workers/rfem-python/client.py` (`ERR_UNVERIFIED_ACCELEROGRAM`), blocking `SyntheticTest`, `Assumed`, `Unknown`, and placeholder KYH1/KYH2 records from Level 7 promotion and live RFEM dynamic execution.
   - Tightened `workers/rfem-python/client.py` `max_core_budget` for extended plans from `35` to the exact `3 + 25 = 28` per-operation CEMP guardrail (clearly distinguished from Dlubal's monthly subscription quota) and documented file-integrity vs semantic-equivalence scope for Excel/AutoCAD SHA-256 chains.
 
 #### M6.8 — Packaging, compatibility and reliability acceptance
 
-**Status:** **COMPLETED** (Offline/CI/Fault-Injection/Packaging Verified + M6.8.1–M6.8.6 Verified — see [M6.8 Acceptance Record](docs/milestones/M6.8-packaging-compatibility-reliability-acceptance.md))
+**Status:** **COMPLETED** (Offline/CI/Fault-Injection/Packaging Verified + M6.8.1–M6.8.6 Verified — see [M6.8 Acceptance Record](docs/milestones/packaging-compatibility-reliability-acceptance-m6.8.md))
 
 - Centralized RFEM 6.16 / `dlubal.api` 2.16 / Python 3.12+ compatibility inventory and fail-closed enforcement (`workers/rfem-python/compatibility.py`, `client.py`, `docs/architecture/rfem-6-compatibility-matrix.md`).
 - Read-only 14-dimension diagnostic & preflight system (`workers/rfem-python/diagnostics.py`, `workers/rfem-python/scripts/diagnose_rfem.py`) with strict secret redaction.
@@ -1156,7 +1156,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 **Status:** Partial / Completed with Documented Live-P6 Boundaries (`M7.1`–`M7.7` Completed; `M7.8` Partial — Software, Genuine P6 `.xer` Readback, `25.12` Cross-Format Round-Trip & MCP E2E Passed; Live P6 GUI/DB Import & Official Oracle PMXML `.xsd` Unverified)
 
-**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [Primavera XER Export Adapter](docs/architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](docs/architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](docs/architecture/cemp-primavera-export-mapping.md), [MCP Scheduling Tools](docs/architecture/cemp-mcp-scheduling-tools.md), [MCP Scheduling Security](docs/architecture/cemp-mcp-scheduling-security.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/M7-primavera-p6-milestone-plan.md)
+**Technical Specifications:** [Primavera P6 Integration Architecture](docs/architecture/primavera-p6-integration.md), [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [Primavera XER Export Adapter](docs/architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](docs/architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](docs/architecture/cemp-primavera-export-mapping.md), [MCP Scheduling Tools](docs/architecture/cemp-mcp-scheduling-tools.md), [MCP Scheduling Security](docs/architecture/cemp-mcp-scheduling-security.md), [ADR-006](docs/adr/ADR-006-primavera-p6-and-schedule-domain-strategy.md), [M7 Milestone Plan](docs/milestones/primavera-p6-milestone-plan-m7.md)
 
 **Objectives and deliverables**
 
@@ -1169,14 +1169,14 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 
 **Sub-milestone plan (`M7.1`–`M7.8`):**
 
-- `M7.1` — Canonical Schedule Domain Model (**COMPLETED** — [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [M7.1 Acceptance Record](docs/milestones/M7.1-canonical-schedule-domain-acceptance.md))
-- `M7.2` — Calendar Engine & Deterministic CPM Core (**COMPLETED** — [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [M7.2 Acceptance Record](docs/milestones/M7.2-calendar-cpm-acceptance.md))
-- `M7.3` — Budget, Resource Cost & Cash Flow Engine (**COMPLETED** — [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [M7.3 Acceptance Record](docs/milestones/M7.3-budget-cashflow-acceptance.md))
-- `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review (**COMPLETED** — [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [M7.4 Acceptance Record](docs/milestones/M7.4-extraction-review-acceptance.md))
-- `M7.5` — Primavera XER Read Adapter & Schedule Audit (**COMPLETED** — [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [M7.5 Acceptance Record](docs/milestones/M7.5-xer-read-adapter-acceptance.md))
-- `M7.6` — Primavera PMXML / XER Export Adapter (**COMPLETED — Offline Synthetic Verification** — [Primavera XER Export Adapter](docs/architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](docs/architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](docs/architecture/cemp-primavera-export-mapping.md), [M7.6 Acceptance Record](docs/milestones/M7.6-primavera-export-acceptance.md))
-- `M7.7` — MCP Tool Integration & Security (**COMPLETED** — [MCP Scheduling Tools](docs/architecture/cemp-mcp-scheduling-tools.md), [MCP Scheduling Security](docs/architecture/cemp-mcp-scheduling-security.md), [M7.7 Acceptance Record](docs/milestones/M7.7-mcp-integration-acceptance.md))
-- `M7.8` — Live P6 Interoperability, Round-trip Tests & Final Acceptance (**PARTIAL — Software, Genuine P6 `.xer` Readback, `25.12` Cross-Format Round-Trip & MCP E2E Passed; Live P6 DB/GUI Import & Oracle XSD Unverified** — [M7.8 Final Acceptance Record](docs/milestones/M7.8-final-acceptance.md))
+- `M7.1` — Canonical Schedule Domain Model (**COMPLETED** — [Canonical Schedule Domain Model](docs/architecture/cemp-schedule-domain-model.md), [M7.1 Acceptance Record](docs/milestones/canonical-schedule-domain-acceptance-m7.1.md))
+- `M7.2` — Calendar Engine & Deterministic CPM Core (**COMPLETED** — [Calendar Engine & Deterministic CPM Core](docs/architecture/cemp-schedule-cpm-and-calendar-engine.md), [M7.2 Acceptance Record](docs/milestones/calendar-cpm-acceptance-m7.2.md))
+- `M7.3` — Budget, Resource Cost & Cash Flow Engine (**COMPLETED** — [Budget, Resource Cost & Cash Flow Engine](docs/architecture/cemp-schedule-cost-and-cashflow-engine.md), [M7.3 Acceptance Record](docs/milestones/budget-cashflow-acceptance-m7.3.md))
+- `M7.4` — PDF-to-Schedule Extraction Contract, Provenance & Human Review (**COMPLETED** — [Extraction Contract](docs/architecture/cemp-schedule-extraction-contract.md), [Provenance & Human Review](docs/architecture/cemp-schedule-provenance-and-human-review.md), [M7.4 Acceptance Record](docs/milestones/extraction-review-acceptance-m7.4.md))
+- `M7.5` — Primavera XER Read Adapter & Schedule Audit (**COMPLETED** — [Primavera XER Read Adapter](docs/architecture/cemp-primavera-xer-read-adapter.md), [Primavera XER Mapping](docs/architecture/cemp-primavera-xer-mapping.md), [M7.5 Acceptance Record](docs/milestones/xer-read-adapter-acceptance-m7.5.md))
+- `M7.6` — Primavera PMXML / XER Export Adapter (**COMPLETED — Offline Synthetic Verification** — [Primavera XER Export Adapter](docs/architecture/cemp-primavera-xer-export-adapter.md), [Primavera PMXML Export Adapter](docs/architecture/cemp-primavera-pmxml-export-adapter.md), [Primavera Export Mapping](docs/architecture/cemp-primavera-export-mapping.md), [M7.6 Acceptance Record](docs/milestones/primavera-export-acceptance-m7.6.md))
+- `M7.7` — MCP Tool Integration & Security (**COMPLETED** — [MCP Scheduling Tools](docs/architecture/cemp-mcp-scheduling-tools.md), [MCP Scheduling Security](docs/architecture/cemp-mcp-scheduling-security.md), [M7.7 Acceptance Record](docs/milestones/mcp-integration-acceptance-m7.7.md))
+- `M7.8` — Live P6 Interoperability, Round-trip Tests & Final Acceptance (**PARTIAL — Software, Genuine P6 `.xer` Readback, `25.12` Cross-Format Round-Trip & MCP E2E Passed; Live P6 DB/GUI Import & Oracle XSD Unverified** — [M7.8 Final Acceptance Record](docs/milestones/primavera-p6-interoperability-final-acceptance-m7.8.md))
 
 **Acceptance criteria**
 
@@ -1194,7 +1194,7 @@ CSI SAP2000, and CSI ETABS. Initial pilot application targets the DASK Maket com
 - Reproducible Python worker package (`workers/python-runtime`, `cemp-python-worker`) with `uv.lock`, `requirements-scientific.lock.txt`, `requirements-dev.lock.txt`, zero mandatory runtime dependencies for `cemp-python-core`, and optional `scientific` (`numpy`, `scipy`) extra for `cemp-python-scientific`.
 - Typed reference parametric model (`cemp.parametric.rectangular_section.v1` with `cemp-units` pre-validation, 50-digit `Decimal` math, and canonical SI hashing) and scientific operation (`cemp.scientific.linear_system.solve.v1` with explicit `FloatingPointApproximate` semantics, residuals, and ill-conditioning diagnostics).
 - Existing `apps/cemp-mcp` integration exposing `cemp_python_runtime_info`, `cemp_python_list_capabilities`, and `cemp_python_worker_execute` alongside all 36 pre-existing tools without altering M6.8 RFEM behavior.
-- Architecture & security documentation ([runtime architecture](docs/architecture/cemp-python-worker-runtime.md), [protocol](docs/architecture/cemp-python-worker-protocol.md), [parametric contract](docs/architecture/cemp-python-parametric-model-contract.md), [scientific stack](docs/architecture/cemp-python-scientific-stack.md), [security model](docs/architecture/cemp-python-security.md)) and [M8 acceptance record](docs/milestones/M8-python-runtime-acceptance.md).
+- Architecture & security documentation ([runtime architecture](docs/architecture/cemp-python-worker-runtime.md), [protocol](docs/architecture/cemp-python-worker-protocol.md), [parametric contract](docs/architecture/cemp-python-parametric-model-contract.md), [scientific stack](docs/architecture/cemp-python-scientific-stack.md), [security model](docs/architecture/cemp-python-security.md)) and [M8 acceptance record](docs/milestones/python-runtime-acceptance-m8.md).
 
 **Acceptance criteria**
 
@@ -1278,7 +1278,7 @@ a complete SAP2000 API copy.
 
 ## Completed versus pending task summary
 
-**Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1, M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1, M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), M6.8 (`M6.8`–`M6.8.7` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, live isolated synthetic lifecycle, Linear Static solver, LoadCombination readback + multi-load superposition, immutable analysis provenance + Level 7 acceptance, and final regression acceptance), M7 (`M7.1`–`M7.7` Completed; `M7.8` Partial acceptance for deterministic schedule core, genuine `.xer` readback, `25.12` exporters, cross-format round-trip & MCP integration), M8 (Python engineering worker runtime, parametric modeling & scientific stack), **M9 (`SAP-0`–`SAP-8`)** (CSI SAP2000 v26.2.0.3006 live `.NET 10` STA COM worker, 16 `eUnits`, model inspect/create/readback verify, HMAC analysis lifecycle + reconcile ledger, B1–B6 analytical benchmarks & RFEM parity, `ModalEigen`/`ModHistLinear`/`DirHistLinear`/`FuncRS` response spectrum, group extraction, and `10`-tool MCP integration), **H1**, **H2**, **H3**, **DESKTOP-0** (CEMP Desktop Tauri 2 + Rust + React control center, managed Streamable HTTP MCP transport with DNS-rebinding/Origin/Bearer auth, live 84-tool catalog, host integration inventory, one-click Google Antigravity integration with backup/restore, and Windows x64 NSIS installer; see [DESKTOP-0 acceptance record](docs/milestones/DESKTOP-0-acceptance-record.md)), and **DESKTOP-1** (compact phone-sized Drafting Instrument UI, stable port `43120` migration, startup-only optional & offline-safe signed `tauri-plugin-updater` popup, and `.github/workflows/desktop-release.yml`; see [DESKTOP-1 acceptance record](docs/milestones/DESKTOP-1-acceptance-record.md) and [CEMP Desktop docs](docs/desktop/README.md)).
+**Completed:** M0, M1, M1.1, M1.1.1, M1.2, M2.1, M2.2, M2.3, M2.3.1, M2.3.2, M2.3.3, M2.4, M2.4.1, M2.4.2, M3.1, M3.2, M3.3, M3.4, M3.4.1, M3.5 (M3.5.1 through M3.5.5), M4 (M4.1 through M4.4), M5 (M5.1 through M5.5), M6.0 research and architecture acceptance, M6.1 through M6.6 (RFEM 6.16 connectivity, inspection, controlled mutation, solver lifecycle, results extraction, and generic `cemp_structural_verify` Level 7 acceptance), M6.7 (`M6.7.1`–`M6.7.6.1` DASK Maket dynamic workflow & provenance hardening), M6.8 (`M6.8`–`M6.8.7` packaging, compatibility matrix, 14-dimension diagnostics, live `ApplicationInfo`/license/add-on verification, deterministic fault-injection, live isolated synthetic lifecycle, Linear Static solver, LoadCombination readback + multi-load superposition, immutable analysis provenance + Level 7 acceptance, and final regression acceptance), M7 (`M7.1`–`M7.7` Completed; `M7.8` Partial acceptance for deterministic schedule core, genuine `.xer` readback, `25.12` exporters, cross-format round-trip & MCP integration), M8 (Python engineering worker runtime, parametric modeling & scientific stack), **M9 (`SAP-0`–`SAP-8`)** (CSI SAP2000 v26.2.0.3006 live `.NET 10` STA COM worker, 16 `eUnits`, model inspect/create/readback verify, HMAC analysis lifecycle + reconcile ledger, B1–B6 analytical benchmarks & RFEM parity, `ModalEigen`/`ModHistLinear`/`DirHistLinear`/`FuncRS` response spectrum, group extraction, and `10`-tool MCP integration), **H1**, **H2**, **H3**, **DESKTOP-0** (CEMP Desktop Tauri 2 + Rust + React control center, managed Streamable HTTP MCP transport with DNS-rebinding/Origin/Bearer auth, live 84-tool catalog, host integration inventory, one-click Google Antigravity integration with backup/restore, and Windows x64 NSIS installer; see [DESKTOP-0 acceptance record](docs/milestones/desktop-server-manager-acceptance-desktop-0.md)), and **DESKTOP-1** (compact phone-sized Drafting Instrument UI, stable port `43120` migration, startup-only optional & offline-safe signed `tauri-plugin-updater` popup, and `.github/workflows/desktop-release.yml`; see [DESKTOP-1 acceptance record](docs/milestones/desktop-compact-ui-signed-updater-acceptance-desktop-1.md) and [CEMP Desktop docs](docs/desktop/README.md)).
 **Pending / Partially Verified:** DASK Competition Physical Engineering Readiness (`Orgu_Avlu_R05` — tooling & fail-closed Gate A–E auditors implemented and verified on isolated scratch models, while competition Gates A/B/C/E remain strictly **`BLOCKED`** pending physical glued-joint calibration, lab balsa measurements, ballast masses, and official `KYH1`/`KYH2`/`KYH3` records; see [`dask-engineering-readiness-acceptance-report.md`](docs/engineering/dask-readiness/dask-engineering-readiness-acceptance-report.md)), live Primavera P6 GUI/database import & official PMXML `.xsd` validation (`M7.8` remaining boundary), post-H3 hardening milestones **H4–H8** in [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md), M10 (CSI ETABS structural analysis integration), M11 (cross-application workflow), and M12 (production hardening).
 **Blocked / Next Up:** DASK physical model topology resolution (`Gate A`), lab coupon calibration (`Gate B`), official `KYH1`/`KYH2`/`KYH3` ingestion (`Gate C`); **H4–H8** in [CEMP_HARDENING_ROADMAP.md](CEMP_HARDENING_ROADMAP.md).
 
@@ -1301,13 +1301,13 @@ a complete SAP2000 API copy.
   selects a Rust-first deterministic CPM, Calendar, and Budget/Cash-Flow core (`crates/cemp-schedule`) with
   XER/PMXML file adapters, a mandatory Human Review Gate for extracted schedules, and zero dependency on M8.
 - [Primavera P6 integration architecture](docs/architecture/primavera-p6-integration.md) and
-  [M7 milestone plan](docs/milestones/M7-primavera-p6-milestone-plan.md) define the 4-layer architecture,
+  [M7 milestone plan](docs/milestones/primavera-p6-milestone-plan-m7.md) define the 4-layer architecture,
   canonical schedule model, CPM/calendar rules, cash flow, XER/PMXML adapters, and M7.1–M7.8 roadmap.
 - [RFEM 6 integration architecture](docs/architecture/rfem-6-integration.md) records the comprehensive
   architectural design, local environment findings, API comparison, and DASK Maket feasibility.
 - [RFEM 6 capability matrix](docs/architecture/rfem-6-capability-matrix.md) details entity, loading,
   meshing, solver, and result capabilities across RFEM base, API, MCP, and licensing tiers.
-- [M6.0 acceptance record](docs/milestones/M6.0-acceptance-record.md) records the M6.0 research scope,
+- [M6.0 acceptance record](docs/milestones/rfem-integration-architecture-acceptance-m6.0.md) records the M6.0 research scope,
   live machine inventory, evidence sources, findings, and acceptance status.
 - [AutoCAD integration research](docs/architecture/autocad-integration-research.md) records the
   2026-11-09 compatibility research, topology comparison, reference evaluation, and risk register.
@@ -1315,11 +1315,11 @@ a complete SAP2000 API copy.
   evaluation of the external Autodesk AutoCAD MCP bundle (`26.0.386.3319` on AutoCAD 2027 `R26.0`).
 - [Full-Platform Hardening Roadmap](CEMP_HARDENING_ROADMAP.md) defines post-M8 hardening milestones
   (`H1`–`H8`) and DASK end-to-end readiness gates.
-- [H1 Acceptance Record](docs/milestones/H1-security-runtime-hardening-acceptance.md) documents
+- [H1 Acceptance Record](docs/milestones/security-runtime-hardening-acceptance-h1.md) documents
   security, trust boundary, locking, process-tree containment, persistent worker runtime, and drive-agnostic discovery verification.
-- [H2 Acceptance Record](docs/milestones/H2-canonical-core-units-ipc-worker-convergence-acceptance.md) documents
+- [H2 Acceptance Record](docs/milestones/canonical-core-units-ipc-worker-convergence-acceptance-h2.md) documents
   canonical core/provenance unification, physical units parity across structural/scientific domains, `cemp.worker.ipc` v1.1 artifact-file transport, and M4/M8/RFEM-003 worker supervision convergence.
-- [H3 Acceptance Record](docs/milestones/H3-autocad-dxf-scalability-acceptance.md) documents
+- [H3 Acceptance Record](docs/milestones/autocad-dxf-scalability-acceptance-h3.md) documents
   headless DXF `39K+` entity scalability, rich CAD entity & chunked mutation support, AutoCAD 2027 `.NET 10` rich inspection/editing/document lifecycle & `cemp.artifact_transport.v1` (`21/21` suites), `49`-tool MCP exposure, and live AutoCAD 2027 `accoreconsole.exe` verification.
 - **Stable MCP Server Binary Convention (`DASK-001`):** Desktop MCP client configurations must invoke the standard release build output `target\release\cemp-mcp.exe` (`cargo build --release -p cemp-mcp`) rather than legacy milestone target directories (e.g., stale `target\m6.6-release\cemp-mcp.exe`).
 

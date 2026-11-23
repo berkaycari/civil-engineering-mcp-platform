@@ -1,6 +1,6 @@
 # ADR-004: AutoCAD Native Integration â€” Stdio Worker Shim + In-Process .NET Plugin
 
-**Status:** ACCEPTED (confirmed by M5.1 live compatibility spike on 2026-11-09; see [M5.1 Acceptance Record](../milestones/M5.1-acceptance-record.md) and [AutoCAD Compatibility Matrix](../architecture/autocad-compatibility-matrix.md)).
+**Status:** ACCEPTED (confirmed by M5.1 live compatibility spike on 2026-11-09; see [M5.1 Acceptance Record](../milestones/autocad-sdk-compatibility-acceptance-m5.1.md) and [AutoCAD Compatibility Matrix](../architecture/autocad-compatibility-matrix.md)).
 **Date:** 2026-11-09
 **Target:** M5 AutoCAD native integration (live-verified compatibility target: AutoCAD 2027, R26.0, `.NET 10.0.14`)
 **Supporting research:** [autocad-integration-research.md](../architecture/autocad-integration-research.md), [AUTOCAD-MCP-EVALUATION.md](../research/AUTOCAD-MCP-EVALUATION.md)

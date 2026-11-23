@@ -2,7 +2,7 @@
 
 **Document Date:** 2026-11-09
 **Status:** Accepted Architecture Specification (M6.0 Research & Planning)
-**Related Documents:** [ADR-005](../adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](rfem-6-capability-matrix.md), [M6.0 Acceptance Record](../milestones/M6.0-acceptance-record.md), [ROADMAP.md](../../ROADMAP.md)
+**Related Documents:** [ADR-005](../adr/ADR-005-rfem-6-integration-strategy.md), [RFEM 6 Capability Matrix](rfem-6-capability-matrix.md), [M6.0 Acceptance Record](../milestones/rfem-integration-architecture-acceptance-m6.0.md), [ROADMAP.md](../../ROADMAP.md)
 
 ---
 
