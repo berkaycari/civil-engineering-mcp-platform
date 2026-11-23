@@ -33,6 +33,8 @@ interface SettingsScreenProps {
   onOpenUpdateDialog: (res: UpdateCheckResult) => void;
   onOpenConfigDir: () => void;
   onOpenLogDir: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+  controllerRef: React.MutableRefObject<{ save: () => Promise<boolean> } | null>;
   t: TranslationDict;
   lang: AppLanguage;
 }
@@ -48,6 +50,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onOpenUpdateDialog,
   onOpenConfigDir,
   onOpenLogDir,
+  onDirtyChange,
+  controllerRef,
   t,
 }) => {
   const [draft, setDraft] = useState<DesktopSettings | null>(settings);
@@ -60,6 +64,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  const dirty =
+    !!draft &&
+    !!settings &&
+    (draft.workspace_path !== settings.workspace_path ||
+      draft.language !== settings.language ||
+      [...draft.profiles].sort().join(",") !==
+        [...settings.profiles].sort().join(","));
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+
+  const performSave = async (): Promise<boolean> => {
+    if (!draft) return false;
+    setErrorMsg(null);
+    if (!draft.workspace_path.trim()) {
+      setErrorMsg(t.settings.emptyWorkspaceError);
+      return false;
+    }
+    setSaving(true);
+    try {
+      await onSaveSettings({ ...draft, theme: "dark" });
+      setSavedFlash(true);
+      setTimeout(() => setSavedFlash(false), 1600);
+      return true;
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    controllerRef.current = { save: performSave };
+  });
 
   if (!draft) {
     return (
@@ -85,21 +128,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    if (!draft.workspace_path.trim()) {
-      setErrorMsg(t.settings.emptyWorkspaceError);
-      return;
-    }
-    setSaving(true);
-    try {
-      await onSaveSettings({ ...draft, theme: "dark" });
-      setSavedFlash(true);
-      setTimeout(() => setSavedFlash(false), 1600);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
+    await performSave();
   };
 
   const handleCheckUpdate = async () => {

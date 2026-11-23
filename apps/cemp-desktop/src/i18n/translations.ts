@@ -111,6 +111,13 @@ export interface TranslationDict {
     laterBtn: string;
     updateNowBtn: string;
   };
+  unsaved: {
+    title: string;
+    body: string;
+    saveLeaveBtn: string;
+    discardBtn: string;
+    stayBtn: string;
+  };
 }
 
 const TR: TranslationDict = {
@@ -226,6 +233,13 @@ const TR: TranslationDict = {
     laterBtn: "Daha Sonra",
     updateNowBtn: "Şimdi Güncelle",
   },
+  unsaved: {
+    title: "Kaydedilmemiş değişiklikler var",
+    body: "Ayarlarda yaptığınız değişiklikler henüz kaydedilmedi. Ne yapmak istersiniz?",
+    saveLeaveBtn: "Kaydet ve Çık",
+    discardBtn: "Vazgeç ve Çık",
+    stayBtn: "Ayarlarda Kal",
+  },
 };
 
 const EN: TranslationDict = {
@@ -340,6 +354,13 @@ const EN: TranslationDict = {
     downloadingGeneric: "Downloading update package…",
     laterBtn: "Later",
     updateNowBtn: "Update Now",
+  },
+  unsaved: {
+    title: "You have unsaved changes",
+    body: "Your changes in Settings have not been saved yet. What would you like to do?",
+    saveLeaveBtn: "Save & Leave",
+    discardBtn: "Discard & Leave",
+    stayBtn: "Stay in Settings",
   },
 };
 

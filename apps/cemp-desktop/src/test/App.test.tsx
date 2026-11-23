@@ -486,4 +486,45 @@ describe("CEMP Desktop Stitch UI", () => {
       screen.getByText("Çalışma klasörü boş olamaz.")
     ).toBeInTheDocument();
   });
+
+  it("warns about unsaved Settings changes when leaving and supports save/discard/stay", async () => {
+    const api = createMockApi();
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    // No changes yet: leaving is immediate, no popup.
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+    expect(screen.queryByText("You have unsaved changes")).not.toBeInTheDocument();
+
+    // Make an unsaved language change and try to leave.
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Türkçe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+    expect(screen.getByText("You have unsaved changes")).toBeInTheDocument();
+
+    // Stay keeps Settings open with the draft intact.
+    fireEvent.click(screen.getByRole("button", { name: "Stay in Settings" }));
+    expect(screen.queryByText("You have unsaved changes")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+
+    // Save & Leave persists Turkish and navigates away.
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save & Leave" }));
+    await waitFor(() => {
+      expect(api.updateSettings).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("heading", { name: "Araçlar" })).toBeInTheDocument();
+    });
+
+    // Discard & Leave drops changes.
+    fireEvent.click(screen.getByRole("button", { name: "Ayarlar" }));
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ana Ekran" }));
+    fireEvent.click(screen.getByRole("button", { name: "Vazgeç ve Çık" }));
+    await waitFor(() => {
+      expect(screen.getByText("Sunucu Durduruldu")).toBeInTheDocument();
+    });
+    expect(api.updateSettings).toHaveBeenCalledTimes(1);
+  });
 });

@@ -23,20 +23,6 @@ export const TopBar: React.FC<TopBarProps> = ({
       }}
     >
       <div className="flex items-center gap-2.5">
-        <div className="flex items-center gap-1.5 pr-1" aria-hidden="true">
-          <span
-            className="w-2.5 h-2.5 rounded-full"
-            style={{ backgroundColor: "rgba(255, 180, 171, 0.78)" }}
-          />
-          <span
-            className="w-2.5 h-2.5 rounded-full"
-            style={{ backgroundColor: "rgba(5, 102, 217, 0.8)" }}
-          />
-          <span
-            className="w-2.5 h-2.5 rounded-full"
-            style={{ backgroundColor: "rgba(0, 110, 75, 0.85)" }}
-          />
-        </div>
         <div className="flex items-center gap-1.5">
           <span
             className="text-sm font-semibold tracking-tight"

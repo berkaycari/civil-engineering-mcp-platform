@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BottomNav } from "./components/BottomNav";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { TopBar } from "./components/TopBar";
+import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { getTranslations, resolveLanguage } from "./i18n/translations";
 import { AgentsScreen } from "./screens/AgentsScreen";
@@ -65,6 +66,44 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
 
   const lang = resolveLanguage(settings?.language);
   const t = getTranslations(lang);
+
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [pendingNav, setPendingNav] = useState<AppScreen | null>(null);
+  const [leavingBusy, setLeavingBusy] = useState(false);
+  const settingsController = useRef<{ save: () => Promise<boolean> } | null>(
+    null
+  );
+
+  const handleNavSelect = (next: AppScreen) => {
+    if (screen === "settings" && next !== "settings" && settingsDirty) {
+      setPendingNav(next);
+      return;
+    }
+    setScreen(next);
+  };
+
+  const handleSaveAndLeave = async () => {
+    if (!pendingNav) return;
+    setLeavingBusy(true);
+    try {
+      const ok = (await settingsController.current?.save()) ?? false;
+      if (ok) {
+        setScreen(pendingNav);
+        setPendingNav(null);
+      } else {
+        // Validation/save error stays visible on Settings screen.
+        setPendingNav(null);
+      }
+    } finally {
+      setLeavingBusy(false);
+    }
+  };
+
+  const handleDiscardAndLeave = () => {
+    if (!pendingNav) return;
+    setScreen(pendingNav);
+    setPendingNav(null);
+  };
 
   const refreshLogs = useCallback(async () => {
     try {
@@ -331,13 +370,24 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onOpenUpdateDialog={(res) => setAvailableUpdate(res)}
             onOpenConfigDir={() => void api.openConfigDir()}
             onOpenLogDir={() => void api.openLogDir()}
+            onDirtyChange={setSettingsDirty}
+            controllerRef={settingsController}
             t={t}
             lang={lang}
           />
         )}
       </main>
 
-      <BottomNav activeScreen={screen} onSelect={setScreen} t={t} />
+      <BottomNav activeScreen={screen} onSelect={handleNavSelect} t={t} />
+
+      <UnsavedChangesDialog
+        open={pendingNav !== null}
+        busy={leavingBusy}
+        onSaveAndLeave={() => void handleSaveAndLeave()}
+        onDiscard={handleDiscardAndLeave}
+        onStay={() => setPendingNav(null)}
+        t={t}
+      />
 
       <ConfirmDialog
         open={confirmState !== null}

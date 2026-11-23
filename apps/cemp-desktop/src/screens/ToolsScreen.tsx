@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Copy, Search } from "lucide-react";
 import type { TranslationDict } from "../i18n/translations";
 import type { CatalogToolDetail, ToolCatalogResponse } from "../types/cemp";
@@ -37,6 +37,24 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = ({ catalog, t }) => {
   const [category, setCategory] = useState<CategoryKey>("all");
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const [copiedTool, setCopiedTool] = useState<string | null>(null);
+
+  const chipsRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef({ active: false, startX: 0, startScroll: 0, moved: false });
+
+  // Mouse wheel scrolls the chip row horizontally (non-passive so the page does not also scroll).
+  useEffect(() => {
+    const el = chipsRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta === 0) return;
+      e.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const tools = catalog?.snapshot.tools ?? [];
 
@@ -138,7 +156,41 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = ({ catalog, t }) => {
       </div>
 
       {/* Category Chips */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+      <div
+        ref={chipsRef}
+        className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar min-[480px]:flex-wrap cursor-grab active:cursor-grabbing"
+        onMouseDown={(e) => {
+          const el = chipsRef.current;
+          if (!el) return;
+          dragRef.current = {
+            active: true,
+            startX: e.clientX,
+            startScroll: el.scrollLeft,
+            moved: false,
+          };
+        }}
+        onMouseMove={(e) => {
+          const el = chipsRef.current;
+          const d = dragRef.current;
+          if (!el || !d.active) return;
+          const dx = e.clientX - d.startX;
+          if (Math.abs(dx) > 4) d.moved = true;
+          el.scrollLeft = d.startScroll - dx;
+        }}
+        onMouseUp={() => {
+          dragRef.current.active = false;
+        }}
+        onMouseLeave={() => {
+          dragRef.current.active = false;
+        }}
+        onClickCapture={(e) => {
+          if (dragRef.current.moved) {
+            e.stopPropagation();
+            e.preventDefault();
+            dragRef.current.moved = false;
+          }
+        }}
+      >
         {(
           ["all", "structural", "cad", "excel", "schedule", "system"] as const
         ).map((key) => {
