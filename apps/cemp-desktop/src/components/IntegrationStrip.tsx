@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Check, X } from "lucide-react";
 import type { TranslationDict } from "../i18n/translations";
 import type { IntegrationInventoryItem } from "../types/cemp";
@@ -20,34 +20,29 @@ const SHORT_LABELS: Record<string, string> = {
 };
 
 const DESKTOP_HOSTS = new Set(["autocad", "rfem", "sap2000", "excel", "primavera"]);
-const GRID_CLASS = "grid grid-cols-3 gap-2 py-1";
-const CHIP_CLASS = "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1 font-mono-num text-[11px] font-medium";
+
+function randomRevealDelays(count: number): number[] {
+  const delays = Array.from({ length: count }, (_, index) => index * 75);
+  for (let index = count - 1; index > 0; index--) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [delays[index], delays[swap]] = [delays[swap], delays[index]];
+  }
+  if (count > 1 && delays.every((delay, index) => delay === index * 75)) {
+    [delays[0], delays[1]] = [delays[1], delays[0]];
+  }
+  return delays;
+}
 
 export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
   integrations,
   t,
 }) => {
-  if (integrations === null) {
-    return (
-      <div role="status" className={GRID_CLASS}>
-        <span className="sr-only">{t.home.scanningIntegrations}</span>
-        {Object.entries(SHORT_LABELS).map(([id, label], index) => (
-          <span
-            key={id}
-            aria-hidden="true"
-            className={CHIP_CLASS}
-            style={{ backgroundColor: "var(--surface-low)", color: "var(--on-surface-variant)" }}
-          >
-            <span className="integration-scan-mark">
-              <span style={{ animationDelay: `${index * 110}ms` }} />
-            </span>
-            <span className="truncate">{label}</span>
-          </span>
-        ))}
-      </div>
-    );
-  }
-  if (integrations === "unavailable" || integrations.length === 0) {
+  const delays = useMemo(
+    () => randomRevealDelays(Array.isArray(integrations) ? integrations.length : 0),
+    [integrations]
+  );
+
+  if (integrations === "unavailable" || integrations?.length === 0) {
     return (
       <div
         role="status"
@@ -59,41 +54,70 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
     );
   }
 
-  return (
-    <div role="group" className={GRID_CLASS} aria-label="Integrations">
-      {integrations.map((item, index) => {
-        const label = SHORT_LABELS[item.id] ?? item.name;
+  const chips = integrations === null
+    ? Object.entries(SHORT_LABELS).map(([id, label]) => ({ id, label, status: null }))
+    : integrations.map(item => {
         const host = DESKTOP_HOSTS.has(item.id);
         const available = host ? item.installed_on_machine : item.connected_and_operational;
         const status = host
           ? available ? t.home.installationDetected : t.home.installationNotDetected
           : item.status_code;
-        const StatusIcon = available ? Check : X;
-        const animationDelay = `${index * 75}ms`;
-        return (
+        return {
+          id: item.id,
+          label: SHORT_LABELS[item.id] ?? item.name,
+          status: { available, details: `${item.name}: ${status}. ${item.explanation}` },
+        };
+      });
+
+  return (
+    <div className="integration-ticker py-1" role="group" aria-label="Integrations" tabIndex={0}>
+      {integrations === null && (
+        <span role="status" className="sr-only">{t.home.scanningIntegrations}</span>
+      )}
+      <div className="integration-ticker-track">
+        {[false, true].map(copy => (
           <div
-            key={item.id}
-            className={CHIP_CLASS}
-            style={{
-              backgroundColor: "var(--surface-low)",
-              color: available ? "var(--on-surface)" : "var(--outline)",
-            }}
-            title={`${item.name}: ${status}. ${item.explanation}`}
+            key={copy ? "copy" : "primary"}
+            role="list"
+            aria-hidden={copy || integrations === null}
+            className={`integration-ticker-set${copy ? " integration-ticker-copy" : ""}`}
           >
-            <span aria-hidden="true" className="relative h-3 w-3 shrink-0">
-              <span className="integration-scan-mark integration-scan-exit" style={{ animationDelay }}>
-                <span style={{ animationDelay: `${index * 110}ms` }} />
-              </span>
-              <StatusIcon
-                className="integration-result-mark absolute inset-0 h-3 w-3"
-                strokeWidth={2.5}
-                style={{ animationDelay, color: available ? "var(--tertiary)" : "var(--error)" }}
-              />
-            </span>
-            <span className="truncate">{label}</span>
+            {chips.map(({ id, label, status }, index) => {
+              const StatusIcon = status?.available ? Check : X;
+              const animationDelay = `${delays[index] ?? 0}ms`;
+              return (
+                <div
+                  key={id}
+                  role="listitem"
+                  className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 font-mono-num text-[11px] font-medium"
+                  style={{
+                    backgroundColor: "var(--surface-low)",
+                    color: status ? status.available ? "var(--on-surface)" : "var(--outline)" : "var(--on-surface-variant)",
+                  }}
+                  title={status?.details}
+                >
+                  <span aria-hidden="true" className="relative h-3 w-3 shrink-0">
+                    <span
+                      className={`integration-scan-mark${status ? " integration-scan-exit" : ""}`}
+                      style={{ animationDelay }}
+                    >
+                      <span style={{ animationDelay: `${index * 110}ms` }} />
+                    </span>
+                    {status && (
+                      <StatusIcon
+                        className="integration-result-mark absolute inset-0 h-3 w-3"
+                        strokeWidth={2.5}
+                        style={{ animationDelay, color: status.available ? "var(--tertiary)" : "var(--error)" }}
+                      />
+                    )}
+                  </span>
+                  {label}
+                </div>
+              );
+            })}
           </div>
-        );
-      })}
+        ))}
+      </div>
     </div>
   );
 };

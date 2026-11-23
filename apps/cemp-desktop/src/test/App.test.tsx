@@ -373,7 +373,7 @@ describe("CEMP Desktop Stitch UI", () => {
     });
   });
 
-  it("uses a three-column grid for scanning and staggered results", async () => {
+  it("keeps the loop during scanning and assigns non-sequential result delays", async () => {
     const api = createMockApi();
     const report = await api.getIntegrations();
     const [host, engine] = report.integrations;
@@ -391,21 +391,58 @@ describe("CEMP Desktop Stitch UI", () => {
     try {
       render(<App api={api} />);
       await act(async () => vi.advanceTimersByTimeAsync(2399));
-      const scanGrid = screen.getByText("Scanning integrations…").parentElement;
-      expect(scanGrid).toHaveClass("grid", "grid-cols-3");
+      const ticker = screen.getByRole("group", { name: "Integrations" });
+      expect(ticker).toHaveClass("integration-ticker");
+      expect(within(ticker).getByRole("status")).toHaveTextContent("Scanning integrations…");
       expect(screen.queryByTitle(/Autodesk AutoCAD: Installation detected/)).not.toBeInTheDocument();
 
       await act(async () => vi.advanceTimersByTimeAsync(1));
-      const resultGrid = screen.getByRole("group", { name: "Integrations" });
-      expect(resultGrid).toHaveClass("grid", "grid-cols-3");
-      expect(within(resultGrid).getByText("Primavera")).toBeVisible();
-      const found = screen.getByTitle(/Autodesk AutoCAD: Installation detected/);
-      const missing = screen.getByTitle(/Microsoft Excel: Installation not detected/);
-      expect(found.querySelector(".lucide-check")).toHaveStyle({ animationDelay: "0ms" });
-      expect(missing.querySelector(".lucide-x")).toHaveStyle({ animationDelay: "75ms" });
+      const visibleList = within(ticker).getByRole("list");
+      expect(within(visibleList).getByText("Primavera")).toBeVisible();
+      expect(ticker.querySelector(".integration-ticker-copy")).toHaveAttribute("aria-hidden", "true");
+      const found = within(visibleList).getByTitle(/Autodesk AutoCAD: Installation detected/);
+      const missing = within(visibleList).getByTitle(/Microsoft Excel: Installation not detected/);
+      expect(found.querySelector(".lucide-check")).toBeInTheDocument();
+      expect(missing.querySelector(".lucide-x")).toBeInTheDocument();
+      const delays = Array.from(visibleList.querySelectorAll<SVGElement>(".integration-result-mark"),
+        mark => mark.style.animationDelay);
+      const ordered = ["0ms", "75ms", "150ms", "225ms", "300ms"];
+      expect(delays).not.toEqual(ordered);
+      expect(new Set(delays)).toEqual(new Set(ordered));
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("scrolls the feed when dragged and caps long log previews", async () => {
+    const api = createMockApi();
+    const message = "Update check failed: a long diagnostic that continues beyond the window edge.";
+    const longMessage = "X".repeat(239) + "🔎" + "Y".repeat(500);
+    const log = {
+      id: 1,
+      timestamp: "2026-11-23T10:48:00Z",
+      level: "INFO" as const,
+      subsystem: "updater",
+      message,
+    };
+    api.getServerLogs = async () => [log, { ...log, id: 2, message: longMessage }];
+    render(<App api={api} />);
+    const feed = screen.getByRole("region", { name: "Live Feed" });
+    expect(await within(feed).findByText(message)).not.toHaveClass("truncate");
+    expect(within(feed).getByTitle(longMessage)).toHaveTextContent("X".repeat(239) + "🔎…");
+    expect(feed).toHaveClass("overflow-x-auto");
+    Object.defineProperties(feed, {
+      clientWidth: { value: 320 },
+      scrollWidth: { value: 600 },
+      setPointerCapture: { value: vi.fn() },
+    });
+    const dragEvent = (type: string, clientX: number) => Object.assign(
+      new MouseEvent(type, { bubbles: true, clientX }),
+      { pointerId: 1, pointerType: "mouse" }
+    );
+    fireEvent(feed, dragEvent("pointerdown", 160));
+    fireEvent(feed, dragEvent("pointermove", 80));
+    expect(feed.scrollLeft).toBe(80);
   });
 
   it("ends the scan if integration discovery fails", async () => {

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import { IntegrationStrip } from "../components/IntegrationStrip";
 import { ServerDial } from "../components/ServerDial";
@@ -53,6 +53,11 @@ function formatLogTime(timestamp: string): string {
   return timestamp.slice(0, 5);
 }
 
+function previewLogMessage(message: string): string {
+  const preview = /^.{0,240}/su.exec(message)?.[0] ?? message;
+  return preview.length < message.length ? preview + "…" : message;
+}
+
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   integrations,
   serverStatus,
@@ -77,6 +82,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const activeAgentCount = agents.filter((a) => a.configured).length;
   const recentLogs = logs.slice(-4).reverse();
+  const feedDrag = useRef<{ pointerId: number; startX: number; startScroll: number } | null>(null);
 
   return (
     <div className="flex flex-1 flex-col gap-4 screen-enter">
@@ -225,12 +231,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         </div>
 
-        <div className="flex flex-col gap-1.5 font-mono-num text-[11px]">
+        <div
+          role="region"
+          aria-label={t.home.liveFeedLabel}
+          tabIndex={recentLogs.length > 0 ? 0 : undefined}
+          className="flex min-w-0 flex-col gap-1.5 overflow-x-auto font-mono-num text-[11px] cursor-grab select-none active:cursor-grabbing"
+          onPointerDown={(event) => {
+            const feed = event.currentTarget;
+            if (event.pointerType !== "mouse" || event.button !== 0 || feed.scrollWidth <= feed.clientWidth) return;
+            feedDrag.current = {
+              pointerId: event.pointerId,
+              startX: event.clientX,
+              startScroll: feed.scrollLeft,
+            };
+            feed.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            const drag = feedDrag.current;
+            if (drag?.pointerId === event.pointerId) {
+              event.currentTarget.scrollLeft = drag.startScroll + drag.startX - event.clientX;
+            }
+          }}
+          onLostPointerCapture={() => { feedDrag.current = null; }}
+        >
           {recentLogs.length === 0 ? (
             <div style={{ color: "var(--outline)" }}>{t.home.noLogsYet}</div>
           ) : (
             recentLogs.map((entry) => (
-              <div key={entry.id} className="flex items-start gap-2 min-w-0">
+              <div key={entry.id} className="flex w-max items-start gap-2 whitespace-nowrap">
                 <span
                   className="shrink-0 font-medium"
                   style={{ color: "var(--outline)" }}
@@ -238,7 +266,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   [{formatLogTime(entry.timestamp)}]
                 </span>
                 <span
-                  className="truncate"
                   style={{
                     color:
                       entry.level === "ERROR"
@@ -247,7 +274,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   }}
                   title={entry.message}
                 >
-                  {entry.message}
+                  {previewLogMessage(entry.message)}
                 </span>
               </div>
             ))
