@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Civil Engineering MCP Platform",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "io.cemp.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -27,6 +27,7 @@
     }
   },
   "bundle": {
+    "publisher": "BC Technologies",
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": ["nsis", "msi", "dmg", "appimage", "deb"],
@@ -43,6 +44,8 @@
         "installMode": "currentUser",
         "installerIcon": "icons/setup.ico",
         "headerImage": "icons/setup-header.bmp",
+        "uninstallerIcon": "icons/icon.ico",
+        "uninstallerHeaderImage": "icons/setup-header.bmp",
         "sidebarImage": "icons/setup-sidebar.bmp"
       }
     },
