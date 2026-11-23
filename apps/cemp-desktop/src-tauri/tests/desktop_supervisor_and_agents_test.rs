@@ -519,3 +519,99 @@ fn legacy_settings_migrates_to_stable_port_43120() {
     assert_eq!(on_disk.http_port, 43120);
     assert_eq!(on_disk.settings_version, 1);
 }
+
+#[test]
+fn cli_agents_merge_preserve_unrelated_and_disconnect() {
+    let root = TempDir::new().unwrap();
+    let workspace = root.path().join("ws-cli");
+    fs::create_dir_all(&workspace).unwrap();
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let settings = DesktopSettings {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let server_status = cemp_desktop_lib::supervisor::ServerStatusSnapshot {
+        state: ServerLifecycleState::Running,
+        transport: "streamable_http".to_string(),
+        endpoint: Some("http://127.0.0.1:43120/mcp".to_string()),
+        health_url: Some("http://127.0.0.1:43120/health".to_string()),
+        pid: Some(777),
+        cemp_version: "0.1.0".to_string(),
+        binary_path: None,
+        binary_source: "test".to_string(),
+        workspace_path: settings.workspace_path.clone(),
+        active_profiles: vec!["core".to_string()],
+        uptime_seconds: Some(1),
+        started_at: None,
+        last_message: None,
+        last_error: None,
+        connected_sessions: 0,
+        verified_tool_count: Some(84),
+        protocol_version: None,
+    };
+
+    // Pre-populate codex config.toml with an unrelated section
+    let codex_cfg = workspace.join(".codex").join("config.toml");
+    fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &codex_cfg,
+        "model = \"o3\"\n\n[mcp_servers.other]\nurl = \"http://localhost:9999/mcp\"\n",
+    )
+    .unwrap();
+
+    for client_id in [
+        AgentClientId::ClaudeCode,
+        AgentClientId::OpenaiCodex,
+        AgentClientId::GeminiCli,
+        AgentClientId::Opencode,
+    ] {
+        let res = agents::connect_client(
+            &agents::ConnectAgentRequest {
+                client_id,
+                scope: AgentScope::Workspace,
+                workspace_path: settings.workspace_path.clone(),
+                server_name: Some("cemp".to_string()),
+                authorized: true,
+                overwrite_existing: true,
+            },
+            &paths,
+            &settings,
+            &server_status,
+            "tok-cli",
+            &logs,
+        )
+        .expect("connect cli agent");
+        assert!(res.client.configured);
+
+        let val = agents::validate_client_config(
+            client_id,
+            AgentScope::Workspace,
+            &workspace,
+            "cemp",
+            &server_status,
+        );
+        assert!(val.has_cemp_entry);
+        assert!(val.entry_matches_server);
+
+        let disc = agents::disconnect_client(
+            &agents::DisconnectAgentRequest {
+                client_id,
+                scope: AgentScope::Workspace,
+                workspace_path: settings.workspace_path.clone(),
+                server_name: Some("cemp".to_string()),
+                authorized: true,
+            },
+            &paths,
+            &settings,
+            &server_status,
+            &logs,
+        )
+        .expect("disconnect cli agent");
+        assert!(!disc.client.configured);
+    }
+
+    let codex_after = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(codex_after.contains("[mcp_servers.other]"));
+    assert!(!codex_after.contains("[mcp_servers.cemp]"));
+}

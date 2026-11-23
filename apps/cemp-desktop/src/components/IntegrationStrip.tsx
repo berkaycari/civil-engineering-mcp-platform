@@ -1,8 +1,10 @@
 import React from "react";
+import type { TranslationDict } from "../i18n/translations";
 import type { IntegrationInventoryItem } from "../types/cemp";
 
 interface IntegrationStripProps {
   integrations: IntegrationInventoryItem[];
+  t: TranslationDict;
 }
 
 const SHORT_LABELS: Record<string, string> = {
@@ -18,50 +20,46 @@ const SHORT_LABELS: Record<string, string> = {
 
 export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
   integrations,
+  t,
 }) => {
   if (integrations.length === 0) {
     return (
       <div
-        className="px-4 py-2 border-b text-center micro-label"
-        style={{ borderColor: "var(--rule)", color: "var(--ink-muted)" }}
+        className="py-1.5 text-center font-mono-num text-[11px]"
+        style={{ color: "var(--outline)" }}
       >
-        Scanning integrations…
+        {t.home.scanningIntegrations}
       </div>
     );
   }
 
   return (
     <div
-      className="px-3 py-2 border-b flex flex-wrap items-center justify-center gap-y-1 max-h-14 overflow-hidden"
-      style={{
-        borderColor: "var(--rule)",
-        backgroundColor: "var(--paper-2)",
-      }}
+      className="flex items-center justify-start sm:justify-center gap-2 overflow-x-auto py-1 no-scrollbar"
       aria-label="Integrations"
     >
-      {integrations.map((item, idx) => {
+      {integrations.map((item) => {
         const label = SHORT_LABELS[item.id] ?? item.name;
         const available =
           item.installed_on_machine || item.connected_and_operational;
         return (
-          <React.Fragment key={item.id}>
-            {idx > 0 && (
-              <span
-                className="mx-2 inline-block h-3 w-px align-middle"
-                style={{ backgroundColor: "var(--rule)" }}
-                aria-hidden="true"
-              />
-            )}
+          <div
+            key={item.id}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full shrink-0 font-mono-num text-[11px] font-medium transition-colors"
+            style={{
+              backgroundColor: "var(--surface-low)",
+              color: available ? "var(--on-surface)" : "var(--outline)",
+            }}
+            title={`${item.name}: ${item.status_code}`}
+          >
             <span
-              className="text-[11px] font-medium tracking-wide"
+              className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{
-                color: available ? "var(--ink)" : "var(--ink-muted)",
+                backgroundColor: available ? "var(--tertiary)" : "var(--outline)",
               }}
-              title={`${item.name}: ${item.status_code}`}
-            >
-              {label}
-            </span>
-          </React.Fragment>
+            />
+            <span>{label}</span>
+          </div>
         );
       })}
     </div>

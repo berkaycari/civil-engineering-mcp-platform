@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import type { TranslationDict } from "../i18n/translations";
 import type { UpdateCheckResult, UpdateProgressEvent } from "../types/cemp";
 
 interface UpdateDialogProps {
@@ -8,6 +9,7 @@ interface UpdateDialogProps {
   onSubscribeProgress: (
     cb: (progress: UpdateProgressEvent) => void
   ) => Promise<() => void>;
+  t: TranslationDict;
 }
 
 export const UpdateDialog: React.FC<UpdateDialogProps> = ({
@@ -15,6 +17,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   onLater,
   onInstall,
   onSubscribeProgress,
+  t,
 }) => {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgressEvent | null>(null);
@@ -59,28 +62,32 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center"
-      style={{ backgroundColor: "rgba(0, 0, 0, 0.55)" }}
+      className="fixed inset-0 z-50 flex items-end justify-center screen-enter"
+      style={{ backgroundColor: "rgba(11, 14, 22, 0.78)" }}
       role="dialog"
       aria-modal="true"
-      aria-label="Update available"
+      aria-label={t.update.title}
     >
       <div
-        className="w-full max-w-[520px] border-t p-4 space-y-3"
+        className="w-full max-w-[520px] rounded-t-xl p-4 space-y-3 shadow-2xl"
         style={{
-          backgroundColor: "var(--paper)",
-          borderColor: "var(--rule)",
-          borderRadius: "2px 2px 0 0",
+          backgroundColor: "var(--surface-card)",
+          borderTop: "1px solid rgba(70, 69, 85, 0.55)",
         }}
       >
         <div className="space-y-1">
-          <div className="micro-label" style={{ color: "var(--accent)" }}>
-            Release Available
+          <div className="micro-label" style={{ color: "var(--tertiary)" }}>
+            {t.update.badge}
           </div>
-          <h2 className="text-sm font-semibold">Update available</h2>
+          <h2
+            className="text-sm font-semibold"
+            style={{ color: "var(--on-surface)" }}
+          >
+            {t.update.title}
+          </h2>
           <div
             className="font-mono-num text-xs"
-            style={{ color: "var(--ink-muted)" }}
+            style={{ color: "var(--on-surface-variant)" }}
           >
             v{update.current_version} → v{update.latest_version ?? "latest"}
           </div>
@@ -88,76 +95,67 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
         {update.notes && (
           <div
-            className="max-h-28 overflow-y-auto border p-2.5 text-xs whitespace-pre-wrap leading-relaxed"
+            className="max-h-28 overflow-y-auto rounded-lg p-2.5 text-xs whitespace-pre-wrap leading-relaxed"
             style={{
-              backgroundColor: "var(--paper-2)",
-              borderColor: "var(--rule)",
-              borderRadius: "2px",
-              color: "var(--ink)",
+              backgroundColor: "var(--surface-lowest)",
+              color: "var(--on-surface)",
             }}
           >
             {update.notes}
           </div>
         )}
 
-        <p className="text-[11px]" style={{ color: "var(--ink-muted)" }}>
-          The server will stop during the update.
+        <p className="text-[11px]" style={{ color: "var(--outline)" }}>
+          {t.update.serverStopNote}
         </p>
 
         {installing && (
           <div
             className="font-mono-num text-xs"
-            style={{ color: "var(--accent)" }}
+            style={{ color: "var(--tertiary)" }}
           >
             {pct !== null
-              ? `Downloading… ${pct}%`
-              : "Downloading update package…"}
+              ? `${t.update.downloadingPct} ${pct}%`
+              : t.update.downloadingGeneric}
           </div>
         )}
 
         {error && (
           <div
-            className="border p-2 text-xs"
+            className="rounded-lg p-2 text-xs"
             style={{
-              borderColor: "var(--danger)",
-              borderRadius: "2px",
-              color: "var(--danger)",
+              backgroundColor: "var(--error-container)",
+              color: "#ffdad6",
             }}
           >
             {error}
           </div>
         )}
 
-        <div
-          className="flex items-center justify-end gap-2 pt-2 border-t"
-          style={{ borderColor: "var(--rule)" }}
-        >
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             disabled={installing}
             onClick={onLater}
-            className="border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer"
             style={{
-              borderColor: "var(--rule)",
-              borderRadius: "2px",
-              color: "var(--ink)",
+              backgroundColor: "var(--surface-high)",
+              color: "var(--on-surface)",
             }}
           >
-            Later
+            {t.update.laterBtn}
           </button>
           <button
             type="button"
             disabled={installing}
             onClick={() => void handleUpdateNow()}
-            className="border px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50 cursor-pointer"
             style={{
-              backgroundColor: "var(--accent)",
-              borderColor: "var(--accent)",
-              borderRadius: "2px",
-              color: "var(--paper)",
+              backgroundColor: "var(--primary)",
+              color: "var(--on-primary)",
             }}
           >
-            {installing ? "Updating…" : "Update now"}
+            {t.update.updateNowBtn}
           </button>
         </div>
       </div>

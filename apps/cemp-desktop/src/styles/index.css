@@ -11,12 +11,13 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--paper);
-  color: var(--ink);
+  background-color: var(--surface);
+  color: var(--on-surface);
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
 }
 
 .font-mono-num {
@@ -25,8 +26,9 @@ body,
 }
 
 .micro-label {
+  font-family: var(--font-mono);
   font-size: 10px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
@@ -39,20 +41,56 @@ body,
   }
 }
 
+@keyframes fade-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse-soft {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+}
+
 .dial-sweep-ring {
   transform-origin: center;
-  animation: dial-sweep 1.4s linear infinite;
+  animation: dial-sweep 1.3s linear infinite;
+}
+
+.screen-enter {
+  animation: fade-slide-in 180ms ease-out both;
+}
+
+.pulse-dot {
+  animation: pulse-soft 2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dial-sweep-ring {
+  .dial-sweep-ring,
+  .screen-enter,
+  .pulse-dot {
     animation: none;
   }
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
 }
 
 ::-webkit-scrollbar-track {
@@ -60,6 +98,6 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--rule);
-  border-radius: 1px;
+  background: var(--outline-variant);
+  border-radius: 9999px;
 }

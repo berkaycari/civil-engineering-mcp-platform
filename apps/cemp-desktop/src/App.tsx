@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { BottomNav } from "./components/BottomNav";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { Drawer } from "./components/Drawer";
 import { TopBar } from "./components/TopBar";
 import { UpdateDialog } from "./components/UpdateDialog";
+import { getTranslations, resolveLanguage } from "./i18n/translations";
 import { AgentsScreen } from "./screens/AgentsScreen";
 import { HomeScreen } from "./screens/HomeScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -13,6 +14,7 @@ import type {
   AgentScope,
   AppInfoResponse,
   AppScreen,
+  DesktopLogEntry,
   DesktopSettings,
   PlatformIntegrationsReport,
   ProfileOptionInfo,
@@ -39,7 +41,6 @@ type PendingConfirmation =
 
 export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
   const [screen, setScreen] = useState<AppScreen>("home");
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [appInfo, setAppInfo] = useState<AppInfoResponse | null>(null);
   const [settings, setSettings] = useState<DesktopSettings | null>(null);
@@ -51,6 +52,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     useState<PlatformIntegrationsReport | null>(null);
   const [profiles, setProfiles] = useState<ProfileOptionInfo[]>([]);
   const [agents, setAgents] = useState<AgentClientInfo[]>([]);
+  const [logs, setLogs] = useState<DesktopLogEntry[]>([]);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
@@ -61,9 +63,21 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
   const [availableUpdate, setAvailableUpdate] =
     useState<UpdateCheckResult | null>(null);
 
+  const lang = resolveLanguage(settings?.language);
+  const t = getTranslations(lang);
+
+  const refreshLogs = useCallback(async () => {
+    try {
+      const entries = await api.getServerLogs();
+      setLogs(entries);
+    } catch {
+      // Non-fatal
+    }
+  }, [api]);
+
   const loadAll = useCallback(async () => {
     try {
-      const [info, cfg, status, cat, integ, profs, agentList] =
+      const [info, cfg, status, cat, integ, profs, agentList, logList] =
         await Promise.all([
           api.getAppInfo(),
           api.getSettings(),
@@ -72,6 +86,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
           api.getIntegrations(),
           api.getProfiles(),
           api.detectAgentClients(),
+          api.getServerLogs().catch(() => [] as DesktopLogEntry[]),
         ]);
       setAppInfo(info);
       setSettings(cfg);
@@ -80,6 +95,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       setIntegrations(integ);
       setProfiles(profs);
       setAgents(agentList);
+      setLogs(logList);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -107,6 +123,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
         setServerStatus(snap);
         void api.getToolCatalog().then(setCatalog).catch(() => {});
         void api.detectAgentClients().then(setAgents).catch(() => {});
+        void refreshLogs();
       })
       .then((u) => unlisteners.push(u))
       .catch(() => {});
@@ -116,6 +133,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
         setAgents((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item))
         );
+        void refreshLogs();
       })
       .then((u) => unlisteners.push(u))
       .catch(() => {});
@@ -123,19 +141,14 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     return () => {
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [api]);
+  }, [api, refreshLogs]);
 
-  // Apply theme attribute to document root
+  // Always dark theme matching Stitch design
   useEffect(() => {
-    const theme = settings?.theme ?? "dark";
-    const resolved =
-      theme === "system"
-        ? window.matchMedia?.("(prefers-color-scheme: dark)").matches
-          ? "dark"
-          : "light"
-        : theme;
-    document.documentElement.setAttribute("data-theme", resolved);
-  }, [settings?.theme]);
+    document.documentElement.classList.add("dark");
+    document.documentElement.setAttribute("data-theme", "dark");
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   const handleToggleServer = async () => {
     const state = serverStatus?.state ?? "STOPPED";
@@ -151,6 +164,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       ]);
       setCatalog(cat);
       setAgents(agentList);
+      await refreshLogs();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -170,6 +184,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       ]);
       setCatalog(cat);
       setAgents(agentList);
+      await refreshLogs();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -208,6 +223,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       ]);
       setServerStatus(status);
       setAgents(agentList);
+      await refreshLogs();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,56 +232,69 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
   };
 
   const toolCount = catalog ? catalog.snapshot.total_tools : null;
+  const confirmTargetPath = confirmState
+    ? (confirmState.scope === "workspace" && confirmState.client.supports_workspace
+        ? confirmState.client.workspace_config_path
+        : confirmState.client.global_config_path) ??
+      confirmState.client.active_config_path ??
+      "—"
+    : "—";
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden">
+    <div
+      className="flex min-h-screen w-full flex-col"
+      style={{ backgroundColor: "var(--surface)", color: "var(--on-surface)" }}
+    >
       <TopBar
-        onOpenMenu={() => setDrawerOpen(true)}
+        appVersion={appInfo?.app_version ?? "0.1.0"}
         toolCount={toolCount}
+        serverRunning={serverStatus?.state === "RUNNING"}
+        t={t}
       />
 
-      {errorBanner && (
-        <div
-          className="px-4 py-2 border-b flex items-center justify-between gap-2 text-xs"
-          style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
-        >
-          <span className="truncate" title={errorBanner}>
-            {errorBanner}
-          </span>
-          <button
-            type="button"
-            onClick={() => setErrorBanner(null)}
-            className="text-[11px] underline shrink-0"
+      <main className="flex flex-1 flex-col pt-16 pb-20 px-4">
+        {errorBanner && (
+          <div
+            className="mb-3 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs"
+            style={{
+              backgroundColor: "var(--error-container)",
+              color: "#ffdad6",
+            }}
           >
-            Dismiss
-          </button>
-        </div>
-      )}
+            <span className="truncate" title={errorBanner}>
+              {errorBanner}
+            </span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="text-[11px] underline shrink-0 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
-      <main className="flex flex-1 flex-col min-h-0">
         {screen === "home" && (
           <HomeScreen
             integrations={integrations?.integrations ?? []}
             serverStatus={serverStatus}
             agents={agents}
+            logs={logs}
             busyAction={busyAction}
             onToggleServer={() => void handleToggleServer()}
-            onConnectAntigravity={(client) =>
-              setConfirmState({
-                kind: "connect",
-                client,
-                scope: settings?.default_agent_scope ?? "global",
-              })
-            }
+            onRestartServer={() => void handleRestartServer()}
+            t={t}
+            lang={lang}
           />
         )}
 
-        {screen === "tools" && <ToolsScreen catalog={catalog} />}
+        {screen === "tools" && <ToolsScreen catalog={catalog} t={t} />}
 
         {screen === "agents" && (
           <AgentsScreen
             agents={agents}
             settings={settings}
+            httpPort={settings?.http_port ?? 43120}
             busyAgentId={busyAgentId}
             onConnect={(client, scope) =>
               setConfirmState({ kind: "connect", client, scope })
@@ -273,6 +302,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onDisconnect={(client, scope) =>
               setConfirmState({ kind: "disconnect", client, scope })
             }
+            t={t}
           />
         )}
 
@@ -301,45 +331,22 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onOpenUpdateDialog={(res) => setAvailableUpdate(res)}
             onOpenConfigDir={() => void api.openConfigDir()}
             onOpenLogDir={() => void api.openLogDir()}
+            t={t}
+            lang={lang}
           />
         )}
       </main>
 
-      <Drawer
-        open={drawerOpen}
-        activeScreen={screen}
-        appVersion={appInfo?.app_version ?? "0.1.0"}
-        onSelect={(next) => setScreen(next)}
-        onClose={() => setDrawerOpen(false)}
-      />
+      <BottomNav activeScreen={screen} onSelect={setScreen} t={t} />
 
       <ConfirmDialog
         open={confirmState !== null}
-        title={
-          confirmState?.kind === "disconnect"
-            ? `Disconnect ${confirmState.client.name}?`
-            : `Authorize ${confirmState?.client.name ?? "Agent"} configuration`
-        }
-        description={
-          confirmState?.kind === "disconnect"
-            ? "Removes only the CEMP entry. Unrelated MCP servers remain intact and a backup is saved."
-            : "Creates a backup, merges only the CEMP entry, and verifies the resulting configuration."
-        }
-        details={
-          confirmState
-            ? [
-                `Client: ${confirmState.client.name}`,
-                `Scope: ${confirmState.scope}`,
-                `Entry: ${settings?.agent_server_name ?? "cemp"}`,
-              ]
-            : []
-        }
-        confirmLabel={
-          confirmState?.kind === "disconnect" ? "Disconnect" : "Authorize"
-        }
-        danger={confirmState?.kind === "disconnect"}
+        mode={confirmState?.kind ?? "connect"}
+        agentName={confirmState?.client.name ?? ""}
+        targetPath={confirmTargetPath}
         onConfirm={() => void handleConfirmAgent()}
         onCancel={() => setConfirmState(null)}
+        t={t}
       />
 
       <UpdateDialog
@@ -347,6 +354,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
         onLater={() => setAvailableUpdate(null)}
         onInstall={() => api.installUpdate()}
         onSubscribeProgress={(cb) => api.onUpdateProgress(cb)}
+        t={t}
       />
     </div>
   );

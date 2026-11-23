@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub mod cli_clients;
 pub mod other_clients;
 
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, DesktopSettings, LogLevel};
@@ -13,34 +14,49 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "snake_case")]
 pub enum AgentClientId {
     Antigravity,
+    ClaudeCode,
     ClaudeDesktop,
     Cursor,
     Vscode,
+    OpenaiCodex,
+    GeminiCli,
+    Opencode,
 }
 
 impl AgentClientId {
-    pub const ALL: [Self; 4] = [
-        Self::Antigravity,
-        Self::ClaudeDesktop,
-        Self::Cursor,
+    pub const ALL: [Self; 7] = [
+        Self::ClaudeCode,
         Self::Vscode,
+        Self::OpenaiCodex,
+        Self::Cursor,
+        Self::Antigravity,
+        Self::GeminiCli,
+        Self::Opencode,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Antigravity => "antigravity",
+            Self::ClaudeCode => "claude_code",
             Self::ClaudeDesktop => "claude_desktop",
             Self::Cursor => "cursor",
             Self::Vscode => "vscode",
+            Self::OpenaiCodex => "openai_codex",
+            Self::GeminiCli => "gemini_cli",
+            Self::Opencode => "opencode",
         }
     }
 
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Antigravity => "Google Antigravity",
+            Self::ClaudeCode => "Claude Code",
             Self::ClaudeDesktop => "Claude Desktop",
             Self::Cursor => "Cursor",
-            Self::Vscode => "Visual Studio Code",
+            Self::Vscode => "GitHub Copilot",
+            Self::OpenaiCodex => "OpenAI Codex",
+            Self::GeminiCli => "Gemini CLI",
+            Self::Opencode => "OpenCode",
         }
     }
 }
@@ -233,11 +249,15 @@ pub fn restore_backup(
     if record.existed_before {
         let content = fs::read_to_string(&backup_file)
             .map_err(|e| format!("Failed to read backup content: {e}"))?;
-        let parsed: Value = serde_json::from_str(&content)
-            .map_err(|e| format!("Backup file is not valid JSON: {e}"))?;
-        let pretty = serde_json::to_string_pretty(&parsed)
-            .map_err(|e| format!("Failed to serialize restored JSON: {e}"))?;
-        write_file_atomic(&target, &format!("{pretty}\n"))?;
+        if record.target_path.ends_with(".toml") {
+            write_file_atomic(&target, &content)?;
+        } else {
+            let parsed: Value = serde_json::from_str(&content)
+                .map_err(|e| format!("Backup file is not valid JSON: {e}"))?;
+            let pretty = serde_json::to_string_pretty(&parsed)
+                .map_err(|e| format!("Failed to serialize restored JSON: {e}"))?;
+            write_file_atomic(&target, &format!("{pretty}\n"))?;
+        }
     } else if target.exists() {
         fs::remove_file(&target)
             .map_err(|e| format!("Failed to remove config during restore: {e}"))?;
@@ -340,16 +360,24 @@ pub fn detect_all_clients(
 ) -> Vec<AgentClientInfo> {
     let ws = Path::new(&settings.workspace_path);
     vec![
-        antigravity::inspect_antigravity(
+        cli_clients::inspect_claude_code(
             paths,
             ws,
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
         ),
-        other_clients::inspect_claude_desktop(
+        other_clients::inspect_vscode(
             paths,
             ws,
+            settings.default_agent_scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
+        cli_clients::inspect_openai_codex(
+            paths,
+            ws,
+            settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
         ),
@@ -360,7 +388,21 @@ pub fn detect_all_clients(
             &settings.agent_server_name,
             server_status,
         ),
-        other_clients::inspect_vscode(
+        antigravity::inspect_antigravity(
+            paths,
+            ws,
+            settings.default_agent_scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
+        cli_clients::inspect_gemini_cli(
+            paths,
+            ws,
+            settings.default_agent_scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
+        cli_clients::inspect_opencode(
             paths,
             ws,
             settings.default_agent_scope,
@@ -386,6 +428,13 @@ pub fn inspect_single_client(
             &settings.agent_server_name,
             server_status,
         ),
+        AgentClientId::ClaudeCode => cli_clients::inspect_claude_code(
+            paths,
+            ws,
+            scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
         AgentClientId::ClaudeDesktop => other_clients::inspect_claude_desktop(
             paths,
             ws,
@@ -400,6 +449,27 @@ pub fn inspect_single_client(
             server_status,
         ),
         AgentClientId::Vscode => other_clients::inspect_vscode(
+            paths,
+            ws,
+            scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
+        AgentClientId::OpenaiCodex => cli_clients::inspect_openai_codex(
+            paths,
+            ws,
+            scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
+        AgentClientId::GeminiCli => cli_clients::inspect_gemini_cli(
+            paths,
+            ws,
+            scope,
+            &settings.agent_server_name,
+            server_status,
+        ),
+        AgentClientId::Opencode => cli_clients::inspect_opencode(
             paths,
             ws,
             scope,
@@ -502,6 +572,74 @@ pub fn connect_client(
                 logs,
             )
         }
+        AgentClientId::ClaudeCode => {
+            let endpoint = server_status
+                .endpoint
+                .as_deref()
+                .ok_or_else(|| "Managed CEMP Streamable HTTP server must be running and verified before connecting Claude Code.".to_string())?;
+            cli_clients::connect_claude_code(
+                paths,
+                ws,
+                req.scope,
+                server_name,
+                endpoint,
+                bearer_token,
+                req.overwrite_existing,
+                server_status,
+                logs,
+            )
+        }
+        AgentClientId::OpenaiCodex => {
+            let endpoint = server_status
+                .endpoint
+                .as_deref()
+                .ok_or_else(|| "Managed CEMP Streamable HTTP server must be running and verified before connecting OpenAI Codex.".to_string())?;
+            cli_clients::connect_openai_codex(
+                paths,
+                ws,
+                req.scope,
+                server_name,
+                endpoint,
+                bearer_token,
+                req.overwrite_existing,
+                server_status,
+                logs,
+            )
+        }
+        AgentClientId::GeminiCli => {
+            let endpoint = server_status
+                .endpoint
+                .as_deref()
+                .ok_or_else(|| "Managed CEMP Streamable HTTP server must be running and verified before connecting Gemini CLI.".to_string())?;
+            cli_clients::connect_gemini_cli(
+                paths,
+                ws,
+                req.scope,
+                server_name,
+                endpoint,
+                bearer_token,
+                req.overwrite_existing,
+                server_status,
+                logs,
+            )
+        }
+        AgentClientId::Opencode => {
+            let endpoint = server_status
+                .endpoint
+                .as_deref()
+                .ok_or_else(|| "Managed CEMP Streamable HTTP server must be running and verified before connecting OpenCode.".to_string())?;
+            cli_clients::connect_opencode(
+                paths,
+                ws,
+                req.scope,
+                server_name,
+                endpoint,
+                bearer_token,
+                req.overwrite_existing,
+                server_status,
+                logs,
+            )
+        }
     }
 }
 
@@ -541,6 +679,33 @@ pub fn disconnect_client(
         AgentClientId::ClaudeDesktop => {
             other_clients::disconnect_claude_desktop(paths, ws, server_name, server_status, logs)
         }
+        AgentClientId::ClaudeCode => cli_clients::disconnect_claude_code(
+            paths,
+            ws,
+            req.scope,
+            server_name,
+            server_status,
+            logs,
+        ),
+        AgentClientId::OpenaiCodex => cli_clients::disconnect_openai_codex(
+            paths,
+            ws,
+            req.scope,
+            server_name,
+            server_status,
+            logs,
+        ),
+        AgentClientId::GeminiCli => cli_clients::disconnect_gemini_cli(
+            paths,
+            ws,
+            req.scope,
+            server_name,
+            server_status,
+            logs,
+        ),
+        AgentClientId::Opencode => {
+            cli_clients::disconnect_opencode(paths, ws, req.scope, server_name, server_status, logs)
+        }
     }
 }
 
@@ -562,6 +727,18 @@ pub fn validate_client_config(
             other_clients::validate_vscode_config(scope, workspace, server_name, server_status)
         }
         AgentClientId::ClaudeDesktop => other_clients::validate_claude_config(server_name),
+        AgentClientId::ClaudeCode => {
+            cli_clients::validate_claude_code_config(scope, workspace, server_name, server_status)
+        }
+        AgentClientId::OpenaiCodex => {
+            cli_clients::validate_openai_codex_config(scope, workspace, server_name, server_status)
+        }
+        AgentClientId::GeminiCli => {
+            cli_clients::validate_gemini_cli_config(scope, workspace, server_name, server_status)
+        }
+        AgentClientId::Opencode => {
+            cli_clients::validate_opencode_config(scope, workspace, server_name, server_status)
+        }
     }
 }
 

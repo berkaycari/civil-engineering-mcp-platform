@@ -1,59 +1,77 @@
 import React from "react";
-import { Menu } from "lucide-react";
+import type { TranslationDict } from "../i18n/translations";
 
 interface TopBarProps {
-  onOpenMenu: () => void;
+  appVersion: string;
   toolCount: number | null;
+  serverRunning: boolean;
+  t: TranslationDict;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({ onOpenMenu, toolCount }) => {
+export const TopBar: React.FC<TopBarProps> = ({
+  appVersion,
+  toolCount,
+  serverRunning,
+  t,
+}) => {
   return (
     <header
-      className="flex items-center justify-between px-4 py-3 border-b shrink-0"
-      style={{ borderColor: "var(--rule)" }}
+      className="fixed top-0 left-0 right-0 z-40 h-14 px-4 flex items-center justify-between backdrop-blur-xl"
+      style={{
+        backgroundColor: "rgba(16, 19, 27, 0.88)",
+        boxShadow: "0 1px 8px rgba(0, 0, 0, 0.35)",
+      }}
     >
-      <button
-        type="button"
-        onClick={onOpenMenu}
-        aria-label="Open menu"
-        className="flex h-8 w-8 items-center justify-center border"
-        style={{
-          borderColor: "var(--rule)",
-          borderRadius: "2px",
-          color: "var(--ink)",
-        }}
-      >
-        <Menu className="h-4 w-4" />
-      </button>
-
-      <div className="micro-label font-semibold tracking-[0.26em] text-[12px]">
-        CEMP
+      <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 pr-1" aria-hidden="true">
+          <span
+            className="w-2.5 h-2.5 rounded-full"
+            style={{ backgroundColor: "rgba(255, 180, 171, 0.78)" }}
+          />
+          <span
+            className="w-2.5 h-2.5 rounded-full"
+            style={{ backgroundColor: "rgba(5, 102, 217, 0.8)" }}
+          />
+          <span
+            className="w-2.5 h-2.5 rounded-full"
+            style={{ backgroundColor: "rgba(0, 110, 75, 0.85)" }}
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span
+            className="text-sm font-semibold tracking-tight"
+            style={{ color: "var(--on-surface)" }}
+          >
+            CEMP
+          </span>
+          <span
+            className="font-mono-num px-1.5 py-0.5 rounded text-[11px] font-medium"
+            style={{
+              backgroundColor: "var(--surface-card)",
+              color: "var(--on-surface-variant)",
+            }}
+          >
+            v{appVersion}
+          </span>
+        </div>
       </div>
 
-      {/* Dimension-line framed tool count */}
-      <div className="flex flex-col items-end">
-        <div className="flex items-baseline gap-1.5">
-          <span className="font-mono-num text-xl font-semibold leading-none">
-            {toolCount !== null ? toolCount : "—"}
-          </span>
-          <span className="micro-label" style={{ color: "var(--ink-muted)" }}>
-            TOOLS
-          </span>
-        </div>
-        <div className="mt-1 flex items-center w-full">
-          <span
-            className="h-1.5 w-px"
-            style={{ backgroundColor: "var(--ink-muted)" }}
-          />
-          <span
-            className="h-px flex-1"
-            style={{ backgroundColor: "var(--ink-muted)" }}
-          />
-          <span
-            className="h-1.5 w-px"
-            style={{ backgroundColor: "var(--ink-muted)" }}
-          />
-        </div>
+      <div
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded"
+        style={{ backgroundColor: "var(--surface-low)" }}
+      >
+        <span
+          className={`w-1.5 h-1.5 rounded-full ${serverRunning ? "pulse-dot" : ""}`}
+          style={{
+            backgroundColor: serverRunning ? "var(--tertiary)" : "var(--outline)",
+          }}
+        />
+        <span
+          className="font-mono-num text-xs font-medium"
+          style={{ color: "var(--on-surface-variant)" }}
+        >
+          {toolCount !== null ? toolCount : "—"} {t.topbar.toolsUnit}
+        </span>
       </div>
     </header>
   );

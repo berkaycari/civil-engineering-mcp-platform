@@ -350,25 +350,26 @@ function createMockApi(
   };
 }
 
-describe("CEMP Desktop compact UI", () => {
+describe("CEMP Desktop Stitch UI", () => {
   it("shows tool count, integration names, and toggles server via dial", async () => {
     const api = createMockApi();
     render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByText("2")).toBeInTheDocument();
+      expect(screen.getByText("2 Tools")).toBeInTheDocument();
     });
     expect(screen.getByText("AutoCAD")).toBeInTheDocument();
     expect(screen.getByText("DXF")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Start server" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
     await waitFor(() => {
-      expect(screen.getByText(/RUNNING · 127\.0\.0\.1:43120/)).toBeInTheDocument();
+      expect(screen.getByText("Server Active")).toBeInTheDocument();
+      expect(screen.getByText("127.0.0.1:43120")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop server" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Stop" })[0]);
     await waitFor(() => {
-      expect(screen.getByText(/— STOPPED/)).toBeInTheDocument();
+      expect(screen.getByText("Server Stopped")).toBeInTheDocument();
     });
   });
 
@@ -382,16 +383,16 @@ describe("CEMP Desktop compact UI", () => {
     render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Update available")).toBeInTheDocument();
+      expect(screen.getByText("Update Available")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(screen.queryByText("Update available")).not.toBeInTheDocument();
+    expect(screen.queryByText("Update Available")).not.toBeInTheDocument();
 
     // App still operates normally after declining
-    fireEvent.click(screen.getByRole("button", { name: "Start server" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
     await waitFor(() => {
-      expect(screen.getByText(/RUNNING/)).toBeInTheDocument();
+      expect(screen.getByText("Server Active")).toBeInTheDocument();
     });
   });
 
@@ -400,12 +401,12 @@ describe("CEMP Desktop compact UI", () => {
     render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByText("2")).toBeInTheDocument();
+      expect(screen.getByText("2 Tools")).toBeInTheDocument();
     });
-    expect(screen.queryByText("Update available")).not.toBeInTheDocument();
+    expect(screen.queryByText("Update Available")).not.toBeInTheDocument();
   });
 
-  it("calls installUpdate when Update now is clicked", async () => {
+  it("calls installUpdate when Update Now is clicked", async () => {
     const api = createMockApi({
       available: true,
       offline: false,
@@ -414,9 +415,9 @@ describe("CEMP Desktop compact UI", () => {
     render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Update available")).toBeInTheDocument();
+      expect(screen.getByText("Update Available")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Now" }));
     await waitFor(() => {
       expect(api.installUpdate).toHaveBeenCalledTimes(1);
     });
@@ -426,11 +427,10 @@ describe("CEMP Desktop compact UI", () => {
     const api = createMockApi();
     render(<App api={api} />);
 
-    await waitFor(() => screen.getByRole("button", { name: "Open menu" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
-    fireEvent.click(screen.getByRole("button", { name: /Tools/ }));
+    await waitFor(() => screen.getByRole("button", { name: "Tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
 
-    fireEvent.change(screen.getByLabelText("Search tools"), {
+    fireEvent.change(screen.getByLabelText("Search tools..."), {
       target: { value: "dxf" },
     });
 
@@ -439,44 +439,51 @@ describe("CEMP Desktop compact UI", () => {
     expect(screen.getByText(/input_file/)).toBeInTheDocument();
   });
 
-  it("connects and disconnects Antigravity in Agents screen with confirmation", async () => {
+  it("connects and disconnects agent with reassuring notice and shows MCP JSON", async () => {
     const api = createMockApi();
     render(<App api={api} />);
 
-    await waitFor(() => screen.getByRole("button", { name: "Open menu" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
-    fireEvent.click(screen.getByRole("button", { name: /Agents/ }));
+    await waitFor(() => screen.getByRole("button", { name: "Agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
 
+    expect(screen.getByText("MCP Configuration")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+    expect(screen.getByText("Action Notice")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Connect" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Reload needed")).toBeInTheDocument();
+      expect(screen.getByText("Reload Needed")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     fireEvent.click(screen.getAllByRole("button", { name: "Disconnect" })[1]);
 
     await waitFor(() => {
-      expect(screen.getByText("Not connected")).toBeInTheDocument();
+      expect(screen.getByText("Standby")).toBeInTheDocument();
     });
   });
 
-  it("validates non-empty workspace path on Settings save", async () => {
+  it("supports TR/EN language switch and validates non-empty workspace path on Settings save", async () => {
     const api = createMockApi();
     render(<App api={api} />);
 
-    await waitFor(() => screen.getByRole("button", { name: "Open menu" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
-    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    await waitFor(() => screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
-    fireEvent.change(screen.getByLabelText("Workspace path"), {
+    fireEvent.click(screen.getByRole("button", { name: "Türkçe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Ayarlar" })).toBeInTheDocument();
+      expect(screen.getByText("Ana Ekran")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Çalışma Klasörü"), {
       target: { value: "" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: /Kaydet|Kaydedildi/ }));
 
     expect(
-      screen.getByText("Workspace path cannot be empty.")
+      screen.getByText("Çalışma klasörü boş olamaz.")
     ).toBeInTheDocument();
   });
 });

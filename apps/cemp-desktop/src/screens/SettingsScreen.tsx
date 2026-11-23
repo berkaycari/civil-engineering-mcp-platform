@@ -1,4 +1,20 @@
 import React, { useEffect, useState } from "react";
+import {
+  Check,
+  CheckCircle2,
+  Circle,
+  FileText,
+  Folder,
+  FolderOpen,
+  Globe,
+  Layers,
+  RefreshCw,
+  RotateCw,
+  Server,
+  Settings2,
+  SlidersHorizontal,
+} from "lucide-react";
+import type { AppLanguage, TranslationDict } from "../i18n/translations";
 import type {
   AppInfoResponse,
   DesktopSettings,
@@ -17,6 +33,8 @@ interface SettingsScreenProps {
   onOpenUpdateDialog: (res: UpdateCheckResult) => void;
   onOpenConfigDir: () => void;
   onOpenLogDir: () => void;
+  t: TranslationDict;
+  lang: AppLanguage;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
@@ -30,13 +48,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onOpenUpdateDialog,
   onOpenConfigDir,
   onOpenLogDir,
+  t,
 }) => {
   const [draft, setDraft] = useState<DesktopSettings | null>(settings);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
@@ -46,8 +63,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   if (!draft) {
     return (
-      <div className="p-4 text-xs" style={{ color: "var(--ink-muted)" }}>
-        Loading settings…
+      <div className="p-4 text-xs" style={{ color: "var(--outline)" }}>
+        {t.settings.loading}
       </div>
     );
   }
@@ -68,20 +85,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setFeedback(null);
+    setErrorMsg(null);
     if (!draft.workspace_path.trim()) {
-      setFeedback({ ok: false, text: "Workspace path cannot be empty." });
+      setErrorMsg(t.settings.emptyWorkspaceError);
       return;
     }
     setSaving(true);
     try {
-      await onSaveSettings(draft);
-      setFeedback({ ok: true, text: "Saved." });
+      await onSaveSettings({ ...draft, theme: "dark" });
+      setSavedFlash(true);
+      setTimeout(() => setSavedFlash(false), 1600);
     } catch (err) {
-      setFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err),
-      });
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -95,12 +110,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       if (res.available) {
         onOpenUpdateDialog(res);
       } else if (res.offline) {
-        setUpdateNote("Offline — couldn't check");
+        setUpdateNote(t.settings.offlineUpdates);
       } else {
-        setUpdateNote("Up to date");
+        setUpdateNote(t.settings.upToDate);
       }
     } catch {
-      setUpdateNote("Offline — couldn't check");
+      setUpdateNote(t.settings.offlineUpdates);
     } finally {
       setCheckingUpdate(false);
     }
@@ -109,87 +124,143 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      className="flex flex-1 flex-col min-h-0 overflow-y-auto"
+      className="flex flex-1 flex-col gap-3.5 pb-6 screen-enter"
     >
-      <div
-        className="px-4 py-2.5 border-b flex items-center justify-between"
-        style={{ borderColor: "var(--rule)", backgroundColor: "var(--paper-2)" }}
-      >
-        <span className="micro-label font-semibold">Settings</span>
+      {/* Header */}
+      <div className="flex items-center justify-between pt-1">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="w-8 h-8 rounded-lg flex items-center justify-center"
+            style={{
+              backgroundColor: "var(--surface-high)",
+              color: "var(--primary)",
+            }}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </div>
+          <h1
+            className="text-lg font-semibold tracking-tight"
+            style={{ color: "var(--on-surface)" }}
+          >
+            {t.settings.title}
+          </h1>
+        </div>
+
         <button
           type="submit"
           disabled={saving}
-          className="border px-3 py-1 text-xs font-semibold disabled:opacity-50"
+          className="px-3 py-1.5 rounded-lg font-mono-num text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-60 cursor-pointer"
           style={{
-            backgroundColor: "var(--accent)",
-            borderColor: "var(--accent)",
-            borderRadius: "2px",
-            color: "var(--paper)",
+            backgroundColor: savedFlash ? "var(--tertiary)" : "var(--primary)",
+            color: savedFlash ? "var(--on-tertiary)" : "var(--on-primary)",
           }}
         >
-          {saving ? "Saving…" : "Save"}
+          <Check className="w-3.5 h-3.5" />
+          <span>
+            {saving
+              ? t.settings.savingBtn
+              : savedFlash
+                ? t.settings.savedFeedback
+                : t.settings.saveBtn}
+          </span>
         </button>
       </div>
 
-      {feedback && (
+      {errorMsg && (
         <div
-          className="px-4 py-2 border-b text-xs"
+          className="rounded-lg px-3 py-2 text-xs"
           style={{
-            borderColor: "var(--rule)",
-            color: feedback.ok ? "var(--ok)" : "var(--danger)",
+            backgroundColor: "var(--error-container)",
+            color: "#ffdad6",
           }}
         >
-          {feedback.text}
+          {errorMsg}
         </div>
       )}
 
-      {/* Workspace */}
-      <section className="px-4 py-3 border-b space-y-2" style={{ borderColor: "var(--rule)" }}>
-        <label
-          htmlFor="workspace-input"
-          className="micro-label block"
-          style={{ color: "var(--ink-muted)" }}
+      {/* 1. Workspace Folder */}
+      <div
+        className="flex flex-col gap-2 p-3 rounded-xl"
+        style={{ backgroundColor: "var(--surface-card)" }}
+      >
+        <div className="flex items-center justify-between">
+          <div
+            className="flex items-center gap-1.5 micro-label font-semibold"
+            style={{ color: "var(--on-surface-variant)" }}
+          >
+            <FolderOpen
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--primary)" }}
+            />
+            <span>{t.settings.workspaceTitle}</span>
+          </div>
+          <span
+            className="font-mono-num text-[11px] flex items-center gap-1"
+            style={{ color: "var(--primary)" }}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full pulse-dot"
+              style={{ backgroundColor: "var(--primary)" }}
+            />
+            {t.settings.workspaceWatched}
+          </span>
+        </div>
+
+        <div
+          className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg"
+          style={{ backgroundColor: "var(--surface-lowest)" }}
         >
-          Workspace
-        </label>
-        <div className="flex gap-2">
           <input
             id="workspace-input"
-            aria-label="Workspace path"
+            aria-label={t.settings.workspaceTitle}
             type="text"
             value={draft.workspace_path}
             onChange={(e) =>
               setDraft({ ...draft, workspace_path: e.target.value })
             }
-            className="font-mono-num flex-1 min-w-0 border px-2.5 py-1.5 text-xs outline-none"
-            style={{
-              backgroundColor: "var(--paper)",
-              borderColor: "var(--rule)",
-              borderRadius: "2px",
-              color: "var(--ink)",
-            }}
+            className="font-mono-num flex-1 min-w-0 bg-transparent text-xs outline-none"
+            style={{ color: "var(--on-surface)" }}
           />
           <button
             type="button"
             onClick={() => void handleBrowse()}
-            className="border px-2.5 py-1.5 text-xs shrink-0"
+            className="px-2.5 py-1 rounded font-mono-num text-[11px] flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
             style={{
-              borderColor: "var(--rule)",
-              borderRadius: "2px",
-              color: "var(--ink)",
+              backgroundColor: "var(--surface-high)",
+              color: "var(--on-surface)",
             }}
           >
-            Browse
+            <Folder className="w-3.5 h-3.5" />
+            <span>{t.settings.browseBtn}</span>
           </button>
         </div>
-      </section>
+      </div>
 
-      {/* Profiles */}
-      <section className="px-4 py-3 border-b space-y-2" style={{ borderColor: "var(--rule)" }}>
-        <div className="micro-label" style={{ color: "var(--ink-muted)" }}>
-          Profiles
+      {/* 2. Modules / Profiles */}
+      <div
+        className="flex flex-col gap-2 p-3 rounded-xl"
+        style={{ backgroundColor: "var(--surface-card)" }}
+      >
+        <div className="flex items-center justify-between">
+          <div
+            className="flex items-center gap-1.5 micro-label font-semibold"
+            style={{ color: "var(--on-surface-variant)" }}
+          >
+            <Layers
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--primary)" }}
+            />
+            <span>{t.settings.modulesTitle}</span>
+          </div>
+          <span
+            className="font-mono-num text-[11px]"
+            style={{ color: "var(--on-surface-variant)" }}
+          >
+            {draft.profiles.length}/{profiles.length}
+          </span>
         </div>
-        <div className="flex flex-wrap gap-1.5">
+
+        <div className="grid grid-cols-2 gap-2">
           {profiles.map((p) => {
             const active = draft.profiles.includes(p.id);
             return (
@@ -197,124 +268,203 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 key={p.id}
                 type="button"
                 onClick={() => toggleProfile(p.id)}
-                className="border px-2.5 py-1 text-[11px] font-mono-num"
-                style={{
-                  borderColor: active ? "var(--accent)" : "var(--rule)",
-                  backgroundColor: active ? "var(--paper-2)" : "transparent",
-                  borderRadius: "2px",
-                  color: active ? "var(--accent)" : "var(--ink-muted)",
-                }}
                 title={p.description}
-              >
-                {p.id}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Theme */}
-      <section
-        className="px-4 py-3 border-b flex items-center justify-between"
-        style={{ borderColor: "var(--rule)" }}
-      >
-        <span className="micro-label" style={{ color: "var(--ink-muted)" }}>
-          Theme
-        </span>
-        <div
-          className="inline-flex border"
-          style={{ borderColor: "var(--rule)", borderRadius: "2px" }}
-        >
-          {(["light", "dark"] as const).map((t) => {
-            const active = draft.theme === t;
-            return (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setDraft({ ...draft, theme: t })}
-                className="px-3 py-1 text-xs capitalize"
+                className="flex items-center justify-between px-3 py-2 rounded-lg transition-all active:scale-95 cursor-pointer"
                 style={{
-                  backgroundColor: active ? "var(--ink)" : "transparent",
-                  color: active ? "var(--paper)" : "var(--ink-muted)",
+                  backgroundColor: "var(--surface-high)",
+                  opacity: active ? 1 : 0.55,
                 }}
               >
-                {t}
+                <span
+                  className="font-mono-num text-xs truncate"
+                  style={{ color: "var(--on-surface)" }}
+                >
+                  {p.id}
+                </span>
+                {active ? (
+                  <CheckCircle2
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: "var(--primary)" }}
+                  />
+                ) : (
+                  <Circle
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: "var(--outline)" }}
+                  />
+                )}
               </button>
             );
           })}
         </div>
-      </section>
+      </div>
 
-      {/* Server & Updates */}
-      <section className="px-4 py-3 border-b space-y-2.5" style={{ borderColor: "var(--rule)" }}>
+      {/* 3. Language (Dark-only per Stitch design) */}
+      <div
+        className="flex flex-col gap-2.5 p-3 rounded-xl"
+        style={{ backgroundColor: "var(--surface-card)" }}
+      >
+        <div
+          className="flex items-center gap-1.5 micro-label font-semibold"
+          style={{ color: "var(--on-surface-variant)" }}
+        >
+          <Globe className="w-3.5 h-3.5" style={{ color: "var(--primary)" }} />
+          <span>{t.settings.languageTitle}</span>
+        </div>
+
         <div className="flex items-center justify-between">
-          <span className="micro-label" style={{ color: "var(--ink-muted)" }}>
-            Server
+          <span className="text-xs" style={{ color: "var(--on-surface)" }}>
+            {t.settings.languageLabel}
           </span>
+          <div
+            className="inline-flex p-0.5 rounded-lg gap-1"
+            style={{ backgroundColor: "var(--surface-lowest)" }}
+          >
+            {(
+              [
+                { id: "tr", label: "Türkçe" },
+                { id: "en", label: "English" },
+              ] as const
+            ).map((opt) => {
+              const active = (draft.language === "tr" ? "tr" : "en") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDraft({ ...draft, language: opt.id })}
+                  className="px-3 py-1 rounded-md font-mono-num text-[11px] font-medium transition-all cursor-pointer"
+                  style={{
+                    backgroundColor: active ? "var(--primary)" : "transparent",
+                    color: active
+                      ? "var(--on-primary)"
+                      : "var(--on-surface-variant)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Server & System */}
+      <div
+        className="flex flex-col gap-2.5 p-3 rounded-xl"
+        style={{ backgroundColor: "var(--surface-card)" }}
+      >
+        <div className="flex items-center justify-between">
+          <div
+            className="flex items-center gap-1.5 micro-label font-semibold"
+            style={{ color: "var(--on-surface-variant)" }}
+          >
+            <Server
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--primary)" }}
+            />
+            <span>{t.settings.serverSystemTitle}</span>
+          </div>
+          <span
+            className="font-mono-num text-[11px]"
+            style={{ color: "var(--primary)" }}
+          >
+            Port {draft.http_port}
+          </span>
+        </div>
+
+        <div
+          className="flex items-center justify-between px-2.5 py-1.5 rounded-lg font-mono-num text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-lowest)",
+            color: "var(--on-surface-variant)",
+          }}
+        >
+          <span>CEMP Desktop v{appInfo?.app_version ?? "0.1.0"}</span>
+          <span
+            className="flex items-center gap-1 font-medium"
+            style={{ color: "var(--primary)" }}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: "var(--primary)" }}
+            />
+            cemp-mcp v{appInfo?.cemp_version ?? "0.1.0"}
+          </span>
+        </div>
+
+        {updateNote && (
+          <div
+            className="font-mono-num text-[11px] px-1"
+            style={{ color: "var(--on-surface-variant)" }}
+          >
+            {updateNote}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => void onRestartServer()}
-            className="text-xs underline"
-            style={{ color: "var(--ink)" }}
+            className="px-3 py-2 rounded-lg font-mono-num text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors active:scale-95 cursor-pointer"
+            style={{
+              backgroundColor: "var(--surface-high)",
+              color: "var(--on-surface)",
+            }}
           >
-            Restart server
+            <RotateCw
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--primary)" }}
+            />
+            <span>{t.settings.restartBtn}</span>
           </button>
-        </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <span className="micro-label" style={{ color: "var(--ink-muted)" }}>
-            Updates
-          </span>
-          <div className="flex items-center gap-2">
-            {updateNote && (
-              <span
-                className="font-mono-num text-[11px]"
-                style={{ color: "var(--ink-muted)" }}
-              >
-                {updateNote}
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={() => void handleCheckUpdate()}
-              className="text-xs underline disabled:opacity-50"
-              style={{ color: "var(--ink)" }}
-            >
-              {checkingUpdate ? "Checking…" : "Check for updates"}
-            </button>
-          </div>
-        </div>
-      </section>
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdate()}
+            className="px-3 py-2 rounded-lg font-mono-num text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors active:scale-95 disabled:opacity-55 cursor-pointer"
+            style={{
+              backgroundColor: "var(--surface-high)",
+              color: "var(--on-surface)",
+            }}
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`}
+              style={{ color: "var(--secondary)" }}
+            />
+            <span>
+              {checkingUpdate
+                ? t.settings.checkingUpdates
+                : t.settings.updatesBtn}
+            </span>
+          </button>
 
-      {/* About & Folders */}
-      <section className="px-4 py-3 space-y-2 text-xs">
-        <div className="micro-label" style={{ color: "var(--ink-muted)" }}>
-          About
-        </div>
-        <div className="font-mono-num text-[11px]" style={{ color: "var(--ink-muted)" }}>
-          Desktop v{appInfo?.app_version ?? "0.1.0"} · cemp-mcp v
-          {appInfo?.cemp_version ?? "0.1.0"} · Port {draft.http_port}
-        </div>
-        <div className="flex items-center gap-4 pt-1">
           <button
             type="button"
             onClick={onOpenLogDir}
-            className="text-xs underline"
-            style={{ color: "var(--ink)" }}
+            className="px-3 py-2 rounded-lg font-mono-num text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors active:scale-95 cursor-pointer"
+            style={{
+              backgroundColor: "var(--surface-high)",
+              color: "var(--on-surface-variant)",
+            }}
           >
-            Open logs folder
+            <FileText className="w-3.5 h-3.5" />
+            <span>{t.settings.logsBtn}</span>
           </button>
+
           <button
             type="button"
             onClick={onOpenConfigDir}
-            className="text-xs underline"
-            style={{ color: "var(--ink)" }}
+            className="px-3 py-2 rounded-lg font-mono-num text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors active:scale-95 cursor-pointer"
+            style={{
+              backgroundColor: "var(--surface-high)",
+              color: "var(--on-surface-variant)",
+            }}
           >
-            Open config folder
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>{t.settings.configBtn}</span>
           </button>
         </div>
-      </section>
+      </div>
     </form>
   );
 };

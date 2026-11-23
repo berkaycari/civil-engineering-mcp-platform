@@ -1,145 +1,108 @@
 import React from "react";
+import { Power } from "lucide-react";
+import type { TranslationDict } from "../i18n/translations";
 import type { ServerLifecycleState } from "../types/cemp";
 
 interface ServerDialProps {
   state: ServerLifecycleState;
   busy: boolean;
   onPress: () => void;
+  t: TranslationDict;
 }
-
-const TICK_ANGLES = Array.from({ length: 60 }, (_, i) => i * 6);
 
 export const ServerDial: React.FC<ServerDialProps> = ({
   state,
   busy,
   onPress,
+  t,
 }) => {
   const isRunning = state === "RUNNING";
-  const isTransitioning = state === "STARTING" || state === "STOPPING" || busy;
+  const isTransitioning =
+    busy || state === "STARTING" || state === "STOPPING";
   const isFailed = state === "FAILED";
 
-  const ariaLabel = isRunning ? "Stop server" : "Start server";
-  const centerText = isTransitioning
-    ? state === "STOPPING"
-      ? "STOP…"
-      : "WAIT…"
-    : isRunning
-    ? "STOP"
-    : "START";
+  let accentColor = "var(--outline)";
+  let stateLabel = t.home.stateStopped;
+  let outerGlow = "none";
 
-  const tickColor = isRunning
-    ? "var(--accent)"
-    : isFailed
-    ? "var(--danger)"
-    : "var(--ink-muted)";
+  if (isRunning) {
+    accentColor = "var(--tertiary)";
+    stateLabel = t.home.stateRunning;
+    outerGlow = "0 0 28px rgba(78, 222, 163, 0.16)";
+  } else if (isTransitioning) {
+    accentColor = "var(--primary)";
+    stateLabel =
+      state === "STOPPING" ? t.home.stateStopping : t.home.stateStarting;
+    outerGlow = "0 0 24px rgba(195, 192, 255, 0.14)";
+  } else if (isFailed) {
+    accentColor = "var(--error)";
+    stateLabel = t.home.stateFailed;
+    outerGlow = "0 0 24px rgba(255, 180, 171, 0.14)";
+  }
 
   return (
-    <button
-      type="button"
-      onClick={onPress}
-      disabled={isTransitioning}
-      aria-label={ariaLabel}
-      className="relative flex h-[220px] w-[220px] items-center justify-center rounded-full focus:outline-none disabled:opacity-75"
-      style={{
-        backgroundColor: "transparent",
-        cursor: isTransitioning ? "wait" : "pointer",
-      }}
-    >
-      <svg
-        viewBox="0 0 220 220"
-        className="h-full w-full"
-        aria-hidden="true"
+    <div className="relative flex items-center justify-center">
+      {/* Outer ring */}
+      <div
+        className="w-40 h-40 rounded-full flex items-center justify-center p-2.5 transition-all duration-300 relative"
+        style={{
+          backgroundColor: "var(--surface-low)",
+          border: "1px solid rgba(70, 69, 85, 0.35)",
+          boxShadow: outerGlow,
+        }}
       >
-        {/* Outer instrument ring */}
-        <circle
-          cx="110"
-          cy="110"
-          r="104"
-          fill="none"
-          stroke="var(--rule)"
-          strokeWidth="1"
-        />
-
-        {/* 60 radial compass / theodolite ticks */}
-        <g>
-          {TICK_ANGLES.map((deg, idx) => {
-            const major = idx % 5 === 0;
-            const rOuter = 98;
-            const rInner = major ? 86 : 91;
-            const rad = ((deg - 90) * Math.PI) / 180;
-            const x1 = 110 + rInner * Math.cos(rad);
-            const y1 = 110 + rInner * Math.sin(rad);
-            const x2 = 110 + rOuter * Math.cos(rad);
-            const y2 = 110 + rOuter * Math.sin(rad);
-            return (
-              <line
-                key={deg}
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                stroke={tickColor}
-                strokeWidth={major ? "1.6" : "1"}
-                strokeOpacity={isRunning || isFailed ? 1 : major ? 0.85 : 0.45}
-              />
-            );
-          })}
-        </g>
-
-        {/* Rotating sweep arc during STARTING / STOPPING */}
         {isTransitioning && (
-          <circle
-            cx="110"
-            cy="110"
-            r="92"
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth="2.5"
-            strokeDasharray="68 510"
-            className="dial-sweep-ring"
-          />
+          <svg
+            viewBox="0 0 160 160"
+            className="absolute inset-0 w-full h-full pointer-events-none dial-sweep-ring"
+            aria-hidden="true"
+          >
+            <circle
+              cx="80"
+              cy="80"
+              r="77"
+              fill="none"
+              stroke="var(--primary)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray="110 380"
+            />
+          </svg>
         )}
 
-        {/* Solid inner ring when RUNNING */}
-        <circle
-          cx="110"
-          cy="110"
-          r="72"
-          fill="var(--paper-2)"
-          stroke={
-            isRunning
-              ? "var(--accent)"
-              : isFailed
-              ? "var(--danger)"
-              : "var(--rule)"
-          }
-          strokeWidth={isRunning ? "2" : "1"}
-        />
-      </svg>
-
-      {/* Center label */}
-      <span
-        className="absolute inset-0 flex flex-col items-center justify-center select-none pointer-events-none"
-      >
-        <span
-          className="font-mono-num text-sm font-semibold tracking-[0.22em]"
+        <button
+          type="button"
+          onClick={onPress}
+          disabled={isTransitioning}
+          aria-label={isRunning ? t.home.stopBtn : t.home.startBtn}
+          className="w-full h-full rounded-full flex flex-col items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 disabled:opacity-70 cursor-pointer hover:brightness-110"
           style={{
-            color: isRunning
-              ? "var(--accent)"
-              : isFailed
-              ? "var(--danger)"
-              : "var(--ink)",
+            backgroundColor: "var(--surface-card)",
+            color: accentColor,
+            boxShadow: "inset 0 2px 6px rgba(0, 0, 0, 0.35)",
           }}
         >
-          {centerText}
-        </span>
-        <span
-          className="micro-label mt-1"
-          style={{ color: "var(--ink-muted)" }}
-        >
-          {isRunning ? "MCP ACTIVE" : "MCP SERVER"}
-        </span>
-      </span>
-    </button>
+          <Power className="w-9 h-9" strokeWidth={1.75} />
+          <span
+            className="micro-label font-semibold"
+            style={{ color: accentColor }}
+          >
+            {stateLabel}
+          </span>
+        </button>
+      </div>
+
+      {/* Bottom indicator dot */}
+      <span
+        className={`absolute -bottom-1 w-2.5 h-2.5 rounded-full ${
+          isRunning ? "pulse-dot" : ""
+        }`}
+        style={{
+          backgroundColor: accentColor,
+          boxShadow: "0 0 0 4px var(--surface)",
+        }}
+        aria-hidden="true"
+      />
+    </div>
   );
 };

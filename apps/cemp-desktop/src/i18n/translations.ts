@@ -1,0 +1,352 @@
+export type AppLanguage = "tr" | "en";
+
+export interface TranslationDict {
+  nav: {
+    home: string;
+    tools: string;
+    agents: string;
+    settings: string;
+  };
+  topbar: {
+    toolsUnit: string;
+  };
+  home: {
+    scanningIntegrations: string;
+    stateRunning: string;
+    stateStarting: string;
+    stateStopping: string;
+    stateStopped: string;
+    stateFailed: string;
+    statusActive: string;
+    statusStarting: string;
+    statusStopping: string;
+    statusStopped: string;
+    statusFailed: string;
+    startBtn: string;
+    restartBtn: string;
+    stopBtn: string;
+    uptimeLabel: string;
+    activeAgentsLabel: string;
+    liveFeedLabel: string;
+    noLogsYet: string;
+  };
+  tools: {
+    title: string;
+    liveBadge: string;
+    offlineBadge: string;
+    searchPlaceholder: string;
+    catAll: string;
+    catStructural: string;
+    catCad: string;
+    catExcel: string;
+    catSchedule: string;
+    catSystem: string;
+    noMatches: string;
+    requiredLabel: string;
+    noneLabel: string;
+    copyBtn: string;
+    copiedBtn: string;
+  };
+  agents: {
+    title: string;
+    activeSuffix: string;
+    scopeGlobal: string;
+    scopeWorkspace: string;
+    statusConnected: string;
+    statusReload: string;
+    statusConfigured: string;
+    statusNotConfigured: string;
+    statusNotInstalled: string;
+    statusFailed: string;
+    statusUnsupported: string;
+    connectBtn: string;
+    disconnectBtn: string;
+    workingBtn: string;
+    mcpConfigTitle: string;
+    copyBtn: string;
+    copiedBtn: string;
+    portLabel: string;
+    configNote: string;
+  };
+  settings: {
+    title: string;
+    saveBtn: string;
+    savingBtn: string;
+    savedFeedback: string;
+    emptyWorkspaceError: string;
+    loading: string;
+    workspaceTitle: string;
+    workspaceWatched: string;
+    browseBtn: string;
+    modulesTitle: string;
+    languageTitle: string;
+    languageLabel: string;
+    serverSystemTitle: string;
+    restartBtn: string;
+    updatesBtn: string;
+    checkingUpdates: string;
+    upToDate: string;
+    offlineUpdates: string;
+    logsBtn: string;
+    configBtn: string;
+  };
+  confirm: {
+    connectTitle: string;
+    disconnectTitle: string;
+    targetLabel: string;
+    backupNotice: string;
+    terminalNoticeTitle: string;
+    terminalNoticeConnect: string;
+    terminalNoticeDisconnect: string;
+    cancelBtn: string;
+    connectConfirmBtn: string;
+    disconnectConfirmBtn: string;
+  };
+  update: {
+    badge: string;
+    title: string;
+    serverStopNote: string;
+    downloadingPct: string;
+    downloadingGeneric: string;
+    laterBtn: string;
+    updateNowBtn: string;
+  };
+}
+
+const TR: TranslationDict = {
+  nav: {
+    home: "Ana Ekran",
+    tools: "Araçlar",
+    agents: "Ajanlar",
+    settings: "Ayarlar",
+  },
+  topbar: {
+    toolsUnit: "Araç",
+  },
+  home: {
+    scanningIntegrations: "Entegrasyonlar taranıyor…",
+    stateRunning: "Çalışıyor",
+    stateStarting: "Başlatılıyor",
+    stateStopping: "Durduruluyor",
+    stateStopped: "Durduruldu",
+    stateFailed: "Hata",
+    statusActive: "Sunucu Aktif",
+    statusStarting: "Sunucu Başlatılıyor…",
+    statusStopping: "Sunucu Durduruluyor…",
+    statusStopped: "Sunucu Durduruldu",
+    statusFailed: "Sunucu Hatası",
+    startBtn: "Başlat",
+    restartBtn: "Yeniden Başlat",
+    stopBtn: "Durdur",
+    uptimeLabel: "Çalışma Süresi",
+    activeAgentsLabel: "Bağlı Ajanlar",
+    liveFeedLabel: "Canlı Akış",
+    noLogsYet: "Henüz kayıt yok.",
+  },
+  tools: {
+    title: "Araçlar",
+    liveBadge: "Canlı",
+    offlineBadge: "Çevrimdışı",
+    searchPlaceholder: "Araç ara...",
+    catAll: "Tümü",
+    catStructural: "Statik",
+    catCad: "CAD / DXF",
+    catExcel: "Excel",
+    catSchedule: "Çizelge",
+    catSystem: "Sistem",
+    noMatches: "Eşleşen araç bulunamadı.",
+    requiredLabel: "zorunlu",
+    noneLabel: "yok",
+    copyBtn: "Kopyala",
+    copiedBtn: "Kopyalandı",
+  },
+  agents: {
+    title: "Bağlı Ajanlar",
+    activeSuffix: "Aktif",
+    scopeGlobal: "Global",
+    scopeWorkspace: "Proje",
+    statusConnected: "Canlı Oturum",
+    statusReload: "Yeniden Başlatma Gerekli",
+    statusConfigured: "Yapılandırıldı",
+    statusNotConfigured: "Beklemede",
+    statusNotInstalled: "Kurulu Değil",
+    statusFailed: "Onarım Gerekli",
+    statusUnsupported: "Desteklenmiyor",
+    connectBtn: "Bağla",
+    disconnectBtn: "Bağlantıyı Kes",
+    workingBtn: "İşleniyor…",
+    mcpConfigTitle: "MCP Konfigürasyonu",
+    copyBtn: "Kopyala",
+    copiedBtn: "Kopyalandı!",
+    portLabel: "Port",
+    configNote: "Diğer AI ajanları için bu JSON bloğunu kullanabilirsiniz.",
+  },
+  settings: {
+    title: "Ayarlar",
+    saveBtn: "Kaydet",
+    savingBtn: "Kaydediliyor…",
+    savedFeedback: "Kaydedildi",
+    emptyWorkspaceError: "Çalışma klasörü boş olamaz.",
+    loading: "Ayarlar yükleniyor…",
+    workspaceTitle: "Çalışma Klasörü",
+    workspaceWatched: "İzlendi",
+    browseBtn: "Gözat",
+    modulesTitle: "Modüller",
+    languageTitle: "Dil",
+    languageLabel: "Uygulama Dili",
+    serverSystemTitle: "Sunucu & Sistem",
+    restartBtn: "Yeniden Başlat",
+    updatesBtn: "Güncellemeler",
+    checkingUpdates: "Kontrol ediliyor…",
+    upToDate: "Sürüm güncel",
+    offlineUpdates: "Çevrimdışı — kontrol edilemedi",
+    logsBtn: "Günlükler",
+    configBtn: "Yapılandırma",
+  },
+  confirm: {
+    connectTitle: "CEMP Bağlantısını Kur",
+    disconnectTitle: "CEMP Bağlantısını Kaldır",
+    targetLabel: "Hedef Dosya",
+    backupNotice: "Diğer MCP sunucuları korunur; değişiklik öncesi otomatik yedek alınır.",
+    terminalNoticeTitle: "İşlem Bilgilendirmesi",
+    terminalNoticeConnect:
+      "Bu işlem sırasında gerekirse kısa süreli bir terminal/CLI işlemi veya yapılandırma güncellemesi yapılacaktır. Endişelenmeyin — yalnızca güvenli CEMP MCP sunucu kaydı eklenecektir.",
+    terminalNoticeDisconnect:
+      "Endişelenmeyin — yalnızca CEMP MCP kaydı güvenli şekilde kaldırılacak, diğer ayarlarınıza dokunulmayacaktır.",
+    cancelBtn: "İptal",
+    connectConfirmBtn: "Onayla ve Bağla",
+    disconnectConfirmBtn: "Bağlantıyı Kes",
+  },
+  update: {
+    badge: "Yeni Sürüm Hazır",
+    title: "Güncelleme Mevcut",
+    serverStopNote: "Güncelleme sırasında sunucu geçici olarak durdurulacaktır.",
+    downloadingPct: "İndiriliyor…",
+    downloadingGeneric: "Güncelleme paketi indiriliyor…",
+    laterBtn: "Daha Sonra",
+    updateNowBtn: "Şimdi Güncelle",
+  },
+};
+
+const EN: TranslationDict = {
+  nav: {
+    home: "Home",
+    tools: "Tools",
+    agents: "Agents",
+    settings: "Settings",
+  },
+  topbar: {
+    toolsUnit: "Tools",
+  },
+  home: {
+    scanningIntegrations: "Scanning integrations…",
+    stateRunning: "Running",
+    stateStarting: "Starting",
+    stateStopping: "Stopping",
+    stateStopped: "Stopped",
+    stateFailed: "Failed",
+    statusActive: "Server Active",
+    statusStarting: "Starting Server…",
+    statusStopping: "Stopping Server…",
+    statusStopped: "Server Stopped",
+    statusFailed: "Server Error",
+    startBtn: "Start",
+    restartBtn: "Restart",
+    stopBtn: "Stop",
+    uptimeLabel: "Uptime",
+    activeAgentsLabel: "Active Agents",
+    liveFeedLabel: "Live Feed",
+    noLogsYet: "No recent events.",
+  },
+  tools: {
+    title: "Tools",
+    liveBadge: "Live",
+    offlineBadge: "Offline",
+    searchPlaceholder: "Search tools...",
+    catAll: "All",
+    catStructural: "Structural",
+    catCad: "CAD / DXF",
+    catExcel: "Excel",
+    catSchedule: "Schedule",
+    catSystem: "System",
+    noMatches: "No matching tools found.",
+    requiredLabel: "required",
+    noneLabel: "none",
+    copyBtn: "Copy",
+    copiedBtn: "Copied",
+  },
+  agents: {
+    title: "Connected Agents",
+    activeSuffix: "Active",
+    scopeGlobal: "Global",
+    scopeWorkspace: "Workspace",
+    statusConnected: "Live Session",
+    statusReload: "Reload Needed",
+    statusConfigured: "Configured",
+    statusNotConfigured: "Standby",
+    statusNotInstalled: "Not Installed",
+    statusFailed: "Needs Repair",
+    statusUnsupported: "Unsupported",
+    connectBtn: "Connect",
+    disconnectBtn: "Disconnect",
+    workingBtn: "Working…",
+    mcpConfigTitle: "MCP Configuration",
+    copyBtn: "Copy",
+    copiedBtn: "Copied!",
+    portLabel: "Port",
+    configNote: "Use this JSON block for any other MCP-compatible agent.",
+  },
+  settings: {
+    title: "Settings",
+    saveBtn: "Save",
+    savingBtn: "Saving…",
+    savedFeedback: "Saved",
+    emptyWorkspaceError: "Workspace path cannot be empty.",
+    loading: "Loading settings…",
+    workspaceTitle: "Workspace Folder",
+    workspaceWatched: "Active",
+    browseBtn: "Browse",
+    modulesTitle: "Modules",
+    languageTitle: "Language",
+    languageLabel: "App Language",
+    serverSystemTitle: "Server & System",
+    restartBtn: "Restart",
+    updatesBtn: "Updates",
+    checkingUpdates: "Checking…",
+    upToDate: "Up to date",
+    offlineUpdates: "Offline — couldn't check",
+    logsBtn: "Logs",
+    configBtn: "Config",
+  },
+  confirm: {
+    connectTitle: "Connect CEMP MCP",
+    disconnectTitle: "Disconnect CEMP MCP",
+    targetLabel: "Target File",
+    backupNotice: "Unrelated MCP servers are preserved; an automatic backup is created first.",
+    terminalNoticeTitle: "Action Notice",
+    terminalNoticeConnect:
+      "A brief terminal/CLI step or config file update may run during setup. Don't worry — only the safe CEMP MCP server entry will be added.",
+    terminalNoticeDisconnect:
+      "Don't worry — only the CEMP MCP entry will be safely removed; your other settings remain untouched.",
+    cancelBtn: "Cancel",
+    connectConfirmBtn: "Confirm & Connect",
+    disconnectConfirmBtn: "Disconnect",
+  },
+  update: {
+    badge: "Release Available",
+    title: "Update Available",
+    serverStopNote: "The server will stop temporarily during the update.",
+    downloadingPct: "Downloading…",
+    downloadingGeneric: "Downloading update package…",
+    laterBtn: "Later",
+    updateNowBtn: "Update Now",
+  },
+};
+
+export function resolveLanguage(raw?: string | null): AppLanguage {
+  return raw === "tr" ? "tr" : "en";
+}
+
+export function getTranslations(lang: AppLanguage): TranslationDict {
+  return lang === "tr" ? TR : EN;
+}

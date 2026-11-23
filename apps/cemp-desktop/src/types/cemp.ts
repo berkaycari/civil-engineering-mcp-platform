@@ -179,9 +179,13 @@ export interface PlatformIntegrationsReport {
 
 export type AgentClientId =
   | "antigravity"
+  | "claude_code"
   | "claude_desktop"
   | "cursor"
-  | "vscode";
+  | "vscode"
+  | "openai_codex"
+  | "gemini_cli"
+  | "opencode";
 
 export type AgentConnectionStatus =
   | "NOT_INSTALLED"
