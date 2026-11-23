@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - "desktop-v*"
+      - "cemp-v*"
 
 jobs:
   publish-tauri:
@@ -47,6 +47,21 @@ jobs:
         working-directory: apps/cemp-desktop
         run: npm ci
 
+      - name: Setup .NET 10 SDK
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build Windows integration workers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet build workers/autocad-dotnet/Cemp.AutoCad.sln -c Release -m:1 --disable-build-servers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build workers/sap2000-dotnet/Cemp.Sap2000.sln -c Release -m:1 --disable-build-servers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build and upload Tauri release bundle
         uses: tauri-apps/tauri-action@v0
         env:
@@ -55,7 +70,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/cemp-desktop
-          tagName: desktop-v__VERSION__
+          tagName: cemp-v__VERSION__
           releaseName: "Civil Engineering MCP Platform v__VERSION__"
           releaseBody: "See release notes in docs/desktop/README.md."
           releaseDraft: true

@@ -13,7 +13,9 @@ const stagedWorkersDir = path.join(stagedRoot, "workers");
 
 const isWin = process.platform === "win32";
 const exeName = isWin ? "cemp-mcp.exe" : "cemp-mcp";
-const stageTargetDir = path.join(repoRoot, "target", "dist-desktop-stage");
+const stageTargetDir = process.env.CEMP_STAGE_TARGET_DIR
+  ? path.resolve(repoRoot, process.env.CEMP_STAGE_TARGET_DIR)
+  : path.join(repoRoot, "target", "dist-desktop-stage");
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -43,6 +45,7 @@ if (process.env.CEMP_SKIP_STAGE !== "1") {
     [
       "build",
       "--release",
+      "--locked",
       "-p",
       "cemp-mcp",
       "--bin",
@@ -66,9 +69,12 @@ if (process.env.CEMP_SKIP_STAGE !== "1") {
   }
   console.log(`[cemp-desktop] Staged binary -> ${destBin}`);
 
-  // Stage CEMP-owned Python workers (never __pycache__, .venv, or secrets)
-  const ignoreNames = new Set(["__pycache__", ".pytest_cache", ".ruff_cache", ".venv", ".mypy_cache"]);
-  const filterSafe = (name) => !ignoreNames.has(name) && !name.endsWith(".pyc");
+  // Exclude local staging, virtual environments, caches, and test fixtures.
+  const filterSafe = (name) => !name.startsWith(".")
+    && name !== "__pycache__"
+    && name !== "tests"
+    && !name.endsWith(".egg-info")
+    && !name.endsWith(".pyc");
 
   copyDirClean(
     path.join(repoRoot, "workers", "python-runtime"),
@@ -81,7 +87,7 @@ if (process.env.CEMP_SKIP_STAGE !== "1") {
     filterSafe
   );
 
-  // Stage built Windows .NET workers if already compiled (or build if dotnet is present on Windows)
+  // Stage Windows .NET workers built by the packaging script or release workflow.
   if (isWin) {
     const autocadCandidates = [
       path.join(repoRoot, "workers", "autocad-dotnet", "src", "Cemp.AutoCad.Worker", "bin", "Release", "net10.0"),

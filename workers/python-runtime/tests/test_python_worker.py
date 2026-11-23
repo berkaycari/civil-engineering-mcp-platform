@@ -32,6 +32,7 @@ from cemp_python_worker.protocol import (  # noqa: E402
     IPC_PROTOCOL_MINOR,
     PYTHON_WORKER_PROTOCOL_VERSION,
     build_python_worker_response,
+    current_platform_constraint,
     load_input_artifact_json,
     make_diagnostic,
     make_ipc_envelope,
@@ -60,6 +61,16 @@ def _has_numpy() -> bool:
 
 
 class TestPythonWorkerRuntime(unittest.TestCase):
+    def test_windows_worker_reports_architecture_without_machine_environment(self) -> None:
+        for interpreter, expected in (("win-amd64", "x86_64"), ("win-arm64", "aarch64")):
+            with (
+                self.subTest(interpreter=interpreter),
+                mock.patch("cemp_python_worker.probe.platform.machine", return_value=""),
+                mock.patch("cemp_python_worker.probe.sys.platform", "win32"),
+                mock.patch("cemp_python_worker.probe.sysconfig.get_platform", return_value=interpreter),
+            ):
+                self.assertEqual(current_platform_constraint(), {"os": "windows", "arch": expected})
+
     def test_01_and_02_runtime_metadata_and_probe(self) -> None:
         info = collect_probe_info()
         self.assertEqual(info["schema_version"], "cemp.python.probe.v1")

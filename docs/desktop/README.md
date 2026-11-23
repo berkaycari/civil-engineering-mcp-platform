@@ -45,7 +45,7 @@ Add these repository secrets before running `.github/workflows/desktop-release.y
 ### Cut a release
 1. Keep the desktop version in sync across `tauri.conf.json`, `package.json`, `Cargo.toml`, and their lockfiles. Keep `0.1.0` for the first internal build if intended, or choose a higher version to upgrade a client already running `0.1.0`.
 2. Verify CI and build a clean Windows package with the AutoCAD and SAP2000 workers. Smoke-test the installer and server startup. For automatic updates, verify a signed update from an older installation over the intended distribution channel.
-3. Commit on `main` and push tag `desktop-vX.Y.Z`.
+3. Commit on `main` and push tag `cemp-vX.Y.Z`.
 4. Wait for `.github/workflows/desktop-release.yml` to build the bundles, signatures, and `latest.json` into a draft. Verify the assets before publishing and check feed access from the intended clients.
 
 ---

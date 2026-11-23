@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import sys
+import sysconfig
 from typing import Any, Dict, List
 
 TRACKED_PACKAGES: tuple[str, ...] = (
@@ -45,6 +46,14 @@ def normalize_arch(raw_machine: str) -> str:
     if low in ("arm64", "aarch64"):
         return "aarch64"
     return low or "unknown"
+
+
+def detect_arch() -> str:
+    arch = normalize_arch(platform.machine())
+    if arch == "unknown" and sys.platform == "win32":
+        # A sanitized worker environment may omit PROCESSOR_ARCHITECTURE.
+        return normalize_arch(sysconfig.get_platform().removeprefix("win-"))
+    return arch
 
 
 def detect_installed_packages(names: tuple[str, ...] = TRACKED_PACKAGES) -> Dict[str, str]:
@@ -82,7 +91,7 @@ def collect_probe_info(extra_packages: List[str] | None = None) -> Dict[str, Any
         "implementation": platform.python_implementation(),
         "os": normalize_os(sys.platform),
         "raw_platform": sys.platform,
-        "arch": normalize_arch(platform.machine()),
+        "arch": detect_arch(),
         "prefix": prefix,
         "base_prefix": base_prefix,
         "is_venv": is_venv,

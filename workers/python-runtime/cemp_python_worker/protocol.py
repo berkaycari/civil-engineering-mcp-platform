@@ -276,13 +276,11 @@ def make_diagnostic(
 
 
 def current_platform_constraint() -> Dict[str, str]:
-    import platform
-
-    from .probe import normalize_arch, normalize_os
+    from .probe import detect_arch, normalize_os
 
     return {
         "os": normalize_os(sys.platform),
-        "arch": normalize_arch(platform.machine()),
+        "arch": detect_arch(),
     }
 
 
