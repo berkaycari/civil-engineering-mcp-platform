@@ -31,7 +31,8 @@ pub fn run() {
                 LogLevel::Info,
                 "desktop",
                 &format!(
-                    "CEMP Desktop v{} initialized (workspace: {})",
+                    "{} v{} initialized (workspace: {})",
+                    app.package_info().name,
                     env!("CARGO_PKG_VERSION"),
                     settings.workspace_path
                 ),

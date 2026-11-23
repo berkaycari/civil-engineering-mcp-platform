@@ -47,9 +47,12 @@ pub struct ProfileOptionInfo {
 }
 
 #[tauri::command]
-pub async fn get_app_info(state: tauri::State<'_, AppRuntime>) -> Result<AppInfoResponse, String> {
+pub async fn get_app_info(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+) -> Result<AppInfoResponse, String> {
     Ok(AppInfoResponse {
-        app_name: "CEMP Desktop".to_string(),
+        app_name: app.package_info().name.clone(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         cemp_version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),

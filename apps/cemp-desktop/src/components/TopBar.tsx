@@ -1,4 +1,5 @@
 import React from "react";
+import logo from "../../../../docs/logo/cemp-transparent-logo.svg";
 import type { TranslationDict } from "../i18n/translations";
 
 interface TopBarProps {
@@ -24,12 +25,11 @@ export const TopBar: React.FC<TopBarProps> = ({
     >
       <div className="flex items-center gap-2.5">
         <div className="flex items-center gap-1.5">
-          <span
-            className="text-sm font-semibold tracking-tight"
-            style={{ color: "var(--on-surface)" }}
-          >
-            CEMP
-          </span>
+          <img
+            src={logo}
+            alt="Civil Engineering MCP Platform"
+            className="block h-10 w-auto [color-scheme:dark]"
+          />
           <span
             className="font-mono-num px-1.5 py-0.5 rounded text-[11px] font-medium"
             style={{

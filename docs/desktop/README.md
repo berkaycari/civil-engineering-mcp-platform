@@ -1,15 +1,15 @@
-# CEMP Desktop
+# Civil Engineering MCP Platform Desktop
 
 **CEMP Desktop** (`apps/cemp-desktop`) is the compact native desktop launcher and AI-agent bridge for the **Civil Engineering MCP Platform (CEMP)**. Built on **Tauri 2, Rust, React, TypeScript, and Tailwind CSS v4**, it lets engineers start/stop the local `cemp-mcp` server, verify available tools and integrations, connect AI agents such as **Google Antigravity**, and receive optional signed updates without needing Rust, Cargo, Node.js, or manual JSON edits.
 
 ---
 
-## 1. Compact UI & Design Language
+## 1. Desktop Interface
 
-CEMP Desktop uses a compact phone-sized window (`400×760` default, `380×640` minimum, `520` max width) styled as a flat **Drafting Instrument** (paper light & graphite dark surfaces, 1px hairline rules, monospace `tabular-nums`, neutral placeholder palette in `src/styles/tokens.css`):
+CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520` max width). The native title bar and the installer use the name **Civil Engineering MCP Platform** and the square app icon. The in-app top bar uses the transparent CEMP logo beside the version and tool count.
 
-- **Home (`HomeScreen`):** Top bar with left hamburger menu, centered `CEMP` wordmark, and dimension-line-framed live tool count; plain title-block integration strip (`AutoCAD`, `RFEM 6`, `SAP2000`, `Excel`, `Primavera`, `DXF`, `Python`, `DASK`); central 60-tick circular `ServerDial` (`START` / `STOP`); single status line; and one-click `Connect Antigravity` action.
-- **Navigation Drawer (`Drawer`):** Slide-over menu with **Home**, **Tools**, **Agents**, and **Settings**.
+- **Home (`HomeScreen`)** shows integration status, server controls, uptime, active agents, and the live feed.
+- **Bottom navigation** switches between **Home**, **Tools**, **Agents**, and **Settings**.
 - **Tools (`ToolsScreen`):** Searchable list of registered MCP tools (`LIVE` when server is running, `OFFLINE REGISTRY` when stopped) with inline expand for description, required parameters, and `Copy name`.
 - **Agents (`AgentsScreen`):** `Global | Workspace` toggle and one-click `Connect` / `Disconnect` (gated by explicit authorization sheet) for Google Antigravity, Claude Desktop, Cursor, and Visual Studio Code.
 - **Settings (`SettingsScreen`):** Workspace selector, profile toggles, Light/Dark theme, `Restart server`, manual `Check for updates`, and links to open log/config folders.
@@ -57,6 +57,8 @@ Add these repository secrets before running `.github/workflows/desktop-release.y
 ---
 
 ## 5. Development, Testing & Packaging
+
+The app and root README share the logo in `docs/logo/cemp-transparent-logo.svg`. From the repository root, run `node apps/cemp-desktop/scripts/generate-icons.mjs` after changing the square ICO in `docs/logo/` to refresh the Tauri bundle icons.
 
 ```powershell
 # Frontend build & Vitest suite

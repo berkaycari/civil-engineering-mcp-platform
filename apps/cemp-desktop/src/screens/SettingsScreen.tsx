@@ -407,7 +407,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             color: "var(--on-surface-variant)",
           }}
         >
-          <span>CEMP Desktop v{appInfo?.app_version ?? "0.1.0"}</span>
+          <span>
+            {appInfo?.app_name ?? "Civil Engineering MCP Platform"} v{appInfo?.app_version ?? "0.1.0"}
+          </span>
           <span
             className="flex items-center gap-1 font-medium"
             style={{ color: "var(--primary)" }}

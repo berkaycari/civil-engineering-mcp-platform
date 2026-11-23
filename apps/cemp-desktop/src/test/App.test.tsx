@@ -163,7 +163,7 @@ function createMockApi(
 
   return {
     getAppInfo: vi.fn(async () => ({
-      app_name: "CEMP Desktop",
+      app_name: "Civil Engineering MCP Platform",
       app_version: "0.1.0",
       cemp_version: "0.1.0",
       os: "windows",
@@ -351,13 +351,14 @@ function createMockApi(
 }
 
 describe("CEMP Desktop Stitch UI", () => {
-  it("shows tool count, integration names, and toggles server via dial", async () => {
+  it("shows the logo, tool count, and integrations and toggles the server via the dial", async () => {
     const api = createMockApi();
     render(<App api={api} />);
 
     await waitFor(() => {
       expect(screen.getByText("2 Tools")).toBeInTheDocument();
     });
+    expect(screen.getByRole("img", { name: "Civil Engineering MCP Platform" })).toBeVisible();
     expect(screen.getByText("AutoCAD")).toBeInTheDocument();
     expect(screen.getByText("DXF")).toBeInTheDocument();
 
