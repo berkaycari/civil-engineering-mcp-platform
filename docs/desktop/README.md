@@ -8,7 +8,7 @@
 
 CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520` max width). The native title bar and the installer use the name **Civil Engineering MCP Platform** and the square app icon. The in-app top bar uses the transparent CEMP logo beside the version and tool count.
 
-- **Home (`HomeScreen`)** shows integration status, server controls, uptime, active agents, and the live feed.
+- **Home (`HomeScreen`)** shows integration detection, server controls, uptime, active agents, and the live feed. A scan line animates in each application chip for at least 2.4 seconds while discovery runs, then results appear from left to right. A green check marks a detected desktop application and a red cross marks one that was not detected. The tooltip shows the integration details. File tools for Excel and Primavera P6 remain available without the desktop applications.
 - **Bottom navigation** switches between **Home**, **Tools**, **Agents**, and **Settings**.
 - **Tools (`ToolsScreen`):** Searchable list of registered MCP tools (`LIVE` when server is running, `OFFLINE REGISTRY` when stopped) with inline expand for description, required parameters, and `Copy name`.
 - **Agents (`AgentsScreen`):** `Global | Workspace` toggle and one-click `Connect` / `Disconnect` (gated by explicit authorization sheet) for Google Antigravity, Claude Desktop, Cursor, and Visual Studio Code.
@@ -18,7 +18,8 @@ CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520
 
 ## 2. Updates (Startup-Only Optional Prompt, Offline-Safe)
 
-- **Startup check only:** On launch, `updater::check` queries `https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest/download/latest.json`. Releases published while the app is open are ignored until the next launch.
+- **Startup check:** On launch, `updater::check` queries `https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest/download/latest.json`. The automatic check runs again on the next launch. Settings also provides a manual check.
+- **Private releases:** The current client requests this endpoint without GitHub credentials. Installers from a private release can be downloaded manually by repository readers. Automatic updates require a feed and signed assets accessible to the installed client and a release version higher than that client's version.
 - **Optional prompt:** When a newer version exists, a bottom sheet (`Update available`) lets the user choose **Later** (continue on current version; prompts again next launch) or **Update now**.
 - **Offline-safe:** Any network, DNS, or HTTP error is caught in Rust, logged once as `INFO updater "Update check skipped (offline): ..."`, and never blocks or errors the UI.
 - **Safe Windows upgrade:** Before `download_and_install` runs, `updater::install` stops the supervised `cemp-mcp` process (`supervisor.stop()`) to avoid Windows file locks on `staged/bin/cemp-mcp.exe`, verifies the minisign signature, emits download progress, and restarts the app.
@@ -42,9 +43,10 @@ Add these repository secrets before running `.github/workflows/desktop-release.y
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: empty string (if generated with `--ci` / no password) or key password
 
 ### Cut a release
-1. Bump `version` in `apps/cemp-desktop/src-tauri/tauri.conf.json`, `apps/cemp-desktop/package.json`, and `apps/cemp-desktop/src-tauri/Cargo.toml`.
-2. Commit on `main` and push tag `desktop-vX.Y.Z`.
-3. Wait for `.github/workflows/desktop-release.yml` to build Windows, macOS, and Linux bundles + `.sig` + `latest.json` into a draft GitHub Release, then publish the release so `releases/latest/download/latest.json` resolves.
+1. Keep the desktop version in sync across `tauri.conf.json`, `package.json`, `Cargo.toml`, and their lockfiles. Keep `0.1.0` for the first internal build if intended, or choose a higher version to upgrade a client already running `0.1.0`.
+2. Verify CI and build a clean Windows package with the AutoCAD and SAP2000 workers. Smoke-test the installer and server startup. For automatic updates, verify a signed update from an older installation over the intended distribution channel.
+3. Commit on `main` and push tag `desktop-vX.Y.Z`.
+4. Wait for `.github/workflows/desktop-release.yml` to build the bundles, signatures, and `latest.json` into a draft. Verify the assets before publishing and check feed access from the intended clients.
 
 ---
 

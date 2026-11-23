@@ -5,12 +5,12 @@
 <h1 align="center">Civil Engineering MCP Platform</h1>
 
 <p align="center">
-  Connect AI agents to CAD, structural analysis, spreadsheets, and project schedules.
+  <strong>CAD, structural analysis, spreadsheets, and project schedules for AI agents.</strong>
 </p>
 
 <p align="center">
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/Model_Context_Protocol-c3c0ff?style=flat-square" alt="Model Context Protocol" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-adc6ff?style=flat-square" alt="Rust" /></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-Model_Context_Protocol-c3c0ff?style=flat-square&amp;labelColor=181b24" alt="MCP — Model Context Protocol" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-adc6ff?style=flat-square&amp;logo=rust&amp;logoColor=181b24" alt="Rust" /></a>
   <a href="https://github.com/berkaycari/civil-engineering-mcp-platform/actions/workflows/rust-ci.yml"><img src="https://github.com/berkaycari/civil-engineering-mcp-platform/actions/workflows/rust-ci.yml/badge.svg" alt="Rust CI" /></a>
 </p>
 
@@ -22,7 +22,7 @@
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-CEMP is a Rust-first [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and desktop app for civil and structural engineering. AI agents can inspect engineering data, calculate quantities, run analysis workflows, and preview supported changes before applying them.
+CEMP gives AI agents [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools for civil and structural engineering. Ask an agent to inspect a drawing, calculate quantities, or work with a structural model. CEMP runs the selected tool and returns results with their source information.
 
 ## Integrations
 
@@ -37,7 +37,25 @@ CEMP is a Rust-first [Model Context Protocol (MCP)](https://modelcontextprotocol
 
 CEMP also provides an isolated Python runtime for parametric and scientific calculations. Integration requirements vary by platform. See the [desktop guide](docs/desktop/README.md) and the [architecture decisions](docs/adr/) for host applications, worker requirements, and supported versions.
 
+### From prompt to engineering tool
+
+```mermaid
+flowchart LR
+    Prompt["Prompt"] --> Agent["AI agent"]
+    Agent -->|"MCP tool call"| CEMP["CEMP MCP"]
+    CEMP --> Files["File engine"]
+    CEMP --> Host["Application worker"]
+    classDef input fill:#adc6ff,stroke:#5073a8,color:#181b24
+    classDef server fill:#c3c0ff,stroke:#6558a8,color:#181b24
+    classDef integration fill:#92e6ce,stroke:#407c6f,color:#181b24
+    class Prompt,Agent input
+    class CEMP server
+    class Files,Host integration
+```
+
 ## Example: DXF-to-Excel quantity takeoff
+
+> Calculate the quantities from this DXF and show me the totals before exporting them to Excel.
 
 1. Put the source DXF in the project workspace and confirm its drawing units.
 2. Call `cemp_dxf_quantity_preview` to inspect the proposed measurements, totals, and source references.
@@ -46,7 +64,7 @@ CEMP also provides an isolated Python runtime for parametric and scientific calc
 
 The headless DXF and Excel engines can perform this workflow on files. Live DWG and structural analysis operations use dedicated workers. Supported changes follow a preview, approval, and verification flow.
 
-## Desktop and MCP server
+## Running CEMP
 
 | Component | Role |
 | --- | --- |
