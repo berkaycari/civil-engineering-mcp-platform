@@ -2,7 +2,9 @@ pub mod antigravity;
 pub mod cli_clients;
 pub mod other_clients;
 
-use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, DesktopSettings, LogLevel};
+use crate::state::{
+    agent_config_override_key, AgentScope, DesktopLogStore, DesktopPaths, DesktopSettings, LogLevel,
+};
 use crate::supervisor::{resolve_cemp_mcp_binary, ServerLifecycleState, ServerStatusSnapshot};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,10 @@ pub struct AgentClientInfo {
     pub global_config_path: Option<String>,
     pub workspace_config_path: Option<String>,
     pub active_config_path: Option<String>,
+    #[serde(default)]
+    pub example_global_config_path: Option<String>,
+    #[serde(default)]
+    pub example_workspace_config_path: Option<String>,
     pub active_scope: AgentScope,
     pub configured: bool,
     pub configured_server_name: Option<String>,
@@ -121,6 +127,8 @@ pub struct ConnectAgentRequest {
     pub server_name: Option<String>,
     pub authorized: bool,
     pub overwrite_existing: bool,
+    #[serde(default)]
+    pub config_path_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +147,8 @@ pub struct DisconnectAgentRequest {
     pub workspace_path: String,
     pub server_name: Option<String>,
     pub authorized: bool,
+    #[serde(default)]
+    pub config_path_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,6 +363,134 @@ pub fn read_existing_json_object(path: &Path) -> Result<serde_json::Map<String, 
         .ok_or_else(|| format!("Existing config '{}' must be a JSON object", path.display()))
 }
 
+pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let exts = ["exe", "cmd", "bat", "ps1"];
+    #[cfg(not(windows))]
+    let exts = [""];
+
+    let check_dir = |dir: &Path| -> Option<PathBuf> {
+        if exts[0].is_empty() {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        } else {
+            for ext in exts {
+                let candidate = dir.join(format!("{name}.{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            let exact = dir.join(name);
+            if exact.is_file() {
+                return Some(exact);
+            }
+        }
+        None
+    };
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if let Some(found) = check_dir(&dir) {
+                return Some(found);
+            }
+        }
+    }
+
+    let mut extra_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        extra_dirs.push(home.join(".local").join("bin"));
+        extra_dirs.push(home.join(".cargo").join("bin"));
+        extra_dirs.push(home.join(".bun").join("bin"));
+        extra_dirs.push(home.join(".npm-global").join("bin"));
+        #[cfg(windows)]
+        {
+            extra_dirs.push(home.join("scoop").join("shims"));
+            extra_dirs.push(home.join(".opencode").join("bin"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            extra_dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local_p = PathBuf::from(local);
+            extra_dirs.push(local_p.join("pnpm"));
+            extra_dirs.push(local_p.join("Volta").join("bin"));
+        }
+        extra_dirs.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extra_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        extra_dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        extra_dirs.push(PathBuf::from("/usr/local/bin"));
+        extra_dirs.push(PathBuf::from("/usr/bin"));
+    }
+
+    for dir in extra_dirs {
+        if let Some(found) = check_dir(&dir) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn validate_config_path_override(raw: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(format!(
+            "Custom agent config path must be an absolute file path: '{trimmed}'"
+        ));
+    }
+    if path.file_name().is_none() || path.is_dir() {
+        return Err(format!(
+            "Custom agent config path must point to a file, not a directory: '{trimmed}'"
+        ));
+    }
+    Ok(Some(path))
+}
+
+pub fn saved_config_override(
+    settings: &DesktopSettings,
+    client_id: AgentClientId,
+    scope: AgentScope,
+) -> Option<PathBuf> {
+    let key = agent_config_override_key(client_id.as_str(), scope);
+    settings
+        .agent_config_paths
+        .get(&key)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn default_config_path_for(
+    client_id: AgentClientId,
+    scope: AgentScope,
+    workspace: &Path,
+) -> Option<PathBuf> {
+    match client_id {
+        AgentClientId::Antigravity => antigravity::antigravity_target_config_path(scope, workspace),
+        AgentClientId::ClaudeCode => cli_clients::claude_code_config_path(scope, workspace),
+        AgentClientId::ClaudeDesktop => other_clients::claude_desktop_config_path(),
+        AgentClientId::Cursor => other_clients::cursor_config_path(scope, workspace),
+        AgentClientId::Vscode => other_clients::vscode_config_path(scope, workspace),
+        AgentClientId::OpenaiCodex => cli_clients::codex_config_path(scope, workspace),
+        AgentClientId::GeminiCli => cli_clients::gemini_cli_config_path(scope, workspace),
+        AgentClientId::Opencode => cli_clients::opencode_config_path(scope, workspace),
+    }
+}
+
 pub fn detect_all_clients(
     paths: &DesktopPaths,
     settings: &DesktopSettings,
@@ -366,6 +504,10 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::ClaudeCode, AgentScope::Global)
+                .as_deref(),
+            saved_config_override(settings, AgentClientId::ClaudeCode, AgentScope::Workspace)
+                .as_deref(),
         ),
         other_clients::inspect_vscode(
             paths,
@@ -373,6 +515,9 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::Vscode, AgentScope::Global).as_deref(),
+            saved_config_override(settings, AgentClientId::Vscode, AgentScope::Workspace)
+                .as_deref(),
         ),
         cli_clients::inspect_openai_codex(
             paths,
@@ -380,6 +525,10 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::OpenaiCodex, AgentScope::Global)
+                .as_deref(),
+            saved_config_override(settings, AgentClientId::OpenaiCodex, AgentScope::Workspace)
+                .as_deref(),
         ),
         other_clients::inspect_cursor(
             paths,
@@ -387,6 +536,9 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::Cursor, AgentScope::Global).as_deref(),
+            saved_config_override(settings, AgentClientId::Cursor, AgentScope::Workspace)
+                .as_deref(),
         ),
         antigravity::inspect_antigravity(
             paths,
@@ -394,6 +546,10 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::Antigravity, AgentScope::Global)
+                .as_deref(),
+            saved_config_override(settings, AgentClientId::Antigravity, AgentScope::Workspace)
+                .as_deref(),
         ),
         cli_clients::inspect_gemini_cli(
             paths,
@@ -401,6 +557,10 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::GeminiCli, AgentScope::Global)
+                .as_deref(),
+            saved_config_override(settings, AgentClientId::GeminiCli, AgentScope::Workspace)
+                .as_deref(),
         ),
         cli_clients::inspect_opencode(
             paths,
@@ -408,6 +568,9 @@ pub fn detect_all_clients(
             settings.default_agent_scope,
             &settings.agent_server_name,
             server_status,
+            saved_config_override(settings, AgentClientId::Opencode, AgentScope::Global).as_deref(),
+            saved_config_override(settings, AgentClientId::Opencode, AgentScope::Workspace)
+                .as_deref(),
         ),
     ]
 }
@@ -420,6 +583,8 @@ pub fn inspect_single_client(
     server_status: &ServerStatusSnapshot,
 ) -> AgentClientInfo {
     let ws = Path::new(&settings.workspace_path);
+    let global_ov = saved_config_override(settings, client_id, AgentScope::Global);
+    let ws_ov = saved_config_override(settings, client_id, AgentScope::Workspace);
     match client_id {
         AgentClientId::Antigravity => antigravity::inspect_antigravity(
             paths,
@@ -427,6 +592,8 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
         AgentClientId::ClaudeCode => cli_clients::inspect_claude_code(
             paths,
@@ -434,12 +601,15 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
         AgentClientId::ClaudeDesktop => other_clients::inspect_claude_desktop(
             paths,
             ws,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
         ),
         AgentClientId::Cursor => other_clients::inspect_cursor(
             paths,
@@ -447,6 +617,8 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
         AgentClientId::Vscode => other_clients::inspect_vscode(
             paths,
@@ -454,6 +626,8 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
         AgentClientId::OpenaiCodex => cli_clients::inspect_openai_codex(
             paths,
@@ -461,6 +635,8 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
         AgentClientId::GeminiCli => cli_clients::inspect_gemini_cli(
             paths,
@@ -468,6 +644,8 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
         AgentClientId::Opencode => cli_clients::inspect_opencode(
             paths,
@@ -475,6 +653,8 @@ pub fn inspect_single_client(
             scope,
             &settings.agent_server_name,
             server_status,
+            global_ov.as_deref(),
+            ws_ov.as_deref(),
         ),
     }
 }
@@ -506,6 +686,8 @@ pub fn connect_client(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&settings.agent_server_name);
+    let override_path = validate_config_path_override(req.config_path_override.as_deref())?
+        .or_else(|| saved_config_override(settings, req.client_id, req.scope));
 
     match req.client_id {
         AgentClientId::Antigravity => {
@@ -523,6 +705,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::Cursor => {
@@ -540,6 +723,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::Vscode => {
@@ -557,6 +741,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::ClaudeDesktop => {
@@ -570,6 +755,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::ClaudeCode => {
@@ -587,6 +773,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::OpenaiCodex => {
@@ -604,6 +791,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::GeminiCli => {
@@ -621,6 +809,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
         AgentClientId::Opencode => {
@@ -638,6 +827,7 @@ pub fn connect_client(
                 req.overwrite_existing,
                 server_status,
                 logs,
+                override_path.as_deref(),
             )
         }
     }
@@ -660,6 +850,8 @@ pub fn disconnect_client(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&settings.agent_server_name);
+    let override_path = validate_config_path_override(req.config_path_override.as_deref())?
+        .or_else(|| saved_config_override(settings, req.client_id, req.scope));
 
     match req.client_id {
         AgentClientId::Antigravity => antigravity::disconnect_antigravity(
@@ -669,16 +861,34 @@ pub fn disconnect_client(
             server_name,
             server_status,
             logs,
+            override_path.as_deref(),
         ),
-        AgentClientId::Cursor => {
-            other_clients::disconnect_cursor(paths, ws, req.scope, server_name, server_status, logs)
-        }
-        AgentClientId::Vscode => {
-            other_clients::disconnect_vscode(paths, ws, req.scope, server_name, server_status, logs)
-        }
-        AgentClientId::ClaudeDesktop => {
-            other_clients::disconnect_claude_desktop(paths, ws, server_name, server_status, logs)
-        }
+        AgentClientId::Cursor => other_clients::disconnect_cursor(
+            paths,
+            ws,
+            req.scope,
+            server_name,
+            server_status,
+            logs,
+            override_path.as_deref(),
+        ),
+        AgentClientId::Vscode => other_clients::disconnect_vscode(
+            paths,
+            ws,
+            req.scope,
+            server_name,
+            server_status,
+            logs,
+            override_path.as_deref(),
+        ),
+        AgentClientId::ClaudeDesktop => other_clients::disconnect_claude_desktop(
+            paths,
+            ws,
+            server_name,
+            server_status,
+            logs,
+            override_path.as_deref(),
+        ),
         AgentClientId::ClaudeCode => cli_clients::disconnect_claude_code(
             paths,
             ws,
@@ -686,6 +896,7 @@ pub fn disconnect_client(
             server_name,
             server_status,
             logs,
+            override_path.as_deref(),
         ),
         AgentClientId::OpenaiCodex => cli_clients::disconnect_openai_codex(
             paths,
@@ -694,6 +905,7 @@ pub fn disconnect_client(
             server_name,
             server_status,
             logs,
+            override_path.as_deref(),
         ),
         AgentClientId::GeminiCli => cli_clients::disconnect_gemini_cli(
             paths,
@@ -702,10 +914,17 @@ pub fn disconnect_client(
             server_name,
             server_status,
             logs,
+            override_path.as_deref(),
         ),
-        AgentClientId::Opencode => {
-            cli_clients::disconnect_opencode(paths, ws, req.scope, server_name, server_status, logs)
-        }
+        AgentClientId::Opencode => cli_clients::disconnect_opencode(
+            paths,
+            ws,
+            req.scope,
+            server_name,
+            server_status,
+            logs,
+            override_path.as_deref(),
+        ),
     }
 }
 
@@ -717,9 +936,13 @@ pub fn validate_client_config(
     server_status: &ServerStatusSnapshot,
 ) -> AgentConfigValidationReport {
     match client_id {
-        AgentClientId::Antigravity => {
-            antigravity::validate_antigravity_config(scope, workspace, server_name, server_status)
-        }
+        AgentClientId::Antigravity => antigravity::validate_antigravity_config(
+            scope,
+            workspace,
+            server_name,
+            server_status,
+            None,
+        ),
         AgentClientId::Cursor => {
             other_clients::validate_cursor_config(scope, workspace, server_name, server_status)
         }

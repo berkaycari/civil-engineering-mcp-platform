@@ -1,16 +1,16 @@
 //! Client-specific MCP configuration adapters for Claude Desktop, Cursor, and Visual Studio Code.
 
 use super::{
-    create_config_backup, find_latest_backup, is_server_running_healthy, read_existing_json_object,
-    write_file_atomic, AgentClientId, AgentClientInfo, AgentConfigValidationReport,
-    AgentConnectionStatus, ConnectAgentResult,
+    create_config_backup, find_cli_binary, find_latest_backup, is_server_running_healthy,
+    read_existing_json_object, write_file_atomic, AgentClientId, AgentClientInfo,
+    AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
 };
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerStatusSnapshot;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-fn claude_desktop_config_path() -> Option<PathBuf> {
+pub fn claude_desktop_config_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -74,9 +74,13 @@ pub fn inspect_claude_desktop(
     workspace: &Path,
     preferred_server_name: &str,
     _server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path, supported_on_os) = detect_claude_desktop();
-    let cfg_path = claude_desktop_config_path();
+    let default_cfg = claude_desktop_config_path();
+    let cfg_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_cfg.clone());
     let mut configured = false;
     let mut configured_server_name = None;
     let mut configured_transport = None;
@@ -147,7 +151,7 @@ pub fn inspect_claude_desktop(
         id: AgentClientId::ClaudeDesktop,
         name: AgentClientId::ClaudeDesktop.display_name().to_string(),
         priority: 2,
-        installed,
+        installed: installed || configured,
         install_path,
         supported_on_os,
         supported_transports: vec!["stdio".to_string()],
@@ -157,6 +161,8 @@ pub fn inspect_claude_desktop(
         global_config_path: cfg_path.as_ref().map(|p| p.to_string_lossy().to_string()),
         workspace_config_path: Some(workspace.to_string_lossy().to_string()),
         active_config_path: cfg_path.map(|p| p.to_string_lossy().to_string()),
+        example_global_config_path: default_cfg.map(|p| p.to_string_lossy().to_string()),
+        example_workspace_config_path: None,
         active_scope: AgentScope::Global,
         configured,
         configured_server_name,
@@ -182,8 +188,11 @@ pub fn connect_claude_desktop_stdio(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = claude_desktop_config_path()
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(claude_desktop_config_path)
         .ok_or_else(|| "Unable to resolve claude_desktop_config.json path".to_string())?;
     let mut root = read_existing_json_object(&target_path)?;
     let mut servers = match root.get("mcpServers") {
@@ -240,7 +249,8 @@ pub fn connect_claude_desktop_stdio(
         Some(format!("backup_id={}", backup.backup_id)),
     );
 
-    let client = inspect_claude_desktop(paths, workspace, server_name, server_status);
+    let client =
+        inspect_claude_desktop(paths, workspace, server_name, server_status, override_path);
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -261,8 +271,11 @@ pub fn disconnect_claude_desktop(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = claude_desktop_config_path()
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(claude_desktop_config_path)
         .ok_or_else(|| "Unable to resolve claude_desktop_config.json path".to_string())?;
     let mut root = read_existing_json_object(&target_path)?;
     let mut servers = root
@@ -290,7 +303,8 @@ pub fn disconnect_claude_desktop(
         &format!("Removed '{server_name}' from {}", target_path.display()),
         None,
     );
-    let client = inspect_claude_desktop(paths, workspace, server_name, server_status);
+    let client =
+        inspect_claude_desktop(paths, workspace, server_name, server_status, override_path);
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -315,7 +329,7 @@ pub fn validate_claude_config(server_name: &str) -> AgentConfigValidationReport 
 // Cursor
 // -----------------------------------------------------------------------------
 
-fn cursor_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
+pub fn cursor_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
     match scope {
         AgentScope::Global => dirs::home_dir().map(|h| h.join(".cursor").join("mcp.json")),
         AgentScope::Workspace => Some(workspace.join(".cursor").join("mcp.json")),
@@ -323,6 +337,9 @@ fn cursor_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
 }
 
 fn detect_cursor() -> (bool, Option<String>) {
+    if let Some(bin) = find_cli_binary("cursor") {
+        return (true, Some(bin.to_string_lossy().to_string()));
+    }
     if let Some(home) = dirs::home_dir() {
         let dot_cursor = home.join(".cursor");
         if dot_cursor.is_dir() {
@@ -330,11 +347,27 @@ fn detect_cursor() -> (bool, Option<String>) {
         }
     }
     #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join("Cursor");
+        if dir.is_dir() {
+            return (true, Some(dir.to_string_lossy().to_string()));
+        }
+    }
+    #[cfg(windows)]
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let exe = PathBuf::from(local)
-            .join("Programs")
-            .join("cursor")
-            .join("Cursor.exe");
+        let local_p = PathBuf::from(local);
+        for candidate in [
+            local_p.join("Programs").join("cursor").join("Cursor.exe"),
+            local_p.join("cursor").join("Cursor.exe"),
+        ] {
+            if candidate.is_file() {
+                return (true, Some(candidate.to_string_lossy().to_string()));
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let exe = PathBuf::from(pf).join("Cursor").join("Cursor.exe");
         if exe.is_file() {
             return (true, Some(exe.to_string_lossy().to_string()));
         }
@@ -346,17 +379,29 @@ fn detect_cursor() -> (bool, Option<String>) {
     (false, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_cursor(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_cursor();
-    let global_path = cursor_config_path(AgentScope::Global, workspace);
-    let ws_path = cursor_config_path(AgentScope::Workspace, workspace);
-    let target_path = cursor_config_path(scope, workspace);
+    let default_global = cursor_config_path(AgentScope::Global, workspace);
+    let default_ws = cursor_config_path(AgentScope::Workspace, workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => ws_path.clone(),
+    };
 
     inspect_http_mcp_servers_client(
         AgentClientId::Cursor,
@@ -366,6 +411,8 @@ pub fn inspect_cursor(
         global_path,
         ws_path,
         target_path,
+        default_global,
+        default_ws,
         scope,
         server_name,
         "url",
@@ -386,8 +433,11 @@ pub fn connect_cursor(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = cursor_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| cursor_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Cursor mcp.json path".to_string())?;
     let mut root = read_existing_json_object(&target_path)?;
     let mut servers = match root.get("mcpServers") {
@@ -432,7 +482,19 @@ pub fn connect_cursor(
         ),
         None,
     );
-    let client = inspect_cursor(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_cursor(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -454,8 +516,11 @@ pub fn disconnect_cursor(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = cursor_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| cursor_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Cursor mcp.json path".to_string())?;
     let mut root = read_existing_json_object(&target_path)?;
     let mut servers = root
@@ -479,7 +544,19 @@ pub fn disconnect_cursor(
         &format!("Removed '{server_name}' from {}", target_path.display()),
         None,
     );
-    let client = inspect_cursor(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_cursor(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -510,7 +587,7 @@ pub fn validate_cursor_config(
 // Visual Studio Code (.vscode/mcp.json + user mcp.json)
 // -----------------------------------------------------------------------------
 
-fn vscode_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
+pub fn vscode_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
     match scope {
         AgentScope::Global => {
             #[cfg(windows)]
@@ -538,6 +615,9 @@ fn vscode_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
 }
 
 fn detect_vscode() -> (bool, Option<String>) {
+    if let Some(bin) = find_cli_binary("code") {
+        return (true, Some(bin.to_string_lossy().to_string()));
+    }
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -551,6 +631,14 @@ fn detect_vscode() -> (bool, Option<String>) {
         }
         if let Some(pf) = std::env::var_os("ProgramFiles") {
             let exe = PathBuf::from(pf).join("Microsoft VS Code").join("Code.exe");
+            if exe.is_file() {
+                return (true, Some(exe.to_string_lossy().to_string()));
+            }
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            let exe = PathBuf::from(pf86)
+                .join("Microsoft VS Code")
+                .join("Code.exe");
             if exe.is_file() {
                 return (true, Some(exe.to_string_lossy().to_string()));
             }
@@ -578,17 +666,29 @@ fn detect_vscode() -> (bool, Option<String>) {
     (false, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_vscode(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_vscode();
-    let global_path = vscode_config_path(AgentScope::Global, workspace);
-    let ws_path = vscode_config_path(AgentScope::Workspace, workspace);
-    let target_path = vscode_config_path(scope, workspace);
+    let default_global = vscode_config_path(AgentScope::Global, workspace);
+    let default_ws = vscode_config_path(AgentScope::Workspace, workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => ws_path.clone(),
+    };
 
     let mut configured = false;
     let mut configured_server_name = None;
@@ -644,7 +744,7 @@ pub fn inspect_vscode(
         id: AgentClientId::Vscode,
         name: AgentClientId::Vscode.display_name().to_string(),
         priority: 4,
-        installed,
+        installed: installed || configured,
         install_path,
         supported_on_os: true,
         supported_transports: vec!["streamable_http".to_string(), "stdio".to_string()],
@@ -654,6 +754,8 @@ pub fn inspect_vscode(
         global_config_path: global_path.map(|p| p.to_string_lossy().to_string()),
         workspace_config_path: ws_path.map(|p| p.to_string_lossy().to_string()),
         active_config_path: target_path.map(|p| p.to_string_lossy().to_string()),
+        example_global_config_path: default_global.map(|p| p.to_string_lossy().to_string()),
+        example_workspace_config_path: default_ws.map(|p| p.to_string_lossy().to_string()),
         active_scope: scope,
         configured,
         configured_server_name,
@@ -680,8 +782,11 @@ pub fn connect_vscode(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = vscode_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| vscode_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve VS Code mcp.json path".to_string())?;
     let mut root = read_existing_json_object(&target_path)?;
     let mut servers = match root.get("servers") {
@@ -727,7 +832,19 @@ pub fn connect_vscode(
         ),
         None,
     );
-    let client = inspect_vscode(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_vscode(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -749,8 +866,11 @@ pub fn disconnect_vscode(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = vscode_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| vscode_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve VS Code mcp.json path".to_string())?;
     let mut root = read_existing_json_object(&target_path)?;
     let mut servers = root
@@ -774,7 +894,19 @@ pub fn disconnect_vscode(
         &format!("Removed '{server_name}' from {}", target_path.display()),
         None,
     );
-    let client = inspect_vscode(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_vscode(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -865,6 +997,8 @@ fn inspect_http_mcp_servers_client(
     global_path: Option<PathBuf>,
     ws_path: Option<PathBuf>,
     target_path: Option<PathBuf>,
+    example_global_path: Option<PathBuf>,
+    example_ws_path: Option<PathBuf>,
     scope: AgentScope,
     server_name: &str,
     url_key: &str,
@@ -926,7 +1060,7 @@ fn inspect_http_mcp_servers_client(
         id,
         name: id.display_name().to_string(),
         priority,
-        installed,
+        installed: installed || configured,
         install_path,
         supported_on_os: true,
         supported_transports: vec!["streamable_http".to_string(), "stdio".to_string()],
@@ -936,6 +1070,8 @@ fn inspect_http_mcp_servers_client(
         global_config_path: global_path.map(|p| p.to_string_lossy().to_string()),
         workspace_config_path: ws_path.map(|p| p.to_string_lossy().to_string()),
         active_config_path: target_path.map(|p| p.to_string_lossy().to_string()),
+        example_global_config_path: example_global_path.map(|p| p.to_string_lossy().to_string()),
+        example_workspace_config_path: example_ws_path.map(|p| p.to_string_lossy().to_string()),
         active_scope: scope,
         configured,
         configured_server_name,

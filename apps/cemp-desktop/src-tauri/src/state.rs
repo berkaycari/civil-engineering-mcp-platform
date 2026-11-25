@@ -1,7 +1,7 @@
 use cemp_adapter_api::McpProfile;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -67,6 +67,8 @@ pub struct DesktopSettings {
     pub autostart: bool,
     pub default_agent_scope: AgentScope,
     pub agent_server_name: String,
+    #[serde(default)]
+    pub agent_config_paths: BTreeMap<String, String>,
 }
 
 impl Default for DesktopSettings {
@@ -86,8 +88,17 @@ impl Default for DesktopSettings {
             autostart: false,
             default_agent_scope: AgentScope::Global,
             agent_server_name: "cemp".to_string(),
+            agent_config_paths: BTreeMap::new(),
         }
     }
+}
+
+pub fn agent_config_override_key(client_id: &str, scope: AgentScope) -> String {
+    let scope_str = match scope {
+        AgentScope::Global => "global",
+        AgentScope::Workspace => "workspace",
+    };
+    format!("{client_id}:{scope_str}")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,12 +239,30 @@ pub fn validate_settings(input: &DesktopSettings) -> Result<DesktopSettings, Str
         autostart: input.autostart,
         default_agent_scope: input.default_agent_scope,
         agent_server_name: server_name.to_string(),
+        agent_config_paths: input
+            .agent_config_paths
+            .iter()
+            .filter_map(|(k, v)| {
+                let tk = k.trim();
+                let tv = v.trim();
+                if tk.is_empty() || tv.is_empty() {
+                    None
+                } else {
+                    Some((tk.to_string(), tv.to_string()))
+                }
+            })
+            .collect(),
     })
 }
 
 pub fn load_or_init_settings(path: &Path) -> DesktopSettings {
+    let default_ws = default_workspace_dir();
     if let Ok(raw) = fs::read_to_string(path) {
         if let Ok(mut parsed) = serde_json::from_str::<DesktopSettings>(&raw) {
+            if parsed.workspace_path.trim() == default_ws.to_string_lossy() && !default_ws.exists()
+            {
+                let _ = fs::create_dir_all(&default_ws);
+            }
             if parsed.settings_version < 1 {
                 parsed.auto_port = false;
                 parsed.http_port = 43120;
@@ -247,6 +276,7 @@ pub fn load_or_init_settings(path: &Path) -> DesktopSettings {
             }
         }
     }
+    let _ = fs::create_dir_all(&default_ws);
     let defaults = DesktopSettings::default();
     let _ = save_settings_atomic(path, &defaults);
     defaults

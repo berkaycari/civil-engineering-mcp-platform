@@ -62,6 +62,8 @@ function createMockApi(
       global_config_path: "C:\\Users\\test\\.gemini\\config\\mcp_config.json",
       workspace_config_path: "C:\\workspace\\.agents\\mcp_config.json",
       active_config_path: "C:\\Users\\test\\.gemini\\config\\mcp_config.json",
+      example_global_config_path: "C:\\Users\\test\\.gemini\\config\\mcp_config.json",
+      example_workspace_config_path: "C:\\workspace\\.agents\\mcp_config.json",
       active_scope: "global",
       configured: false,
       configured_server_name: null,
@@ -279,6 +281,7 @@ function createMockApi(
       return settings;
     }),
     pickWorkspaceDirectory: vi.fn(async () => null),
+    pickAgentConfigFile: vi.fn(async () => null),
     openConfigDir: vi.fn(async () => {}),
     openLogDir: vi.fn(async () => {}),
     checkForUpdate: vi.fn(async () => defaultUpdate),
@@ -616,5 +619,38 @@ describe("CEMP Desktop Stitch UI", () => {
       expect(screen.getByText("Sunucu Durduruldu")).toBeInTheDocument();
     });
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows browsing/editing agent config path via 3-dot picker and shows example path", async () => {
+    const api = createMockApi();
+    (api.pickAgentConfigFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      "D:\\CustomAgents\\antigravity\\mcp_config.json"
+    );
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(screen.getByText(/Example path:/)).toBeInTheDocument();
+
+    const browseBtn = screen.getByRole("button", { name: "Browse config file" });
+    fireEvent.click(browseBtn);
+
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("Target File") as HTMLInputElement).value
+      ).toBe("D:\\CustomAgents\\antigravity\\mcp_config.json");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Connect" }));
+    await waitFor(() => {
+      expect(api.connectAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          client_id: "antigravity",
+          config_path_override: "D:\\CustomAgents\\antigravity\\mcp_config.json",
+        })
+      );
+    });
   });
 });

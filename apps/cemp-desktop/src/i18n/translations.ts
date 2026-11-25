@@ -98,6 +98,8 @@ export interface TranslationDict {
     connectTitle: string;
     disconnectTitle: string;
     targetLabel: string;
+    browseConfigPath: string;
+    examplePathLabel: string;
     backupNotice: string;
     terminalNoticeTitle: string;
     terminalNoticeConnect: string;
@@ -222,6 +224,8 @@ const TR: TranslationDict = {
     connectTitle: "CEMP Bağlantısını Kur",
     disconnectTitle: "CEMP Bağlantısını Kaldır",
     targetLabel: "Hedef Dosya",
+    browseConfigPath: "Yapılandırma dosyası seç",
+    examplePathLabel: "Örnek yol",
     backupNotice: "Diğer MCP sunucuları korunur; değişiklik öncesi otomatik yedek alınır.",
     terminalNoticeTitle: "İşlem Bilgilendirmesi",
     terminalNoticeConnect:
@@ -348,6 +352,8 @@ const EN: TranslationDict = {
     connectTitle: "Connect CEMP MCP",
     disconnectTitle: "Disconnect CEMP MCP",
     targetLabel: "Target File",
+    browseConfigPath: "Browse config file",
+    examplePathLabel: "Example path",
     backupNotice: "Unrelated MCP servers are preserved; an automatic backup is created first.",
     terminalNoticeTitle: "Action Notice",
     terminalNoticeConnect:

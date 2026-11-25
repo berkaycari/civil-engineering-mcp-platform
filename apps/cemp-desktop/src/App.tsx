@@ -249,12 +249,13 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     }
   };
 
-  const handleConfirmAgent = async () => {
+  const handleConfirmAgent = async (targetPathOverride?: string) => {
     if (!confirmState || !settings) return;
     const current = confirmState;
     setConfirmState(null);
     setBusyAgentId(current.client.id);
     setErrorBanner(null);
+    const trimmedOverride = targetPathOverride?.trim() || undefined;
     try {
       if (current.kind === "connect") {
         await api.connectAgent({
@@ -264,6 +265,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
           server_name: settings.agent_server_name,
           authorized: true,
           overwrite_existing: current.client.configured,
+          config_path_override: trimmedOverride,
         });
       } else {
         await api.disconnectAgent({
@@ -272,6 +274,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
           workspace_path: settings.workspace_path,
           server_name: settings.agent_server_name,
           authorized: true,
+          config_path_override: trimmedOverride,
         });
       }
       const [status, agentList] = await Promise.all([
@@ -296,6 +299,14 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       confirmState.client.active_config_path ??
       "—"
     : "—";
+  const confirmExamplePath = confirmState
+    ? (confirmState.scope === "workspace" && confirmState.client.supports_workspace
+        ? confirmState.client.example_workspace_config_path
+        : confirmState.client.example_global_config_path) ??
+      (confirmState.scope === "workspace" && confirmState.client.supports_workspace
+        ? confirmState.client.workspace_config_path
+        : confirmState.client.global_config_path)
+    : null;
 
   return (
     <div
@@ -303,7 +314,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       style={{ backgroundColor: "var(--surface)", color: "var(--on-surface)" }}
     >
       <TopBar
-        appVersion={appInfo?.app_version ?? "0.1.2"}
+        appVersion={appInfo?.app_version ?? "0.1.3"}
         toolCount={toolCount}
         serverRunning={serverStatus?.state === "RUNNING"}
         t={t}
@@ -413,7 +424,11 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
         mode={confirmState?.kind ?? "connect"}
         agentName={confirmState?.client.name ?? ""}
         targetPath={confirmTargetPath}
-        onConfirm={() => void handleConfirmAgent()}
+        examplePath={confirmExamplePath}
+        onBrowseTargetPath={(currentPath) =>
+          api.pickAgentConfigFile(currentPath || undefined)
+        }
+        onConfirm={(overridePath) => void handleConfirmAgent(overridePath)}
         onCancel={() => setConfirmState(null)}
         t={t}
       />

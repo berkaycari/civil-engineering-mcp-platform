@@ -7,9 +7,9 @@
 //!   `{ "serverUrl": "http://127.0.0.1:<port>/mcp", "headers": { "Authorization": "Bearer <token>" } }`
 
 use super::{
-    create_config_backup, find_latest_backup, is_server_running_healthy, read_existing_json_object,
-    write_file_atomic, AgentClientId, AgentClientInfo, AgentConfigValidationReport,
-    AgentConnectionStatus, ConnectAgentResult,
+    create_config_backup, find_cli_binary, find_latest_backup, is_server_running_healthy,
+    read_existing_json_object, write_file_atomic, AgentClientId, AgentClientInfo,
+    AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
 };
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerStatusSnapshot;
@@ -17,7 +17,24 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 pub fn antigravity_global_config_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".gemini").join("config").join("mcp_config.json"))
+    let home = dirs::home_dir()?;
+    let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+    let antigravity_path = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("mcp_config.json");
+    if config_path.is_file() {
+        return Some(config_path);
+    }
+    if antigravity_path.is_file() {
+        return Some(antigravity_path);
+    }
+    if home.join(".gemini").join("antigravity").is_dir()
+        && !home.join(".gemini").join("config").is_dir()
+    {
+        return Some(antigravity_path);
+    }
+    Some(config_path)
 }
 
 pub fn antigravity_workspace_config_path(workspace: &Path) -> PathBuf {
@@ -33,6 +50,9 @@ pub fn antigravity_target_config_path(scope: AgentScope, workspace: &Path) -> Op
 
 /// Detects whether Google Antigravity is installed on the current host.
 pub fn detect_antigravity_installation() -> (bool, Option<String>) {
+    if let Some(bin) = find_cli_binary("antigravity") {
+        return (true, Some(bin.to_string_lossy().to_string()));
+    }
     let mut exe_candidates: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
@@ -47,8 +67,10 @@ pub fn detect_antigravity_installation() -> (bool, Option<String>) {
             exe_candidates.push(local_p.join("Antigravity").join("Antigravity.exe"));
         }
         if let Some(pf) = std::env::var_os("ProgramFiles") {
+            let pf_p = PathBuf::from(pf);
+            exe_candidates.push(pf_p.join("Antigravity").join("Antigravity.exe"));
             exe_candidates.push(
-                PathBuf::from(pf)
+                pf_p.join("Google")
                     .join("Antigravity")
                     .join("Antigravity.exe"),
             );
@@ -115,17 +137,29 @@ fn find_cemp_entry_key<'a>(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_antigravity(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     preferred_server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_antigravity_installation();
-    let global_path = antigravity_global_config_path();
-    let ws_path = antigravity_workspace_config_path(workspace);
-    let target_path = antigravity_target_config_path(scope, workspace);
+    let default_global = antigravity_global_config_path();
+    let default_ws = antigravity_workspace_config_path(workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => Some(ws_path.clone()),
+    };
 
     let mut configured = false;
     let mut configured_server_name = None;
@@ -225,7 +259,7 @@ pub fn inspect_antigravity(
         id: AgentClientId::Antigravity,
         name: AgentClientId::Antigravity.display_name().to_string(),
         priority: 1,
-        installed,
+        installed: installed || configured,
         install_path,
         supported_on_os: true,
         supported_transports: vec!["streamable_http".to_string(), "stdio".to_string()],
@@ -235,6 +269,8 @@ pub fn inspect_antigravity(
         global_config_path: global_path.map(|p| p.to_string_lossy().to_string()),
         workspace_config_path: Some(ws_path.to_string_lossy().to_string()),
         active_config_path: target_path.map(|p| p.to_string_lossy().to_string()),
+        example_global_config_path: default_global.map(|p| p.to_string_lossy().to_string()),
+        example_workspace_config_path: Some(default_ws.to_string_lossy().to_string()),
         active_scope: scope,
         configured,
         configured_server_name,
@@ -261,8 +297,11 @@ pub fn connect_antigravity(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = antigravity_target_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| antigravity_target_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Antigravity config path on this OS".to_string())?;
 
     let mut root = read_existing_json_object(&target_path)?;
@@ -317,7 +356,13 @@ pub fn connect_antigravity(
     write_file_atomic(&target_path, &format!("{serialized}\n"))?;
 
     // Verify written file parses cleanly and contains the exact endpoint
-    let verification = validate_antigravity_config(scope, workspace, server_name, server_status);
+    let verification = validate_antigravity_config(
+        scope,
+        workspace,
+        server_name,
+        server_status,
+        Some(&target_path),
+    );
     if !verification.valid_json || !verification.has_cemp_entry {
         return Err(format!(
             "Post-write verification failed on '{}': {:?}",
@@ -339,7 +384,19 @@ pub fn connect_antigravity(
         Some(format!("backup_id={}", backup.backup_id)),
     );
 
-    let client = inspect_antigravity(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_antigravity(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     let requires_restart = client.status != AgentConnectionStatus::Connected;
     let message = format!(
         "CEMP entry '{}' {} in Antigravity ({}). Backup saved as {}. {}",
@@ -370,8 +427,11 @@ pub fn disconnect_antigravity(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = antigravity_target_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| antigravity_target_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Antigravity config path".to_string())?;
     if !target_path.is_file() {
         return Err(format!(
@@ -416,7 +476,19 @@ pub fn disconnect_antigravity(
         Some(format!("backup_id={}", backup.backup_id)),
     );
 
-    let client = inspect_antigravity(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_antigravity(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -435,8 +507,11 @@ pub fn validate_antigravity_config(
     workspace: &Path,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    override_path: Option<&Path>,
 ) -> AgentConfigValidationReport {
-    let target_path = antigravity_target_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| antigravity_target_config_path(scope, workspace))
         .unwrap_or_else(|| PathBuf::from("unknown"));
     let exists = target_path.is_file();
     if !exists {

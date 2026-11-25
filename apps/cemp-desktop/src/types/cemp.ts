@@ -61,6 +61,7 @@ export interface DesktopSettings {
   autostart: boolean;
   default_agent_scope: AgentScope;
   agent_server_name: string;
+  agent_config_paths?: Record<string, string>;
 }
 
 export interface DesktopLogEntry {
@@ -220,6 +221,8 @@ export interface AgentClientInfo {
   global_config_path: string | null;
   workspace_config_path: string | null;
   active_config_path: string | null;
+  example_global_config_path?: string | null;
+  example_workspace_config_path?: string | null;
   active_scope: AgentScope;
   configured: boolean;
   configured_server_name: string | null;
@@ -241,6 +244,7 @@ export interface ConnectAgentRequest {
   server_name?: string | null;
   authorized: boolean;
   overwrite_existing: boolean;
+  config_path_override?: string | null;
 }
 
 export interface ConnectAgentResult {
@@ -257,6 +261,7 @@ export interface DisconnectAgentRequest {
   workspace_path: string;
   server_name?: string | null;
   authorized: boolean;
+  config_path_override?: string | null;
 }
 
 export interface AgentConfigValidationReport {

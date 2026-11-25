@@ -165,6 +165,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             server_name: Some("cemp".to_string()),
             authorized: false,
             overwrite_existing: false,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -183,6 +184,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -214,6 +216,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -245,6 +248,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             workspace_path: settings.workspace_path.clone(),
             server_name: Some("cemp".to_string()),
             authorized: true,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -375,6 +379,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -398,6 +403,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -421,6 +427,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
             workspace_path: settings.workspace_path.clone(),
             server_name: Some("cemp".to_string()),
             authorized: true,
+            config_path_override: None,
         },
         &paths,
         &settings,
@@ -574,6 +581,7 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
                 server_name: Some("cemp".to_string()),
                 authorized: true,
                 overwrite_existing: true,
+                config_path_override: None,
             },
             &paths,
             &settings,
@@ -601,6 +609,7 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
                 workspace_path: settings.workspace_path.clone(),
                 server_name: Some("cemp".to_string()),
                 authorized: true,
+                config_path_override: None,
             },
             &paths,
             &settings,
@@ -614,4 +623,100 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
     let codex_after = fs::read_to_string(&codex_cfg).unwrap();
     assert!(codex_after.contains("[mcp_servers.other]"));
     assert!(!codex_after.contains("[mcp_servers.cemp]"));
+}
+
+#[test]
+fn custom_config_path_override_connects_inspects_and_disconnects() {
+    let root = TempDir::new().unwrap();
+    let workspace = root.path().join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let custom_codex_cfg = root.path().join("custom-codex").join("my-config.toml");
+
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let mut settings = DesktopSettings {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+
+    let server_status = cemp_desktop_lib::supervisor::ServerStatusSnapshot {
+        state: ServerLifecycleState::Running,
+        transport: "streamable_http".to_string(),
+        endpoint: Some("http://127.0.0.1:43120/mcp".to_string()),
+        health_url: Some("http://127.0.0.1:43120/health".to_string()),
+        pid: Some(1234),
+        cemp_version: "0.1.2".to_string(),
+        binary_path: None,
+        binary_source: "test".to_string(),
+        workspace_path: settings.workspace_path.clone(),
+        active_profiles: vec!["core".to_string()],
+        uptime_seconds: Some(5),
+        started_at: None,
+        last_message: None,
+        last_error: None,
+        connected_sessions: 0,
+        verified_tool_count: Some(10),
+        protocol_version: None,
+    };
+
+    // Reject relative or directory overrides
+    assert!(agents::validate_config_path_override(Some("relative/config.toml")).is_err());
+    assert!(
+        agents::validate_config_path_override(Some(workspace.to_string_lossy().as_ref())).is_err()
+    );
+
+    let conn = agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::OpenaiCodex,
+            scope: AgentScope::Global,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: false,
+            config_path_override: Some(custom_codex_cfg.to_string_lossy().to_string()),
+        },
+        &paths,
+        &settings,
+        &server_status,
+        "tok-custom",
+        &logs,
+    )
+    .expect("connect with custom path");
+    assert!(custom_codex_cfg.is_file());
+    assert!(conn.client.configured);
+    assert_eq!(
+        conn.client.active_config_path.as_deref(),
+        Some(custom_codex_cfg.to_string_lossy().as_ref())
+    );
+    assert!(conn.client.example_global_config_path.is_some());
+
+    // Persisted override in settings makes detect_all_clients see it
+    settings.agent_config_paths.insert(
+        cemp_desktop_lib::state::agent_config_override_key("openai_codex", AgentScope::Global),
+        custom_codex_cfg.to_string_lossy().to_string(),
+    );
+    let detected = agents::detect_all_clients(&paths, &settings, &server_status);
+    let codex_info = detected
+        .iter()
+        .find(|c| c.id == AgentClientId::OpenaiCodex)
+        .unwrap();
+    assert!(codex_info.configured);
+    assert!(codex_info.installed);
+
+    let disc = agents::disconnect_client(
+        &agents::DisconnectAgentRequest {
+            client_id: AgentClientId::OpenaiCodex,
+            scope: AgentScope::Global,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            config_path_override: None,
+        },
+        &paths,
+        &settings,
+        &server_status,
+        &logs,
+    )
+    .expect("disconnect via saved override");
+    assert!(!disc.client.configured);
 }

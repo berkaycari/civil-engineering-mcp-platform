@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Terminal } from "lucide-react";
 import type { TranslationDict } from "../i18n/translations";
 
@@ -7,8 +7,10 @@ interface ConfirmDialogProps {
   mode: "connect" | "disconnect";
   agentName: string;
   targetPath: string;
+  examplePath?: string | null;
+  onBrowseTargetPath?: (currentPath: string) => Promise<string | null>;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (targetPathOverride?: string) => void;
   t: TranslationDict;
 }
 
@@ -17,13 +19,32 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   mode,
   agentName,
   targetPath,
+  examplePath,
+  onBrowseTargetPath,
   onCancel,
   onConfirm,
   t,
 }) => {
+  const [editedPath, setEditedPath] = useState(targetPath);
+
+  useEffect(() => {
+    if (open) {
+      setEditedPath(targetPath === "—" ? "" : targetPath);
+    }
+  }, [open, targetPath]);
+
   if (!open) return null;
 
   const isDisconnect = mode === "disconnect";
+  const trimmedPath = editedPath.trim();
+
+  const handleBrowse = async () => {
+    if (!onBrowseTargetPath) return;
+    const picked = await onBrowseTargetPath(trimmedPath || examplePath || "");
+    if (picked) {
+      setEditedPath(picked);
+    }
+  };
 
   return (
     <div
@@ -34,7 +55,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       aria-label={isDisconnect ? t.confirm.disconnectTitle : t.confirm.connectTitle}
     >
       <div
-        className="w-full max-w-[360px] rounded-xl p-4 space-y-3 shadow-2xl"
+        className="w-full max-w-[380px] rounded-xl p-4 space-y-3 shadow-2xl"
         style={{
           backgroundColor: "var(--surface-card)",
           border: "1px solid rgba(70, 69, 85, 0.55)",
@@ -55,19 +76,49 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </h2>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <div className="micro-label" style={{ color: "var(--outline)" }}>
             {t.confirm.targetLabel}
           </div>
-          <div
-            className="font-mono-num text-[11px] break-all rounded-lg p-2.5"
-            style={{
-              backgroundColor: "var(--surface-lowest)",
-              color: "var(--on-surface-variant)",
-            }}
-          >
-            {targetPath}
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={editedPath}
+              onChange={(e) => setEditedPath(e.target.value)}
+              placeholder={examplePath ?? ""}
+              aria-label={t.confirm.targetLabel}
+              className="flex-1 min-w-0 font-mono-num text-[11px] rounded-lg px-2.5 py-2 outline-none"
+              style={{
+                backgroundColor: "var(--surface-lowest)",
+                color: "var(--on-surface)",
+                border: "1px solid rgba(70, 69, 85, 0.55)",
+              }}
+            />
+            {onBrowseTargetPath && (
+              <button
+                type="button"
+                onClick={() => void handleBrowse()}
+                title={t.confirm.browseConfigPath}
+                aria-label={t.confirm.browseConfigPath}
+                className="px-2.5 py-2 rounded-lg font-mono-num text-xs font-semibold shrink-0 transition-colors active:scale-95 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--surface-high)",
+                  color: "var(--on-surface)",
+                  border: "1px solid rgba(70, 69, 85, 0.55)",
+                }}
+              >
+                ...
+              </button>
+            )}
           </div>
+          {examplePath && (
+            <div
+              className="font-mono-num text-[10px] break-all leading-snug"
+              style={{ color: "var(--outline)" }}
+            >
+              {t.confirm.examplePathLabel}: {examplePath}
+            </div>
+          )}
         </div>
 
         {/* Reassuring action / terminal notice */}
@@ -118,8 +169,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </button>
           <button
             type="button"
-            onClick={onConfirm}
-            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all active:scale-95 cursor-pointer"
+            disabled={trimmedPath.length === 0}
+            onClick={() => onConfirm(trimmedPath)}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all active:scale-95 disabled:opacity-45 cursor-pointer"
             style={{
               backgroundColor: isDisconnect
                 ? "var(--error-container)"

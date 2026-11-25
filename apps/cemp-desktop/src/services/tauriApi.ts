@@ -37,6 +37,7 @@ export interface CempBackendApi {
   updateSettings(settings: DesktopSettings): Promise<DesktopSettings>;
   selectWorkspace(workspacePath: string): Promise<DesktopSettings>;
   pickWorkspaceDirectory(defaultPath?: string): Promise<string | null>;
+  pickAgentConfigFile(defaultPath?: string): Promise<string | null>;
   openConfigDir(): Promise<void>;
   openLogDir(): Promise<void>;
   checkForUpdate(): Promise<UpdateCheckResult>;
@@ -82,6 +83,18 @@ export const tauriApi: CempBackendApi = {
       multiple: false,
       defaultPath,
       title: "Select CEMP Engineering Workspace",
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+  pickAgentConfigFile: async (defaultPath?: string) => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      defaultPath,
+      title: "Select Agent MCP Configuration File",
+      filters: [
+        { name: "MCP Config (JSON / TOML)", extensions: ["json", "toml"] },
+      ],
     });
     return typeof selected === "string" ? selected : null;
   },

@@ -2,44 +2,15 @@
 //! Claude Code, OpenAI Codex, Gemini CLI, and OpenCode.
 
 use super::{
-    create_config_backup, find_latest_backup, is_server_running_healthy, read_existing_json_object,
-    write_file_atomic, AgentClientId, AgentClientInfo, AgentConfigValidationReport,
-    AgentConnectionStatus, ConnectAgentResult,
+    create_config_backup, find_cli_binary, find_latest_backup, is_server_running_healthy,
+    read_existing_json_object, write_file_atomic, AgentClientId, AgentClientInfo,
+    AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
 };
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerStatusSnapshot;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-fn command_in_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    #[cfg(windows)]
-    let exts = ["exe", "cmd", "bat", "ps1"];
-    #[cfg(not(windows))]
-    let exts = [""];
-
-    for dir in std::env::split_paths(&path_var) {
-        if exts[0].is_empty() {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        } else {
-            for ext in exts {
-                let candidate = dir.join(format!("{name}.{ext}"));
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-            let exact = dir.join(name);
-            if exact.is_file() {
-                return Some(exact);
-            }
-        }
-    }
-    None
-}
 
 // -----------------------------------------------------------------------------
 // Shared JSON MCP adapter for Claude Code, Gemini CLI, and OpenCode
@@ -61,6 +32,8 @@ fn inspect_json_mcp_client(
     global_path: Option<PathBuf>,
     ws_path: Option<PathBuf>,
     target_path: Option<PathBuf>,
+    example_global_path: Option<PathBuf>,
+    example_ws_path: Option<PathBuf>,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
@@ -179,6 +152,8 @@ fn inspect_json_mcp_client(
         global_config_path: global_path.map(|p| p.to_string_lossy().to_string()),
         workspace_config_path: ws_path.map(|p| p.to_string_lossy().to_string()),
         active_config_path: target_path.map(|p| p.to_string_lossy().to_string()),
+        example_global_config_path: example_global_path.map(|p| p.to_string_lossy().to_string()),
+        example_workspace_config_path: example_ws_path.map(|p| p.to_string_lossy().to_string()),
         active_scope: scope,
         configured,
         configured_server_name,
@@ -402,10 +377,14 @@ pub fn claude_code_config_path(scope: AgentScope, workspace: &Path) -> Option<Pa
 }
 
 fn detect_claude_code() -> (bool, Option<String>) {
-    if let Some(bin) = command_in_path("claude") {
+    if let Some(bin) = find_cli_binary("claude") {
         return (true, Some(bin.to_string_lossy().to_string()));
     }
     if let Some(home) = dirs::home_dir() {
+        let local_cli = home.join(".claude").join("local").join("claude.exe");
+        if local_cli.is_file() {
+            return (true, Some(local_cli.to_string_lossy().to_string()));
+        }
         let cfg = home.join(".claude.json");
         if cfg.is_file() {
             return (true, Some(cfg.to_string_lossy().to_string()));
@@ -415,24 +394,51 @@ fn detect_claude_code() -> (bool, Option<String>) {
             return (true, Some(dir.to_string_lossy().to_string()));
         }
     }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let exe = PathBuf::from(local)
+            .join("Programs")
+            .join("claude-code")
+            .join("claude.exe");
+        if exe.is_file() {
+            return (true, Some(exe.to_string_lossy().to_string()));
+        }
+    }
     (false, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_claude_code(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_claude_code();
+    let default_global = claude_code_config_path(AgentScope::Global, workspace);
+    let default_ws = claude_code_config_path(AgentScope::Workspace, workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => ws_path.clone(),
+    };
     inspect_json_mcp_client(
         &CLAUDE_CODE_SPEC,
         installed,
         install_path,
-        claude_code_config_path(AgentScope::Global, workspace),
-        claude_code_config_path(AgentScope::Workspace, workspace),
-        claude_code_config_path(scope, workspace),
+        global_path,
+        ws_path,
+        target_path,
+        default_global,
+        default_ws,
         scope,
         server_name,
         server_status,
@@ -451,8 +457,11 @@ pub fn connect_claude_code(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = claude_code_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| claude_code_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Claude Code config path".to_string())?;
     let entry = json!({
         "type": "http",
@@ -461,6 +470,10 @@ pub fn connect_claude_code(
             "Authorization": format!("Bearer {bearer_token}")
         }
     });
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
     connect_json_mcp_client(
         &CLAUDE_CODE_SPEC,
         target_path,
@@ -469,7 +482,17 @@ pub fn connect_claude_code(
         overwrite_existing,
         paths,
         logs,
-        || inspect_claude_code(paths, workspace, scope, server_name, server_status),
+        || {
+            inspect_claude_code(
+                paths,
+                workspace,
+                scope,
+                server_name,
+                server_status,
+                global_ov,
+                ws_ov,
+            )
+        },
     )
 }
 
@@ -480,16 +503,33 @@ pub fn disconnect_claude_code(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = claude_code_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| claude_code_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Claude Code config path".to_string())?;
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
     disconnect_json_mcp_client(
         &CLAUDE_CODE_SPEC,
         target_path,
         server_name,
         paths,
         logs,
-        || inspect_claude_code(paths, workspace, scope, server_name, server_status),
+        || {
+            inspect_claude_code(
+                paths,
+                workspace,
+                scope,
+                server_name,
+                server_status,
+                global_ov,
+                ws_ov,
+            )
+        },
     )
 }
 
@@ -529,33 +569,53 @@ pub fn gemini_cli_config_path(scope: AgentScope, workspace: &Path) -> Option<Pat
 }
 
 fn detect_gemini_cli() -> (bool, Option<String>) {
-    if let Some(bin) = command_in_path("gemini") {
+    if let Some(bin) = find_cli_binary("gemini") {
         return (true, Some(bin.to_string_lossy().to_string()));
     }
     if let Some(home) = dirs::home_dir() {
-        let cfg = home.join(".gemini").join("settings.json");
-        if cfg.is_file() {
-            return (true, Some(cfg.to_string_lossy().to_string()));
+        let gemini_dir = home.join(".gemini");
+        for file in ["settings.json", "oauth_creds.json", "google_accounts.json"] {
+            let p = gemini_dir.join(file);
+            if p.is_file() {
+                return (true, Some(p.to_string_lossy().to_string()));
+            }
         }
     }
     (false, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_gemini_cli(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_gemini_cli();
+    let default_global = gemini_cli_config_path(AgentScope::Global, workspace);
+    let default_ws = gemini_cli_config_path(AgentScope::Workspace, workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => ws_path.clone(),
+    };
     inspect_json_mcp_client(
         &GEMINI_CLI_SPEC,
         installed,
         install_path,
-        gemini_cli_config_path(AgentScope::Global, workspace),
-        gemini_cli_config_path(AgentScope::Workspace, workspace),
-        gemini_cli_config_path(scope, workspace),
+        global_path,
+        ws_path,
+        target_path,
+        default_global,
+        default_ws,
         scope,
         server_name,
         server_status,
@@ -574,8 +634,11 @@ pub fn connect_gemini_cli(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = gemini_cli_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| gemini_cli_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Gemini CLI settings.json path".to_string())?;
     let entry = json!({
         "httpUrl": endpoint,
@@ -583,6 +646,10 @@ pub fn connect_gemini_cli(
             "Authorization": format!("Bearer {bearer_token}")
         }
     });
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
     connect_json_mcp_client(
         &GEMINI_CLI_SPEC,
         target_path,
@@ -591,7 +658,17 @@ pub fn connect_gemini_cli(
         overwrite_existing,
         paths,
         logs,
-        || inspect_gemini_cli(paths, workspace, scope, server_name, server_status),
+        || {
+            inspect_gemini_cli(
+                paths,
+                workspace,
+                scope,
+                server_name,
+                server_status,
+                global_ov,
+                ws_ov,
+            )
+        },
     )
 }
 
@@ -602,16 +679,33 @@ pub fn disconnect_gemini_cli(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = gemini_cli_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| gemini_cli_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve Gemini CLI settings.json path".to_string())?;
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
     disconnect_json_mcp_client(
         &GEMINI_CLI_SPEC,
         target_path,
         server_name,
         paths,
         logs,
-        || inspect_gemini_cli(paths, workspace, scope, server_name, server_status),
+        || {
+            inspect_gemini_cli(
+                paths,
+                workspace,
+                scope,
+                server_name,
+                server_status,
+                global_ov,
+                ws_ov,
+            )
+        },
     )
 }
 
@@ -646,6 +740,18 @@ const OPENCODE_SPEC: JsonMcpSpec<'static> = JsonMcpSpec {
 pub fn opencode_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
     match scope {
         AgentScope::Global => {
+            if let Some(custom) = std::env::var_os("OPENCODE_CONFIG") {
+                let p = PathBuf::from(custom);
+                if !p.as_os_str().is_empty() {
+                    return Some(p);
+                }
+            }
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                let p = PathBuf::from(xdg);
+                if !p.as_os_str().is_empty() {
+                    return Some(p.join("opencode").join("opencode.json"));
+                }
+            }
             dirs::home_dir().map(|h| h.join(".config").join("opencode").join("opencode.json"))
         }
         AgentScope::Workspace => Some(workspace.join("opencode.json")),
@@ -653,11 +759,28 @@ pub fn opencode_config_path(scope: AgentScope, workspace: &Path) -> Option<PathB
 }
 
 fn detect_opencode() -> (bool, Option<String>) {
-    if let Some(bin) = command_in_path("opencode") {
+    if let Some(bin) = find_cli_binary("opencode") {
         return (true, Some(bin.to_string_lossy().to_string()));
+    }
+    if let Some(custom) = std::env::var_os("OPENCODE_CONFIG") {
+        let p = PathBuf::from(custom);
+        if p.is_file() {
+            return (true, Some(p.to_string_lossy().to_string()));
+        }
     }
     if let Some(home) = dirs::home_dir() {
         let dir = home.join(".config").join("opencode");
+        if dir.is_dir() {
+            return (true, Some(dir.to_string_lossy().to_string()));
+        }
+        let opencode_home = home.join(".opencode");
+        if opencode_home.is_dir() {
+            return (true, Some(opencode_home.to_string_lossy().to_string()));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join("opencode");
         if dir.is_dir() {
             return (true, Some(dir.to_string_lossy().to_string()));
         }
@@ -665,21 +788,38 @@ fn detect_opencode() -> (bool, Option<String>) {
     (false, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_opencode(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_opencode();
+    let default_global = opencode_config_path(AgentScope::Global, workspace);
+    let default_ws = opencode_config_path(AgentScope::Workspace, workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => ws_path.clone(),
+    };
     inspect_json_mcp_client(
         &OPENCODE_SPEC,
         installed,
         install_path,
-        opencode_config_path(AgentScope::Global, workspace),
-        opencode_config_path(AgentScope::Workspace, workspace),
-        opencode_config_path(scope, workspace),
+        global_path,
+        ws_path,
+        target_path,
+        default_global,
+        default_ws,
         scope,
         server_name,
         server_status,
@@ -698,8 +838,11 @@ pub fn connect_opencode(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = opencode_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| opencode_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve OpenCode opencode.json path".to_string())?;
     let entry = json!({
         "type": "remote",
@@ -709,6 +852,10 @@ pub fn connect_opencode(
             "Authorization": format!("Bearer {bearer_token}")
         }
     });
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
     connect_json_mcp_client(
         &OPENCODE_SPEC,
         target_path,
@@ -717,7 +864,17 @@ pub fn connect_opencode(
         overwrite_existing,
         paths,
         logs,
-        || inspect_opencode(paths, workspace, scope, server_name, server_status),
+        || {
+            inspect_opencode(
+                paths,
+                workspace,
+                scope,
+                server_name,
+                server_status,
+                global_ov,
+                ws_ov,
+            )
+        },
     )
 }
 
@@ -728,16 +885,33 @@ pub fn disconnect_opencode(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = opencode_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| opencode_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve OpenCode opencode.json path".to_string())?;
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
     disconnect_json_mcp_client(
         &OPENCODE_SPEC,
         target_path,
         server_name,
         paths,
         logs,
-        || inspect_opencode(paths, workspace, scope, server_name, server_status),
+        || {
+            inspect_opencode(
+                paths,
+                workspace,
+                scope,
+                server_name,
+                server_status,
+                global_ov,
+                ws_ov,
+            )
+        },
     )
 }
 
@@ -762,14 +936,28 @@ pub fn validate_opencode_config(
 
 pub fn codex_config_path(scope: AgentScope, workspace: &Path) -> Option<PathBuf> {
     match scope {
-        AgentScope::Global => dirs::home_dir().map(|h| h.join(".codex").join("config.toml")),
+        AgentScope::Global => {
+            if let Some(codex_home) = std::env::var_os("CODEX_HOME") {
+                let p = PathBuf::from(codex_home);
+                if !p.as_os_str().is_empty() {
+                    return Some(p.join("config.toml"));
+                }
+            }
+            dirs::home_dir().map(|h| h.join(".codex").join("config.toml"))
+        }
         AgentScope::Workspace => Some(workspace.join(".codex").join("config.toml")),
     }
 }
 
 fn detect_codex() -> (bool, Option<String>) {
-    if let Some(bin) = command_in_path("codex") {
+    if let Some(bin) = find_cli_binary("codex") {
         return (true, Some(bin.to_string_lossy().to_string()));
+    }
+    if let Some(codex_home) = std::env::var_os("CODEX_HOME") {
+        let p = PathBuf::from(codex_home);
+        if p.is_dir() {
+            return (true, Some(p.to_string_lossy().to_string()));
+        }
     }
     if let Some(home) = dirs::home_dir() {
         let dir = home.join(".codex");
@@ -864,17 +1052,29 @@ fn upsert_codex_toml_section(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspect_openai_codex(
     paths: &DesktopPaths,
     workspace: &Path,
     scope: AgentScope,
     server_name: &str,
     server_status: &ServerStatusSnapshot,
+    global_override: Option<&Path>,
+    ws_override: Option<&Path>,
 ) -> AgentClientInfo {
     let (installed, install_path) = detect_codex();
-    let global_path = codex_config_path(AgentScope::Global, workspace);
-    let ws_path = codex_config_path(AgentScope::Workspace, workspace);
-    let target_path = codex_config_path(scope, workspace);
+    let default_global = codex_config_path(AgentScope::Global, workspace);
+    let default_ws = codex_config_path(AgentScope::Workspace, workspace);
+    let global_path = global_override
+        .map(PathBuf::from)
+        .or_else(|| default_global.clone());
+    let ws_path = ws_override
+        .map(PathBuf::from)
+        .or_else(|| default_ws.clone());
+    let target_path = match scope {
+        AgentScope::Global => global_path.clone(),
+        AgentScope::Workspace => ws_path.clone(),
+    };
     let reload_guidance =
         "Start a new OpenAI Codex session so it reads .codex/config.toml and connects to CEMP.";
 
@@ -973,6 +1173,8 @@ pub fn inspect_openai_codex(
         global_config_path: global_path.map(|p| p.to_string_lossy().to_string()),
         workspace_config_path: ws_path.map(|p| p.to_string_lossy().to_string()),
         active_config_path: target_path.map(|p| p.to_string_lossy().to_string()),
+        example_global_config_path: default_global.map(|p| p.to_string_lossy().to_string()),
+        example_workspace_config_path: default_ws.map(|p| p.to_string_lossy().to_string()),
         active_scope: scope,
         configured,
         configured_server_name,
@@ -999,8 +1201,11 @@ pub fn connect_openai_codex(
     overwrite_existing: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = codex_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| codex_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve OpenAI Codex config.toml path".to_string())?;
     let existing = if target_path.is_file() {
         fs::read_to_string(&target_path)
@@ -1032,7 +1237,19 @@ pub fn connect_openai_codex(
         Some(format!("backup_id={}", backup.backup_id)),
     );
 
-    let client = inspect_openai_codex(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_openai_codex(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,
@@ -1054,8 +1271,11 @@ pub fn disconnect_openai_codex(
     server_name: &str,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
+    override_path: Option<&Path>,
 ) -> Result<ConnectAgentResult, String> {
-    let target_path = codex_config_path(scope, workspace)
+    let target_path = override_path
+        .map(PathBuf::from)
+        .or_else(|| codex_config_path(scope, workspace))
         .ok_or_else(|| "Unable to resolve OpenAI Codex config.toml path".to_string())?;
     let existing = if target_path.is_file() {
         fs::read_to_string(&target_path)
@@ -1080,7 +1300,19 @@ pub fn disconnect_openai_codex(
         &format!("Removed '{server_name}' from {}", target_path.display()),
         None,
     );
-    let client = inspect_openai_codex(paths, workspace, scope, server_name, server_status);
+    let (global_ov, ws_ov) = match scope {
+        AgentScope::Global => (override_path, None),
+        AgentScope::Workspace => (None, override_path),
+    };
+    let client = inspect_openai_codex(
+        paths,
+        workspace,
+        scope,
+        server_name,
+        server_status,
+        global_ov,
+        ws_ov,
+    );
     Ok(ConnectAgentResult {
         client,
         backup,

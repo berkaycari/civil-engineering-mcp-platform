@@ -366,6 +366,26 @@ pub async fn connect_agent(
         &token,
         &state.logs,
     )?;
+
+    if let Some(custom_path) =
+        agents::validate_config_path_override(request.config_path_override.as_deref())?
+    {
+        let ws = PathBuf::from(&request.workspace_path);
+        let default_path = agents::default_config_path_for(request.client_id, request.scope, &ws);
+        let key =
+            crate::state::agent_config_override_key(request.client_id.as_str(), request.scope);
+        let mut settings_guard = state.settings.write().await;
+        let is_default = default_path.as_ref().is_some_and(|d| d == &custom_path);
+        if is_default {
+            settings_guard.agent_config_paths.remove(&key);
+        } else {
+            settings_guard
+                .agent_config_paths
+                .insert(key, custom_path.to_string_lossy().to_string());
+        }
+        let _ = crate::state::save_settings_atomic(&state.paths.settings_file, &settings_guard);
+    }
+
     use tauri::Emitter;
     let _ = app.emit("cemp://agent-changed", &result.client);
     Ok(result)
