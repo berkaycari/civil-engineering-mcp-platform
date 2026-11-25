@@ -16,6 +16,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Configures `std::process::Command` prior to spawn so the child leads an isolated
 /// process tree where supported by the host OS.
 pub fn prepare_std_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        // Supervised processes use pipes for I/O and a Job Object for lifetime.
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -32,7 +41,7 @@ pub fn prepare_std_command(cmd: &mut Command) {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = cmd;
     }

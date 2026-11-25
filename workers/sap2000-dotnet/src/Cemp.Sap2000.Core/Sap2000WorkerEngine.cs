@@ -350,6 +350,7 @@ public sealed class Sap2000WorkerEngine
         }
         catch (Exception ex)
         {
+            Console.Error.WriteLine($"SAP2000 worker operation '{capId}' failed: {ex}");
             if (tracked is not null)
             {
                 tracked.State = "failed";

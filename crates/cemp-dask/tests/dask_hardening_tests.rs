@@ -114,6 +114,22 @@ fn sample_synthetic_dask_json() -> &'static str {
 }
 
 #[test]
+fn design_relations_accept_dask_versioned_records_and_reject_unknown_versions() {
+    let mut source: serde_json::Value = serde_json::from_str(sample_synthetic_dask_json()).unwrap();
+    let legacy: DaskModel = serde_json::from_value(source.clone()).unwrap();
+    let records = source["designRelations"].take();
+    source["designRelations"] = serde_json::json!({"schemaVersion": 1, "records": records});
+    let versioned: DaskModel = serde_json::from_value(source.clone()).unwrap();
+    assert_eq!(versioned.design_relations, legacy.design_relations);
+
+    source["designRelations"]["schemaVersion"] = serde_json::json!(2);
+    let error = serde_json::from_value::<DaskModel>(source).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("unsupported designRelations schemaVersion 2"));
+}
+
+#[test]
 fn reconciliation_and_calibration_fail_closed_without_measured_provenance() {
     let model: DaskModel = serde_json::from_str(sample_synthetic_dask_json()).unwrap();
     let rec =

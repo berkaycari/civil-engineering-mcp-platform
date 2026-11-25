@@ -249,7 +249,9 @@ public static class Sap2000AssemblyLoader
         }
         catch (TargetInvocationException tie) when (tie.InnerException is not null)
         {
-            throw tie.InnerException;
+            throw new InvalidOperationException(
+                $"CSI OAPI call '{interfaceType.Name}.{methodName}' failed: {tie.InnerException.Message}",
+                tie.InnerException);
         }
     }
 

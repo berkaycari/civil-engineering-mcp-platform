@@ -511,6 +511,39 @@ pub struct DaskDesignRelation {
     pub extra_fields: BTreeMap<String, Value>,
 }
 
+fn deserialize_design_relations<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<DaskDesignRelation>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct VersionedRelations {
+        schema_version: u32,
+        records: Vec<DaskDesignRelation>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Relations {
+        Legacy(Vec<DaskDesignRelation>),
+        Versioned(VersionedRelations),
+    }
+
+    match Option::<Relations>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Relations::Legacy(records)) => Ok(Some(records)),
+        Some(Relations::Versioned(versioned)) if versioned.schema_version == 1 => {
+            Ok(Some(versioned.records))
+        }
+        Some(Relations::Versioned(versioned)) => Err(serde::de::Error::custom(format!(
+            "unsupported designRelations schemaVersion {}",
+            versioned.schema_version
+        ))),
+    }
+}
+
 /// Raw parsed DASK `engineering-v1` model covering schema versions `1.0.0` through `1.4.0`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -552,7 +585,7 @@ pub struct DaskModel {
     pub geometry_details: Option<DaskGeometryDetails>,
     #[serde(default)]
     pub drawing: Option<DaskDrawing>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_design_relations")]
     pub design_relations: Option<Vec<DaskDesignRelation>>,
     #[serde(flatten)]
     pub extra_fields: BTreeMap<String, Value>,

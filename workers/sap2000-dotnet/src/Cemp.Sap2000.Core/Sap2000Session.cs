@@ -289,7 +289,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                             sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj);
                             if (sapModel is not null)
                             {
-                                var infoArgs = new object?[] { null, null, null };
+                                var infoArgs = new object?[] { "", "", "" };
                                 if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int rc && rc == 0)
                                 {
                                     programLevel = (infoArgs[2] as string)?.Trim();
@@ -470,7 +470,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetPresentUnits", unitsVal);
             }
 
-            var infoArgs = new object?[] { null, null, null };
+            var infoArgs = new object?[] { "", "", "" };
             string? programName = null;
             string? programVersion = null;
             string? programLevel = null;
@@ -672,7 +672,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj)
                     ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
 
-                var infoArgs = new object?[] { null, null, null };
+                var infoArgs = new object?[] { "", "", "" };
                 string? programVersion = null;
                 if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
                 {
@@ -749,7 +749,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     _ownedModelSha = sdbShaBefore;
                 }
 
-                var infoArgs = new object?[] { null, null, null };
+                var infoArgs = new object?[] { "", "", "" };
                 string? programVersion = null;
                 if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
                 {
@@ -900,11 +900,20 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         var fileObj = binding.SapModelInterface.GetProperty("File")?.GetValue(sapModel)
             ?? throw new InvalidOperationException("cSapModel.File returned null.");
 
-        var infoArgs = new object?[] { null, null, null };
-        string? programVersion = null;
-        if (Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs) is int infoRc && infoRc == 0)
+        var infoArgs = new object?[] { "", "", "" };
+        string? programVersion = exeVersion;
+        try
         {
-            programVersion = (infoArgs[1] as string)?.Trim();
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "GetProgramInfo", infoArgs);
+            if (infoArgs[1] is string reportedVersion && !string.IsNullOrWhiteSpace(reportedVersion))
+            {
+                programVersion = reportedVersion.Trim();
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Program metadata is advisory for model saving. The host version was verified above.
+            Console.Error.WriteLine($"SAP2000 model apply metadata warning: {ex.Message}");
         }
 
         var res = Sap2000ModelBuilder.BuildAndSave(
