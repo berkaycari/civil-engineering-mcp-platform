@@ -387,6 +387,7 @@ pub struct Sap2000RawMaterial {
     pub g: Option<f64>,
     #[serde(default)]
     pub e_ortho: Option<[f64; 3]>,
+    /// CSI U12, U13 and U23 use the second-direction modulus in compliance.
     #[serde(default)]
     pub nu_ortho: Option<[f64; 3]>,
     #[serde(default)]
@@ -695,6 +696,13 @@ pub fn map_sap2000_snapshot_to_extended_model(
             let nuo = m
                 .nu_ortho
                 .ok_or_else(|| format!("Orthotropic material '{}' missing nu_ortho", m.name))?;
+            // Preserve compliance when translating from CSI -Uij/Ej to SI -nuij/Ei.
+            let nu12 =
+                FiniteFactor::try_new(nuo[0] * (eo[0] / eo[1])).map_err(|e| e.to_string())?;
+            let nu13 =
+                FiniteFactor::try_new(nuo[1] * (eo[0] / eo[2])).map_err(|e| e.to_string())?;
+            let nu23 =
+                FiniteFactor::try_new(nuo[2] * (eo[1] / eo[2])).map_err(|e| e.to_string())?;
             let go = m
                 .g_ortho
                 .ok_or_else(|| format!("Orthotropic material '{}' missing g_ortho", m.name))?;
@@ -712,9 +720,9 @@ pub fn map_sap2000_snapshot_to_extended_model(
                 g12: StressPa::new(go[0] * f.stress_to_pa),
                 g13: Some(StressPa::new(go[1] * f.stress_to_pa)),
                 g23: Some(StressPa::new(go[2] * f.stress_to_pa)),
-                nu12: FiniteFactor::try_new(nuo[0]).map_err(|e| e.to_string())?,
-                nu13: Some(FiniteFactor::try_new(nuo[1]).map_err(|e| e.to_string())?),
-                nu23: Some(FiniteFactor::try_new(nuo[2]).map_err(|e| e.to_string())?),
+                nu12,
+                nu13: Some(nu13),
+                nu23: Some(nu23),
                 unit_weight: SpecificWeightNM3::new(effective_gamma),
                 density: (rho_si > 0.0 && rho_si.is_finite()).then(|| DensityKgM3::new(rho_si)),
                 fiber_axis_convention: Default::default(),
@@ -2246,6 +2254,13 @@ pub fn build_sap2000_model_build_spec(
                 om.name, om.id
             )
         })?;
+        let [e1, e2, e3] = [om.e1.value(), om.e2.value(), e3.value()];
+        // CSI Analysis Reference Manual, Orthotropic Materials, Eq. 3.
+        let csi_poisson = [
+            om.nu12.value() * (e2 / e1),
+            nu13.value() * (e3 / e1),
+            nu23.value() * (e3 / e2),
+        ];
         ortho_names.insert(om.id, mname.clone());
         materials.push(Sap2000RawMaterial {
             name: mname,
@@ -2260,8 +2275,8 @@ pub fn build_sap2000_model_build_spec(
             nu: None,
             alpha: None,
             g: None,
-            e_ortho: Some([om.e1.value(), om.e2.value(), e3.value()]),
-            nu_ortho: Some([om.nu12.value(), nu13.value(), nu23.value()]),
+            e_ortho: Some([e1, e2, e3]),
+            nu_ortho: Some(csi_poisson),
             alpha_ortho: None,
             g_ortho: Some([om.g12.value(), g13.value(), g23.value()]),
         });
@@ -2931,7 +2946,7 @@ mod tests {
                     alpha: None,
                     g: None,
                     e_ortho: Some([3.0e6, 1.5e5, 1.5e5]),
-                    nu_ortho: Some([0.3, 0.3, 0.2]),
+                    nu_ortho: Some([0.015, 0.015, 0.2]),
                     alpha_ortho: Some([0.0; 3]),
                     g_ortho: Some([2.0e5, 1.5e5, 1.5e5]),
                 },
@@ -3004,6 +3019,21 @@ mod tests {
         assert_eq!(mapped.extended_model.base.members.len(), 1);
         assert_eq!(mapped.extended_model.base.member_hinges.len(), 1);
         assert_eq!(mapped.extended_model.orthotropic_materials.len(), 1);
+        let ortho = &mapped.extended_model.orthotropic_materials[0];
+        assert!((ortho.nu12.value() - 0.3).abs() < 1e-12);
+        assert!((ortho.nu13.unwrap().value() - 0.3).abs() < 1e-12);
+        assert!((ortho.nu23.unwrap().value() - 0.2).abs() < 1e-12);
+        let build = build_sap2000_model_build_spec(&mapped.extended_model, vec![]).unwrap();
+        let poisson = build
+            .materials
+            .iter()
+            .find(|m| m.name == "BALSA")
+            .unwrap()
+            .nu_ortho
+            .unwrap();
+        for (actual, expected) in poisson.into_iter().zip([0.015, 0.015, 0.2]) {
+            assert!((actual - expected).abs() < 1e-12);
+        }
         assert_eq!(mapped.extended_model.surfaces.len(), 1);
         assert_eq!(
             mapped.extended_model.base.cross_sections[0]
