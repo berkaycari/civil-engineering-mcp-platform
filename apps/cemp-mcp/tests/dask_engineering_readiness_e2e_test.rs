@@ -223,13 +223,19 @@ fn minimal_readback_fixture() -> (
         joints: spec.joints.clone(),
         frames: spec.frames.clone(),
         areas: spec.areas.clone(),
+        links: Vec::new(),
         materials: spec.materials.clone(),
         frame_sections: spec.frame_sections.clone(),
         area_sections: spec.area_sections.clone(),
+        link_properties: Vec::new(),
+        diaphragm_groups: Vec::new(),
         load_patterns: spec.load_patterns.clone(),
         load_cases: Vec::new(),
         load_combos: Vec::new(),
         mass_sources: spec.mass_sources.clone(),
+        th_functions: Vec::new(),
+        th_case_details: Vec::new(),
+        rs_case_details: Vec::new(),
         database_tables_cross_check: None,
         unsupported_notices: Vec::new(),
     };
@@ -327,6 +333,8 @@ fn readback_accepts_exact_orthotropic_and_mass_match_and_rejects_mismatches() {
         nu_ortho: None,
         alpha_ortho: None,
         g_ortho: None,
+        is_referenced: None,
+        assigned_element_count: None,
     });
     verify_sap2000_model_readback_against_spec(&with_builtin_mat, &spec, 1.0e-6)
         .expect("extra built-in catalog material tolerated cleanly");
@@ -780,6 +788,10 @@ async fn live_sap2000_connected_orthotropic_balsa_scratch_closed_loop() {
             project_revision: Some(proj.revision),
             name_map: None,
             target_group: Some("ROOF_MON".to_string()),
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: false,
         },
     )
@@ -1038,6 +1050,10 @@ async fn live_sap2000_orgu_avlu_r05_isolated_readback_and_modal_diagnostic() {
             project_revision: Some(proj.revision),
             name_map: None,
             target_group: Some("DASK_ROOF_MON".to_string()),
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: false,
         },
     )

@@ -381,6 +381,7 @@ fn sap6_offline_dask_th_kpi_and_placeholder_blocks_level7() {
             sum_rz: 0.0,
         }],
         mode_shape_rows: Vec::new(),
+        link_force_rows: Vec::new(),
         joint_acc_abs_rows: vec![
             Sap2000RawJointAccAbsRow {
                 joint_name: "2".to_string(),
@@ -557,6 +558,10 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
                 project_revision: Some(1),
                 name_map: None,
                 target_group: Some("DASK_ROOF_MONITOR".to_string()),
+                detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+                raw_output_path: None,
+                top_critical_count: 10,
+                tower_definitions: Vec::new(),
                 allow_mock_host: false,
             },
         )
@@ -984,6 +989,10 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
                 project_revision: Some(proj.revision),
                 name_map: None,
                 target_group: Some("DASK_ROOF_MONITOR".to_string()),
+                detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+                raw_output_path: None,
+                top_critical_count: 10,
+                tower_definitions: Vec::new(),
                 allow_mock_host: false,
             },
         )
@@ -1165,6 +1174,10 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
                 project_revision: Some(proj.revision),
                 name_map: None,
                 target_group: Some("DASK_ROOF_MONITOR".to_string()),
+                detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+                raw_output_path: None,
+                top_critical_count: 10,
+                tower_definitions: Vec::new(),
                 allow_mock_host: false,
             },
         )

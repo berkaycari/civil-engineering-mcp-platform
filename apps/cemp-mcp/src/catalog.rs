@@ -3378,7 +3378,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_sap2000_analysis_provenance"),
-        summary: "Extract typed CSI SAP2000 static & modal results into validated SI StructuralResultBundle and StructuralDynamicResultBundle with DatabaseTables cross-check.",
+        summary: "Extract typed CSI SAP2000 results into SI bundles or UI-ready compact 5-section summaries (`detail_level: summary|envelope|full`) with atomic raw disk streaming for large models.",
         preconditions: &["Refuses unlocked or stale .sdb models; never claims `EngineeringChecked` on mock data (`is_mock_data=true`)."],
         tags: &["sap2000", "results", "extract", "displacements", "forces", "modal"],
         operations: op_list("cemp_sap2000_results_extract", ToolRiskClass::ReadOnly, &[

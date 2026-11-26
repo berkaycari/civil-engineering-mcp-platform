@@ -1957,7 +1957,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_sap2000_results_extract",
-        description = "Extract typed CSI SAP2000 static & modal results into validated SI StructuralResultBundle and StructuralDynamicResultBundle with DatabaseTables cross-check and stale-model protection."
+        description = "Extract typed CSI SAP2000 results into SI bundles or UI-ready compact 5-section summaries (`detail_level: summary|envelope|full`) with atomic raw JSON disk streaming and stale-model protection."
     )]
     pub async fn cemp_sap2000_results_extract(
         &self,

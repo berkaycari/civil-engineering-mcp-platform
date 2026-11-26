@@ -127,6 +127,10 @@ pub struct Sap2000ResultsPreviewParams {
     pub allow_mock_host: bool,
 }
 
+fn default_top_critical_count() -> usize {
+    10
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sap2000ResultsExtractParams {
@@ -154,7 +158,34 @@ pub struct Sap2000ResultsExtractParams {
     #[serde(default)]
     pub target_group: Option<String>,
     #[serde(default)]
+    pub detail_level: cemp_structural::Sap2000ResultsDetailLevel,
+    #[serde(default)]
+    pub raw_output_path: Option<String>,
+    #[serde(default = "default_top_critical_count")]
+    pub top_critical_count: usize,
+    #[serde(default)]
+    pub tower_definitions: Vec<cemp_structural::Sap2000TowerEnvelopeSpec>,
+    #[serde(default)]
     pub allow_mock_host: bool,
+}
+
+fn normalize_resolved_path(path: &Path) -> String {
+    cemp_structural::normalize_sap2000_model_path(&path.to_string_lossy())
+}
+
+fn normalize_response_model_file(val: &mut Value) {
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(mf) = obj
+            .get("model_file")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+        {
+            obj.insert(
+                "model_file".to_string(),
+                json!(cemp_structural::normalize_sap2000_model_path(&mf)),
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -338,9 +369,9 @@ pub async fn handle_sap2000_model_inspect_with_slot(
         let safe =
             cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
                 .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
-        safe.to_string_lossy().to_string()
+        normalize_resolved_path(&safe)
     } else {
-        params.model_file.clone()
+        cemp_structural::normalize_sap2000_model_path(&params.model_file)
     };
     let mut raw = run_sap2000_capability_ext(
         workspace,
@@ -360,12 +391,49 @@ pub async fn handle_sap2000_model_inspect_with_slot(
         }),
     )
     .await?;
+    normalize_response_model_file(&mut raw);
 
     if params.include_model_data {
         if let Some(snapshot_val) = raw.get("model_snapshot").cloned().filter(|v| !v.is_null()) {
             let snapshot: cemp_structural::Sap2000RawModelSnapshot =
                 serde_json::from_value(snapshot_val)
                     .map_err(|e| format!("Failed to deserialize SAP2000 model_snapshot: {e}"))?;
+            let summary_joints = raw["joint_count"].as_u64().map(|v| v as usize);
+            let summary_frames = raw["frame_count"].as_u64().map(|v| v as usize);
+            let summary_areas = raw["area_count"].as_u64().map(|v| v as usize);
+            let summary_links = raw
+                .get("link_count")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let summary_restraints = raw
+                .get("restraint_count")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let snap_restraints = snapshot
+                .joints
+                .iter()
+                .filter(|j| j.restraint.iter().any(|&r| r))
+                .count();
+            if summary_joints != Some(snapshot.joints.len())
+                || summary_frames != Some(snapshot.frames.len())
+                || summary_areas != Some(snapshot.areas.len())
+                || summary_links.is_some_and(|l| l != snapshot.links.len())
+                || summary_restraints.is_some_and(|r| r != snap_restraints)
+            {
+                return Err(format!(
+                    "SAP2000_INSPECT_COUNT_MISMATCH: summary ({:?}/{:?}/{:?}/{:?}/{:?}) disagrees with model_snapshot ({}/{}/{}/{}/{}).",
+                    summary_joints,
+                    summary_frames,
+                    summary_areas,
+                    summary_links,
+                    summary_restraints,
+                    snapshot.joints.len(),
+                    snapshot.frames.len(),
+                    snapshot.areas.len(),
+                    snapshot.links.len(),
+                    snap_restraints
+                ));
+            }
             let model_file_name = raw
                 .get("model_file")
                 .and_then(|v| v.as_str())
@@ -402,6 +470,11 @@ pub async fn handle_sap2000_model_inspect_with_slot(
                 obj.insert(
                     "unsupported_entities".to_string(),
                     serde_json::to_value(&mapped.unsupported_entities)
+                        .map_err(|e| e.to_string())?,
+                );
+                obj.insert(
+                    "unmatched_unused_defaults".to_string(),
+                    serde_json::to_value(&mapped.unmatched_unused_defaults)
                         .map_err(|e| e.to_string())?,
                 );
                 if let Some(cross_check) = &mapped.database_tables_cross_check {
@@ -457,9 +530,12 @@ pub async fn handle_sap2000_analysis_preview_with_slot(
             cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
                 .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
         let sha = compute_file_sha256_hex(&safe)?;
-        (safe.to_string_lossy().to_string(), Some(sha))
+        (normalize_resolved_path(&safe), Some(sha))
     } else {
-        (params.model_file.clone(), None)
+        (
+            cemp_structural::normalize_sap2000_model_path(&params.model_file),
+            None,
+        )
     };
 
     let mut raw = run_sap2000_capability_ext(
@@ -512,9 +588,12 @@ pub async fn handle_sap2000_analysis_run_with_slot(
             cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
                 .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
         let sha = compute_file_sha256_hex(&safe)?;
-        (safe.to_string_lossy().to_string(), Some(sha))
+        (normalize_resolved_path(&safe), Some(sha))
     } else {
-        (params.model_file.clone(), None)
+        (
+            cemp_structural::normalize_sap2000_model_path(&params.model_file),
+            None,
+        )
     };
 
     let plan_hash = compute_analysis_plan_hash(
@@ -648,12 +727,32 @@ pub async fn handle_sap2000_analysis_run_with_slot(
         executed_at_utc: None,
     };
 
+    normalize_response_model_file(&mut raw);
+    let fallback_log = if raw.get("log_summary").is_none_or(|v| v.is_null()) {
+        cemp_structural::parse_sap2000_solver_log_file(&resolved_model_file)
+    } else {
+        None
+    };
     if let Some(obj) = raw.as_object_mut() {
         obj.insert("analysis_plan_hash".to_string(), json!(plan_hash));
         obj.insert(
             "solver_execution_evidence".to_string(),
             serde_json::to_value(&evidence).map_err(|e| e.to_string())?,
         );
+        if let Some(ref ls) = fallback_log {
+            if let Some(ref lf) = ls.log_file {
+                obj.entry("log_file".to_string())
+                    .or_insert_with(|| json!(lf));
+            }
+            if let Some(ref lsha) = ls.log_sha256 {
+                obj.entry("log_sha256".to_string())
+                    .or_insert_with(|| json!(lsha));
+            }
+            obj.insert(
+                "log_summary".to_string(),
+                serde_json::to_value(ls).map_err(|e| e.to_string())?,
+            );
+        }
     }
 
     Ok(raw)
@@ -668,9 +767,9 @@ pub async fn handle_sap2000_analysis_reconcile_with_slot(
         let safe =
             cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
                 .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
-        safe.to_string_lossy().to_string()
+        normalize_resolved_path(&safe)
     } else {
-        params.model_file.clone()
+        cemp_structural::normalize_sap2000_model_path(&params.model_file)
     };
 
     let mut raw = run_sap2000_capability_ext(
@@ -688,6 +787,7 @@ pub async fn handle_sap2000_analysis_reconcile_with_slot(
         }),
     )
     .await?;
+    normalize_response_model_file(&mut raw);
 
     let outcome = raw["reconciled_outcome"]
         .as_str()
@@ -725,12 +825,12 @@ pub async fn handle_sap2000_results_preview_with_slot(
         let safe =
             cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
                 .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
-        safe.to_string_lossy().to_string()
+        normalize_resolved_path(&safe)
     } else {
-        params.model_file.clone()
+        cemp_structural::normalize_sap2000_model_path(&params.model_file)
     };
 
-    run_sap2000_capability_ext(
+    let mut preview_raw = run_sap2000_capability_ext(
         workspace,
         slot,
         params.allow_mock_host,
@@ -748,7 +848,9 @@ pub async fn handle_sap2000_results_preview_with_slot(
             "dry_run": true,
         }),
     )
-    .await
+    .await?;
+    normalize_response_model_file(&mut preview_raw);
+    Ok(preview_raw)
 }
 
 pub async fn handle_sap2000_results_extract_with_slot(
@@ -766,9 +868,18 @@ pub async fn handle_sap2000_results_extract_with_slot(
         let safe =
             cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.model_file)
                 .map_err(|e| format!("Invalid SAP2000 model_file '{}': {e}", params.model_file))?;
-        safe.to_string_lossy().to_string()
+        normalize_resolved_path(&safe)
     } else {
-        params.model_file.clone()
+        cemp_structural::normalize_sap2000_model_path(&params.model_file)
+    };
+
+    let resolved_raw_output_path = match &params.raw_output_path {
+        Some(rel) => {
+            let safe = cemp_project::manifest::resolve_safe_workspace_path(workspace, rel)
+                .map_err(|e| format!("Invalid raw_output_path '{rel}': {e}"))?;
+            Some(normalize_resolved_path(&safe))
+        }
+        None => None,
     };
 
     let expected_sha = params.expected_sdb_sha256.clone().or_else(|| {
@@ -777,6 +888,12 @@ pub async fn handle_sap2000_results_extract_with_slot(
             .flatten()
             .and_then(|r| r.sdb_sha256_after)
     });
+
+    let detail_str = match params.detail_level {
+        cemp_structural::Sap2000ResultsDetailLevel::Summary => "summary",
+        cemp_structural::Sap2000ResultsDetailLevel::Envelope => "envelope",
+        cemp_structural::Sap2000ResultsDetailLevel::Full => "full",
+    };
 
     let mut raw = run_sap2000_capability_ext(
         workspace,
@@ -796,124 +913,210 @@ pub async fn handle_sap2000_results_extract_with_slot(
             "include_database_tables_cross_check": params.include_database_tables_cross_check,
             "expected_sdb_sha256": expected_sha,
             "target_group": params.target_group,
+            "detail_level": detail_str,
+            "raw_output_path": resolved_raw_output_path,
+            "top_critical_count": params.top_critical_count,
+            "tower_definitions": params.tower_definitions,
             "dry_run": false,
         }),
     )
     .await?;
+    normalize_response_model_file(&mut raw);
 
-    let raw_snapshot = cemp_structural::Sap2000RawResultsSnapshot {
-        model_file: raw["model_file"]
-            .as_str()
-            .unwrap_or(&params.model_file)
-            .to_string(),
-        present_eunits_code: raw["present_eunits_code"]
-            .as_i64()
-            .unwrap_or(params.unit_preset.sap2000_eunits_code() as i64)
-            as i32,
-        program_version: raw["program_version"].as_str().map(ToString::to_string),
-        oapi_version: raw["oapi_version"].as_f64(),
-        joint_displ_rows: serde_json::from_value(
-            raw.get("joint_displ_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid joint_displ_rows: {e}"))?,
-        joint_react_rows: serde_json::from_value(
-            raw.get("joint_react_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid joint_react_rows: {e}"))?,
-        base_react_rows: serde_json::from_value(
-            raw.get("base_react_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid base_react_rows: {e}"))?,
-        frame_force_rows: serde_json::from_value(
-            raw.get("frame_force_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid frame_force_rows: {e}"))?,
-        area_force_rows: serde_json::from_value(
-            raw.get("area_force_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid area_force_rows: {e}"))?,
-        modal_period_rows: serde_json::from_value(
-            raw.get("modal_period_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid modal_period_rows: {e}"))?,
-        mode_shape_rows: serde_json::from_value(
-            raw.get("mode_shape_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid mode_shape_rows: {e}"))?,
-        joint_acc_abs_rows: serde_json::from_value(
-            raw.get("joint_acc_abs_rows")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| format!("Invalid joint_acc_abs_rows: {e}"))?,
-    };
-
+    let offloaded_to_disk = raw.get("raw_output_file").is_some_and(|v| !v.is_null());
+    let has_inline_raw_rows = raw.get("joint_displ_rows").is_some_and(|v| v.is_array());
     let model_sha = raw["sdb_sha256"].as_str().map(ToString::to_string);
-    let mapped = cemp_structural::map_sap2000_results_to_bundles(
-        &raw_snapshot,
-        params.name_map.as_ref(),
-        params.project_id.clone(),
-        params.project_revision,
-        model_sha,
-    )?;
 
-    let mut effective_bundle_sha = mapped.result_bundle_sha256.clone();
-    if let Some(ref out_rel) = params.output_bundle_path {
-        let out_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
-            .map_err(|e| format!("Invalid output_bundle_path '{}': {e}", out_rel))?;
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if has_inline_raw_rows
+        && params.detail_level == cemp_structural::Sap2000ResultsDetailLevel::Full
+        && !offloaded_to_disk
+    {
+        let raw_snapshot = cemp_structural::Sap2000RawResultsSnapshot {
+            model_file: raw["model_file"]
+                .as_str()
+                .map(cemp_structural::normalize_sap2000_model_path)
+                .unwrap_or_else(|| resolved_model_file.clone()),
+            present_eunits_code: raw["present_eunits_code"]
+                .as_i64()
+                .unwrap_or(params.unit_preset.sap2000_eunits_code() as i64)
+                as i32,
+            program_version: raw["program_version"].as_str().map(ToString::to_string),
+            oapi_version: raw["oapi_version"].as_f64(),
+            joint_displ_rows: serde_json::from_value(
+                raw.get("joint_displ_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid joint_displ_rows: {e}"))?,
+            joint_react_rows: serde_json::from_value(
+                raw.get("joint_react_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid joint_react_rows: {e}"))?,
+            base_react_rows: serde_json::from_value(
+                raw.get("base_react_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid base_react_rows: {e}"))?,
+            frame_force_rows: serde_json::from_value(
+                raw.get("frame_force_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid frame_force_rows: {e}"))?,
+            area_force_rows: serde_json::from_value(
+                raw.get("area_force_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid area_force_rows: {e}"))?,
+            link_force_rows: serde_json::from_value(
+                raw.get("link_force_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid link_force_rows: {e}"))?,
+            modal_period_rows: serde_json::from_value(
+                raw.get("modal_period_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid modal_period_rows: {e}"))?,
+            mode_shape_rows: serde_json::from_value(
+                raw.get("mode_shape_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid mode_shape_rows: {e}"))?,
+            joint_acc_abs_rows: serde_json::from_value(
+                raw.get("joint_acc_abs_rows")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| format!("Invalid joint_acc_abs_rows: {e}"))?,
+        };
+
+        let mapped = cemp_structural::map_sap2000_results_to_bundles(
+            &raw_snapshot,
+            params.name_map.as_ref(),
+            params.project_id.clone(),
+            params.project_revision,
+            model_sha.clone(),
+        )?;
+
+        let mut effective_bundle_sha = mapped.result_bundle_sha256.clone();
+        if let Some(ref out_rel) = params.output_bundle_path {
+            let out_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
+                .map_err(|e| format!("Invalid output_bundle_path '{}': {e}", out_rel))?;
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let bytes =
+                serde_json::to_vec_pretty(&mapped.result_bundle).map_err(|e| e.to_string())?;
+            cemp_project::write_file_atomically(&out_path, &bytes)
+                .map_err(|e| format!("Failed to persist SAP2000 result bundle: {e}"))?;
+            let persisted: cemp_structural::StructuralResultBundle =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            effective_bundle_sha = persisted
+                .canonical_sha256()
+                .map_err(|e| format!("Failed to compute persisted bundle SHA-256: {e}"))?;
         }
-        let bytes = serde_json::to_vec_pretty(&mapped.result_bundle).map_err(|e| e.to_string())?;
-        cemp_project::write_file_atomically(&out_path, &bytes)
-            .map_err(|e| format!("Failed to persist SAP2000 result bundle: {e}"))?;
-        let persisted: cemp_structural::StructuralResultBundle =
-            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        effective_bundle_sha = persisted
-            .canonical_sha256()
-            .map_err(|e| format!("Failed to compute persisted bundle SHA-256: {e}"))?;
-    }
 
-    if let Some(obj) = raw.as_object_mut() {
-        obj.insert(
-            "result_bundle".to_string(),
-            serde_json::to_value(&mapped.result_bundle).map_err(|e| e.to_string())?,
-        );
-        obj.insert(
-            "result_bundle_sha256".to_string(),
-            json!(effective_bundle_sha),
-        );
-        if let Some(dyn_bundle) = &mapped.dynamic_result_bundle {
+        let summary_missing = raw.get("analysis_summary").is_none_or(|v| v.is_null());
+        let rust_summary = if summary_missing {
+            Some(cemp_structural::build_sap2000_compact_analysis_summary(
+                &raw_snapshot,
+                &cemp_structural::Sap2000SummaryInputContext {
+                    sdb_sha256: model_sha,
+                    detail_level: params.detail_level,
+                    log_summary: cemp_structural::parse_sap2000_solver_log_file(
+                        &resolved_model_file,
+                    ),
+                    top_critical_count: params.top_critical_count,
+                    ..Default::default()
+                },
+            )?)
+        } else {
+            None
+        };
+
+        if let Some(obj) = raw.as_object_mut() {
             obj.insert(
-                "dynamic_result_bundle".to_string(),
-                serde_json::to_value(dyn_bundle).map_err(|e| e.to_string())?,
+                "result_bundle".to_string(),
+                serde_json::to_value(&mapped.result_bundle).map_err(|e| e.to_string())?,
             );
+            obj.insert(
+                "result_bundle_sha256".to_string(),
+                json!(effective_bundle_sha),
+            );
+            if let Some(dyn_bundle) = &mapped.dynamic_result_bundle {
+                obj.insert(
+                    "dynamic_result_bundle".to_string(),
+                    serde_json::to_value(dyn_bundle).map_err(|e| e.to_string())?,
+                );
+            }
+            if let Some(dyn_sha) = &mapped.dynamic_result_bundle_sha256 {
+                obj.insert("dynamic_result_bundle_sha256".to_string(), json!(dyn_sha));
+            }
+            obj.insert(
+                "reaction_convention".to_string(),
+                serde_json::to_value(mapped.reaction_convention).map_err(|e| e.to_string())?,
+            );
+            obj.insert(
+                "base_reactions_si".to_string(),
+                serde_json::to_value(&mapped.base_reactions_si).map_err(|e| e.to_string())?,
+            );
+            if let Some(ref rs) = rust_summary {
+                obj.insert(
+                    "analysis_summary".to_string(),
+                    serde_json::to_value(rs).map_err(|e| e.to_string())?,
+                );
+            }
         }
-        if let Some(dyn_sha) = &mapped.dynamic_result_bundle_sha256 {
-            obj.insert("dynamic_result_bundle_sha256".to_string(), json!(dyn_sha));
+    } else if let Some(ref out_rel) = params.output_bundle_path {
+        // Persist full StructuralResultBundle to disk from raw_output_file if requested
+        if let Some(raw_path_str) = raw
+            .get("raw_output_file")
+            .and_then(|v| v.get("path"))
+            .and_then(|v| v.as_str())
+        {
+            if let Ok(disk_bytes) = std::fs::read(raw_path_str) {
+                if let Ok(raw_snapshot) = serde_json::from_slice::<
+                    cemp_structural::Sap2000RawResultsSnapshot,
+                >(&disk_bytes)
+                {
+                    let mapped = cemp_structural::map_sap2000_results_to_bundles(
+                        &raw_snapshot,
+                        params.name_map.as_ref(),
+                        params.project_id.clone(),
+                        params.project_revision,
+                        model_sha,
+                    )?;
+                    let out_path =
+                        cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
+                            .map_err(|e| {
+                                format!("Invalid output_bundle_path '{}': {e}", out_rel)
+                            })?;
+                    if let Some(parent) = out_path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    let bytes = serde_json::to_vec_pretty(&mapped.result_bundle)
+                        .map_err(|e| e.to_string())?;
+                    cemp_project::write_file_atomically(&out_path, &bytes)
+                        .map_err(|e| format!("Failed to persist SAP2000 result bundle: {e}"))?;
+                    let bundle_sha = format!("{:x}", Sha256::digest(&bytes));
+                    if let Some(obj) = raw.as_object_mut() {
+                        obj.insert(
+                            "result_bundle_path".to_string(),
+                            json!(normalize_resolved_path(&out_path)),
+                        );
+                        obj.insert("result_bundle_sha256".to_string(), json!(bundle_sha));
+                    }
+                }
+            }
         }
-        obj.insert(
-            "reaction_convention".to_string(),
-            serde_json::to_value(mapped.reaction_convention).map_err(|e| e.to_string())?,
-        );
-        obj.insert(
-            "base_reactions_si".to_string(),
-            serde_json::to_value(&mapped.base_reactions_si).map_err(|e| e.to_string())?,
-        );
     }
 
     Ok(raw)
@@ -1156,7 +1359,7 @@ fn load_and_build_sap2000_model_plan(
 
     let safe_target = cemp_project::manifest::resolve_safe_workspace_path(workspace, trimmed)
         .map_err(|e| format!("Invalid SAP2000 model_file '{model_file}': {e}"))?;
-    let resolved_model_file = safe_target.to_string_lossy().to_string();
+    let resolved_model_file = normalize_resolved_path(&safe_target);
 
     let ext: cemp_structural::ExtendedStructuralModel =
         match (extended_model_path, extended_model_json) {
@@ -1266,20 +1469,27 @@ pub async fn handle_sap2000_model_preview_with_slot(
         "merge_tol_m": plan.spec.merge_tol_m,
         "target_exists": plan.target_exists,
         "backup_required": plan.target_exists,
+        "filtered_non_structural_contours": plan.spec.filtered_non_structural_contours,
         "summary": {
             "materials": plan.spec.materials.len(),
             "frame_sections": plan.spec.frame_sections.len(),
             "area_sections": plan.spec.area_sections.len(),
+            "link_properties": plan.spec.link_properties.len(),
+            "diaphragm_groups": plan.spec.diaphragm_groups.len(),
             "joints": plan.spec.joints.len(),
             "frames": plan.spec.frames.len(),
             "areas": plan.spec.areas.len(),
+            "links": plan.spec.links.len(),
             "groups": plan.spec.groups.len(),
             "load_patterns": plan.spec.load_patterns.len(),
             "nodal_forces": plan.spec.nodal_forces.len(),
             "modal_cases": plan.spec.modal_cases.len(),
             "th_functions": plan.spec.th_functions.len(),
             "th_cases": plan.spec.th_cases.len(),
+            "rs_functions": plan.spec.rs_functions.len(),
+            "rs_cases": plan.spec.rs_cases.len(),
             "load_combos": plan.spec.load_combos.len(),
+            "filtered_non_structural_contours": plan.spec.filtered_non_structural_contours.len(),
         },
         "verification_level": "ContractVerified",
     }))
@@ -1412,6 +1622,111 @@ pub fn verify_sap2000_model_readback_against_spec(
                 "frame '{}' end releases differ from the build spec",
                 expected.name
             ));
+        }
+        for dof in 0..6 {
+            let k_scale = if dof < 3 {
+                f.trans_stiffness_to_nm
+            } else {
+                f.rot_stiffness_to_nm_rad
+            };
+            let act_i = actual.release_start_stiffness[dof] * k_scale;
+            if !approx_eq_rel_or_abs(act_i, expected.release_start_stiffness[dof], 1.0e-3, 1.0e-6) {
+                return Err(format!(
+                    "frame '{}' start partial-fixity stiffness[{}] mismatch (expected {:.4e}, readback {:.4e})",
+                    expected.name, dof, expected.release_start_stiffness[dof], act_i
+                ));
+            }
+            let act_j = actual.release_end_stiffness[dof] * k_scale;
+            if !approx_eq_rel_or_abs(act_j, expected.release_end_stiffness[dof], 1.0e-3, 1.0e-6) {
+                return Err(format!(
+                    "frame '{}' end partial-fixity stiffness[{}] mismatch (expected {:.4e}, readback {:.4e})",
+                    expected.name, dof, expected.release_end_stiffness[dof], act_j
+                ));
+            }
+        }
+    }
+
+    if !spec.links.is_empty() {
+        let read_links: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawLink> =
+            snapshot
+                .links
+                .iter()
+                .map(|l| (l.name.as_str(), l))
+                .collect();
+        for expected in &spec.links {
+            let actual = read_links
+                .get(expected.name.as_str())
+                .ok_or_else(|| format!("missing readback link '{}'", expected.name))?;
+            if actual.point1 != expected.point1
+                || actual.point2 != expected.point2
+                || actual.property_name != expected.property_name
+            {
+                return Err(format!(
+                    "link '{}' mismatch (expected ({}, {}, {}), readback ({}, {}, {}))",
+                    expected.name,
+                    expected.point1,
+                    expected.point2,
+                    expected.property_name,
+                    actual.point1,
+                    actual.point2,
+                    actual.property_name
+                ));
+            }
+        }
+    }
+
+    if !spec.diaphragm_groups.is_empty() {
+        let read_diaph: std::collections::BTreeMap<&str, &cemp_structural::Sap2000DiaphragmGroup> =
+            snapshot
+                .diaphragm_groups
+                .iter()
+                .map(|d| (d.name.as_str(), d))
+                .collect();
+        for expected in &spec.diaphragm_groups {
+            let actual = read_diaph
+                .get(expected.name.as_str())
+                .ok_or_else(|| format!("missing readback diaphragm group '{}'", expected.name))?;
+            let exp_set: std::collections::BTreeSet<&str> =
+                expected.joint_names.iter().map(String::as_str).collect();
+            let act_set: std::collections::BTreeSet<&str> =
+                actual.joint_names.iter().map(String::as_str).collect();
+            if exp_set != act_set {
+                return Err(format!(
+                    "diaphragm group '{}' joint set mismatch (expected {}, readback {})",
+                    expected.name,
+                    exp_set.len(),
+                    act_set.len()
+                ));
+            }
+        }
+    }
+
+    if !spec.th_cases.is_empty() && !snapshot.th_case_details.is_empty() {
+        let read_th: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawThCaseDetail> =
+            snapshot
+                .th_case_details
+                .iter()
+                .map(|t| (t.name.as_str(), t))
+                .collect();
+        for expected in &spec.th_cases {
+            let actual = read_th
+                .get(expected.name.as_str())
+                .ok_or_else(|| format!("missing readback TH case '{}'", expected.name))?;
+            if actual.th_func_name != expected.th_func_name
+                || actual.direction_dof != expected.direction_dof
+                || !approx_eq_rel_or_abs(actual.scale_factor, expected.scale_factor, 1.0e-3, 1.0e-6)
+            {
+                return Err(format!(
+                    "TH case '{}' mismatch (expected fn={},dir={},sf={:.4e}; readback fn={},dir={},sf={:.4e})",
+                    expected.name,
+                    expected.th_func_name,
+                    expected.direction_dof,
+                    expected.scale_factor,
+                    actual.th_func_name,
+                    actual.direction_dof,
+                    actual.scale_factor
+                ));
+            }
         }
     }
 
@@ -1804,7 +2119,7 @@ pub async fn handle_sap2000_model_apply_with_slot(
 
     Ok(json!({
         "status": "APPLIED",
-        "model_file": plan.resolved_model_file,
+        "model_file": cemp_structural::normalize_sap2000_model_path(&plan.resolved_model_file),
         "readback_status": readback_status,
         "plan_hash": plan.plan_hash,
         "readback_hash": readback_hash,
@@ -1812,6 +2127,9 @@ pub async fn handle_sap2000_model_apply_with_slot(
         "joints_written": plan.spec.joints.len(),
         "frames_written": plan.spec.frames.len(),
         "areas_written": plan.spec.areas.len(),
+        "links_written": plan.spec.links.len(),
+        "diaphragm_groups_written": plan.spec.diaphragm_groups.len(),
+        "filtered_non_structural_contours": plan.spec.filtered_non_structural_contours,
         "sdb_sha256_after": build_val.get("sdb_sha256_after").cloned().unwrap_or(Value::Null),
         "is_mock_data": build_val.get("is_mock_data").cloned().unwrap_or(json!(params.allow_mock_host)),
         "approval_nonce_consumed": true,

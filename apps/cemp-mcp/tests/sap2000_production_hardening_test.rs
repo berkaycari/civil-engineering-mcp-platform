@@ -535,6 +535,10 @@ async fn sap8_live_windows_response_spectrum_cqc_and_group_scaling() {
             project_revision: Some(proj.revision),
             name_map: None,
             target_group: Some("DASK_ROOF_MONITOR".to_string()),
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: false,
         },
     )

@@ -123,6 +123,10 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
                 project_revision: None,
                 name_map: None,
                 target_group: None,
+                detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+                raw_output_path: None,
+                top_critical_count: 10,
+                tower_definitions: Vec::new(),
                 allow_mock_host: false,
             },
         )
@@ -167,7 +171,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
     .expect("mock inspect succeeds");
     assert_eq!(insp["is_mock_data"], true);
     assert_eq!(insp["sap2000_eunits_code"], 6);
-    assert_eq!(insp["joint_count"], 12);
+    assert_eq!(insp["joint_count"], 2);
 
     let insp_full = handle_sap2000_model_inspect_with_slot(
         ws.path(),
@@ -254,6 +258,10 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             project_revision: Some(1),
             name_map: None,
             target_group: None,
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: true,
         },
     )
@@ -791,6 +799,10 @@ async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
             project_revision: Some(1),
             name_map: None,
             target_group: None,
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: false,
         },
     )
@@ -819,6 +831,10 @@ async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
             project_revision: Some(1),
             name_map: None,
             target_group: None,
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: false,
         },
     )
@@ -882,4 +898,153 @@ async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
     );
 
     slot.shutdown("sap4 live test done").await;
+}
+
+#[tokio::test]
+async fn sap2000_5_issues_regression_mock_e2e() {
+    if locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+    configure_test_signing_key();
+    let ws = tempfile::tempdir().expect("tempdir");
+    let slot = PersistentWorkerSlot::new();
+
+    // Issue 1 & 5: inspect summary/full count parity, unmatched_unused_defaults, \\?\ normalization
+    let verbatim_sdb = format!(r"\\?\{}", ws.path().join("r07_twin.sdb").to_string_lossy());
+    let summary = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ModelInspectParams {
+            model_file: verbatim_sdb.clone(),
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            attach_to_running: false,
+            process_id: None,
+            include_model_data: false,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("summary inspect");
+    let full = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ModelInspectParams {
+            model_file: verbatim_sdb,
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            attach_to_running: false,
+            process_id: None,
+            include_model_data: true,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("full inspect");
+    assert!(!summary["model_file"].as_str().unwrap().starts_with(r"\\?\"));
+    assert_eq!(summary["joint_count"], full["joint_count"]);
+    assert_eq!(summary["frame_count"], full["frame_count"]);
+    assert_eq!(summary["area_count"], full["area_count"]);
+    assert_eq!(summary["link_count"], full["link_count"]);
+    assert_eq!(summary["restraint_count"], full["restraint_count"]);
+    let unused_defaults = full["unmatched_unused_defaults"]
+        .as_array()
+        .expect("unmatched_unused_defaults array");
+    assert!(
+        unused_defaults.iter().any(|u| u["name"] == "4000Psi"),
+        "Expected unreferenced 4000Psi separated into unmatched_unused_defaults: {unused_defaults:?}"
+    );
+
+    // Issue 2 & 5: compact summary extraction + direct disk raw offload
+    let log_path = ws.path().join("r07_twin.LOG");
+    std::fs::write(
+        &log_path,
+        " NUMBER OF EQUILIBRIUM EQUATIONS        =       12000\n\
+         NUMBER OF NEGATIVE STIFFNESS EIGENVALUES =           0\n",
+    )
+    .unwrap();
+    let results = handle_sap2000_results_extract_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ResultsExtractParams {
+            model_file: ws.path().join("r07_twin.sdb").to_string_lossy().to_string(),
+            load_cases: Some(vec!["DEAD".to_string()]),
+            load_combos: None,
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            include_mode_shapes: false,
+            include_database_tables_cross_check: false,
+            expected_sdb_sha256: None,
+            output_bundle_path: None,
+            project_id: None,
+            project_revision: None,
+            name_map: None,
+            target_group: None,
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Summary,
+            raw_output_path: Some("results/r07_raw.json".to_string()),
+            top_critical_count: 5,
+            tower_definitions: Vec::new(),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("compact summary extract with raw disk offload");
+    assert_eq!(results["detail_level"], "summary");
+    assert!(results["joint_displ_rows"].is_null());
+    assert!(results["result_bundle"].is_null());
+    assert!(results["raw_output_file"]["sha256"].as_str().unwrap().len() == 64);
+    assert!(ws.path().join("results/r07_raw.json").is_file());
+    assert_eq!(
+        results["analysis_summary"]["schema_version"],
+        "cemp.sap2000.analysis_summary.v1"
+    );
+
+    // Issue 3: unstable orthotropic material rejected before model_apply
+    let mut bad_mat_ext: cemp_structural::ExtendedStructuralModel =
+        serde_json::from_value(full["extended_model"].clone()).expect("ext model");
+    bad_mat_ext
+        .orthotropic_materials
+        .push(cemp_structural::StructuralOrthotropicMaterial {
+            id: 99,
+            name: "UNSTABLE_BALSA".to_string(),
+            category: cemp_structural::MaterialCategory::Other,
+            e1: cemp_units::StressPa::new(3.2e9),
+            e2: cemp_units::StressPa::new(3.0e9),
+            e3: Some(cemp_units::StressPa::new(3.0e9)),
+            g12: cemp_units::StressPa::new(1.8e8),
+            g13: Some(cemp_units::StressPa::new(1.6e8)),
+            g23: Some(cemp_units::StressPa::new(1.5e8)),
+            nu12: cemp_units::FiniteFactor::try_new(0.55).unwrap(),
+            nu13: Some(cemp_units::FiniteFactor::try_new(0.55).unwrap()),
+            nu23: Some(cemp_units::FiniteFactor::try_new(0.55).unwrap()),
+            unit_weight: cemp_units::SpecificWeightNM3::new(1471.0),
+            density: Some(cemp_units::DensityKgM3::new(150.0)),
+            fiber_axis_convention: Default::default(),
+            parallel_strength: None,
+            perpendicular_strength: None,
+            shear_strength: None,
+            provenance: Some(cemp_structural::InputProvenanceStatus::Assumed),
+            property_provenance: None,
+            comment: None,
+        });
+    let bad_mat_model = serde_json::to_value(&bad_mat_ext).expect("serialize bad ortho");
+    let blocked_preview = cemp_mcp::workflows::sap2000::handle_sap2000_model_preview_with_slot(
+        ws.path(),
+        &slot,
+        &cemp_mcp::workflows::sap2000::Sap2000ModelPreviewParams {
+            model_file: "bad_ortho.sdb".to_string(),
+            extended_model_path: None,
+            extended_model_json: Some(bad_mat_model),
+            groups: None,
+            overwrite: true,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect_err("unstable orthotropic matrix must block before model_apply");
+    assert!(
+        blocked_preview.contains("negative discriminant")
+            || blocked_preview.contains("orthotropic_material_not_positive_definite")
+            || blocked_preview.contains("positive definite"),
+        "unexpected err: {blocked_preview}"
+    );
+
+    slot.shutdown("regression e2e done").await;
 }

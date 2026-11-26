@@ -274,7 +274,9 @@ pub struct Sap2000AnalysisLedger;
 
 impl Sap2000AnalysisLedger {
     fn canonical_key(model_file: &str) -> String {
-        model_file.trim().to_ascii_lowercase()
+        cemp_structural::normalize_sap2000_model_path(model_file)
+            .trim()
+            .to_ascii_lowercase()
     }
 
     fn read_and_update<F, R>(workspace: &std::path::Path, mut op: F) -> Result<R, String>

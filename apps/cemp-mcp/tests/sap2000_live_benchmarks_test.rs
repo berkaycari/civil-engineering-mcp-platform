@@ -92,6 +92,10 @@ async fn sap5_offline_mock_extract_provenance_and_verify_blocks_level7() {
             project_revision: Some(proj.revision),
             name_map: None,
             target_group: None,
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+            raw_output_path: None,
+            top_critical_count: 10,
+            tower_definitions: Vec::new(),
             allow_mock_host: true,
         },
     )
@@ -309,6 +313,10 @@ async fn sap5_live_windows_benchmark_b_suite_and_verify() {
                 project_revision: Some(proj.revision),
                 name_map: None,
                 target_group: None,
+                detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+                raw_output_path: None,
+                top_critical_count: 10,
+                tower_definitions: Vec::new(),
                 allow_mock_host: false,
             },
         )

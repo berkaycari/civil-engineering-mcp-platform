@@ -3085,6 +3085,9 @@ async fn test_h5_extended_model_preview_apply_and_model_file_ipc_offload() {
             base
         },
         orthotropic_materials: vec![],
+        diaphragm_groups: vec![],
+        link_properties: vec![],
+        links: vec![],
         surface_thicknesses: vec![StructuralSurfaceThickness {
             id: 1,
             name: "Slab 200mm".to_string(),
