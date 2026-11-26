@@ -31,9 +31,13 @@ internal static class Sap2000ModelInspector
         object? pointObj = null;
         object? frameObj = null;
         object? areaObj = null;
+        object? linkObj = null;
         object? propMat = null;
         object? propFrame = null;
         object? propArea = null;
+        object? propLink = null;
+        object? constraintDef = null;
+        object? funcObj = null;
         object? loadPatterns = null;
         object? loadCases = null;
         object? respCombo = null;
@@ -47,9 +51,13 @@ internal static class Sap2000ModelInspector
             pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
             frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
             areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
+            linkObj = binding.SapModelInterface.GetProperty("LinkObj")?.GetValue(sapModel);
             propMat = binding.SapModelInterface.GetProperty("PropMaterial")?.GetValue(sapModel);
             propFrame = binding.SapModelInterface.GetProperty("PropFrame")?.GetValue(sapModel);
             propArea = binding.SapModelInterface.GetProperty("PropArea")?.GetValue(sapModel);
+            propLink = binding.SapModelInterface.GetProperty("PropLink")?.GetValue(sapModel);
+            constraintDef = binding.SapModelInterface.GetProperty("ConstraintDef")?.GetValue(sapModel);
+            funcObj = binding.SapModelInterface.GetProperty("Func")?.GetValue(sapModel);
             loadPatterns = binding.SapModelInterface.GetProperty("LoadPatterns")?.GetValue(sapModel);
             loadCases = binding.SapModelInterface.GetProperty("LoadCases")?.GetValue(sapModel);
             respCombo = binding.SapModelInterface.GetProperty("RespCombo")?.GetValue(sapModel);
@@ -59,14 +67,76 @@ internal static class Sap2000ModelInspector
             var joints = ExtractJoints(binding, pointObj);
             var frames = ExtractFrames(binding, frameObj);
             var areas = ExtractAreas(binding, areaObj);
-            var materials = ExtractMaterials(binding, propMat, notices);
+            var links = ExtractLinks(binding, linkObj);
+            var rawMaterials = ExtractMaterials(binding, propMat, notices);
             var frameSectionMaterialMap = TryReadFrameSectionMaterialTable(binding, dbTables);
-            var frameSections = ExtractFrameSections(binding, propFrame, frameSectionMaterialMap);
-            var areaSections = ExtractAreaSections(binding, propArea);
+            var rawFrameSections = ExtractFrameSections(binding, propFrame, frameSectionMaterialMap);
+            var rawAreaSections = ExtractAreaSections(binding, propArea);
+            var rawLinkProperties = ExtractLinkProperties(binding, propLink);
+            var diaphragmGroups = ExtractDiaphragmGroups(binding, constraintDef, pointObj, joints);
+
+            // Compute element reference counts so unused built-in SAP2000 defaults (e.g. 4000Psi, A992Fy50)
+            // are accurately flagged as unreferenced rather than reported as mapping failures.
+            var frameSecCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var fr in frames)
+            {
+                frameSecCounts[fr.SectionName] = frameSecCounts.GetValueOrDefault(fr.SectionName) + 1;
+            }
+            var areaSecCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var ar in areas)
+            {
+                areaSecCounts[ar.PropertyName] = areaSecCounts.GetValueOrDefault(ar.PropertyName) + 1;
+            }
+            var linkPropCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var lk in links)
+            {
+                linkPropCounts[lk.PropertyName] = linkPropCounts.GetValueOrDefault(lk.PropertyName) + 1;
+            }
+
+            var frameSections = rawFrameSections.Select(s =>
+            {
+                var cnt = frameSecCounts.GetValueOrDefault(s.Name);
+                return s with { IsReferenced = cnt > 0, AssignedElementCount = cnt };
+            }).ToList();
+            var areaSections = rawAreaSections.Select(s =>
+            {
+                var cnt = areaSecCounts.GetValueOrDefault(s.Name);
+                return s with { IsReferenced = cnt > 0, AssignedElementCount = cnt };
+            }).ToList();
+            var linkProperties = rawLinkProperties.Select(lp =>
+            {
+                var cnt = linkPropCounts.GetValueOrDefault(lp.Name);
+                return lp with { IsReferenced = cnt > 0, AssignedElementCount = cnt };
+            }).ToList();
+
+            var matCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var fs in frameSections)
+            {
+                if (!string.IsNullOrWhiteSpace(fs.MaterialName) && fs.AssignedElementCount is > 0)
+                {
+                    matCounts[fs.MaterialName] = matCounts.GetValueOrDefault(fs.MaterialName) + fs.AssignedElementCount.Value;
+                }
+            }
+            foreach (var asec in areaSections)
+            {
+                if (!string.IsNullOrWhiteSpace(asec.MaterialName) && asec.AssignedElementCount is > 0)
+                {
+                    matCounts[asec.MaterialName] = matCounts.GetValueOrDefault(asec.MaterialName) + asec.AssignedElementCount.Value;
+                }
+            }
+            var materials = rawMaterials.Select(m =>
+            {
+                var cnt = matCounts.GetValueOrDefault(m.Name);
+                return m with { IsReferenced = cnt > 0, AssignedElementCount = cnt };
+            }).ToList();
+
             var patterns = ExtractLoadPatterns(binding, loadPatterns);
             var cases = ExtractLoadCases(binding, loadCases);
             var combos = ExtractLoadCombos(binding, respCombo);
             var massSources = ExtractMassSources(binding, sourceMass);
+            var thFunctions = ExtractThFunctions(binding, funcObj);
+            var thCaseDetails = ExtractThCaseDetails(binding, loadCases, cases);
+            var rsCaseDetails = ExtractRsCaseDetails(binding, loadCases, cases);
             var crossCheck = CrossCheckJointCoordinatesTable(binding, dbTables, joints.Count);
 
             return new Sap2000ExtractedSnapshot
@@ -77,13 +147,19 @@ internal static class Sap2000ModelInspector
                 Joints = joints,
                 Frames = frames,
                 Areas = areas,
+                Links = links,
                 Materials = materials,
                 FrameSections = frameSections,
                 AreaSections = areaSections,
+                LinkProperties = linkProperties,
+                DiaphragmGroups = diaphragmGroups,
                 LoadPatterns = patterns,
                 LoadCases = cases,
                 LoadCombos = combos,
                 MassSources = massSources,
+                ThFunctions = thFunctions,
+                ThCaseDetails = thCaseDetails,
+                RsCaseDetails = rsCaseDetails,
                 DatabaseTablesCrossCheck = crossCheck,
                 UnsupportedNotices = notices,
             };
@@ -95,9 +171,73 @@ internal static class Sap2000ModelInspector
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(respCombo);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(loadCases);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(loadPatterns);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(funcObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(constraintDef);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(propLink);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(propArea);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(propFrame);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(propMat);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(linkObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(areaObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(frameObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(pointObj);
+        }
+    }
+
+    /// <summary>
+    /// Computes authoritative summary counts from the same GetNameList sources as Extract().
+    /// Avoids cFrameObj.Count("") COM type-filter zeros on 6000+ node models.
+    /// </summary>
+    public static (int JointCount, int FrameCount, int AreaCount, int LinkCount, int RestraintCount) ExtractSummaryCounts(
+        Sap2000ApiBinding binding,
+        object sapModel)
+    {
+        object? pointObj = null;
+        object? frameObj = null;
+        object? areaObj = null;
+        object? linkObj = null;
+        try
+        {
+            pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
+            frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
+            areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
+            linkObj = binding.SapModelInterface.GetProperty("LinkObj")?.GetValue(sapModel);
+
+            var jointNames = GetNames(binding.PointObjInterface, pointObj);
+            var frameNames = GetNames(binding.FrameObjInterface, frameObj);
+            var areaNames = GetNames(binding.AreaObjInterface, areaObj);
+            var linkNames = GetNames(binding.LinkObjInterface, linkObj);
+
+            int restraintCount = 0;
+            if (pointObj is not null)
+            {
+                try
+                {
+                    var rcObj = Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "CountRestraint");
+                    if (rcObj is int cnt && cnt >= 0)
+                    {
+                        restraintCount = cnt;
+                    }
+                }
+                catch
+                {
+                    foreach (var name in jointNames)
+                    {
+                        var restArgs = new object?[] { name, new bool[6] };
+                        if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetRestraint", restArgs) is int rRc
+                            && rRc == 0 && restArgs[1] is bool[] rArr && rArr.Any(r => r))
+                        {
+                            restraintCount++;
+                        }
+                    }
+                }
+            }
+
+            return (jointNames.Length, frameNames.Length, areaNames.Length, linkNames.Length, restraintCount);
+        }
+        finally
+        {
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(linkObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(areaObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(frameObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(pointObj);
@@ -250,6 +390,343 @@ internal static class Sap2000ModelInspector
                 LocalAxisAngleDeg = ang,
                 LocalAxesAdvanced = advanced,
             });
+        }
+        return list;
+    }
+
+    private static List<Sap2000LinkDto> ExtractLinks(Sap2000ApiBinding binding, object? linkObj)
+    {
+        var list = new List<Sap2000LinkDto>();
+        foreach (var name in GetNames(binding.LinkObjInterface, linkObj))
+        {
+            var ptsArgs = new object?[] { name, "", "" };
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.LinkObjInterface, linkObj!, "GetPoints", ptsArgs);
+            var p1 = ptsArgs[1] as string ?? "";
+            var p2 = ptsArgs[2] as string ?? "";
+
+            var propArgs = new object?[] { name, "" };
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.LinkObjInterface, linkObj!, "GetProperty", propArgs);
+            var propName = propArgs[1] as string ?? "";
+
+            var ang = 0.0;
+            var advanced = false;
+            var laArgs = new object?[] { name, 0.0, false };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.LinkObjInterface, linkObj!, "GetLocalAxes", laArgs) is int laRc && laRc == 0)
+            {
+                ang = Finite(Convert.ToDouble(laArgs[1], CultureInfo.InvariantCulture), $"LinkObj[{name}].Ang");
+                advanced = laArgs[2] is bool adv && adv;
+            }
+
+            list.Add(new Sap2000LinkDto
+            {
+                Name = name,
+                Point1 = p1,
+                Point2 = p2,
+                PropertyName = propName,
+                IsSingleJoint = string.IsNullOrEmpty(p2) || string.Equals(p1, p2, StringComparison.Ordinal),
+                LocalAxisAngleDeg = ang,
+                LocalAxesAdvanced = advanced,
+            });
+        }
+        return list;
+    }
+
+    private static List<Sap2000LinkPropertyDto> ExtractLinkProperties(Sap2000ApiBinding binding, object? propLink)
+    {
+        var list = new List<Sap2000LinkPropertyDto>();
+        if (propLink is null) return list;
+
+        var linearType = Enum.ToObject(binding.LinkPropTypeEnum, 1); // eLinkPropType.Linear = 1
+        foreach (var name in GetNames(binding.PropLinkInterface, propLink, linearType))
+        {
+            var args = new object?[]
+            {
+                name, new bool[6], new bool[6], new double[6], new double[6],
+                0.0, 0.0, false, false, "", "",
+            };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.PropLinkInterface, propLink, "GetLinear", args) is int rc && rc == 0)
+            {
+                var dof = args[1] as bool[] ?? new bool[6];
+                var fix = args[2] as bool[] ?? new bool[6];
+                var ke = (args[3] as double[] ?? new double[6]).Select((v, i) => Finite(v, $"PropLink[{name}].Ke[{i}]")).ToArray();
+                var ce = (args[4] as double[] ?? new double[6]).Select((v, i) => Finite(v, $"PropLink[{name}].Ce[{i}]")).ToArray();
+                list.Add(new Sap2000LinkPropertyDto
+                {
+                    Name = name,
+                    PropType = "Linear",
+                    Dof = dof,
+                    Fixed = fix,
+                    Ke = ke,
+                    Ce = ce,
+                    Dj2 = Finite(Convert.ToDouble(args[5], CultureInfo.InvariantCulture), $"PropLink[{name}].DJ2"),
+                    Dj3 = Finite(Convert.ToDouble(args[6], CultureInfo.InvariantCulture), $"PropLink[{name}].DJ3"),
+                    KeCoupled = args[7] is bool kc && kc,
+                    CeCoupled = args[8] is bool cc && cc,
+                });
+            }
+        }
+        return list;
+    }
+
+    private static List<Sap2000DiaphragmGroupDto> ExtractDiaphragmGroups(
+        Sap2000ApiBinding binding,
+        object? constraintDef,
+        object? pointObj,
+        List<Sap2000JointDto> joints)
+    {
+        var list = new List<Sap2000DiaphragmGroupDto>();
+        if (constraintDef is null) return list;
+
+        var diaphAxisByName = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var cname in GetNames(binding.ConstraintInterface, constraintDef))
+        {
+            var ctArgs = new object?[] { cname, Enum.ToObject(binding.ConstraintTypeEnum, 1) };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.ConstraintInterface, constraintDef, "GetConstraintType", ctArgs) is not int rc || rc != 0)
+            {
+                continue;
+            }
+            var ctVal = Convert.ToInt32(ctArgs[1], CultureInfo.InvariantCulture);
+            if (ctVal != 2) continue; // 2 = eConstraintType.Diaphragm
+
+            var gdArgs = new object?[] { cname, Enum.ToObject(binding.ConstraintAxisEnum, 3), "" };
+            var axisStr = "Z";
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.ConstraintInterface, constraintDef, "GetDiaphragm", gdArgs) is int gdRc && gdRc == 0)
+            {
+                axisStr = Convert.ToInt32(gdArgs[1], CultureInfo.InvariantCulture) switch
+                {
+                    1 => "X",
+                    2 => "Y",
+                    _ => "Z",
+                };
+            }
+            diaphAxisByName[cname] = axisStr;
+        }
+        if (diaphAxisByName.Count == 0) return list;
+
+        var jointsByConstraint = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        if (pointObj is not null)
+        {
+            var itemObj = Enum.ToObject(binding.SapModelInterface.Assembly.GetType("SAP2000v1.eItemType")!, 0);
+            foreach (var j in joints)
+            {
+                var gcArgs = new object?[] { j.Name, 0, Array.Empty<string>(), Array.Empty<string>(), itemObj };
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetConstraint", gcArgs) is int gcRc && gcRc == 0)
+                {
+                    var n = gcArgs[1] is int cnt ? cnt : 0;
+                    var pts = gcArgs[2] as string[] ?? [];
+                    var cns = gcArgs[3] as string[] ?? [];
+                    for (var i = 0; i < n && i < pts.Length && i < cns.Length; i++)
+                    {
+                        if (diaphAxisByName.ContainsKey(cns[i]))
+                        {
+                            if (!jointsByConstraint.TryGetValue(cns[i], out var jlist))
+                            {
+                                jlist = [];
+                                jointsByConstraint[cns[i]] = jlist;
+                            }
+                            jlist.Add(pts[i]);
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (var (cname, axis) in diaphAxisByName)
+        {
+            var jnames = jointsByConstraint.TryGetValue(cname, out var jl)
+                ? jl.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList()
+                : [];
+            list.Add(new Sap2000DiaphragmGroupDto
+            {
+                Name = cname,
+                Axis = axis,
+                JointNames = jnames,
+                SemiRigid = false,
+            });
+        }
+        return list;
+    }
+
+    private static List<Sap2000BuildThFuncDto> ExtractThFunctions(Sap2000ApiBinding binding, object? funcObj)
+    {
+        var list = new List<Sap2000BuildThFuncDto>();
+        if (funcObj is null) return list;
+        try
+        {
+            var funcTh = binding.SapModelInterface.Assembly.GetType("SAP2000v1.cFunc")?.GetProperty("FuncTH")?.GetValue(funcObj);
+            var fthType = binding.SapModelInterface.Assembly.GetType("SAP2000v1.cFunctionTH");
+            if (funcTh is null || fthType is null) return list;
+
+            foreach (var name in GetNames(fthType, funcTh))
+            {
+                var args = new object?[] { name, 0, Array.Empty<double>(), Array.Empty<double>() };
+                if (Sap2000AssemblyLoader.InvokeMethod(fthType, funcTh, "GetUser", args) is int rc && rc == 0)
+                {
+                    var n = args[1] is int cnt ? cnt : 0;
+                    var t = args[2] as double[] ?? [];
+                    var v = args[3] as double[] ?? [];
+                    list.Add(new Sap2000BuildThFuncDto
+                    {
+                        Name = name,
+                        TimesS = t.Take(n).Select(x => Finite(x, $"FuncTH[{name}].T")).ToList(),
+                        ValuesMps2 = v.Take(n).Select(x => Finite(x, $"FuncTH[{name}].V")).ToList(),
+                    });
+                }
+            }
+        }
+        catch
+        {
+            // Some TH functions may be Sine/Cosine or file-based rather than GetUser; omit cleanly.
+        }
+        return list;
+    }
+
+    private static List<Sap2000RawThCaseDetailDto> ExtractThCaseDetails(
+        Sap2000ApiBinding binding,
+        object? loadCases,
+        List<Sap2000LoadCaseDto> caseHeaders)
+    {
+        var list = new List<Sap2000RawThCaseDetailDto>();
+        if (loadCases is null) return list;
+        var asm = binding.SapModelInterface.Assembly;
+
+        foreach (var ch in caseHeaders)
+        {
+            var isDirect = ch.CaseType.Contains("DirectHistory", StringComparison.OrdinalIgnoreCase);
+            var isModal = ch.CaseType.Contains("ModalHistory", StringComparison.OrdinalIgnoreCase);
+            if (!isDirect && !isModal) continue;
+
+            try
+            {
+                var subObj = isDirect
+                    ? binding.LoadCasesInterface.GetProperty("DirHistLinear")?.GetValue(loadCases)
+                    : binding.LoadCasesInterface.GetProperty("ModHistLinear")?.GetValue(loadCases);
+                var subType = isDirect
+                    ? asm.GetType("SAP2000v1.cCaseDirectHistoryLinear")
+                    : asm.GetType("SAP2000v1.cCaseModalHistoryLinear");
+                if (subObj is null || subType is null) continue;
+
+                var loadArgs = new object?[]
+                {
+                    ch.Name, 0,
+                    Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+                    Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
+                    Array.Empty<string>(), Array.Empty<double>(),
+                };
+                if (Sap2000AssemblyLoader.InvokeMethod(subType, subObj, "GetLoads", loadArgs) is not int lRc || lRc != 0)
+                    continue;
+                var nLoads = loadArgs[1] is int nl ? nl : 0;
+                var dirArr = loadArgs[3] as string[] ?? [];
+                var fnArr = loadArgs[4] as string[] ?? [];
+                var sfArr = loadArgs[5] as double[] ?? [];
+                if (nLoads <= 0 || dirArr.Length == 0 || fnArr.Length == 0 || sfArr.Length == 0) continue;
+
+                var tsArgs = new object?[] { ch.Name, 0, 0.0 };
+                Sap2000AssemblyLoader.InvokeMethod(subType, subObj, "GetTimeStep", tsArgs);
+                var nStep = tsArgs[1] is int ns ? ns : 0;
+                var dt = tsArgs[2] is double d ? Finite(d, $"TH[{ch.Name}].Dt") : 0.0;
+
+                string? modalCase = null;
+                double damp = 0.0;
+                double? ra = null, rb = null;
+                if (isModal)
+                {
+                    var mcArgs = new object?[] { ch.Name, "" };
+                    if (Sap2000AssemblyLoader.InvokeMethod(subType, subObj, "GetModalCase", mcArgs) is int mRc && mRc == 0)
+                        modalCase = string.IsNullOrWhiteSpace(mcArgs[1] as string) ? null : mcArgs[1] as string;
+                    var dArgs = new object?[] { ch.Name, 0.0 };
+                    if (Sap2000AssemblyLoader.InvokeMethod(subType, subObj, "GetDampConstant", dArgs) is int dRc && dRc == 0)
+                        damp = Finite(Convert.ToDouble(dArgs[1], CultureInfo.InvariantCulture), $"TH[{ch.Name}].Damp");
+                }
+                else
+                {
+                    var dpArgs = new object?[] { ch.Name, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+                    if (Sap2000AssemblyLoader.InvokeMethod(subType, subObj, "GetDampProportional", dpArgs) is int dpRc && dpRc == 0)
+                    {
+                        ra = Finite(Convert.ToDouble(dpArgs[2], CultureInfo.InvariantCulture), $"TH[{ch.Name}].Alpha");
+                        rb = Finite(Convert.ToDouble(dpArgs[3], CultureInfo.InvariantCulture), $"TH[{ch.Name}].Beta");
+                    }
+                }
+
+                list.Add(new Sap2000RawThCaseDetailDto
+                {
+                    Name = ch.Name,
+                    IsDirectHistory = isDirect,
+                    ModalCaseName = modalCase,
+                    ThFuncName = fnArr[0],
+                    DirectionDof = dirArr[0],
+                    ScaleFactor = Finite(sfArr[0], $"TH[{ch.Name}].SF"),
+                    NumSteps = nStep,
+                    StepSizeS = dt,
+                    DampingRatio = damp,
+                    RayleighAlpha = ra,
+                    RayleighBeta = rb,
+                });
+            }
+            catch
+            {
+                // Nonlinear/unusual history subtypes are left to existing LoadCases summary.
+            }
+        }
+        return list;
+    }
+
+    private static List<Sap2000RawRsCaseDetailDto> ExtractRsCaseDetails(
+        Sap2000ApiBinding binding,
+        object? loadCases,
+        List<Sap2000LoadCaseDto> caseHeaders)
+    {
+        var list = new List<Sap2000RawRsCaseDetailDto>();
+        if (loadCases is null) return list;
+        var asm = binding.SapModelInterface.Assembly;
+
+        foreach (var ch in caseHeaders)
+        {
+            if (!ch.CaseType.Contains("ResponseSpectrum", StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                var rsObj = binding.LoadCasesInterface.GetProperty("ResponseSpectrum")?.GetValue(loadCases);
+                var rsType = asm.GetType("SAP2000v1.cCaseResponseSpectrum");
+                if (rsObj is null || rsType is null) continue;
+
+                var loadArgs = new object?[]
+                {
+                    ch.Name, 0,
+                    Array.Empty<string>(), Array.Empty<string>(),
+                    Array.Empty<double>(), Array.Empty<string>(), Array.Empty<double>(),
+                };
+                if (Sap2000AssemblyLoader.InvokeMethod(rsType, rsObj, "GetLoads", loadArgs) is not int lRc || lRc != 0)
+                    continue;
+                var nLoads = loadArgs[1] is int nl ? nl : 0;
+                var dirArr = loadArgs[2] as string[] ?? [];
+                var fnArr = loadArgs[3] as string[] ?? [];
+                var sfArr = loadArgs[4] as double[] ?? [];
+                if (nLoads <= 0 || dirArr.Length == 0 || fnArr.Length == 0 || sfArr.Length == 0) continue;
+
+                string? modalCase = null;
+                var mcArgs = new object?[] { ch.Name, "" };
+                if (Sap2000AssemblyLoader.InvokeMethod(rsType, rsObj, "GetModalCase", mcArgs) is int mRc && mRc == 0)
+                    modalCase = string.IsNullOrWhiteSpace(mcArgs[1] as string) ? null : mcArgs[1] as string;
+
+                double damp = 0.05;
+                var dArgs = new object?[] { ch.Name, 0.0 };
+                if (Sap2000AssemblyLoader.InvokeMethod(rsType, rsObj, "GetDampConstant", dArgs) is int dRc && dRc == 0)
+                    damp = Finite(Convert.ToDouble(dArgs[1], CultureInfo.InvariantCulture), $"RS[{ch.Name}].Damp");
+
+                list.Add(new Sap2000RawRsCaseDetailDto
+                {
+                    Name = ch.Name,
+                    ModalCaseName = modalCase,
+                    RsFuncName = fnArr[0],
+                    DirectionDof = dirArr[0],
+                    ScaleFactor = Finite(sfArr[0], $"RS[{ch.Name}].SF"),
+                    DampingRatio = damp,
+                });
+            }
+            catch
+            {
+                // Non-constant RS subtypes skipped cleanly.
+            }
         }
         return list;
     }

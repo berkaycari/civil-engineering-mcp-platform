@@ -19,6 +19,7 @@ internal static class Sap2000ResultsExtractor
         double? oapiVersion,
         Sap2000SessionOwnership ownership)
     {
+        fullModelPath = Sap2000LogParser.NormalizeModelPath(fullModelPath);
         if (!string.IsNullOrWhiteSpace(request.ExpectedSdbSha256)
             && !string.IsNullOrWhiteSpace(sdbShaCurrent)
             && !string.Equals(request.ExpectedSdbSha256.Trim(), sdbShaCurrent, StringComparison.OrdinalIgnoreCase))
@@ -49,6 +50,9 @@ internal static class Sap2000ResultsExtractor
         object? resultsObj = null;
         object? setupObj = null;
         object? dbTablesObj = null;
+        object? pointObj = null;
+        object? groupDefObj = null;
+        object? sourceMassObj = null;
 
         try
         {
@@ -60,7 +64,11 @@ internal static class Sap2000ResultsExtractor
             setupObj = binding.ResultsInterface.GetProperty("Setup")?.GetValue(resultsObj)
                 ?? throw new InvalidOperationException("cAnalysisResults.Setup returned null.");
             dbTablesObj = binding.SapModelInterface.GetProperty("DatabaseTables")?.GetValue(sapModel);
+            pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
+            groupDefObj = binding.SapModelInterface.GetProperty("GroupDef")?.GetValue(sapModel);
+            sourceMassObj = binding.SapModelInterface.GetProperty("SourceMass")?.GetValue(sapModel);
 
+            var detailLevel = NormalizeDetailLevel(request.DetailLevel);
             var caseStatuses = Sap2000AnalysisRunner.ReadCaseStatuses(binding, analyzeObj);
             var finishedCases = caseStatuses.Where(s => s.StatusCode == 4).Select(s => s.CaseName).ToList();
             var availableCombos = GetComboNames(binding, comboObj);
@@ -72,6 +80,8 @@ internal static class Sap2000ResultsExtractor
             var selectedCombos = (request.LoadCombos is { Count: > 0 })
                 ? request.LoadCombos.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct(StringComparer.Ordinal).ToList()
                 : [];
+
+            var logSummary = Sap2000LogParser.ParseLogFile(fullModelPath);
 
             if (request.DryRun)
             {
@@ -93,6 +103,8 @@ internal static class Sap2000ResultsExtractor
                     SelectedCombos = selectedCombos,
                     AvailableFinishedCases = finishedCases,
                     AvailableCombos = availableCombos,
+                    DetailLevel = detailLevel,
+                    LogSummary = logSummary,
                 };
             }
 
@@ -139,8 +151,9 @@ internal static class Sap2000ResultsExtractor
             var baseReactRows = ExtractBaseReact(binding, resultsObj);
             var frameForceRows = ExtractFrameForce(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var areaForceRows = ExtractAreaForceShell(binding, resultsObj, targetGroup, itemTypeGroupAll);
-            var modalPeriodRows = ExtractModalPeriodsAndMassRatios(binding, resultsObj);
-            var modeShapeRows = request.IncludeModeShapes
+            var linkForceRows = ExtractLinkForce(binding, resultsObj, targetGroup, itemTypeGroupAll);
+            var modalPeriodRows = ExtractModalPeriodsAndMassRatios(binding, resultsObj, dbTablesObj);
+            var modeShapeRows = (request.IncludeModeShapes && detailLevel == "full")
                 ? ExtractModeShape(binding, resultsObj, targetGroup, itemTypeGroupAll)
                 : [];
 
@@ -148,6 +161,93 @@ internal static class Sap2000ResultsExtractor
                 ? CrossCheckJointDisplacements(binding, dbTablesObj, jointDisplRows)
                 : null;
 
+            var (_, lengthToM) = Sap2000SummaryBuilder.GetSiFactors(presentUnits);
+            var (jointCoordsM, addedMassKg, massCom) = ReadJointCoordsAndAddedMass(binding, pointObj, lengthToM);
+            var jointTowers = ResolveJointTowers(binding, groupDefObj, pointObj, request.TowerDefinitions);
+            var massSources = ReadMassSourcesSafe(binding, sourceMassObj);
+            var assembledMassKg = TryReadAssembledMassFromDbTables(binding, dbTablesObj, presentUnits);
+            Sap2000MassSummaryDto? massSummary = (assembledMassKg.HasValue || addedMassKg > 0.0)
+                ? new Sap2000MassSummaryDto
+                {
+                    TotalStructureMassKg = Math.Max(0.0, (assembledMassKg ?? addedMassKg) - addedMassKg),
+                    TotalAddedNodalMassKg = addedMassKg,
+                    TotalMassKg = assembledMassKg ?? addedMassKg,
+                    CenterOfMassM = massCom,
+                    Source = assembledMassKg.HasValue ? "DatabaseTables:Assembled Joint Masses + PointObj.GetMass" : "PointObj.GetMass",
+                }
+                : null;
+
+            var rowCounts = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["joint_displ_rows"] = jointDisplRows.Count,
+                ["joint_acc_abs_rows"] = jointAccAbsRows.Count,
+                ["joint_react_rows"] = jointReactRows.Count,
+                ["base_react_rows"] = baseReactRows.Count,
+                ["frame_force_rows"] = frameForceRows.Count,
+                ["area_force_rows"] = areaForceRows.Count,
+                ["link_force_rows"] = linkForceRows.Count,
+                ["modal_period_rows"] = modalPeriodRows.Count,
+                ["mode_shape_rows"] = modeShapeRows.Count,
+            };
+
+            // Stream full raw results to disk when requested OR when total rows exceed ~32 MiB IPC safety budget
+            // (typical ~220 bytes/row * rowCount; R06 143 MB raw JSON is ~600k+ rows).
+            const long AutoOffloadRowByteEstimate = 240;
+            const long AutoOffloadThresholdBytes = 32L * 1024L * 1024L;
+            long estimatedRawBytes = rowCounts.Values.Sum(c => (long)c) * AutoOffloadRowByteEstimate;
+            bool shouldWriteRawFile = !string.IsNullOrWhiteSpace(request.RawOutputPath)
+                || (detailLevel == "full" && estimatedRawBytes > AutoOffloadThresholdBytes);
+
+            Sap2000RawOutputFileRefDto? rawOutputFile = null;
+            if (shouldWriteRawFile)
+            {
+                var targetRawPath = !string.IsNullOrWhiteSpace(request.RawOutputPath)
+                    ? Sap2000LogParser.NormalizeModelPath(request.RawOutputPath)
+                    : Path.Combine(
+                        Path.GetDirectoryName(fullModelPath) ?? Directory.GetCurrentDirectory(),
+                        $"{Path.GetFileNameWithoutExtension(fullModelPath)}.results_raw.json");
+                var rawPayload = new
+                {
+                    model_file = fullModelPath,
+                    present_eunits_code = presentUnits,
+                    program_version = programVersion,
+                    oapi_version = oapiVersion,
+                    joint_displ_rows = jointDisplRows,
+                    joint_react_rows = jointReactRows,
+                    base_react_rows = baseReactRows,
+                    frame_force_rows = frameForceRows,
+                    area_force_rows = areaForceRows,
+                    link_force_rows = linkForceRows,
+                    modal_period_rows = modalPeriodRows,
+                    mode_shape_rows = modeShapeRows,
+                    joint_acc_abs_rows = jointAccAbsRows,
+                };
+                rawOutputFile = Sap2000SummaryBuilder.WriteRawJsonAtomically(targetRawPath, rawPayload, rowCounts);
+            }
+
+            var analysisSummary = Sap2000SummaryBuilder.Build(
+                fullModelPath,
+                presentUnits,
+                sdbShaCurrent,
+                detailLevel,
+                logSummary,
+                caseStatuses,
+                massSources,
+                massSummary,
+                jointCoordsM,
+                jointTowers,
+                jointDisplRows,
+                jointAccAbsRows,
+                jointReactRows,
+                baseReactRows,
+                frameForceRows,
+                areaForceRows,
+                linkForceRows,
+                modalPeriodRows,
+                request.TopCriticalCount,
+                rawOutputFile);
+
+            bool omitHeavyRawArrays = detailLevel != "full" || rawOutputFile is not null;
             return new Sap2000ResultsExtractResponse
             {
                 ModelFile = fullModelPath,
@@ -166,19 +266,27 @@ internal static class Sap2000ResultsExtractor
                 SelectedCombos = selectedCombos,
                 AvailableFinishedCases = finishedCases,
                 AvailableCombos = availableCombos,
-                JointDisplRows = jointDisplRows,
-                JointReactRows = jointReactRows,
-                BaseReactRows = baseReactRows,
-                FrameForceRows = frameForceRows,
-                AreaForceRows = areaForceRows,
-                ModalPeriodRows = modalPeriodRows,
-                ModeShapeRows = modeShapeRows,
-                JointAccAbsRows = jointAccAbsRows,
+                JointDisplRows = omitHeavyRawArrays ? null : jointDisplRows,
+                JointReactRows = omitHeavyRawArrays ? null : jointReactRows,
+                BaseReactRows = omitHeavyRawArrays ? null : baseReactRows,
+                FrameForceRows = omitHeavyRawArrays ? null : frameForceRows,
+                AreaForceRows = omitHeavyRawArrays ? null : areaForceRows,
+                LinkForceRows = omitHeavyRawArrays ? null : linkForceRows,
+                ModalPeriodRows = omitHeavyRawArrays ? null : modalPeriodRows,
+                ModeShapeRows = omitHeavyRawArrays ? null : modeShapeRows,
+                JointAccAbsRows = omitHeavyRawArrays ? null : jointAccAbsRows,
                 DatabaseTablesCrossCheck = crossCheck,
+                DetailLevel = detailLevel,
+                LogSummary = logSummary,
+                RawOutputFile = rawOutputFile,
+                AnalysisSummary = analysisSummary,
             };
         }
         finally
         {
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(sourceMassObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(groupDefObj);
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(pointObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(dbTablesObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(setupObj);
             Sap2000AssemblyLoader.SafeFinalReleaseComObject(resultsObj);
@@ -515,9 +623,62 @@ internal static class Sap2000ResultsExtractor
         return list;
     }
 
+    private static List<Sap2000RawLinkForceRowDto> ExtractLinkForce(
+        Sap2000ApiBinding binding,
+        object resultsObj,
+        string groupName,
+        object itemTypeObjElm)
+    {
+        var args = new object?[]
+        {
+            groupName, itemTypeObjElm, 0,
+            Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+            Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(),
+            Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
+            Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
+        };
+        var ret = Sap2000AssemblyLoader.InvokeMethod(binding.ResultsInterface, resultsObj, "LinkForce", args);
+        if (ret is not int rc || rc != 0) return [];
+
+        var n = args[2] is int cnt ? cnt : 0;
+        if (n <= 0) return [];
+        var obj = RequireArr<string>(args[3], n, "LinkForce.Obj");
+        var pt = RequireArr<string>(args[5], n, "LinkForce.PointElm");
+        var lc = RequireArr<string>(args[6], n, "LinkForce.LoadCase");
+        var st = RequireArr<string>(args[7], n, "LinkForce.StepType");
+        var sn = RequireArr<double>(args[8], n, "LinkForce.StepNum");
+        var p = RequireArr<double>(args[9], n, "LinkForce.P");
+        var v2 = RequireArr<double>(args[10], n, "LinkForce.V2");
+        var v3 = RequireArr<double>(args[11], n, "LinkForce.V3");
+        var t = RequireArr<double>(args[12], n, "LinkForce.T");
+        var m2 = RequireArr<double>(args[13], n, "LinkForce.M2");
+        var m3 = RequireArr<double>(args[14], n, "LinkForce.M3");
+
+        var list = new List<Sap2000RawLinkForceRowDto>(n);
+        for (var i = 0; i < n; i++)
+        {
+            list.Add(new Sap2000RawLinkForceRowDto
+            {
+                LinkName = obj[i],
+                PointElm = pt[i],
+                LoadCase = lc[i],
+                StepType = string.IsNullOrWhiteSpace(st[i]) ? null : st[i],
+                StepNum = Finite(sn[i], "LinkForce.StepNum"),
+                P = Finite(p[i], "LinkForce.P"),
+                V2 = Finite(v2[i], "LinkForce.V2"),
+                V3 = Finite(v3[i], "LinkForce.V3"),
+                T = Finite(t[i], "LinkForce.T"),
+                M2 = Finite(m2[i], "LinkForce.M2"),
+                M3 = Finite(m3[i], "LinkForce.M3"),
+            });
+        }
+        return list;
+    }
+
     private static List<Sap2000RawModalPeriodRowDto> ExtractModalPeriodsAndMassRatios(
         Sap2000ApiBinding binding,
-        object resultsObj)
+        object resultsObj,
+        object? dbTablesObj)
     {
         var mpArgs = new object?[]
         {
@@ -536,6 +697,7 @@ internal static class Sap2000ResultsExtractor
         var circ = RequireArr<double>(mpArgs[6], n, "ModalPeriod.CircFreq");
         var eig = RequireArr<double>(mpArgs[7], n, "ModalPeriod.EigenValue");
 
+        var mrMap = new Dictionary<(string Case, int Mode), double[]>();
         var mrArgs = new object?[]
         {
             0, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(),
@@ -546,46 +708,300 @@ internal static class Sap2000ResultsExtractor
             Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>(),
         };
         var mrRet = Sap2000AssemblyLoader.InvokeMethod(binding.ResultsInterface, resultsObj, "ModalParticipatingMassRatios", mrArgs);
-        var hasMr = mrRet is int mrRc && mrRc == 0 && mrArgs[0] is int mrN && mrN == n;
-        var ux = hasMr ? RequireArr<double>(mrArgs[5], n, "ModalMR.UX") : new double[n];
-        var uy = hasMr ? RequireArr<double>(mrArgs[6], n, "ModalMR.UY") : new double[n];
-        var uz = hasMr ? RequireArr<double>(mrArgs[7], n, "ModalMR.UZ") : new double[n];
-        var sux = hasMr ? RequireArr<double>(mrArgs[8], n, "ModalMR.SumUX") : new double[n];
-        var suy = hasMr ? RequireArr<double>(mrArgs[9], n, "ModalMR.SumUY") : new double[n];
-        var suz = hasMr ? RequireArr<double>(mrArgs[10], n, "ModalMR.SumUZ") : new double[n];
-        var rx = hasMr ? RequireArr<double>(mrArgs[11], n, "ModalMR.RX") : new double[n];
-        var ry = hasMr ? RequireArr<double>(mrArgs[12], n, "ModalMR.RY") : new double[n];
-        var rz = hasMr ? RequireArr<double>(mrArgs[13], n, "ModalMR.RZ") : new double[n];
-        var srx = hasMr ? RequireArr<double>(mrArgs[14], n, "ModalMR.SumRX") : new double[n];
-        var sry = hasMr ? RequireArr<double>(mrArgs[15], n, "ModalMR.SumRY") : new double[n];
-        var srz = hasMr ? RequireArr<double>(mrArgs[16], n, "ModalMR.SumRZ") : new double[n];
+        if (mrRet is int mrRc && mrRc == 0 && mrArgs[0] is int mrN && mrN > 0)
+        {
+            var mrLc = RequireArr<string>(mrArgs[1], mrN, "ModalMR.LoadCase");
+            var mrSn = RequireArr<double>(mrArgs[3], mrN, "ModalMR.StepNum");
+            var ux = RequireArr<double>(mrArgs[5], mrN, "ModalMR.UX");
+            var uy = RequireArr<double>(mrArgs[6], mrN, "ModalMR.UY");
+            var uz = RequireArr<double>(mrArgs[7], mrN, "ModalMR.UZ");
+            var sux = RequireArr<double>(mrArgs[8], mrN, "ModalMR.SumUX");
+            var suy = RequireArr<double>(mrArgs[9], mrN, "ModalMR.SumUY");
+            var suz = RequireArr<double>(mrArgs[10], mrN, "ModalMR.SumUZ");
+            var rx = RequireArr<double>(mrArgs[11], mrN, "ModalMR.RX");
+            var ry = RequireArr<double>(mrArgs[12], mrN, "ModalMR.RY");
+            var rz = RequireArr<double>(mrArgs[13], mrN, "ModalMR.RZ");
+            var srx = RequireArr<double>(mrArgs[14], mrN, "ModalMR.SumRX");
+            var sry = RequireArr<double>(mrArgs[15], mrN, "ModalMR.SumRY");
+            var srz = RequireArr<double>(mrArgs[16], mrN, "ModalMR.SumRZ");
+            for (var i = 0; i < mrN; i++)
+            {
+                var modeNum = (int)Math.Round(Finite(mrSn[i], "ModalMR.StepNum"));
+                mrMap[(mrLc[i], modeNum)] =
+                [
+                    Finite(ux[i], "ModalMR.UX"), Finite(uy[i], "ModalMR.UY"), Finite(uz[i], "ModalMR.UZ"),
+                    Finite(sux[i], "ModalMR.SumUX"), Finite(suy[i], "ModalMR.SumUY"), Finite(suz[i], "ModalMR.SumUZ"),
+                    Finite(rx[i], "ModalMR.RX"), Finite(ry[i], "ModalMR.RY"), Finite(rz[i], "ModalMR.RZ"),
+                    Finite(srx[i], "ModalMR.SumRX"), Finite(sry[i], "ModalMR.SumRY"), Finite(srz[i], "ModalMR.SumRZ"),
+                ];
+            }
+        }
+
+        // DatabaseTables fallback if OAPI ModalParticipatingMassRatios returned no populated ratios
+        if ((mrMap.Count == 0 || mrMap.Values.All(v => Math.Abs(v[0]) < 1e-12 && Math.Abs(v[1]) < 1e-12 && Math.Abs(v[8]) < 1e-12))
+            && dbTablesObj is not null)
+        {
+            TryPopulateModalMassRatiosFromDbTables(binding, dbTablesObj, mrMap);
+        }
 
         var list = new List<Sap2000RawModalPeriodRowDto>(n);
         for (var i = 0; i < n; i++)
         {
+            var modeNum = (int)Math.Round(Finite(sn[i], "ModalPeriod.StepNum"));
+            var vec = mrMap.TryGetValue((lc[i], modeNum), out var found) ? found : new double[12];
             list.Add(new Sap2000RawModalPeriodRowDto
             {
                 LoadCase = lc[i],
-                ModeNum = (int)Math.Round(Finite(sn[i], "ModalPeriod.StepNum")),
+                ModeNum = modeNum,
                 PeriodS = Finite(period[i], "ModalPeriod.Period"),
                 FrequencyHz = Finite(freq[i], "ModalPeriod.Frequency"),
                 CircFreqRadS = Finite(circ[i], "ModalPeriod.CircFreq"),
                 EigenValue = Finite(eig[i], "ModalPeriod.EigenValue"),
-                Ux = Finite(ux[i], "ModalMR.UX"),
-                Uy = Finite(uy[i], "ModalMR.UY"),
-                Uz = Finite(uz[i], "ModalMR.UZ"),
-                SumUx = Finite(sux[i], "ModalMR.SumUX"),
-                SumUy = Finite(suy[i], "ModalMR.SumUY"),
-                SumUz = Finite(suz[i], "ModalMR.SumUZ"),
-                Rx = Finite(rx[i], "ModalMR.RX"),
-                Ry = Finite(ry[i], "ModalMR.RY"),
-                Rz = Finite(rz[i], "ModalMR.RZ"),
-                SumRx = Finite(srx[i], "ModalMR.SumRX"),
-                SumRy = Finite(sry[i], "ModalMR.SumRY"),
-                SumRz = Finite(srz[i], "ModalMR.SumRZ"),
+                Ux = vec[0],
+                Uy = vec[1],
+                Uz = vec[2],
+                SumUx = vec[3],
+                SumUy = vec[4],
+                SumUz = vec[5],
+                Rx = vec[6],
+                Ry = vec[7],
+                Rz = vec[8],
+                SumRx = vec[9],
+                SumRy = vec[10],
+                SumRz = vec[11],
             });
         }
         return list;
+    }
+
+    private static string NormalizeDetailLevel(string? raw)
+    {
+        return (raw ?? "full").Trim().ToLowerInvariant() switch
+        {
+            "summary" => "summary",
+            "envelope" => "envelope",
+            "full" or "" => "full",
+            var other => throw new Sap2000BlockedException(
+                "SAP2000_INVALID_DETAIL_LEVEL",
+                $"Unsupported detail_level '{other}'; expected summary | envelope | full."),
+        };
+    }
+
+    private static void TryPopulateModalMassRatiosFromDbTables(
+        Sap2000ApiBinding binding,
+        object dbTablesObj,
+        Dictionary<(string Case, int Mode), double[]> mrMap)
+    {
+        try
+        {
+            var args = new object?[]
+            {
+                "Modal Participating Mass Ratios",
+                Array.Empty<string>(), "All", 0,
+                Array.Empty<string>(), 0, Array.Empty<string>(),
+            };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.DatabaseTablesInterface, dbTablesObj, "GetTableForDisplayArray", args) is not int rc || rc != 0)
+                return;
+            var fields = args[4] as string[] ?? [];
+            var numRec = args[5] is int nr ? nr : 0;
+            var data = args[6] as string[] ?? [];
+            if (fields.Length == 0 || numRec <= 0 || data.Length < numRec * fields.Length) return;
+
+            int Idx(string col) => Array.FindIndex(fields, f => string.Equals(f, col, StringComparison.OrdinalIgnoreCase));
+            var cIdx = Idx("OutputCase");
+            var mIdx = Idx("StepNum");
+            var cols = new[] { "UX", "UY", "UZ", "SumUX", "SumUY", "SumUZ", "RX", "RY", "RZ", "SumRX", "SumRY", "SumRZ" }.Select(Idx).ToArray();
+            if (cIdx < 0 || mIdx < 0 || cols[0] < 0 || cols[1] < 0) return;
+
+            for (var r = 0; r < numRec; r++)
+            {
+                var off = r * fields.Length;
+                if (!double.TryParse(data[off + mIdx], NumberStyles.Float, CultureInfo.InvariantCulture, out var md)) continue;
+                var vec = new double[12];
+                for (var k = 0; k < 12; k++)
+                {
+                    if (cols[k] >= 0 && double.TryParse(data[off + cols[k]], NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+                    {
+                        vec[k] = val;
+                    }
+                }
+                mrMap[(data[off + cIdx], (int)Math.Round(md))] = vec;
+            }
+        }
+        catch
+        {
+            // Advisory fallback; primary values remain from ModalParticipatingMassRatios.
+        }
+    }
+
+    private static (Dictionary<string, double[]> CoordsM, double AddedMassKg, double[]? ComM) ReadJointCoordsAndAddedMass(
+        Sap2000ApiBinding binding,
+        object? pointObj,
+        double lengthToM)
+    {
+        var coords = new Dictionary<string, double[]>(StringComparer.Ordinal);
+        double addedMass = 0.0;
+        double mxSum = 0.0, mySum = 0.0, mzSum = 0.0;
+        if (pointObj is null) return (coords, 0.0, null);
+
+        var nameArgs = new object?[] { 0, Array.Empty<string>() };
+        if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetNameList", nameArgs) is not int rc || rc != 0)
+            return (coords, 0.0, null);
+        var count = nameArgs[0] is int cnt ? cnt : 0;
+        var names = nameArgs[1] as string[] ?? [];
+        for (var i = 0; i < count && i < names.Length; i++)
+        {
+            var jn = names[i];
+            var ca = new object?[] { jn, 0.0, 0.0, 0.0, "GLOBAL" };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetCoordCartesian", ca) is int crc && crc == 0)
+            {
+                var x = Convert.ToDouble(ca[1], CultureInfo.InvariantCulture) * lengthToM;
+                var y = Convert.ToDouble(ca[2], CultureInfo.InvariantCulture) * lengthToM;
+                var z = Convert.ToDouble(ca[3], CultureInfo.InvariantCulture) * lengthToM;
+                coords[jn] = [x, y, z];
+
+                var ma = new object?[] { jn, new double[6] };
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetMass", ma) is int mrc && mrc == 0 && ma[1] is double[] mArr && mArr.Length >= 3)
+                {
+                    var mAvg = (mArr[0] + mArr[1]) * 0.5;
+                    if (mAvg > 0.0)
+                    {
+                        addedMass += mAvg;
+                        mxSum += mAvg * x;
+                        mySum += mAvg * y;
+                        mzSum += mAvg * z;
+                    }
+                }
+            }
+        }
+        double[]? com = addedMass > 1.0e-12 ? [mxSum / addedMass, mySum / addedMass, mzSum / addedMass] : null;
+        return (coords, addedMass, com);
+    }
+
+    private static Dictionary<string, string> ResolveJointTowers(
+        Sap2000ApiBinding binding,
+        object? groupDefObj,
+        object? pointObj,
+        List<Sap2000TowerEnvelopeSpecDto>? towerDefs)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (towerDefs is null || towerDefs.Count == 0) return map;
+
+        foreach (var td in towerDefs)
+        {
+            foreach (var jn in td.JointNames)
+            {
+                map[jn] = td.Tower;
+            }
+            if (!string.IsNullOrWhiteSpace(td.GroupName) && groupDefObj is not null)
+            {
+                try
+                {
+                    var groupDefType = binding.SapModelInterface.Assembly.GetType("SAP2000v1.cGroup");
+                    if (groupDefType is not null)
+                    {
+                        var args = new object?[] { td.GroupName, 0, Array.Empty<int>(), Array.Empty<string>() };
+                        if (Sap2000AssemblyLoader.InvokeMethod(groupDefType, groupDefObj, "GetAssignments", args) is int rc && rc == 0)
+                        {
+                            var n = args[1] is int cnt ? cnt : 0;
+                            var oTypes = args[2] as int[] ?? [];
+                            var oNames = args[3] as string[] ?? [];
+                            for (var i = 0; i < n && i < oTypes.Length && i < oNames.Length; i++)
+                            {
+                                if (oTypes[i] == 1) // 1 = Point Object
+                                {
+                                    map[oNames[i]] = td.Tower;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Explicit JointNames fallback remains active.
+                }
+            }
+        }
+        return map;
+    }
+
+    private static List<Sap2000MassSourceDto> ReadMassSourcesSafe(Sap2000ApiBinding binding, object? sourceMassObj)
+    {
+        var list = new List<Sap2000MassSourceDto>();
+        if (sourceMassObj is null) return list;
+        try
+        {
+            var nlArgs = new object?[] { 0, Array.Empty<string>() };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.MassSourceInterface, sourceMassObj, "GetNameList", nlArgs) is not int rc || rc != 0)
+                return list;
+            var n = nlArgs[0] is int cnt ? cnt : 0;
+            var names = nlArgs[1] as string[] ?? [];
+            for (var i = 0; i < n && i < names.Length; i++)
+            {
+                var args = new object?[] { names[i], false, false, false, false, 0, Array.Empty<string>(), Array.Empty<double>() };
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.MassSourceInterface, sourceMassObj, "GetMassSource", args) is int gRc && gRc == 0)
+                {
+                    var nl = args[5] is int c ? c : 0;
+                    var pats = args[6] as string[] ?? [];
+                    var sfs = args[7] as double[] ?? [];
+                    var loads = new List<Sap2000MassSourceLoadDto>();
+                    for (var k = 0; k < nl && k < pats.Length && k < sfs.Length; k++)
+                    {
+                        loads.Add(new Sap2000MassSourceLoadDto { LoadPattern = pats[k], ScaleFactor = sfs[k] });
+                    }
+                    list.Add(new Sap2000MassSourceDto
+                    {
+                        Name = names[i],
+                        MassFromElements = args[1] is bool b1 && b1,
+                        MassFromMasses = args[2] is bool b2 && b2,
+                        MassFromLoads = args[3] is bool b3 && b3,
+                        IsDefault = args[4] is bool b4 && b4,
+                        Loads = loads,
+                    });
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal in results extraction.
+        }
+        return list;
+    }
+
+    private static double? TryReadAssembledMassFromDbTables(Sap2000ApiBinding binding, object? dbTablesObj, int presentEUnits)
+    {
+        if (dbTablesObj is null) return null;
+        try
+        {
+            var args = new object?[]
+            {
+                "Assembled Joint Masses",
+                Array.Empty<string>(), "All", 0,
+                Array.Empty<string>(), 0, Array.Empty<string>(),
+            };
+            if (Sap2000AssemblyLoader.InvokeMethod(binding.DatabaseTablesInterface, dbTablesObj, "GetTableForDisplayArray", args) is not int rc || rc != 0)
+                return null;
+            var fields = args[4] as string[] ?? [];
+            var numRec = args[5] is int nr ? nr : 0;
+            var data = args[6] as string[] ?? [];
+            var u1Idx = Array.FindIndex(fields, f => string.Equals(f, "U1", StringComparison.OrdinalIgnoreCase));
+            if (fields.Length == 0 || numRec <= 0 || u1Idx < 0) return null;
+            var (forceToN, lengthToM) = Sap2000SummaryBuilder.GetSiFactors(presentEUnits);
+            var massToKg = forceToN / lengthToM;
+            double totalKg = 0.0;
+            for (var r = 0; r < numRec && (r + 1) * fields.Length <= data.Length; r++)
+            {
+                if (double.TryParse(data[r * fields.Length + u1Idx], NumberStyles.Float, CultureInfo.InvariantCulture, out var m))
+                {
+                    totalKg += m * massToKg;
+                }
+            }
+            return totalKg > 0.0 ? totalKg : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static List<Sap2000RawModeShapeRowDto> ExtractModeShape(

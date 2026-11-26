@@ -83,6 +83,7 @@ internal static class Sap2000AnalysisRunner
         double? oapiVersion,
         Sap2000SessionOwnership ownership)
     {
+        fullModelPath = Sap2000LogParser.NormalizeModelPath(fullModelPath);
         object? analyzeObj = null;
         object? loadCasesObj = null;
         try
@@ -119,6 +120,7 @@ internal static class Sap2000AnalysisRunner
                 var sdbShaAfterPreview = Sap2000ModelInspector.TryComputeFileSha256(
                     ownership == Sap2000SessionOwnership.CempLaunchedOwned ? fullModelPath : null);
 
+                var logPreview = Sap2000LogParser.ParseLogFile(fullModelPath);
                 return new Sap2000AnalysisResponse
                 {
                     ModelFile = fullModelPath,
@@ -134,6 +136,9 @@ internal static class Sap2000AnalysisRunner
                     ProgramVersion = programVersion,
                     OapiVersion = oapiVersion,
                     SessionOwnership = ownership.ToString(),
+                    LogFile = logPreview?.LogFile,
+                    LogSha256 = logPreview?.LogSha256,
+                    LogSummary = logPreview,
                 };
             }
 
@@ -219,6 +224,7 @@ internal static class Sap2000AnalysisRunner
                     $"SAP2000 File.Save('{fullModelPath}') unlocked the model!");
             }
             var sdbShaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPath);
+            var logSummary = Sap2000LogParser.ParseLogFile(fullModelPath);
 
             return new Sap2000AnalysisResponse
             {
@@ -235,6 +241,9 @@ internal static class Sap2000AnalysisRunner
                 ProgramVersion = programVersion,
                 OapiVersion = oapiVersion,
                 SessionOwnership = ownership.ToString(),
+                LogFile = logSummary?.LogFile,
+                LogSha256 = logSummary?.LogSha256,
+                LogSummary = logSummary,
             };
         }
         finally
@@ -251,6 +260,7 @@ internal static class Sap2000AnalysisRunner
         string fullModelPath,
         string? sdbShaCurrent)
     {
+        fullModelPath = Sap2000LogParser.NormalizeModelPath(fullModelPath);
         object? analyzeObj = null;
         try
         {
@@ -275,7 +285,7 @@ internal static class Sap2000AnalysisRunner
 
             return new Sap2000AnalysisReconcileResponse
             {
-                ModelFile = fullModelPath,
+                ModelFile = Sap2000LogParser.NormalizeModelPath(fullModelPath),
                 ReconciledOutcome = outcome,
                 IsLocked = isLocked,
                 AllTargetCasesFinished = allFinished,

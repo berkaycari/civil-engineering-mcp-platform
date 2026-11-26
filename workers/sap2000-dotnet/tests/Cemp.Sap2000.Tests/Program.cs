@@ -24,7 +24,9 @@ public static class Program
         TestProgramLevelNonlinearGating();
         TestMockRsModelApplyRoundtrip();
         TestBuilderFailClosedSpecValidation();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 13 tests passed.");
+        TestIssue1And5InspectParityAndLogParser();
+        TestIssue2CompactSummaryAndRawDiskOffload();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 15 tests passed.");
         return 0;
     }
 
@@ -398,9 +400,84 @@ public static class Program
             }],
         }, "SAP2000_UNSUPPORTED_DECOUPLED_MASS_SOURCE");
 
-        // 5. Valid complete orthotropic + TH spec passes
+        // 6. Unconverted engineering nu passed directly as CSI U for strongly orthotropic balsa -> blocked
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            Materials = [new Sap2000MaterialDto
+            {
+                Name = "BALSA_UNCONVERTED_U",
+                MatType = "Other",
+                SymType = 1,
+                UnitWeight = 1471.0,
+                MassDensity = 150.0,
+                EOrtho = [3.2e9, 1.6e8, 9.0e7],
+                NuOrtho = [0.3, 0.28, 0.24],
+                GOrtho = [1.8e8, 1.6e8, 4.5e7],
+            }],
+        }, "SAP2000_ORTHOTROPIC_NOT_POSITIVE_DEFINITE");
+
+        // 7. Zero-thickness AreaSection -> blocked
+        AssertBlocked(new Sap2000ModelBuildSpecDto
+        {
+            AreaSections = [new Sap2000AreaSectionDto
+            {
+                Name = "CONTOUR_ZERO",
+                PropTypeCode = 1,
+                ShellTypeCode = 1,
+                IncludeDrillingDof = true,
+                MaterialName = "STEEL",
+                MatAngleDeg = 0.0,
+                Thickness = 0.0,
+                BendingThickness = 0.0,
+            }],
+        }, "SAP2000_ZERO_THICKNESS_AREA_SECTION");
+
+        // 8. Valid complete CSI-converted orthotropic + partial fixity + twin-tower diaphragm + 2-node link + TH spec passes
         Sap2000ModelBuilder.ValidateBuildSpec(new Sap2000ModelBuildSpecDto
         {
+            Joints =
+            [
+                new Sap2000JointDto { Name = "1", X = -2.0, Y = 0.0, Z = 0.0, Restraint = [true, true, true, true, true, true], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                new Sap2000JointDto { Name = "2", X = -2.0, Y = 0.0, Z = 3.0, Restraint = new bool[6], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                new Sap2000JointDto { Name = "3", X = 2.0, Y = 0.0, Z = 3.0, Restraint = new bool[6], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                new Sap2000JointDto { Name = "4", X = 2.0, Y = 0.0, Z = 0.0, Restraint = [true, true, true, true, true, true], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+            ],
+            Frames =
+            [
+                new Sap2000FrameDto
+                {
+                    Name = "COL1",
+                    Point1 = "1",
+                    Point2 = "2",
+                    SectionName = "BSEC",
+                    ReleaseI = [false, false, false, false, true, false],
+                    ReleaseJ = [false, false, false, false, false, false],
+                    ReleaseStartStiffness = [0.0, 0.0, 0.0, 0.0, 2.5e4, 0.0],
+                    ReleaseEndStiffness = new double[6],
+                    LocalAxisAngleDeg = 0.0,
+                },
+            ],
+            LinkProperties =
+            [
+                new Sap2000LinkPropertyDto
+                {
+                    Name = "TIE_LINK",
+                    PropType = "Linear",
+                    Dof = [true, false, false, false, false, false],
+                    Fixed = new bool[6],
+                    Ke = [1.0e6, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    Ce = new double[6],
+                },
+            ],
+            Links =
+            [
+                new Sap2000LinkDto { Name = "L1", Point1 = "2", Point2 = "3", PropertyName = "TIE_LINK" },
+            ],
+            DiaphragmGroups =
+            [
+                new Sap2000DiaphragmGroupDto { Name = "D_TOWER_A_1", Tower = "TowerA", Axis = "Z", JointNames = ["1", "2"] },
+                new Sap2000DiaphragmGroupDto { Name = "D_TOWER_B_1", Tower = "TowerB", Axis = "Z", JointNames = ["3", "4"] },
+            ],
             Materials = [new Sap2000MaterialDto
             {
                 Name = "BALSA_ORTHO",
@@ -409,7 +486,7 @@ public static class Program
                 UnitWeight = 1471.0,
                 MassDensity = 150.0,
                 EOrtho = [3.2e9, 1.6e8, 9.0e7],
-                NuOrtho = [0.3, 0.28, 0.24],
+                NuOrtho = [0.3 * 1.6e8 / 3.2e9, 0.28 * 9.0e7 / 3.2e9, 0.24 * 9.0e7 / 1.6e8],
                 GOrtho = [1.8e8, 1.6e8, 4.5e7],
             }],
             ThFunctions = [new Sap2000BuildThFuncDto
@@ -428,6 +505,78 @@ public static class Program
                 StepSizeS = 0.005,
             }],
         });
+    }
+
+    private static void TestIssue1And5InspectParityAndLogParser()
+    {
+        var mock = new MockSap2000Session();
+        var summary = mock.InspectModel(new Sap2000ModelInspectRequest
+        {
+            ModelFile = @"\\?\D:\scratch\twin_tower.sdb",
+            UnitPreset = "kn_meter_c",
+            IncludeModelData = false,
+        });
+        var full = mock.InspectModel(new Sap2000ModelInspectRequest
+        {
+            ModelFile = @"\\?\D:\scratch\twin_tower.sdb",
+            UnitPreset = "kn_meter_c",
+            IncludeModelData = true,
+        });
+        Assert(summary.ModelFile == @"D:\scratch\twin_tower.sdb", $"Expected normalized path, got '{summary.ModelFile}'");
+        Assert(summary.JointCount == full.JointCount && full.JointCount == full.ModelSnapshot!.Joints.Count, "JointCount summary/snapshot mismatch.");
+        Assert(summary.FrameCount == full.FrameCount && full.FrameCount == full.ModelSnapshot!.Frames.Count, "FrameCount summary/snapshot mismatch.");
+        Assert(summary.AreaCount == full.AreaCount && full.AreaCount == full.ModelSnapshot!.Areas.Count, "AreaCount summary/snapshot mismatch.");
+        Assert(summary.LinkCount == full.LinkCount && full.LinkCount == full.ModelSnapshot!.Links.Count, "LinkCount summary/snapshot mismatch.");
+        Assert(summary.RestraintCount == full.RestraintCount && summary.RestraintCount == 1, "RestraintCount mismatch.");
+        var unusedDefault = full.ModelSnapshot!.Materials.FirstOrDefault(m => m.Name == "4000Psi");
+        Assert(unusedDefault is not null && unusedDefault.IsReferenced == false && unusedDefault.AssignedElementCount == 0,
+            "Unused SAP2000 default 4000Psi must be marked IsReferenced=false.");
+
+        var logText = """
+             NUMBER OF EQUILIBRIUM EQUATIONS        =       18036
+             NUMBER OF NEGATIVE STIFFNESS EIGENVALUES =        431
+            * * * WARNING * * *
+            THE STRUCTURE IS UNSTABLE OR ILL-CONDITIONED AT JOINT 2045 RZ
+             NUMBER OF DIAGONAL STIFFNESS TERMS LOST = 12
+            """;
+        var parsed = Sap2000LogParser.ParseLogText(logText, @"\\?\D:\scratch\twin_tower.LOG", new string('b', 64));
+        Assert(parsed.LogFile == @"D:\scratch\twin_tower.LOG", "Log path must strip \\\\?\\ prefix.");
+        Assert(parsed.EquilibriumEquations == 18036, $"Expected 18036 eqs, got {parsed.EquilibriumEquations}");
+        Assert(parsed.NegativeEigenvalues == 431, $"Expected 431 neg eigenvalues, got {parsed.NegativeEigenvalues}");
+        Assert(parsed.Warnings.Count >= 2 && parsed.Mechanisms.Count >= 1, "Expected warnings and mechanisms parsed from .LOG.");
+    }
+
+    private static void TestIssue2CompactSummaryAndRawDiskOffload()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"cemp_sap_sum_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var rawOut = Path.Combine(tempDir, "r06_raw.json");
+            var mock = new MockSap2000Session();
+            var resp = mock.ExtractResults(new Sap2000ResultsExtractRequest
+            {
+                ModelFile = Path.Combine(tempDir, "r06_twin.sdb"),
+                UnitPreset = "kn_meter_c",
+                DetailLevel = "summary",
+                RawOutputPath = @"\\?\" + rawOut,
+                LoadCases = ["DEAD"],
+            });
+            Assert(resp.DetailLevel == "summary", "Expected summary detail_level.");
+            Assert(resp.JointDisplRows is null && resp.FrameForceRows is null, "Compact mode with disk offload must omit raw row arrays from IPC.");
+            Assert(resp.RawOutputFile is not null && File.Exists(resp.RawOutputFile.Path), "Raw output file must exist on disk.");
+            Assert(resp.RawOutputFile!.Sha256.Length == 64 && resp.RawOutputFile.ByteLength > 0, "Raw output SHA-256 and ByteLength required.");
+            Assert(resp.AnalysisSummary is not null && resp.AnalysisSummary.SchemaVersion == "cemp.sap2000.analysis_summary.v1",
+                "AnalysisSummary v1 must be populated.");
+            Assert(resp.AnalysisSummary!.ModalTable.Count == 1 && resp.AnalysisSummary.ModalTable[0].SumUx > 0.8,
+                "Modal table must include participating mass ratios.");
+            Assert(resp.AnalysisSummary.CriticalElementEnvelopes.Frames.Count > 0,
+                "Critical element envelopes must be populated.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     private static void Assert(bool cond, string message)

@@ -456,12 +456,14 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             sapModel = binding.OapiInterface.GetProperty("SapModel")?.GetValue(sapObj)
                 ?? throw new InvalidOperationException("cOAPI.SapModel returned null.");
 
-            var fullModelPathForHash = !request.AttachToRunning ? Path.GetFullPath(request.ModelFile) : null;
+            var fullModelPathForHash = !request.AttachToRunning
+                ? Sap2000LogParser.NormalizeModelPath(Path.GetFullPath(request.ModelFile))
+                : null;
             var sdbShaBefore = Sap2000ModelInspector.TryComputeFileSha256(fullModelPathForHash);
 
             if (ownership == Sap2000SessionOwnership.CempLaunchedOwned)
             {
-                var fullModelPath = Path.GetFullPath(request.ModelFile);
+                var fullModelPath = Sap2000LogParser.NormalizeModelPath(Path.GetFullPath(request.ModelFile));
                 fileObj = binding.SapModelInterface.GetProperty("File")?.GetValue(sapModel)
                     ?? throw new InvalidOperationException("cSapModel.File returned null.");
                 Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "OpenFile", fullModelPath);
@@ -481,31 +483,32 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 programLevel = (infoArgs[2] as string)?.Trim();
             }
 
-            var modelPath = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelFilename", true) as string
+            var rawModelPath = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelFilename", true) as string
                 ?? request.ModelFile;
+            var modelPath = Sap2000LogParser.NormalizeModelPath(rawModelPath);
             var dbUnits = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetDatabaseUnits"));
             var presentUnits = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentUnits"));
             var isLocked = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetModelIsLocked") as bool?;
             var coordSys = Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentCoordSystem") as string ?? "GLOBAL";
 
-            pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
-            frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
-            areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
-
-            var jointCount = pointObj is not null
-                ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "Count"))
-                : 0;
-            var frameCount = frameObj is not null
-                ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.FrameObjInterface, frameObj, "Count", ""))
-                : 0;
-            var areaCount = areaObj is not null
-                ? Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.AreaObjInterface, areaObj, "Count"))
-                : 0;
+            var (jointCount, frameCount, areaCount, linkCount, restraintCount) =
+                Sap2000ModelInspector.ExtractSummaryCounts(binding, sapModel);
 
             Sap2000ExtractedSnapshot? snapshot = null;
             if (request.IncludeModelData)
             {
                 snapshot = Sap2000ModelInspector.Extract(binding, sapModel, dbUnits, presentUnits, coordSys);
+                var snapRestraints = snapshot.Joints.Count(j => j.Restraint.Any(r => r));
+                if (jointCount != snapshot.Joints.Count
+                    || frameCount != snapshot.Frames.Count
+                    || areaCount != snapshot.Areas.Count
+                    || linkCount != snapshot.Links.Count
+                    || restraintCount != snapRestraints)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INSPECT_COUNT_MISMATCH",
+                        $"Inspect summary counts ({jointCount}/{frameCount}/{areaCount}/{linkCount}/{restraintCount}) disagree with full OAPI readback ({snapshot.Joints.Count}/{snapshot.Frames.Count}/{snapshot.Areas.Count}/{snapshot.Links.Count}/{snapRestraints}).");
+                }
             }
 
             var sdbShaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPathForHash);
@@ -518,6 +521,8 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 JointCount = jointCount,
                 FrameCount = frameCount,
                 AreaCount = areaCount,
+                LinkCount = linkCount,
+                RestraintCount = restraintCount,
                 LoadPatterns = snapshot?.LoadPatterns.Select(p => p.Name).ToList() ?? [],
                 LoadCases = snapshot?.LoadCases.Select(c => c.Name).ToList() ?? [],
                 LoadCombos = snapshot?.LoadCombos.Select(c => c.Name).ToList() ?? [],
@@ -622,11 +627,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     "SAP2000_MODEL_FILE_NOT_FOUND",
                     $"SAP2000 model file '{modelFile}' does not exist on disk.");
             }
-            fullModelPath = Path.GetFullPath(modelFile);
-            if (fullModelPath.StartsWith(@"\\?\", StringComparison.Ordinal))
-            {
-                fullModelPath = fullModelPath[4..];
-            }
+            fullModelPath = Sap2000LogParser.NormalizeModelPath(Path.GetFullPath(modelFile));
         }
 
         var binding = Sap2000AssemblyLoader.LoadOrGetBinding(dllPath);
@@ -833,11 +834,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             throw new InvalidOperationException("Invalid model_file path.");
         }
 
-        var fullModelPath = Path.GetFullPath(request.ModelFile);
-        if (fullModelPath.StartsWith(@"\\?\", StringComparison.Ordinal))
-        {
-            fullModelPath = fullModelPath[4..];
-        }
+        var fullModelPath = Sap2000LogParser.NormalizeModelPath(Path.GetFullPath(request.ModelFile));
 
         if (File.Exists(fullModelPath) && !request.Overwrite)
         {
@@ -1037,62 +1034,74 @@ public sealed class MockSap2000Session : ISap2000Session
 
     private const string Sap2000ProgId = StaComSap2000Session.Sap2000ProgId;
 
+    private static Sap2000ExtractedSnapshot BuildMockSnapshot(int eunits) => new()
+    {
+        DatabaseEUnitsCode = eunits,
+        PresentEUnitsCode = eunits,
+        CoordSystem = "GLOBAL",
+        Joints =
+        [
+            new Sap2000JointDto { Name = "1", X = 0.0, Y = 0.0, Z = 0.0, Restraint = [true, true, true, true, true, true], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+            new Sap2000JointDto { Name = "2", X = 0.0, Y = 0.0, Z = 3.0, Restraint = new bool[6], Spring = new double[6], Mass = [10.0, 10.0, 0.0, 0.0, 0.0, 0.0], LocalAxesDeg = new double[3] },
+        ],
+        Frames =
+        [
+            new Sap2000FrameDto { Name = "1", Point1 = "1", Point2 = "2", SectionName = "W10X49", ReleaseI = new bool[6], ReleaseJ = new bool[6], ReleaseStartStiffness = new double[6], ReleaseEndStiffness = new double[6], LocalAxisAngleDeg = 0.0 },
+        ],
+        Areas = [],
+        Links = [],
+        Materials =
+        [
+            new Sap2000MaterialDto { Name = "A992Fy50", MatType = "Steel", SymType = 0, UnitWeight = 76.9729, MassDensity = 7.849, E = 199947978.0, Nu = 0.3, Alpha = 1.17e-5, G = 76903068.0, IsReferenced = true, AssignedElementCount = 1 },
+            new Sap2000MaterialDto { Name = "4000Psi", MatType = "Concrete", SymType = 0, UnitWeight = 23.56, MassDensity = 2.403, E = 24855578.0, Nu = 0.2, Alpha = 9.9e-6, G = 10356490.0, IsReferenced = false, AssignedElementCount = 0 },
+        ],
+        FrameSections =
+        [
+            new Sap2000FrameSectionDto { Name = "W10X49", PropType = "I", MaterialName = "A992Fy50", Area = 0.00929, As2 = 0.00219, As3 = 0.00599, Torsion = 5.78e-7, I22 = 3.89e-5, I33 = 1.13e-4, IsReferenced = true, AssignedElementCount = 1 },
+        ],
+        AreaSections = [],
+        LinkProperties = [],
+        DiaphragmGroups = [],
+        LoadPatterns =
+        [
+            new Sap2000LoadPatternDto { Name = "DEAD", PatternType = "Dead", SelfWeightMultiplier = 1.0 },
+        ],
+        LoadCases =
+        [
+            new Sap2000LoadCaseDto { Name = "DEAD", CaseType = "LinearStatic", SubType = 1 },
+            new Sap2000LoadCaseDto { Name = "MODAL", CaseType = "Modal", SubType = 1 },
+        ],
+        LoadCombos =
+        [
+            new Sap2000LoadComboDto { Name = "1.4DEAD", ComboTypeCode = 0, Items = [new Sap2000LoadComboItemDto { CNameType = "LoadCase", CName = "DEAD", ScaleFactor = 1.4 }] },
+        ],
+        MassSources = [],
+        ThFunctions = [],
+        ThCaseDetails = [],
+        RsCaseDetails = [],
+        UnsupportedNotices = [],
+    };
+
     public Sap2000ModelInspectResponse InspectModel(Sap2000ModelInspectRequest request)
     {
         ValidateModelFileName(request.ModelFile);
+        var normalizedModel = Sap2000LogParser.NormalizeModelPath(request.ModelFile);
         var eunits = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
-        Sap2000ExtractedSnapshot? snapshot = request.IncludeModelData
-            ? new Sap2000ExtractedSnapshot
-            {
-                DatabaseEUnitsCode = eunits,
-                PresentEUnitsCode = eunits,
-                CoordSystem = "GLOBAL",
-                Joints =
-                [
-                    new Sap2000JointDto { Name = "1", X = 0.0, Y = 0.0, Z = 0.0, Restraint = [true, true, true, true, true, true], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
-                    new Sap2000JointDto { Name = "2", X = 0.0, Y = 0.0, Z = 3.0, Restraint = new bool[6], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
-                ],
-                Frames =
-                [
-                    new Sap2000FrameDto { Name = "1", Point1 = "1", Point2 = "2", SectionName = "W10X49", ReleaseI = new bool[6], ReleaseJ = new bool[6], ReleaseStartStiffness = new double[6], ReleaseEndStiffness = new double[6], LocalAxisAngleDeg = 0.0 },
-                ],
-                Areas = [],
-                Materials =
-                [
-                    new Sap2000MaterialDto { Name = "A992Fy50", MatType = "Steel", SymType = 0, UnitWeight = 76.9729, MassDensity = 7.849, E = 199947978.0, Nu = 0.3, Alpha = 1.17e-5, G = 76903068.0 },
-                ],
-                FrameSections =
-                [
-                    new Sap2000FrameSectionDto { Name = "W10X49", PropType = "I", MaterialName = "A992Fy50", Area = 0.00929, As2 = 0.00219, As3 = 0.00599, Torsion = 5.78e-7, I22 = 3.89e-5, I33 = 1.13e-4 },
-                ],
-                AreaSections = [],
-                LoadPatterns =
-                [
-                    new Sap2000LoadPatternDto { Name = "DEAD", PatternType = "Dead", SelfWeightMultiplier = 1.0 },
-                ],
-                LoadCases =
-                [
-                    new Sap2000LoadCaseDto { Name = "DEAD", CaseType = "LinearStatic", SubType = 1 },
-                ],
-                LoadCombos =
-                [
-                    new Sap2000LoadComboDto { Name = "1.4DEAD", ComboTypeCode = 0, Items = [new Sap2000LoadComboItemDto { CNameType = "LoadCase", CName = "DEAD", ScaleFactor = 1.4 }] },
-                ],
-                MassSources = [],
-                UnsupportedNotices = [],
-            }
-            : null;
+        var fullSnapshot = BuildMockSnapshot(eunits);
+        Sap2000ExtractedSnapshot? snapshot = request.IncludeModelData ? fullSnapshot : null;
         return new Sap2000ModelInspectResponse
         {
-            ModelFile = request.ModelFile,
+            ModelFile = normalizedModel,
             UnitPreset = request.UnitPreset,
             Sap2000EUnitsCode = eunits,
-            JointCount = snapshot?.Joints.Count ?? 12,
-            FrameCount = snapshot?.Frames.Count ?? 18,
-            AreaCount = snapshot?.Areas.Count ?? 4,
-            LoadPatterns = ["DEAD", "LIVE", "EQX"],
-            LoadCases = ["DEAD", "LIVE", "MODAL", "EQX"],
-            LoadCombos = ["1.4DEAD", "1.2DEAD+1.6LIVE"],
+            JointCount = fullSnapshot.Joints.Count,
+            FrameCount = fullSnapshot.Frames.Count,
+            AreaCount = fullSnapshot.Areas.Count,
+            LinkCount = fullSnapshot.Links.Count,
+            RestraintCount = fullSnapshot.Joints.Count(j => j.Restraint.Any(r => r)),
+            LoadPatterns = fullSnapshot.LoadPatterns.Select(p => p.Name).ToList(),
+            LoadCases = fullSnapshot.LoadCases.Select(c => c.Name).ToList(),
+            LoadCombos = fullSnapshot.LoadCombos.Select(c => c.Name).ToList(),
             IsMockData = true,
             VerificationLevel = "ContractVerified",
             DatabaseEUnitsCode = eunits,
@@ -1105,6 +1114,7 @@ public sealed class MockSap2000Session : ISap2000Session
     public Sap2000AnalysisResponse RunAnalysis(Sap2000AnalysisRequest request)
     {
         ValidateModelFileName(request.ModelFile);
+        var normalizedModel = Sap2000LogParser.NormalizeModelPath(request.ModelFile);
         var cases = request.LoadCases is { Count: > 0 }
             ? request.LoadCases
             : ["DEAD", "LIVE", "MODAL"];
@@ -1115,9 +1125,18 @@ public sealed class MockSap2000Session : ISap2000Session
             StatusLabel = request.DryRun ? "NotRun" : "Finished",
             RunFlag = true,
         }).ToList();
+        var logSummary = Sap2000LogParser.ParseLogFile(normalizedModel)
+            ?? new Sap2000LogSummaryDto
+            {
+                EquilibriumEquations = 12,
+                NegativeEigenvalues = 0,
+                Warnings = [],
+                Errors = [],
+                Mechanisms = [],
+            };
         return new Sap2000AnalysisResponse
         {
-            ModelFile = request.ModelFile,
+            ModelFile = normalizedModel,
             AnalysisStatus = request.DryRun ? "mock_preview_ready" : "mock_completed",
             CasesExecuted = cases,
             CaseStatuses = statuses,
@@ -1125,12 +1144,16 @@ public sealed class MockSap2000Session : ISap2000Session
             IsMockData = true,
             VerificationLevel = "ContractVerified",
             SessionOwnership = nameof(Sap2000SessionOwnership.CempLaunchedOwned),
+            LogFile = logSummary.LogFile,
+            LogSha256 = logSummary.LogSha256,
+            LogSummary = logSummary,
         };
     }
 
     public Sap2000AnalysisReconcileResponse ReconcileAnalysis(Sap2000AnalysisReconcileRequest request)
     {
         ValidateModelFileName(request.ModelFile);
+        var normalizedModel = Sap2000LogParser.NormalizeModelPath(request.ModelFile);
         var cases = request.TargetCases is { Count: > 0 }
             ? request.TargetCases
             : ["DEAD"];
@@ -1143,7 +1166,7 @@ public sealed class MockSap2000Session : ISap2000Session
         }).ToList();
         return new Sap2000AnalysisReconcileResponse
         {
-            ModelFile = request.ModelFile,
+            ModelFile = normalizedModel,
             ReconciledOutcome = "MOCK_RECONCILED_COMPLETED",
             IsLocked = true,
             AllTargetCasesFinished = true,
@@ -1157,12 +1180,107 @@ public sealed class MockSap2000Session : ISap2000Session
     public Sap2000ResultsExtractResponse ExtractResults(Sap2000ResultsExtractRequest request)
     {
         ValidateModelFileName(request.ModelFile);
+        var normalizedModel = Sap2000LogParser.NormalizeModelPath(request.ModelFile);
+        var detailLevel = (request.DetailLevel ?? "full").Trim().ToLowerInvariant();
+        if (detailLevel != "summary" && detailLevel != "envelope" && detailLevel != "full")
+        {
+            throw new Sap2000BlockedException("SAP2000_INVALID_DETAIL_LEVEL", $"Invalid detail_level '{detailLevel}'.");
+        }
         var eunits = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
         var combo = request.LoadCombos is { Count: > 0 } ? request.LoadCombos[0] : "1.2DEAD+1.6LIVE";
         var caseName = request.LoadCases is { Count: > 0 } ? request.LoadCases[0] : "DEAD";
+        var jointDisplRows = new List<Sap2000RawJointDisplRowDto>
+        {
+            new() { JointName = "1", LoadCase = caseName, U1 = 0.0, U2 = 0.0, U3 = 0.0 },
+            new() { JointName = "2", LoadCase = caseName, U1 = 0.0124, U2 = 0.0, U3 = -0.0012 },
+        };
+        var jointReactRows = new List<Sap2000RawJointReactRowDto>
+        {
+            new() { JointName = "1", LoadCase = caseName, F1 = 0.0, F2 = 0.0, F3 = 100.0 },
+        };
+        var baseReactRows = new List<Sap2000RawBaseReactRowDto>
+        {
+            new() { LoadCase = caseName, Fz = 100.0 },
+        };
+        var frameForceRows = new List<Sap2000RawFrameForceRowDto>
+        {
+            new() { FrameName = "1", Station = 0.0, LoadCase = caseName, P = -100.0, V2 = 10.0, M3 = 20.0 },
+        };
+        var areaForceRows = new List<Sap2000RawAreaForceShellRowDto>();
+        var linkForceRows = new List<Sap2000RawLinkForceRowDto>();
+        var modalPeriodRows = new List<Sap2000RawModalPeriodRowDto>
+        {
+            new() { LoadCase = "MODAL", ModeNum = 1, PeriodS = 0.5, FrequencyHz = 2.0, CircFreqRadS = 12.5663706, EigenValue = 157.91367, Ux = 0.85, SumUx = 0.85 },
+        };
+        var jointAccAbsRows = new List<Sap2000RawJointAccAbsRowDto>
+        {
+            new() { JointName = "2", LoadCase = caseName, StepType = "StepByStep", StepNum = 0.0, U1 = 0.0, U2 = 0.0, U3 = 0.0 },
+            new() { JointName = "2", LoadCase = caseName, StepType = "StepByStep", StepNum = 0.5, U1 = 2.45, U2 = 0.0, U3 = 0.0 },
+        };
+
+        var logSummary = Sap2000LogParser.ParseLogFile(normalizedModel);
+        Sap2000RawOutputFileRefDto? rawOutputFile = null;
+        if (!request.DryRun && !string.IsNullOrWhiteSpace(request.RawOutputPath))
+        {
+            var rowCounts = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["joint_displ_rows"] = jointDisplRows.Count,
+                ["joint_react_rows"] = jointReactRows.Count,
+                ["base_react_rows"] = baseReactRows.Count,
+                ["frame_force_rows"] = frameForceRows.Count,
+                ["area_force_rows"] = areaForceRows.Count,
+                ["link_force_rows"] = linkForceRows.Count,
+                ["modal_period_rows"] = modalPeriodRows.Count,
+                ["joint_acc_abs_rows"] = jointAccAbsRows.Count,
+            };
+            rawOutputFile = Sap2000SummaryBuilder.WriteRawJsonAtomically(
+                request.RawOutputPath,
+                new
+                {
+                    model_file = normalizedModel,
+                    present_eunits_code = eunits,
+                    joint_displ_rows = jointDisplRows,
+                    joint_react_rows = jointReactRows,
+                    base_react_rows = baseReactRows,
+                    frame_force_rows = frameForceRows,
+                    area_force_rows = areaForceRows,
+                    link_force_rows = linkForceRows,
+                    modal_period_rows = modalPeriodRows,
+                    joint_acc_abs_rows = jointAccAbsRows,
+                },
+                rowCounts);
+        }
+
+        var analysisSummary = request.DryRun ? null : Sap2000SummaryBuilder.Build(
+            normalizedModel,
+            eunits,
+            null,
+            detailLevel,
+            logSummary,
+            [new Sap2000CaseStatusDto { CaseName = caseName, StatusCode = 4, StatusLabel = "Finished", RunFlag = true }],
+            [],
+            null,
+            new Dictionary<string, double[]>(StringComparer.Ordinal)
+            {
+                ["1"] = [0.0, 0.0, 0.0],
+                ["2"] = [0.0, 0.0, 3.0],
+            },
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            jointDisplRows,
+            jointAccAbsRows,
+            jointReactRows,
+            baseReactRows,
+            frameForceRows,
+            areaForceRows,
+            linkForceRows,
+            modalPeriodRows,
+            request.TopCriticalCount,
+            rawOutputFile);
+
+        var omitRaw = request.DryRun || detailLevel != "full" || rawOutputFile is not null;
         return new Sap2000ResultsExtractResponse
         {
-            ModelFile = request.ModelFile,
+            ModelFile = normalizedModel,
             UnitSystem = "SI (kN, m, kNm)",
             JointDisplacements =
             [
@@ -1183,43 +1301,29 @@ public sealed class MockSap2000Session : ISap2000Session
             SelectedCombos = [combo],
             AvailableFinishedCases = [caseName, "MODAL"],
             AvailableCombos = [combo],
-            JointDisplRows = request.DryRun ? null :
-            [
-                new Sap2000RawJointDisplRowDto { JointName = "1", LoadCase = caseName, U1 = 0.0, U2 = 0.0, U3 = 0.0 },
-                new Sap2000RawJointDisplRowDto { JointName = "2", LoadCase = caseName, U1 = 0.0124, U2 = 0.0, U3 = -0.0012 },
-            ],
-            JointReactRows = request.DryRun ? null :
-            [
-                new Sap2000RawJointReactRowDto { JointName = "1", LoadCase = caseName, F1 = 0.0, F2 = 0.0, F3 = 100.0 },
-            ],
-            BaseReactRows = request.DryRun ? null :
-            [
-                new Sap2000RawBaseReactRowDto { LoadCase = caseName, Fz = 100.0 },
-            ],
-            FrameForceRows = request.DryRun ? null :
-            [
-                new Sap2000RawFrameForceRowDto { FrameName = "1", Station = 0.0, LoadCase = caseName, P = -100.0, V2 = 10.0, M3 = 20.0 },
-            ],
-            AreaForceRows = [],
-            ModalPeriodRows = request.DryRun ? null :
-            [
-                new Sap2000RawModalPeriodRowDto { LoadCase = "MODAL", ModeNum = 1, PeriodS = 0.5, FrequencyHz = 2.0, CircFreqRadS = 12.5663706, EigenValue = 157.91367, Ux = 0.85, SumUx = 0.85 },
-            ],
-            ModeShapeRows = [],
-            JointAccAbsRows = request.DryRun ? null :
-            [
-                new Sap2000RawJointAccAbsRowDto { JointName = "2", LoadCase = caseName, StepType = "StepByStep", StepNum = 0.0, U1 = 0.0, U2 = 0.0, U3 = 0.0 },
-                new Sap2000RawJointAccAbsRowDto { JointName = "2", LoadCase = caseName, StepType = "StepByStep", StepNum = 0.5, U1 = 2.45, U2 = 0.0, U3 = 0.0 },
-            ],
+            JointDisplRows = omitRaw ? null : jointDisplRows,
+            JointReactRows = omitRaw ? null : jointReactRows,
+            BaseReactRows = omitRaw ? null : baseReactRows,
+            FrameForceRows = omitRaw ? null : frameForceRows,
+            AreaForceRows = omitRaw ? null : areaForceRows,
+            LinkForceRows = omitRaw ? null : linkForceRows,
+            ModalPeriodRows = omitRaw ? null : modalPeriodRows,
+            ModeShapeRows = omitRaw ? null : [],
+            JointAccAbsRows = omitRaw ? null : jointAccAbsRows,
+            DetailLevel = detailLevel,
+            LogSummary = logSummary,
+            RawOutputFile = rawOutputFile,
+            AnalysisSummary = analysisSummary,
         };
     }
 
     public Sap2000ModelApplyResponse ApplyModel(Sap2000ModelApplyRequest request)
     {
         ValidateModelFileName(request.ModelFile);
+        Sap2000ModelBuilder.ValidateBuildSpec(request.Spec);
         return new Sap2000ModelApplyResponse
         {
-            ModelFile = request.ModelFile,
+            ModelFile = Sap2000LogParser.NormalizeModelPath(request.ModelFile),
             IsMockData = true,
             VerificationLevel = "ContractVerified",
             ProgramVersion = "26.2.0-mock",
@@ -1228,6 +1332,8 @@ public sealed class MockSap2000Session : ISap2000Session
             JointCount = request.Spec.Joints.Count,
             FrameCount = request.Spec.Frames.Count,
             AreaCount = request.Spec.Areas.Count,
+            LinkCount = request.Spec.Links.Count,
+            DiaphragmGroupCount = request.Spec.DiaphragmGroups.Count,
             ModalCaseCount = request.Spec.ModalCases.Count,
             ThCaseCount = request.Spec.ThCases.Count,
             RsCaseCount = request.Spec.RsCases.Count,

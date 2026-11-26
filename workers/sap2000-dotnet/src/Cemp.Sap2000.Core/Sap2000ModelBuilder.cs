@@ -30,6 +30,44 @@ public static class Sap2000ModelBuilder
                 throw new Sap2000BlockedException("SAP2000_INVALID_BODY_GROUP", "Rigid body groups require at least two existing, disjoint joints.");
         }
 
+        var diaphragmJointsByAxis = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dg in spec.DiaphragmGroups)
+        {
+            var axisNorm = (dg.Axis ?? "Z").Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(dg.Name) || (axisNorm != "X" && axisNorm != "Y" && axisNorm != "Z"))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_DIAPHRAGM_GROUP",
+                    $"Diaphragm group '{dg.Name}' requires valid name and axis X/Y/Z.");
+            }
+            if (dg.JointNames.Count < 2)
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_DIAPHRAGM_GROUP",
+                    $"Diaphragm group '{dg.Name}' requires at least two joints.");
+            }
+            if (!diaphragmJointsByAxis.TryGetValue(axisNorm, out var seenAxis))
+            {
+                seenAxis = new HashSet<string>(StringComparer.Ordinal);
+                diaphragmJointsByAxis[axisNorm] = seenAxis;
+            }
+            foreach (var jn in dg.JointNames)
+            {
+                if (!joints.Contains(jn))
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_DIAPHRAGM_GROUP",
+                        $"Diaphragm group '{dg.Name}' references non-existent joint '{jn}'.");
+                }
+                if (!seenAxis.Add(jn))
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_DIAPHRAGM_GROUP",
+                        $"Joint '{jn}' is assigned to multiple diaphragm groups on axis {axisNorm} (cross-tower diaphragm overlap prohibited).");
+                }
+            }
+        }
+
         foreach (var mat in spec.Materials)
         {
             if (string.IsNullOrWhiteSpace(mat.Name))
@@ -49,6 +87,7 @@ public static class Sap2000ModelBuilder
                         "SAP2000_INCOMPLETE_ORTHOTROPIC_MATERIAL",
                         $"Orthotropic material '{mat.Name}' requires complete positive EOrtho[3], GOrtho[3], and finite NuOrtho[3]; silent fallback is prohibited.");
                 }
+                ValidateCsiOrthotropicElasticity(mat.Name, mat.EOrtho!, mat.NuOrtho!, mat.GOrtho!);
             }
             else if (mat.SymType == 0)
             {
@@ -65,6 +104,71 @@ public static class Sap2000ModelBuilder
                 throw new Sap2000BlockedException(
                     "SAP2000_UNSUPPORTED_MATERIAL_SYMMETRY",
                     $"Material '{mat.Name}' has unsupported SymType={mat.SymType}.");
+            }
+        }
+
+        foreach (var asec in spec.AreaSections)
+        {
+            if (!double.IsFinite(asec.Thickness) || asec.Thickness <= 0.0
+                || !double.IsFinite(asec.BendingThickness) || asec.BendingThickness <= 0.0)
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_ZERO_THICKNESS_AREA_SECTION",
+                    $"AreaSection '{asec.Name}' has non-positive thickness ({asec.Thickness}, {asec.BendingThickness}); thickness-less contours cannot be applied.");
+            }
+        }
+
+        foreach (var fr in spec.Frames)
+        {
+            if (fr.ReleaseI.Length != 6 || fr.ReleaseJ.Length != 6
+                || fr.ReleaseStartStiffness.Length != 6 || fr.ReleaseEndStiffness.Length != 6)
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_PARTIAL_FIXITY",
+                    $"Frame '{fr.Name}' release/stiffness arrays must have length 6.");
+            }
+            for (var d = 0; d < 6; d++)
+            {
+                var si = fr.ReleaseStartStiffness[d];
+                var sj = fr.ReleaseEndStiffness[d];
+                if (!double.IsFinite(si) || si < 0.0 || !double.IsFinite(sj) || sj < 0.0)
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_PARTIAL_FIXITY",
+                        $"Frame '{fr.Name}' has negative or non-finite partial fixity stiffness on DOF {d}.");
+                }
+                if ((si > 0.0 && !fr.ReleaseI[d]) || (sj > 0.0 && !fr.ReleaseJ[d]))
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_INVALID_PARTIAL_FIXITY",
+                        $"Frame '{fr.Name}' specifies positive partial-fixity spring on DOF {d} without Release flag=true.");
+                }
+            }
+        }
+
+        var linkPropNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var lp in spec.LinkProperties)
+        {
+            if (string.IsNullOrWhiteSpace(lp.Name)
+                || lp.Dof.Length != 6 || lp.Fixed.Length != 6 || lp.Ke.Length != 6 || lp.Ce.Length != 6
+                || lp.Ke.Any(v => !double.IsFinite(v) || v < 0.0)
+                || lp.Ce.Any(v => !double.IsFinite(v) || v < 0.0))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_LINK",
+                    $"Link property '{lp.Name}' requires length-6 finite non-negative Ke/Ce arrays.");
+            }
+            linkPropNames.Add(lp.Name);
+        }
+
+        foreach (var lk in spec.Links)
+        {
+            if (string.IsNullOrWhiteSpace(lk.Name) || !linkPropNames.Contains(lk.PropertyName)
+                || !joints.Contains(lk.Point1) || (!lk.IsSingleJoint && (!joints.Contains(lk.Point2) || string.Equals(lk.Point1, lk.Point2, StringComparison.Ordinal))))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_LINK",
+                    $"Link '{lk.Name}' requires valid property '{lk.PropertyName}' and existing distinct joints ({lk.Point1}, {lk.Point2}).");
             }
         }
 
@@ -116,6 +220,67 @@ public static class Sap2000ModelBuilder
                     $"MassSource '{ms.Name}' sets MassFromElements=false with MassFromMasses=true; CSI SAP2000 couples both switches so setting MassFromElements=false disables added nodal masses.");
             }
         }
+    }
+
+    public static double ValidateCsiOrthotropicElasticity(string matName, double[] e, double[] csiU, double[] g)
+    {
+        double e1 = e[0], e2 = e[1], e3 = e[2];
+        double u12 = csiU[0], u13 = csiU[1], u23 = csiU[2];
+        double m12 = 1.0 - u12 * u12 * (e1 / e2);
+        double m13 = 1.0 - u13 * u13 * (e1 / e3);
+        double m23 = 1.0 - u23 * u23 * (e2 / e3);
+        if (m12 <= 0.0 || m13 <= 0.0 || m23 <= 0.0)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_ORTHOTROPIC_NOT_POSITIVE_DEFINITE",
+                $"Orthotropic material '{matName}' fails 2x2 minor positivity under CSI convention (E=[{e1},{e2},{e3}], U=[{u12},{u13},{u23}], minors=[{m12:E3},{m13:E3},{m23:E3}]).");
+        }
+
+        double det = 1.0
+            - u12 * u12 * (e1 / e2)
+            - u13 * u13 * (e1 / e3)
+            - u23 * u23 * (e2 / e3)
+            - 2.0 * u12 * u13 * u23 * (e1 / e3);
+        if (!double.IsFinite(det) || det <= 0.0)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_ORTHOTROPIC_NOT_POSITIVE_DEFINITE",
+                $"Orthotropic material '{matName}' 3D compliance determinant is <= 0 ({det:E6}) under CSI convention.");
+        }
+
+        double[,] s =
+        {
+            { 1.0 / e1, -u12 / e2, -u13 / e3 },
+            { -u12 / e2, 1.0 / e2, -u23 / e3 },
+            { -u13 / e3, -u23 / e3, 1.0 / e3 },
+        };
+        var l = new double[3, 3];
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                double sum = s[i, j];
+                for (int k = 0; k < j; k++)
+                {
+                    sum -= l[i, k] * l[j, k];
+                }
+                if (i == j)
+                {
+                    if (!double.IsFinite(sum) || sum <= 0.0)
+                    {
+                        throw new Sap2000BlockedException(
+                            "SAP2000_ORTHOTROPIC_NOT_POSITIVE_DEFINITE",
+                            $"Orthotropic material '{matName}' failed Cholesky positive-definiteness at pivot {i} (pivot={sum:E6}).");
+                    }
+                    l[i, j] = Math.Sqrt(sum);
+                }
+                else
+                {
+                    l[i, j] = sum / l[j, j];
+                }
+            }
+        }
+        return det;
     }
 
     internal static Sap2000ModelApplyResponse BuildAndSave(
@@ -183,6 +348,24 @@ public static class Sap2000ModelBuilder
                     ao,
                     go,
                     0.0);
+
+                var rbArgs = new object?[] { mat.Name, new double[3], new double[3], new double[3], new double[3], 0.0 };
+                Sap2000AssemblyLoader.InvokeIntReturn(propMatType, propMat, "GetMPOrthotropic", rbArgs);
+                var rbE = rbArgs[1] as double[] ?? [];
+                var rbU = rbArgs[2] as double[] ?? [];
+                var rbG = rbArgs[4] as double[] ?? [];
+                for (var k = 0; k < 3; k++)
+                {
+                    if (rbE.Length < 3 || rbU.Length < 3 || rbG.Length < 3
+                        || Math.Abs(rbE[k] - eo[k]) > Math.Max(1.0, Math.Abs(eo[k])) * 1.0e-6
+                        || Math.Abs(rbU[k] - nuo[k]) > Math.Max(1.0e-9, Math.Abs(nuo[k]) * 1.0e-6)
+                        || Math.Abs(rbG[k] - go[k]) > Math.Max(1.0, Math.Abs(go[k])) * 1.0e-6)
+                    {
+                        throw new Sap2000BlockedException(
+                            "SAP2000_ORTHOTROPIC_READBACK_MISMATCH",
+                            $"Orthotropic material '{mat.Name}' failed GetMPOrthotropic readback at index {k}.");
+                    }
+                }
             }
             else
             {
@@ -367,11 +550,76 @@ public static class Sap2000ModelBuilder
             }
         }
 
-        if (spec.RigidBodyJointGroups.Count > 0)
+        if (spec.LinkProperties.Count > 0)
+        {
+            var propLink = binding.SapModelInterface.GetProperty("PropLink")?.GetValue(sapModel)
+                ?? throw new InvalidOperationException("cSapModel.PropLink returned null.");
+            var plType = binding.PropLinkInterface;
+            foreach (var lp in spec.LinkProperties)
+            {
+                var dof = (bool[])lp.Dof.Clone();
+                var fix = (bool[])lp.Fixed.Clone();
+                var ke = (double[])lp.Ke.Clone();
+                var ce = (double[])lp.Ce.Clone();
+                Sap2000AssemblyLoader.InvokeIntReturn(
+                    plType,
+                    propLink,
+                    "SetLinear",
+                    lp.Name,
+                    dof,
+                    fix,
+                    ke,
+                    ce,
+                    lp.Dj2,
+                    lp.Dj3,
+                    lp.KeCoupled,
+                    lp.CeCoupled,
+                    "",
+                    "");
+
+                var rbArgs = new object?[]
+                {
+                    lp.Name, new bool[6], new bool[6], new double[6], new double[6],
+                    0.0, 0.0, false, false, "", "",
+                };
+                Sap2000AssemblyLoader.InvokeIntReturn(plType, propLink, "GetLinear", rbArgs);
+                var rbDof = rbArgs[1] as bool[] ?? [];
+                var rbFix = rbArgs[2] as bool[] ?? [];
+                var rbKe = rbArgs[3] as double[] ?? [];
+                if (!dof.SequenceEqual(rbDof) || !fix.SequenceEqual(rbFix)
+                    || Enumerable.Range(0, 6).Any(idx => Math.Abs(rbKe[idx] - ke[idx]) > Math.Max(1.0, Math.Abs(ke[idx])) * 1.0e-6))
+                {
+                    throw new Sap2000BlockedException(
+                        "SAP2000_LINK_PROPERTY_READBACK_MISMATCH",
+                        $"Link property '{lp.Name}' failed PropLink.GetLinear readback.");
+                }
+            }
+        }
+
+        if (spec.Links.Count > 0)
+        {
+            var linkObj = binding.SapModelInterface.GetProperty("LinkObj")?.GetValue(sapModel)
+                ?? throw new InvalidOperationException("cSapModel.LinkObj returned null.");
+            var lkType = binding.LinkObjInterface;
+            foreach (var lk in spec.Links)
+            {
+                var p1 = jointNameMap.TryGetValue(lk.Point1, out var mp1) ? mp1 : lk.Point1;
+                var p2 = lk.IsSingleJoint ? p1 : (jointNameMap.TryGetValue(lk.Point2, out var mp2) ? mp2 : lk.Point2);
+                var addArgs = new object?[] { p1, p2, lk.Name, lk.IsSingleJoint, lk.PropertyName, lk.Name };
+                Sap2000AssemblyLoader.InvokeIntReturn(lkType, linkObj, "AddByPoint", addArgs);
+                var actualLinkName = addArgs[2] as string ?? lk.Name;
+                if (lk.LocalAxisAngleDeg != 0.0)
+                {
+                    Sap2000AssemblyLoader.InvokeIntReturn(lkType, linkObj, "SetLocalAxes", actualLinkName, lk.LocalAxisAngleDeg, itemTypeObject);
+                }
+            }
+        }
+
+        if (spec.RigidBodyJointGroups.Count > 0 || spec.DiaphragmGroups.Count > 0)
         {
             var definition = binding.SapModelInterface.GetProperty("ConstraintDef")?.GetValue(sapModel)
                 ?? throw new InvalidOperationException("cSapModel.ConstraintDef returned null.");
-            var definitionType = RequireInterface("SAP2000v1.cConstraint");
+            var definitionType = binding.ConstraintInterface;
             for (var i = 0; i < spec.RigidBodyJointGroups.Count; i++)
             {
                 var name = $"CEMP_BODY_{i + 1}";
@@ -392,6 +640,38 @@ public static class Sap2000ModelBuilder
                     if (assignmentArgs[2] is not string[] readPoints || assignmentArgs[3] is not string[] readNames
                         || !readPoints.Zip(readNames).Any(pair => pair.First == pointName && pair.Second == name))
                         throw new InvalidOperationException($"Rigid body assignment '{name}' on joint '{pointName}' failed readback.");
+                }
+            }
+
+            foreach (var dg in spec.DiaphragmGroups)
+            {
+                var axisCode = (dg.Axis ?? "Z").Trim().ToUpperInvariant() switch
+                {
+                    "X" => 1,
+                    "Y" => 2,
+                    _ => 3,
+                };
+                var axisEnumArg = Enum.ToObject(binding.ConstraintAxisEnum, axisCode);
+                Sap2000AssemblyLoader.InvokeIntReturn(definitionType, definition, "SetDiaphragm", dg.Name, axisEnumArg, "Global");
+                var getDiaphArgs = new object?[] { dg.Name, Enum.ToObject(binding.ConstraintAxisEnum, 3), "" };
+                Sap2000AssemblyLoader.InvokeIntReturn(definitionType, definition, "GetDiaphragm", getDiaphArgs);
+                if (Convert.ToInt32(getDiaphArgs[1]) != axisCode
+                    || !string.Equals(getDiaphArgs[2] as string, "Global", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Diaphragm definition '{dg.Name}' failed readback.");
+                }
+
+                foreach (var joint in dg.JointNames)
+                {
+                    var pointName = jointNameMap[joint];
+                    Sap2000AssemblyLoader.InvokeIntReturn(pointType, pointObj, "SetConstraint", pointName, dg.Name, itemTypeObject, true);
+                    var assignmentArgs = new object?[] { pointName, 0, Array.Empty<string>(), Array.Empty<string>(), itemTypeObject };
+                    Sap2000AssemblyLoader.InvokeIntReturn(pointType, pointObj, "GetConstraint", assignmentArgs);
+                    if (assignmentArgs[2] is not string[] readPoints || assignmentArgs[3] is not string[] readNames
+                        || !readPoints.Zip(readNames).Any(pair => pair.First == pointName && pair.Second == dg.Name))
+                    {
+                        throw new InvalidOperationException($"Diaphragm assignment '{dg.Name}' on joint '{pointName}' failed readback.");
+                    }
                 }
             }
         }
@@ -691,9 +971,10 @@ public static class Sap2000ModelBuilder
         Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "Save", fullModelPath);
         var shaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPath);
 
+        var normalizedModelPath = Sap2000LogParser.NormalizeModelPath(fullModelPath);
         return new Sap2000ModelApplyResponse
         {
-            ModelFile = fullModelPath,
+            ModelFile = normalizedModelPath,
             IsMockData = false,
             VerificationLevel = "ApiSuccess",
             ProgramVersion = programVersion,
@@ -702,6 +983,8 @@ public static class Sap2000ModelBuilder
             JointCount = spec.Joints.Count,
             FrameCount = spec.Frames.Count,
             AreaCount = spec.Areas.Count,
+            LinkCount = spec.Links.Count,
+            DiaphragmGroupCount = spec.DiaphragmGroups.Count,
             ModalCaseCount = spec.ModalCases.Count,
             ThCaseCount = spec.ThCases.Count,
             RsCaseCount = spec.RsCases.Count,
