@@ -8,16 +8,18 @@ use crate::verification::{
     UnsupportedEntityNotice,
 };
 use crate::{
-    CombinationType, DampingModel, ExcitationAxis, ExtendedStructuralModel, LineType,
-    LoadActionCategory, LoadCombinationItem, MaterialCategory, MaterialReference,
-    RawResultUnitMetadata, RotationalDofBehavior, StructuralCrossSection,
-    StructuralDynamicResultBundle, StructuralDynamicResultSet, StructuralLine, StructuralLoadCase,
-    StructuralLoadCombination, StructuralLoadingMetadata, StructuralMaterial, StructuralMember,
-    StructuralMemberHinge, StructuralMemberInternalForce, StructuralModalModeResult,
-    StructuralModalModeShapeNode, StructuralModalResultSet, StructuralModel,
-    StructuralModelMetadata, StructuralNodalDisplacement, StructuralNodalMass,
-    StructuralNodalSupport, StructuralNode, StructuralOrthotropicMaterial, StructuralResultBundle,
-    StructuralResultSet, StructuralResultSource, StructuralSupportReaction, StructuralSurface,
+    CombinationType, DampingModel, DirectionalCombinationRule, ExcitationAxis,
+    ExtendedStructuralModel, LineType, LoadActionCategory, LoadCombinationItem, MaterialCategory,
+    MaterialReference, RawResultUnitMetadata, RotationalDofBehavior, SpectralCombinationRule,
+    StructuralCrossSection, StructuralDiaphragmGroup, StructuralDynamicResultBundle,
+    StructuralDynamicResultSet, StructuralLine, StructuralLinearLinkProperty,
+    StructuralLinkElement, StructuralLoadCase, StructuralLoadCombination,
+    StructuralLoadingMetadata, StructuralMaterial, StructuralMember, StructuralMemberHinge,
+    StructuralMemberInternalForce, StructuralModalModeResult, StructuralModalModeShapeNode,
+    StructuralModalResultSet, StructuralModel, StructuralModelMetadata,
+    StructuralNodalDisplacement, StructuralNodalMass, StructuralNodalSupport, StructuralNode,
+    StructuralOrthotropicMaterial, StructuralResultBundle, StructuralResultSet,
+    StructuralResultSource, StructuralSupportReaction, StructuralSurface,
     StructuralSurfaceClassification, StructuralSurfaceInternalForce, StructuralSurfaceLocalAxes,
     StructuralSurfaceThickness, StructuralTimeHistoryResultSet, SurfaceStiffnessType,
     TimeHistoryPeakResponse, TimeHistoryStepPoint, TimeHistoryStepSeries, TranslationalDofBehavior,
@@ -27,7 +29,7 @@ use cemp_units::{
     AccelerationMps2, AngleRad, AngularFrequencyRadS, AreaM2, DensityKgM3, FiniteFactor, ForceN,
     ForcePerLengthNM, FrequencyHz, LengthMeter, MassKg, MomentNm, MomentPerLengthNmM, PoissonRatio,
     RotationalInertiaKgM2, RotationalStiffnessNmRad, SecondMomentOfAreaM4, SpecificWeightNM3,
-    StressPa, ThermalExpansionPerK, TimeS, TranslationalStiffnessNM,
+    StressPa, ThermalExpansionPerK, TimeS, TranslationalStiffnessNM, STANDARD_GRAVITY_M_S2,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,160 @@ use thiserror::Error;
 
 /// Schema version for typed SAP2000 extension metadata.
 pub const SAP2000_EXTENSIONS_SCHEMA_VERSION: &str = "cemp.sap2000.extensions.v1";
+
+/// Normalizes a SAP2000 model path by stripping Windows verbatim device prefixes
+/// (`\\?\`, `\\?\UNC\`, `\\.\`) so paths remain consistent across tools and provenance records.
+pub fn normalize_sap2000_model_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\.\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Converts engineering Poisson ratios `[nu12, nu13, nu23]` (where `-nu_ij/E_i`)
+/// into CSI `SetMPOrthotropic` convention `[U12, U13, U23]` (where `-U_ij/E_j`).
+pub fn convert_engineering_nu_to_csi_u(e: [f64; 3], nu: [f64; 3]) -> [f64; 3] {
+    [
+        nu[0] * (e[1] / e[0]),
+        nu[1] * (e[2] / e[0]),
+        nu[2] * (e[2] / e[1]),
+    ]
+}
+
+/// Converts CSI `GetMPOrthotropic` Poisson values `[U12, U13, U23]` (`-U_ij/E_j`)
+/// back into engineering Poisson ratios `[nu12, nu13, nu23]` (`-nu_ij/E_i`).
+pub fn convert_csi_u_to_engineering_nu(e: [f64; 3], csi_u: [f64; 3]) -> [f64; 3] {
+    [
+        csi_u[0] * (e[0] / e[1]),
+        csi_u[1] * (e[0] / e[2]),
+        csi_u[2] * (e[1] / e[2]),
+    ]
+}
+
+/// Validates symmetry and thermodynamic positive-definiteness of a 3D orthotropic
+/// compliance matrix expressed in CSI `SetMPOrthotropic` `[U12, U13, U23]` convention.
+/// Returns the normalized compliance determinant factor `det > 0` on success, or an
+/// explicit `BLOCKED (orthotropic_material_not_positive_definite)` error on failure.
+pub fn validate_csi_orthotropic_elasticity(
+    name: &str,
+    e: [f64; 3],
+    csi_u: [f64; 3],
+    g: [f64; 3],
+) -> Result<f64, String> {
+    for (idx, val) in e.iter().enumerate() {
+        if !val.is_finite() || *val <= 0.0 {
+            return Err(format!(
+                "BLOCKED (orthotropic_material_not_positive_definite): Material '{}' has invalid E{}={} (must be finite > 0).",
+                name,
+                idx + 1,
+                val
+            ));
+        }
+    }
+    for (idx, val) in g.iter().enumerate() {
+        if !val.is_finite() || *val <= 0.0 {
+            return Err(format!(
+                "BLOCKED (orthotropic_material_not_positive_definite): Material '{}' has invalid G{}={} (must be finite > 0).",
+                name,
+                idx + 1,
+                val
+            ));
+        }
+    }
+    for (idx, val) in csi_u.iter().enumerate() {
+        if !val.is_finite() {
+            return Err(format!(
+                "BLOCKED (orthotropic_material_not_positive_definite): Material '{}' has non-finite CSI Poisson U[{}] ({}).",
+                name, idx, val
+            ));
+        }
+    }
+
+    let [e1, e2, e3] = e;
+    let [u12, u13, u23] = csi_u;
+    let m12 = 1.0 - u12 * u12 * (e1 / e2);
+    let m13 = 1.0 - u13 * u13 * (e1 / e3);
+    let m23 = 1.0 - u23 * u23 * (e2 / e3);
+    if m12 <= 0.0 || m13 <= 0.0 || m23 <= 0.0 {
+        return Err(format!(
+            "BLOCKED (orthotropic_material_not_positive_definite): Material '{}' fails 2x2 minor positivity under CSI convention (E={:?}, U={:?}; minors=[{:.4e}, {:.4e}, {:.4e}]).",
+            name, e, csi_u, m12, m13, m23
+        ));
+    }
+
+    let det = 1.0
+        - u12 * u12 * (e1 / e2)
+        - u13 * u13 * (e1 / e3)
+        - u23 * u23 * (e2 / e3)
+        - 2.0 * u12 * u13 * u23 * (e1 / e3);
+    if !det.is_finite() || det <= 0.0 {
+        return Err(format!(
+            "BLOCKED (orthotropic_material_not_positive_definite): Material '{}' 3D orthotropic compliance matrix is NOT positive definite (det={:.6e} <= 0 with E={:?}, U={:?}).",
+            name, det, e, csi_u
+        ));
+    }
+
+    // Explicit Cholesky decomposition on symmetric 3x3 compliance matrix S:
+    // S_ii = 1/E_i, S_12 = -U12/E2, S_13 = -U13/E3, S_23 = -U23/E3.
+    let s = [
+        [1.0 / e1, -u12 / e2, -u13 / e3],
+        [-u12 / e2, 1.0 / e2, -u23 / e3],
+        [-u13 / e3, -u23 / e3, 1.0 / e3],
+    ];
+    let mut l = [[0.0_f64; 3]; 3];
+    for i in 0..3 {
+        for j in 0..=i {
+            let mut sum = s[i][j];
+            let row_i = l[i];
+            let row_j = l[j];
+            for (&a, &b) in row_i.iter().zip(row_j.iter()).take(j) {
+                sum -= a * b;
+            }
+            if i == j {
+                if !sum.is_finite() || sum <= 0.0 {
+                    return Err(format!(
+                        "BLOCKED (orthotropic_material_not_positive_definite): Material '{}' compliance Cholesky pivot[{}]={:.6e} <= 0.",
+                        name, i, sum
+                    ));
+                }
+                l[i][j] = sum.sqrt();
+            } else {
+                l[i][j] = sum / l[j][j];
+            }
+        }
+    }
+
+    Ok(det)
+}
+
+/// Returns `true` for standard CSI SAP2000 built-in materials/sections created automatically
+/// in new blank `.sdb` files.
+pub fn is_sap2000_builtin_default_material(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_uppercase().as_str(),
+        "4000PSI"
+            | "3000PSI"
+            | "5000PSI"
+            | "6000PSI"
+            | "A992FY50"
+            | "A416GR270"
+            | "A615GR60"
+            | "A36"
+            | "A53GRB"
+            | "A500GRB42"
+            | "A500GRB46"
+            | "A572GR50"
+            | "A913GR50"
+            | "6061T6"
+            | "FSEC1"
+    )
+}
 
 /// Errors arising from SAP2000 extension metadata validation.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -302,10 +458,14 @@ pub struct Sap2000NameMap {
     pub joints: BTreeMap<String, u32>,
     pub frames: BTreeMap<String, u32>,
     pub areas: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub links: BTreeMap<String, u32>,
     pub materials: BTreeMap<String, u32>,
     pub orthotropic_materials: BTreeMap<String, u32>,
     pub frame_sections: BTreeMap<String, u32>,
     pub area_sections: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub link_properties: BTreeMap<String, u32>,
     pub load_cases: BTreeMap<String, u32>,
     pub load_combos: BTreeMap<String, u32>,
 }
@@ -317,10 +477,12 @@ impl Default for Sap2000NameMap {
             joints: BTreeMap::new(),
             frames: BTreeMap::new(),
             areas: BTreeMap::new(),
+            links: BTreeMap::new(),
             materials: BTreeMap::new(),
             orthotropic_materials: BTreeMap::new(),
             frame_sections: BTreeMap::new(),
             area_sections: BTreeMap::new(),
+            link_properties: BTreeMap::new(),
             load_cases: BTreeMap::new(),
             load_combos: BTreeMap::new(),
         }
@@ -394,6 +556,10 @@ pub struct Sap2000RawMaterial {
     pub alpha_ortho: Option<[f64; 3]>,
     #[serde(default)]
     pub g_ortho: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_referenced: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_element_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -408,6 +574,10 @@ pub struct Sap2000RawFrameSection {
     pub torsion: f64,
     pub i22: f64,
     pub i33: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_referenced: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_element_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -420,6 +590,100 @@ pub struct Sap2000RawAreaSection {
     pub mat_angle_deg: f64,
     pub thickness: f64,
     pub bending_thickness: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_referenced: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_element_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000DiaphragmGroup {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tower: Option<String>,
+    #[serde(default = "default_sap2000_diaphragm_axis")]
+    pub axis: String,
+    pub joint_names: Vec<String>,
+    #[serde(default)]
+    pub semi_rigid: bool,
+}
+
+fn default_sap2000_diaphragm_axis() -> String {
+    "Z".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawLinkProperty {
+    pub name: String,
+    pub prop_type: String,
+    pub dof: [bool; 6],
+    pub fixed: [bool; 6],
+    pub ke: [f64; 6],
+    pub ce: [f64; 6],
+    #[serde(default)]
+    pub dj2: f64,
+    #[serde(default)]
+    pub dj3: f64,
+    #[serde(default)]
+    pub ke_coupled: bool,
+    #[serde(default)]
+    pub ce_coupled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_referenced: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_element_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawLink {
+    pub name: String,
+    pub point1: String,
+    pub point2: String,
+    pub property_name: String,
+    #[serde(default)]
+    pub is_single_joint: bool,
+    #[serde(default)]
+    pub local_axis_angle_deg: f64,
+    #[serde(default)]
+    pub local_axes_advanced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawThCaseDetail {
+    pub name: String,
+    pub is_direct_history: bool,
+    #[serde(default)]
+    pub modal_case_name: Option<String>,
+    pub th_func_name: String,
+    pub direction_dof: String,
+    pub scale_factor: f64,
+    pub num_steps: i32,
+    pub step_size_s: f64,
+    pub damping_ratio: f64,
+    #[serde(default)]
+    pub rayleigh_alpha: Option<f64>,
+    #[serde(default)]
+    pub rayleigh_beta: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawRsCaseDetail {
+    pub name: String,
+    #[serde(default)]
+    pub modal_case_name: Option<String>,
+    pub rs_func_name: String,
+    pub direction_dof: String,
+    pub scale_factor: f64,
+    pub damping_ratio: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000UnusedDefaultNotice {
+    pub kind: String,
+    pub name: String,
+    pub is_referenced: bool,
+    pub assigned_element_count: usize,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -493,13 +757,25 @@ pub struct Sap2000RawModelSnapshot {
     pub joints: Vec<Sap2000RawJoint>,
     pub frames: Vec<Sap2000RawFrame>,
     pub areas: Vec<Sap2000RawArea>,
+    #[serde(default)]
+    pub links: Vec<Sap2000RawLink>,
     pub materials: Vec<Sap2000RawMaterial>,
     pub frame_sections: Vec<Sap2000RawFrameSection>,
     pub area_sections: Vec<Sap2000RawAreaSection>,
+    #[serde(default)]
+    pub link_properties: Vec<Sap2000RawLinkProperty>,
+    #[serde(default)]
+    pub diaphragm_groups: Vec<Sap2000DiaphragmGroup>,
     pub load_patterns: Vec<Sap2000RawLoadPattern>,
     pub load_cases: Vec<Sap2000RawLoadCase>,
     pub load_combos: Vec<Sap2000RawLoadCombo>,
     pub mass_sources: Vec<Sap2000RawMassSource>,
+    #[serde(default)]
+    pub th_functions: Vec<Sap2000BuildThFunc>,
+    #[serde(default)]
+    pub th_case_details: Vec<Sap2000RawThCaseDetail>,
+    #[serde(default)]
+    pub rs_case_details: Vec<Sap2000RawRsCaseDetail>,
     #[serde(default)]
     pub database_tables_cross_check: Option<Sap2000DatabaseTablesCrossCheck>,
     #[serde(default)]
@@ -513,6 +789,8 @@ pub struct Sap2000MappedModel {
     pub sap2000_metadata: Sap2000ModelMetadata,
     pub name_map: Sap2000NameMap,
     pub unsupported_entities: Vec<UnsupportedEntityNotice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_unused_defaults: Vec<Sap2000UnusedDefaultNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_tables_cross_check: Option<Sap2000DatabaseTablesCrossCheck>,
 }
@@ -633,6 +911,54 @@ pub fn map_sap2000_snapshot_to_extended_model(
         })
         .collect();
 
+    // Compute element reference counts for sections and materials so unreferenced SAP2000
+    // built-in defaults (e.g. 4000Psi, A992Fy50, FSEC1) are separated from real mismatches.
+    let mut frame_sec_ref_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for fr in &snapshot.frames {
+        *frame_sec_ref_counts
+            .entry(fr.section_name.as_str())
+            .or_insert(0) += 1;
+    }
+    let mut area_sec_ref_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for ar in &snapshot.areas {
+        *area_sec_ref_counts
+            .entry(ar.property_name.as_str())
+            .or_insert(0) += 1;
+    }
+    let mut mat_ref_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for fs in &snapshot.frame_sections {
+        let count = fs.assigned_element_count.unwrap_or_else(|| {
+            frame_sec_ref_counts
+                .get(fs.name.as_str())
+                .copied()
+                .unwrap_or(0)
+        });
+        if count > 0 {
+            if let Some(mn) = fs.material_name.as_deref() {
+                *mat_ref_counts.entry(mn).or_insert(0) += count;
+            }
+        }
+    }
+    for asec in &snapshot.area_sections {
+        let count = asec.assigned_element_count.unwrap_or_else(|| {
+            area_sec_ref_counts
+                .get(asec.name.as_str())
+                .copied()
+                .unwrap_or(0)
+        });
+        if count > 0 && !asec.material_name.trim().is_empty() {
+            *mat_ref_counts
+                .entry(asec.material_name.as_str())
+                .or_insert(0) += count;
+        }
+    }
+    let has_any_referenced_material = mat_ref_counts.values().any(|&c| c > 0)
+        || snapshot
+            .materials
+            .iter()
+            .any(|m| m.assigned_element_count.unwrap_or(0) > 0);
+    let mut unmatched_unused_defaults: Vec<Sap2000UnusedDefaultNotice> = Vec::new();
+
     // 1. Materials (isotropic & orthotropic)
     let mut materials = Vec::new();
     let mut ortho_materials = Vec::new();
@@ -641,6 +967,31 @@ pub fn map_sap2000_snapshot_to_extended_model(
     let mut ortho_id: u32 = 1;
 
     for m in &snapshot.materials {
+        let assigned_count = m
+            .assigned_element_count
+            .unwrap_or_else(|| mat_ref_counts.get(m.name.as_str()).copied().unwrap_or(0));
+        let is_ref = m.is_referenced.unwrap_or(assigned_count > 0);
+        if !is_ref
+            && assigned_count == 0
+            && is_sap2000_builtin_default_material(&m.name)
+            && (has_any_referenced_material
+                || !snapshot.frames.is_empty()
+                || !snapshot.areas.is_empty()
+                || !snapshot.links.is_empty())
+        {
+            unmatched_unused_defaults.push(Sap2000UnusedDefaultNotice {
+                kind: "material".to_string(),
+                name: m.name.clone(),
+                is_referenced: false,
+                assigned_element_count: 0,
+                reason: format!(
+                    "Built-in SAP2000 default material '{}' is unreferenced (assigned_element_count=0); excluded from unmatched entity errors.",
+                    m.name
+                ),
+            });
+            continue;
+        }
+
         let gamma_si = m.unit_weight * f.unit_weight_to_nm3;
         let rho_si = m.mass_density * f.density_to_kgm3;
         let effective_gamma = if gamma_si > 0.0 && gamma_si.is_finite() {
@@ -696,16 +1047,15 @@ pub fn map_sap2000_snapshot_to_extended_model(
             let nuo = m
                 .nu_ortho
                 .ok_or_else(|| format!("Orthotropic material '{}' missing nu_ortho", m.name))?;
-            // Preserve compliance when translating from CSI -Uij/Ej to SI -nuij/Ei.
-            let nu12 =
-                FiniteFactor::try_new(nuo[0] * (eo[0] / eo[1])).map_err(|e| e.to_string())?;
-            let nu13 =
-                FiniteFactor::try_new(nuo[1] * (eo[0] / eo[2])).map_err(|e| e.to_string())?;
-            let nu23 =
-                FiniteFactor::try_new(nuo[2] * (eo[1] / eo[2])).map_err(|e| e.to_string())?;
             let go = m
                 .g_ortho
                 .ok_or_else(|| format!("Orthotropic material '{}' missing g_ortho", m.name))?;
+            validate_csi_orthotropic_elasticity(&m.name, eo, nuo, go)?;
+            // Preserve compliance when translating from CSI -Uij/Ej to SI -nuij/Ei.
+            let [nu12_v, nu13_v, nu23_v] = convert_csi_u_to_engineering_nu(eo, nuo);
+            let nu12 = FiniteFactor::try_new(nu12_v).map_err(|e| e.to_string())?;
+            let nu13 = FiniteFactor::try_new(nu13_v).map_err(|e| e.to_string())?;
+            let nu23 = FiniteFactor::try_new(nu23_v).map_err(|e| e.to_string())?;
             let id = ortho_id;
             ortho_id += 1;
             name_map.orthotropic_materials.insert(m.name.clone(), id);
@@ -740,6 +1090,13 @@ pub fn map_sap2000_snapshot_to_extended_model(
     let mut cross_sections = Vec::new();
     let mut frame_sec_id: u32 = 1;
     for sec in &snapshot.frame_sections {
+        let sec_assigned = sec.assigned_element_count.unwrap_or_else(|| {
+            frame_sec_ref_counts
+                .get(sec.name.as_str())
+                .copied()
+                .unwrap_or(0)
+        });
+        let sec_is_ref = sec.is_referenced.unwrap_or(sec_assigned > 0);
         if matches!(sec.prop_type.as_str(), "SD" | "Variable" | "Auto") {
             unsupported.push(UnsupportedEntityNotice {
                 kind: UnsupportedEntityKind::Other,
@@ -760,6 +1117,26 @@ pub fn map_sap2000_snapshot_to_extended_model(
         {
             Some(MaterialReference::Isotropic(id)) => *id,
             _ => {
+                if !sec_is_ref
+                    && sec_assigned == 0
+                    && (is_sap2000_builtin_default_material(&sec.name)
+                        || sec
+                            .material_name
+                            .as_deref()
+                            .is_some_and(is_sap2000_builtin_default_material))
+                {
+                    unmatched_unused_defaults.push(Sap2000UnusedDefaultNotice {
+                        kind: "frame_section".to_string(),
+                        name: sec.name.clone(),
+                        is_referenced: false,
+                        assigned_element_count: 0,
+                        reason: format!(
+                            "Unreferenced SAP2000 default frame section '{}' (assigned_element_count=0) skipped.",
+                            sec.name
+                        ),
+                    });
+                    continue;
+                }
                 unsupported.push(UnsupportedEntityNotice {
                     kind: UnsupportedEntityKind::Other,
                     entity_id: Some(sec.name.clone()),
@@ -1270,7 +1647,106 @@ pub fn map_sap2000_snapshot_to_extended_model(
         }
     }
 
-    let base_name = std::path::Path::new(model_file_name)
+    let mut link_properties = Vec::with_capacity(snapshot.link_properties.len());
+    for (idx, lp) in snapshot.link_properties.iter().enumerate() {
+        let id = (idx + 1) as u32;
+        name_map.link_properties.insert(lp.name.clone(), id);
+        let mut ke_si = [0.0_f64; 6];
+        let mut ce_si = [0.0_f64; 6];
+        for i in 0..3 {
+            ke_si[i] = lp.ke[i] * f.trans_stiffness_to_nm;
+            ce_si[i] = lp.ce[i] * f.trans_stiffness_to_nm;
+        }
+        for i in 3..6 {
+            ke_si[i] = lp.ke[i] * f.rot_stiffness_to_nm_rad;
+            ce_si[i] = lp.ce[i] * f.rot_stiffness_to_nm_rad;
+        }
+        link_properties.push(StructuralLinearLinkProperty {
+            id,
+            name: lp.name.clone(),
+            dof_active: lp.dof,
+            dof_fixed: lp.fixed,
+            stiffness_si: ke_si,
+            damping_si: ce_si,
+            dj2_m: lp.dj2 * f.length_to_m,
+            dj3_m: lp.dj3 * f.length_to_m,
+            ke_coupled: lp.ke_coupled,
+            ce_coupled: lp.ce_coupled,
+            comment: Some(format!("SAP2000 PropLink {}", lp.prop_type)),
+        });
+    }
+
+    let mut links = Vec::with_capacity(snapshot.links.len());
+    let mut link_id: u32 = 1;
+    for lk in &snapshot.links {
+        let Some(&n1) = name_map.joints.get(&lk.point1) else {
+            unsupported.push(UnsupportedEntityNotice {
+                kind: UnsupportedEntityKind::Other,
+                entity_id: Some(lk.name.clone()),
+                name: Some(lk.name.clone()),
+                reason: format!("Link '{}' missing start joint '{}'.", lk.name, lk.point1),
+                blocking_for_level7: true,
+            });
+            continue;
+        };
+        let Some(&n2) = name_map.joints.get(&lk.point2) else {
+            unsupported.push(UnsupportedEntityNotice {
+                kind: UnsupportedEntityKind::Other,
+                entity_id: Some(lk.name.clone()),
+                name: Some(lk.name.clone()),
+                reason: format!("Link '{}' missing end joint '{}'.", lk.name, lk.point2),
+                blocking_for_level7: true,
+            });
+            continue;
+        };
+        let Some(&pid) = name_map.link_properties.get(&lk.property_name) else {
+            unsupported.push(UnsupportedEntityNotice {
+                kind: UnsupportedEntityKind::Other,
+                entity_id: Some(lk.name.clone()),
+                name: Some(lk.name.clone()),
+                reason: format!(
+                    "Link '{}' references unmapped link property '{}'.",
+                    lk.name, lk.property_name
+                ),
+                blocking_for_level7: true,
+            });
+            continue;
+        };
+        let id = link_id;
+        link_id += 1;
+        name_map.links.insert(lk.name.clone(), id);
+        links.push(StructuralLinkElement {
+            id,
+            name: lk.name.clone(),
+            node_i: n1,
+            node_j: n2,
+            property_id: pid,
+            local_axis_angle_deg: lk.local_axis_angle_deg,
+            comment: Some(format!("SAP2000 Link '{}'", lk.name)),
+        });
+    }
+
+    let mut diaphragm_groups = Vec::with_capacity(snapshot.diaphragm_groups.len());
+    for dg in &snapshot.diaphragm_groups {
+        let mut node_ids = Vec::with_capacity(dg.joint_names.len());
+        for jn in &dg.joint_names {
+            if let Some(&nid) = name_map.joints.get(jn) {
+                node_ids.push(nid);
+            }
+        }
+        if node_ids.len() >= 2 {
+            diaphragm_groups.push(StructuralDiaphragmGroup {
+                name: dg.name.clone(),
+                tower: dg.tower.clone(),
+                axis: dg.axis.clone(),
+                node_ids,
+                semi_rigid: dg.semi_rigid,
+            });
+        }
+    }
+
+    let normalized_model_file = normalize_sap2000_model_path(model_file_name);
+    let base_name = std::path::Path::new(&normalized_model_file)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("sap2000_model.sdb")
@@ -1309,6 +1785,9 @@ pub fn map_sap2000_snapshot_to_extended_model(
         surface_thicknesses,
         surfaces,
         nodal_masses,
+        diaphragm_groups,
+        link_properties,
+        links,
         ..Default::default()
     };
 
@@ -1350,6 +1829,7 @@ pub fn map_sap2000_snapshot_to_extended_model(
         sap2000_metadata,
         name_map,
         unsupported_entities: unsupported,
+        unmatched_unused_defaults,
         database_tables_cross_check: snapshot.database_tables_cross_check.clone(),
     })
 }
@@ -1509,6 +1989,27 @@ pub struct Sap2000RawJointAccAbsRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000RawLinkForceRow {
+    pub link_name: String,
+    #[serde(default)]
+    pub point_elm: String,
+    pub load_case: String,
+    #[serde(default)]
+    pub step_type: Option<String>,
+    #[serde(default)]
+    pub step_num: f64,
+    pub p: f64,
+    pub v2: f64,
+    pub v3: f64,
+    #[serde(default)]
+    pub t: f64,
+    #[serde(default)]
+    pub m2: f64,
+    #[serde(default)]
+    pub m3: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sap2000RawResultsSnapshot {
     pub model_file: String,
     pub present_eunits_code: i32,
@@ -1526,6 +2027,8 @@ pub struct Sap2000RawResultsSnapshot {
     pub frame_force_rows: Vec<Sap2000RawFrameForceRow>,
     #[serde(default)]
     pub area_force_rows: Vec<Sap2000RawAreaForceShellRow>,
+    #[serde(default)]
+    pub link_force_rows: Vec<Sap2000RawLinkForceRow>,
     #[serde(default)]
     pub modal_period_rows: Vec<Sap2000RawModalPeriodRow>,
     #[serde(default)]
@@ -2136,12 +2639,18 @@ pub struct Sap2000ModelBuildSpec {
     pub suppress_automatic_element_mass: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rigid_body_joint_groups: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diaphragm_groups: Vec<Sap2000DiaphragmGroup>,
     pub materials: Vec<Sap2000RawMaterial>,
     pub frame_sections: Vec<Sap2000RawFrameSection>,
     pub area_sections: Vec<Sap2000RawAreaSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_properties: Vec<Sap2000RawLinkProperty>,
     pub joints: Vec<Sap2000RawJoint>,
     pub frames: Vec<Sap2000RawFrame>,
     pub areas: Vec<Sap2000RawArea>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Sap2000RawLink>,
     pub load_patterns: Vec<Sap2000RawLoadPattern>,
     pub nodal_forces: Vec<Sap2000BuildNodalForce>,
     pub mass_sources: Vec<Sap2000RawMassSource>,
@@ -2154,6 +2663,8 @@ pub struct Sap2000ModelBuildSpec {
     pub rs_functions: Vec<Sap2000BuildRsFunc>,
     #[serde(default)]
     pub rs_cases: Vec<Sap2000BuildRsCase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filtered_non_structural_contours: Vec<String>,
 }
 
 fn trans_is_fixed(b: TranslationalDofBehavior) -> bool {
@@ -2215,6 +2726,8 @@ pub fn build_sap2000_model_build_spec(
             nu_ortho: None,
             alpha_ortho: None,
             g_ortho: None,
+            is_referenced: None,
+            assigned_element_count: None,
         });
     }
     let mut ortho_names: BTreeMap<u32, String> = BTreeMap::new();
@@ -2255,12 +2768,13 @@ pub fn build_sap2000_model_build_spec(
             )
         })?;
         let [e1, e2, e3] = [om.e1.value(), om.e2.value(), e3.value()];
+        let g_arr = [om.g12.value(), g13.value(), g23.value()];
         // CSI Analysis Reference Manual, Orthotropic Materials, Eq. 3.
-        let csi_poisson = [
-            om.nu12.value() * (e2 / e1),
-            nu13.value() * (e3 / e1),
-            nu23.value() * (e3 / e2),
-        ];
+        let csi_poisson = convert_engineering_nu_to_csi_u(
+            [e1, e2, e3],
+            [om.nu12.value(), nu13.value(), nu23.value()],
+        );
+        validate_csi_orthotropic_elasticity(&mname, [e1, e2, e3], csi_poisson, g_arr)?;
         ortho_names.insert(om.id, mname.clone());
         materials.push(Sap2000RawMaterial {
             name: mname,
@@ -2278,7 +2792,9 @@ pub fn build_sap2000_model_build_spec(
             e_ortho: Some([e1, e2, e3]),
             nu_ortho: Some(csi_poisson),
             alpha_ortho: None,
-            g_ortho: Some([om.g12.value(), g13.value(), g23.value()]),
+            g_ortho: Some(g_arr),
+            is_referenced: None,
+            assigned_element_count: None,
         });
     }
 
@@ -2296,12 +2812,22 @@ pub fn build_sap2000_model_build_spec(
             torsion: s.torsion_constant.value(),
             i22: s.moment_of_inertia_z.value(),
             i33: s.moment_of_inertia_y.value(),
+            is_referenced: None,
+            assigned_element_count: None,
         });
     }
 
     let mut thick_names: BTreeMap<u32, String> = BTreeMap::new();
     let mut area_sections = Vec::new();
     for st in &ext.surface_thicknesses {
+        if !st.thickness.is_finite() || st.thickness.value() <= 0.0 {
+            return Err(format!(
+                "BLOCKED (zero_thickness_surface): SurfaceThickness '{}' (id={}) has invalid thickness {}; thickness-less contours cannot be written as structural AreaObj.",
+                st.name,
+                st.id,
+                st.thickness.value()
+            ));
+        }
         let mat_name = match st.material {
             MaterialReference::Isotropic(material_id) => mat_names
                 .get(&material_id)
@@ -2324,6 +2850,8 @@ pub fn build_sap2000_model_build_spec(
             mat_angle_deg: st.orthotropic_rotation_rad.value().to_degrees(),
             thickness: st.thickness.value(),
             bending_thickness: st.thickness.value(),
+            is_referenced: None,
+            assigned_element_count: None,
         });
     }
 
@@ -2402,8 +2930,91 @@ pub fn build_sap2000_model_build_spec(
             .get(&m.section_id)
             .cloned()
             .ok_or_else(|| format!("Missing section {} for member {}", m.section_id, m.id))?;
+        let check_hinge_side = |side: &str, h: &StructuralMemberHinge| -> Result<(), String> {
+            for (dof_name, is_fixed, val) in [
+                (
+                    "axial_x",
+                    trans_is_fixed(h.axial_x),
+                    trans_spring(h.axial_x),
+                ),
+                (
+                    "shear_y",
+                    trans_is_fixed(h.shear_y),
+                    trans_spring(h.shear_y),
+                ),
+                (
+                    "shear_z",
+                    trans_is_fixed(h.shear_z),
+                    trans_spring(h.shear_z),
+                ),
+                (
+                    "torsion_x",
+                    rot_is_fixed(h.torsion_x),
+                    rot_spring(h.torsion_x),
+                ),
+                (
+                    "bending_y",
+                    rot_is_fixed(h.bending_y),
+                    rot_spring(h.bending_y),
+                ),
+                (
+                    "bending_z",
+                    rot_is_fixed(h.bending_z),
+                    rot_spring(h.bending_z),
+                ),
+            ] {
+                if !is_fixed
+                    && matches!(
+                        (
+                            dof_name,
+                            h.axial_x,
+                            h.shear_y,
+                            h.shear_z,
+                            h.torsion_x,
+                            h.bending_y,
+                            h.bending_z
+                        ),
+                        (
+                            "axial_x",
+                            TranslationalDofBehavior::Spring(_),
+                            _,
+                            _,
+                            _,
+                            _,
+                            _
+                        ) | (
+                            "shear_y",
+                            _,
+                            TranslationalDofBehavior::Spring(_),
+                            _,
+                            _,
+                            _,
+                            _
+                        ) | (
+                            "shear_z",
+                            _,
+                            _,
+                            TranslationalDofBehavior::Spring(_),
+                            _,
+                            _,
+                            _
+                        ) | ("torsion_x", _, _, _, RotationalDofBehavior::Spring(_), _, _)
+                            | ("bending_y", _, _, _, _, RotationalDofBehavior::Spring(_), _)
+                            | ("bending_z", _, _, _, _, _, RotationalDofBehavior::Spring(_))
+                    )
+                    && (!val.is_finite() || val <= 0.0)
+                {
+                    return Err(format!(
+                        "BLOCKED (invalid_partial_fixity): Member {} {side} hinge id={} has non-positive or non-finite spring stiffness {} on {dof_name}.",
+                        m.id, h.id, val
+                    ));
+                }
+            }
+            Ok(())
+        };
         let (rel_i, stiff_i) = if let Some(h) = m.start_hinge_id.and_then(|id| hinge_by_id.get(&id))
         {
+            check_hinge_side("start", h)?;
             (
                 [
                     !trans_is_fixed(h.axial_x),
@@ -2426,6 +3037,7 @@ pub fn build_sap2000_model_build_spec(
             ([false; 6], [0.0; 6])
         };
         let (rel_j, stiff_j) = if let Some(h) = m.end_hinge_id.and_then(|id| hinge_by_id.get(&id)) {
+            check_hinge_side("end", h)?;
             (
                 [
                     !trans_is_fixed(h.axial_x),
@@ -2466,7 +3078,19 @@ pub fn build_sap2000_model_build_spec(
     let node_map: BTreeMap<u32, &StructuralNode> =
         ext.base.nodes.iter().map(|n| (n.id, n)).collect();
     let mut areas = Vec::with_capacity(ext.surfaces.len());
+    let mut filtered_non_structural_contours = Vec::new();
     for sf in &ext.surfaces {
+        let is_non_structural_contour = sf.surface_type == SurfaceStiffnessType::LoadTransfer
+            || sf.comment.as_deref().is_some_and(|c| {
+                let low = c.to_ascii_lowercase();
+                low.contains("thickness=null")
+                    || low.contains("thickness=0")
+                    || low.contains("architectural contour")
+            });
+        if is_non_structural_contour {
+            filtered_non_structural_contours.push(sf.name.clone());
+            continue;
+        }
         let tname = thick_names.get(&sf.thickness_id).cloned().ok_or_else(|| {
             format!(
                 "Missing surface_thickness {} for surface {}",
@@ -2757,6 +3381,133 @@ pub fn build_sap2000_model_build_spec(
         });
     }
 
+    let mut rs_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut rs_functions = Vec::with_capacity(ext.response_spectra.len());
+    for rs in &ext.response_spectra {
+        rs_names.insert(rs.id, rs.name.clone());
+        rs_functions.push(Sap2000BuildRsFunc {
+            name: rs.name.clone(),
+            periods_s: rs.points.iter().map(|p| p.period.value()).collect(),
+            values_g: rs
+                .points
+                .iter()
+                .map(|p| p.acceleration.value() / STANDARD_GRAVITY_M_S2)
+                .collect(),
+            func_damp: rs.damping_ratio.value(),
+        });
+    }
+
+    let mut rs_cases = Vec::with_capacity(ext.spectral_analysis_settings.len());
+    for spec_set in &ext.spectral_analysis_settings {
+        let func_name = rs_names
+            .get(&spec_set.response_spectrum_id)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Missing response_spectrum {} for spectral_analysis_setting '{}'",
+                    spec_set.response_spectrum_id, spec_set.name
+                )
+            })?;
+        let dir_dof = match spec_set.excitation_direction {
+            ExcitationAxis::GlobalX => "U1",
+            ExcitationAxis::GlobalY => "U2",
+            ExcitationAxis::GlobalZ => "U3",
+            ExcitationAxis::ArbitraryVector(v) => {
+                if (v[0] - 1.0).abs() < 1.0e-9 && v[1].abs() < 1.0e-9 && v[2].abs() < 1.0e-9 {
+                    "U1"
+                } else if v[0].abs() < 1.0e-9 && (v[1] - 1.0).abs() < 1.0e-9 && v[2].abs() < 1.0e-9
+                {
+                    "U2"
+                } else if v[0].abs() < 1.0e-9 && v[1].abs() < 1.0e-9 && (v[2] - 1.0).abs() < 1.0e-9
+                {
+                    "U3"
+                } else {
+                    return Err(format!(
+                        "Response spectrum case '{}' uses unsupported ExcitationAxis::ArbitraryVector({:?})",
+                        spec_set.name, v
+                    ));
+                }
+            }
+        };
+        let damp = ext
+            .response_spectra
+            .iter()
+            .find(|r| r.id == spec_set.response_spectrum_id)
+            .map(|r| r.damping_ratio.value())
+            .unwrap_or(0.02);
+        rs_cases.push(Sap2000BuildRsCase {
+            name: spec_set.name.clone(),
+            modal_case_name: modal_names
+                .get(&spec_set.modal_analysis_setting_id)
+                .cloned(),
+            rs_func_name: func_name,
+            direction_dof: dir_dof.to_string(),
+            scale_factor: spec_set.scale_factor.value(),
+            modal_comb_type: match spec_set.combination_rule {
+                SpectralCombinationRule::Cqc => 1,
+                SpectralCombinationRule::Srss => 2,
+            },
+            damping_ratio: damp,
+            dir_comb_type: match spec_set.directional_combination {
+                DirectionalCombinationRule::Srss => 1,
+                DirectionalCombinationRule::ScaledSum10030 => 2,
+            },
+        });
+    }
+
+    let mut link_prop_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut link_properties = Vec::with_capacity(ext.link_properties.len());
+    for lp in &ext.link_properties {
+        link_prop_names.insert(lp.id, lp.name.clone());
+        link_properties.push(Sap2000RawLinkProperty {
+            name: lp.name.clone(),
+            prop_type: "Linear".to_string(),
+            dof: lp.dof_active,
+            fixed: lp.dof_fixed,
+            ke: lp.stiffness_si,
+            ce: lp.damping_si,
+            dj2: lp.dj2_m,
+            dj3: lp.dj3_m,
+            ke_coupled: lp.ke_coupled,
+            ce_coupled: lp.ce_coupled,
+            is_referenced: None,
+            assigned_element_count: None,
+        });
+    }
+    let mut links = Vec::with_capacity(ext.links.len());
+    for lk in &ext.links {
+        let pname = link_prop_names
+            .get(&lk.property_id)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Missing link_property {} for link '{}'",
+                    lk.property_id, lk.name
+                )
+            })?;
+        links.push(Sap2000RawLink {
+            name: lk.name.clone(),
+            point1: lk.node_i.to_string(),
+            point2: lk.node_j.to_string(),
+            property_name: pname,
+            is_single_joint: false,
+            local_axis_angle_deg: lk.local_axis_angle_deg,
+            local_axes_advanced: false,
+        });
+    }
+
+    let diaphragm_groups: Vec<Sap2000DiaphragmGroup> = ext
+        .diaphragm_groups
+        .iter()
+        .map(|dg| Sap2000DiaphragmGroup {
+            name: dg.name.clone(),
+            tower: dg.tower.clone(),
+            axis: dg.axis.clone(),
+            joint_names: dg.node_ids.iter().map(u32::to_string).collect(),
+            semi_rigid: dg.semi_rigid,
+        })
+        .collect();
+
     Ok(Sap2000ModelBuildSpec {
         merge_tol_m: 1.0e-4,
         suppress_automatic_element_mass: ext.nodal_mass_includes_elements,
@@ -2765,12 +3516,15 @@ pub fn build_sap2000_model_build_spec(
             .iter()
             .map(|group| group.iter().map(u32::to_string).collect())
             .collect(),
+        diaphragm_groups,
         materials,
         frame_sections,
         area_sections,
+        link_properties,
         joints,
         frames,
         areas,
+        links,
         load_patterns,
         nodal_forces,
         mass_sources,
@@ -2779,8 +3533,9 @@ pub fn build_sap2000_model_build_spec(
         th_functions,
         th_cases,
         groups: extra_groups,
-        rs_functions: Vec::new(),
-        rs_cases: Vec::new(),
+        rs_functions,
+        rs_cases,
+        filtered_non_structural_contours,
     })
 }
 
@@ -2919,6 +3674,7 @@ mod tests {
                 local_axis_angle_deg: 15.0,
                 local_axes_advanced: false,
             }],
+            links: vec![],
             materials: vec![
                 Sap2000RawMaterial {
                     name: "STEEL".to_string(),
@@ -2934,6 +3690,8 @@ mod tests {
                     nu_ortho: None,
                     alpha_ortho: None,
                     g_ortho: None,
+                    is_referenced: None,
+                    assigned_element_count: None,
                 },
                 Sap2000RawMaterial {
                     name: "BALSA".to_string(),
@@ -2949,6 +3707,8 @@ mod tests {
                     nu_ortho: Some([0.015, 0.015, 0.2]),
                     alpha_ortho: Some([0.0; 3]),
                     g_ortho: Some([2.0e5, 1.5e5, 1.5e5]),
+                    is_referenced: None,
+                    assigned_element_count: None,
                 },
             ],
             frame_sections: vec![Sap2000RawFrameSection {
@@ -2961,6 +3721,8 @@ mod tests {
                 torsion: 1.0e-5,
                 i22: 2.0e-5,
                 i33: 8.0e-5,
+                is_referenced: None,
+                assigned_element_count: None,
             }],
             area_sections: vec![Sap2000RawAreaSection {
                 name: "SHELL1".to_string(),
@@ -2971,7 +3733,11 @@ mod tests {
                 mat_angle_deg: 0.0,
                 thickness: 0.005,
                 bending_thickness: 0.005,
+                is_referenced: None,
+                assigned_element_count: None,
             }],
+            link_properties: vec![],
+            diaphragm_groups: vec![],
             load_patterns: vec![Sap2000RawLoadPattern {
                 name: "DEAD".to_string(),
                 pattern_type: "Dead".to_string(),
@@ -2999,6 +3765,9 @@ mod tests {
                 }],
             }],
             mass_sources: vec![],
+            th_functions: vec![],
+            th_case_details: vec![],
+            rs_case_details: vec![],
             database_tables_cross_check: None,
             unsupported_notices: vec![],
         };
@@ -3114,6 +3883,7 @@ mod tests {
                 m3: 1000.0,
             }],
             area_force_rows: vec![],
+            link_force_rows: vec![],
             modal_period_rows: vec![Sap2000RawModalPeriodRow {
                 load_case: "MODAL".to_string(),
                 mode_num: 1,
@@ -3189,5 +3959,308 @@ mod tests {
             .validate()
             .expect("dynamic bundle valid");
         assert_eq!(dyn_bundle.result_set.modal_results[0].modes.len(), 1);
+    }
+
+    #[test]
+    fn sap2000_unused_defaults_orthotropic_pd_contours_links_and_partial_fixity() {
+        // 1. Path normalization
+        assert_eq!(
+            normalize_sap2000_model_path(r"\\?\D:\scratch\r07.sdb"),
+            r"D:\scratch\r07.sdb"
+        );
+        assert_eq!(
+            normalize_sap2000_model_path(r"\\?\UNC\server\share\r07.sdb"),
+            r"\\server\share\r07.sdb"
+        );
+
+        // 2. Orthotropic CSI conversion + negative-definite matrix rejection
+        let unstable_err = validate_csi_orthotropic_elasticity(
+            "BAD_BALSA",
+            [3.2e9, 1.6e8, 9.0e7],
+            [0.3, 0.28, 0.24], // unconverted engineering nu passed as CSI U
+            [1.8e8, 1.6e8, 4.5e7],
+        )
+        .unwrap_err();
+        assert!(unstable_err.contains("orthotropic_material_not_positive_definite"));
+
+        let csi_u = convert_engineering_nu_to_csi_u([3.2e9, 1.6e8, 9.0e7], [0.3, 0.28, 0.24]);
+        let det = validate_csi_orthotropic_elasticity(
+            "GOOD_BALSA",
+            [3.2e9, 1.6e8, 9.0e7],
+            csi_u,
+            [1.8e8, 1.6e8, 4.5e7],
+        )
+        .expect("converted CSI U is positive definite");
+        assert!(det > 0.0);
+
+        // 3. Unused SAP2000 default materials go to unmatched_unused_defaults, not unsupported_entities
+        let snap = Sap2000RawModelSnapshot {
+            database_eunits_code: 6,
+            present_eunits_code: 6,
+            coord_system: "GLOBAL".to_string(),
+            joints: vec![
+                Sap2000RawJoint {
+                    name: "1".into(),
+                    x: -2.0,
+                    y: 0.0,
+                    z: 0.0,
+                    restraint: [true; 6],
+                    spring: [0.0; 6],
+                    mass: [0.0; 6],
+                    local_axes_deg: [0.0; 3],
+                    local_axes_advanced: false,
+                },
+                Sap2000RawJoint {
+                    name: "2".into(),
+                    x: -2.0,
+                    y: 0.0,
+                    z: 3.0,
+                    restraint: [false; 6],
+                    spring: [0.0; 6],
+                    mass: [100.0, 100.0, 0.0, 0.0, 0.0, 0.0],
+                    local_axes_deg: [0.0; 3],
+                    local_axes_advanced: false,
+                },
+                Sap2000RawJoint {
+                    name: "3".into(),
+                    x: 2.0,
+                    y: 0.0,
+                    z: 0.0,
+                    restraint: [true; 6],
+                    spring: [0.0; 6],
+                    mass: [0.0; 6],
+                    local_axes_deg: [0.0; 3],
+                    local_axes_advanced: false,
+                },
+                Sap2000RawJoint {
+                    name: "4".into(),
+                    x: 2.0,
+                    y: 0.0,
+                    z: 3.0,
+                    restraint: [false; 6],
+                    spring: [0.0; 6],
+                    mass: [100.0, 100.0, 0.0, 0.0, 0.0, 0.0],
+                    local_axes_deg: [0.0; 3],
+                    local_axes_advanced: false,
+                },
+            ],
+            frames: vec![Sap2000RawFrame {
+                name: "F1".into(),
+                point1: "1".into(),
+                point2: "2".into(),
+                section_name: "SEC_STEEL".into(),
+                auto_select_list: None,
+                frame_type: Some("Column".into()),
+                release_i: [false, false, false, false, true, false],
+                release_j: [false; 6],
+                release_start_stiffness: [0.0, 0.0, 0.0, 0.0, 2500.0, 0.0],
+                release_end_stiffness: [0.0; 6],
+                local_axis_angle_deg: 0.0,
+                local_axes_advanced: false,
+            }],
+            areas: vec![Sap2000RawArea {
+                name: "SH1".into(),
+                point_names: vec!["1".into(), "3".into(), "4".into(), "2".into()],
+                property_name: "SHELL_BALSA".into(),
+                local_axis_angle_deg: 0.0,
+                local_axes_advanced: false,
+            }],
+            links: vec![Sap2000RawLink {
+                name: "L_BRIDGE".into(),
+                point1: "2".into(),
+                point2: "4".into(),
+                property_name: "TIE_LIN".into(),
+                is_single_joint: false,
+                local_axis_angle_deg: 0.0,
+                local_axes_advanced: false,
+            }],
+            materials: vec![
+                Sap2000RawMaterial {
+                    name: "STEEL".into(),
+                    mat_type: "Steel".into(),
+                    sym_type: 0,
+                    unit_weight: 77.0,
+                    mass_density: 7.85,
+                    e: Some(2.0e8),
+                    nu: Some(0.3),
+                    alpha: Some(1.2e-5),
+                    g: Some(7.69e7),
+                    e_ortho: None,
+                    nu_ortho: None,
+                    alpha_ortho: None,
+                    g_ortho: None,
+                    is_referenced: None,
+                    assigned_element_count: None,
+                },
+                Sap2000RawMaterial {
+                    name: "BALSA".into(),
+                    mat_type: "NoDesign".into(),
+                    sym_type: 1,
+                    unit_weight: 1.5,
+                    mass_density: 0.15,
+                    e: None,
+                    nu: None,
+                    alpha: None,
+                    g: None,
+                    e_ortho: Some([3.2e6, 1.6e5, 9.0e4]),
+                    nu_ortho: Some(csi_u),
+                    alpha_ortho: Some([0.0; 3]),
+                    g_ortho: Some([1.8e5, 1.6e5, 4.5e4]),
+                    is_referenced: None,
+                    assigned_element_count: None,
+                },
+                Sap2000RawMaterial {
+                    name: "4000Psi".into(),
+                    mat_type: "Concrete".into(),
+                    sym_type: 0,
+                    unit_weight: 23.56,
+                    mass_density: 2.4,
+                    e: Some(2.48e7),
+                    nu: Some(0.2),
+                    alpha: Some(9.9e-6),
+                    g: Some(1.03e7),
+                    e_ortho: None,
+                    nu_ortho: None,
+                    alpha_ortho: None,
+                    g_ortho: None,
+                    is_referenced: None,
+                    assigned_element_count: None,
+                },
+                Sap2000RawMaterial {
+                    name: "A992Fy50".into(),
+                    mat_type: "Steel".into(),
+                    sym_type: 0,
+                    unit_weight: 76.97,
+                    mass_density: 7.85,
+                    e: Some(2.0e8),
+                    nu: Some(0.3),
+                    alpha: Some(1.17e-5),
+                    g: Some(7.69e7),
+                    e_ortho: None,
+                    nu_ortho: None,
+                    alpha_ortho: None,
+                    g_ortho: None,
+                    is_referenced: None,
+                    assigned_element_count: None,
+                },
+            ],
+            frame_sections: vec![Sap2000RawFrameSection {
+                name: "SEC_STEEL".into(),
+                prop_type: "General".into(),
+                material_name: Some("STEEL".into()),
+                area: 1e-4,
+                as2: 8e-5,
+                as3: 8e-5,
+                torsion: 1e-9,
+                i22: 2e-9,
+                i33: 2e-9,
+                is_referenced: None,
+                assigned_element_count: None,
+            }],
+            area_sections: vec![Sap2000RawAreaSection {
+                name: "SHELL_BALSA".into(),
+                prop_type_code: 1,
+                shell_type_code: 1,
+                include_drilling_dof: true,
+                material_name: "BALSA".into(),
+                mat_angle_deg: 0.0,
+                thickness: 0.005,
+                bending_thickness: 0.005,
+                is_referenced: None,
+                assigned_element_count: None,
+            }],
+            link_properties: vec![Sap2000RawLinkProperty {
+                name: "TIE_LIN".into(),
+                prop_type: "Linear".into(),
+                dof: [true, false, false, false, false, false],
+                fixed: [false; 6],
+                ke: [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ce: [0.0; 6],
+                dj2: 0.0,
+                dj3: 0.0,
+                ke_coupled: false,
+                ce_coupled: false,
+                is_referenced: None,
+                assigned_element_count: None,
+            }],
+            diaphragm_groups: vec![
+                Sap2000DiaphragmGroup {
+                    name: "D_A".into(),
+                    tower: Some("TowerA".into()),
+                    axis: "Z".into(),
+                    joint_names: vec!["1".into(), "2".into()],
+                    semi_rigid: false,
+                },
+                Sap2000DiaphragmGroup {
+                    name: "D_B".into(),
+                    tower: Some("TowerB".into()),
+                    axis: "Z".into(),
+                    joint_names: vec!["3".into(), "4".into()],
+                    semi_rigid: false,
+                },
+            ],
+            load_patterns: vec![],
+            load_cases: vec![],
+            load_combos: vec![],
+            mass_sources: vec![],
+            th_functions: vec![],
+            th_case_details: vec![],
+            rs_case_details: vec![],
+            database_tables_cross_check: None,
+            unsupported_notices: vec![],
+        };
+
+        let mapped = map_sap2000_snapshot_to_extended_model(
+            r"\\?\D:\scratch\r07.sdb",
+            Some("26.2.0"),
+            false,
+            &snap,
+        )
+        .expect("map with unused defaults & links & diaphragms");
+        assert!(mapped.unsupported_entities.is_empty());
+        assert_eq!(mapped.unmatched_unused_defaults.len(), 2);
+        assert_eq!(mapped.extended_model.diaphragm_groups.len(), 2);
+        assert_eq!(mapped.extended_model.links.len(), 1);
+        let build =
+            build_sap2000_model_build_spec(&mapped.extended_model, vec![]).expect("build spec");
+        assert_eq!(build.diaphragm_groups.len(), 2);
+        assert_eq!(build.links.len(), 1);
+        assert!(build.frames[0].release_i[4]);
+        assert!((build.frames[0].release_start_stiffness[4] - 2.5e6).abs() < 1e-6);
+
+        // 4. Contour with thickness=null comment or LoadTransfer filtered before AreaObj export
+        let mut ext_with_contour = mapped.extended_model.clone();
+        ext_with_contour
+            .surface_thicknesses
+            .push(StructuralSurfaceThickness {
+                id: 99,
+                name: "DUMMY_THK".into(),
+                material: MaterialReference::Orthotropic(1),
+                thickness: LengthMeter::new(0.005),
+                orthotropic_rotation_rad: AngleRad::new(0.0),
+                provenance: None,
+                comment: None,
+            });
+        ext_with_contour.surfaces.push(StructuralSurface {
+            id: 99,
+            name: "ARCH_CONTOUR_1".into(),
+            surface_type: SurfaceStiffnessType::LoadTransfer,
+            classification: StructuralSurfaceClassification::FloorPlate,
+            thickness_id: 99,
+            boundary_node_ids: vec![1, 3, 4, 2],
+            boundary_line_ids: vec![],
+            openings: vec![],
+            local_axes: StructuralSurfaceLocalAxes::default(),
+            diaphragm_rigid_in_plane: false,
+            planarity_tolerance_m: LengthMeter::new(0.001),
+            comment: Some("thickness=null architectural contour".into()),
+        });
+        let filtered_build =
+            build_sap2000_model_build_spec(&ext_with_contour, vec![]).expect("contour filtered");
+        assert_eq!(filtered_build.areas.len(), 1);
+        assert_eq!(
+            filtered_build.filtered_non_structural_contours,
+            vec!["ARCH_CONTOUR_1".to_string()]
+        );
     }
 }

@@ -378,7 +378,16 @@ fn material_audit_catches_isotropic_g_deviation_and_fail_closes_orthotropic_subs
         .unwrap();
     assert_eq!(ortho.e_ortho, Some([3.2e9, 1.6e8, 9.0e7]));
     assert_eq!(ortho.g_ortho, Some([1.8e8, 1.6e8, 4.5e7]));
-    assert_eq!(ortho.nu_ortho, Some([0.3, 0.28, 0.24]));
+    let csi_u = ortho.nu_ortho.expect("csi nu_ortho");
+    let expected_csi_u = convert_engineering_nu_to_csi_u([3.2e9, 1.6e8, 9.0e7], [0.3, 0.28, 0.24]);
+    for i in 0..3 {
+        assert!(
+            (csi_u[i] - expected_csi_u[i]).abs() < 1.0e-12,
+            "CSI U[{i}] mismatch: actual={}, expected={}",
+            csi_u[i],
+            expected_csi_u[i]
+        );
+    }
     assert!(
         (spec.areas[0].local_axis_angle_deg.abs() - 90.0).abs() < 1.0e-6,
         "vertical grain explicit_x=[0,0,1] on X-Z wall must map to +-90 deg, got {}",

@@ -4147,8 +4147,10 @@ fn check_surfaces_and_orthotropy(
         }
         if !thk.thickness.is_finite() || thk.thickness.value() <= 0.0 {
             failures.push(format!(
-                "Surface thickness {} has non-positive or non-finite thickness",
-                thk.id
+                "Surface thickness {} ('{}') has zero or non-positive thickness ({}); thickness-less architectural contours cannot be modeled as structural AreaObj shells",
+                thk.id,
+                thk.name,
+                thk.thickness.value()
             ));
         }
         if !thk.orthotropic_rotation_rad.is_finite() {
@@ -4181,6 +4183,28 @@ fn check_surfaces_and_orthotropy(
         let sid = Some(surface.id.to_string());
         if surface.name.trim().is_empty() {
             failures.push(format!("Surface {} has empty name", surface.id));
+        }
+        if matches!(
+            surface.classification,
+            crate::StructuralSurfaceClassification::FloorPlate
+                | crate::StructuralSurfaceClassification::RoofSlab
+        ) && (surface.surface_type == SurfaceStiffnessType::LoadTransfer
+            || surface.comment.as_deref().is_some_and(|c| {
+                let low = c.to_ascii_lowercase();
+                low.contains("thickness=null")
+                    || low.contains("thickness=0")
+                    || low.contains("architectural contour")
+            }))
+        {
+            failures.push(format!(
+                "Floor/roof surface {} ('{}') is an unthickened architectural contour (LoadTransfer or null/0 thickness) and cannot pass Level 7 as a structural shell",
+                surface.id, surface.name
+            ));
+            entities.push(VerificationEntityRef::new(
+                "surface",
+                sid.clone(),
+                Some("thickness-less floor contour".into()),
+            ));
         }
         if !thickness_map.contains_key(&surface.thickness_id) {
             failures.push(format!(

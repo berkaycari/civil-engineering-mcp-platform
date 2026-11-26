@@ -303,6 +303,21 @@ impl StructuralOrthotropicMaterial {
                     field: "nu13",
                 });
             }
+            if let Some(e3) = e3_val {
+                let nu31 = nu13.value() * (e3 / e1);
+                if 1.0 - nu13.value() * nu31 <= 0.0 {
+                    return Err(StructuralValidationError::InvalidGeometry {
+                        entity: "orthotropic_material",
+                        id: self.id,
+                        reason: format!(
+                            "Out-of-plane Poisson's ratio ν13={} violates positive-definiteness (1 - ν13*ν31 <= 0 with E1={}, E3={})",
+                            nu13.value(),
+                            e1,
+                            e3
+                        ),
+                    });
+                }
+            }
         }
         if let Some(nu23) = self.nu23 {
             if !nu23.value().is_finite() {
@@ -311,6 +326,21 @@ impl StructuralOrthotropicMaterial {
                     id: self.id,
                     field: "nu23",
                 });
+            }
+            if let Some(e3) = e3_val {
+                let nu32 = nu23.value() * (e3 / e2);
+                if 1.0 - nu23.value() * nu32 <= 0.0 {
+                    return Err(StructuralValidationError::InvalidGeometry {
+                        entity: "orthotropic_material",
+                        id: self.id,
+                        reason: format!(
+                            "Out-of-plane Poisson's ratio ν23={} violates positive-definiteness (1 - ν23*ν32 <= 0 with E2={}, E3={})",
+                            nu23.value(),
+                            e2,
+                            e3
+                        ),
+                    });
+                }
             }
         }
 
@@ -683,6 +713,62 @@ pub struct StructuralSemiRigidJoint {
     pub comment: Option<String>,
 }
 
+/// Explicit tower/group-scoped rigid or semi-rigid diaphragm constraint.
+/// Prevents blindly merging disconnected towers sharing the same Z elevation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralDiaphragmGroup {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tower: Option<String>,
+    #[serde(default = "default_diaphragm_axis")]
+    pub axis: String,
+    pub node_ids: Vec<u32>,
+    #[serde(default)]
+    pub semi_rigid: bool,
+}
+
+fn default_diaphragm_axis() -> String {
+    "Z".to_string()
+}
+
+/// Linear 2-joint (or grounded) link property definition (`PropLink.SetLinear`) in SI units.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralLinearLinkProperty {
+    pub id: u32,
+    pub name: String,
+    pub dof_active: [bool; 6],
+    pub dof_fixed: [bool; 6],
+    /// Effective linear stiffness in SI (`N/m` for indices 0..3, `N*m/rad` for indices 3..6).
+    pub stiffness_si: [f64; 6],
+    /// Effective damping in SI (`N*s/m` for indices 0..3, `N*m*s/rad` for indices 3..6).
+    #[serde(default)]
+    pub damping_si: [f64; 6],
+    #[serde(default)]
+    pub dj2_m: f64,
+    #[serde(default)]
+    pub dj3_m: f64,
+    #[serde(default)]
+    pub ke_coupled: bool,
+    #[serde(default)]
+    pub ce_coupled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Explicit 2-node structural link element (`LinkObj`) referencing a [`StructuralLinearLinkProperty`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StructuralLinkElement {
+    pub id: u32,
+    pub name: String,
+    pub node_i: u32,
+    pub node_j: u32,
+    pub property_id: u32,
+    #[serde(default)]
+    pub local_axis_angle_deg: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
 /// Summary statistics for an [`ExtendedStructuralModel`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtendedStructuralModelSummary {
@@ -712,6 +798,10 @@ pub struct ExtendedStructuralModelSummary {
     pub response_spectrum_count: usize,
     #[serde(default)]
     pub spectral_analysis_setting_count: usize,
+    #[serde(default)]
+    pub diaphragm_group_count: usize,
+    #[serde(default)]
+    pub link_count: usize,
 }
 
 /// Backward-compatible extended structural model schema supporting 1D members,
@@ -768,6 +858,12 @@ pub struct ExtendedStructuralModel {
     pub response_spectra: Vec<crate::extended_loads::StructuralResponseSpectrum>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spectral_analysis_settings: Vec<crate::extended_loads::StructuralSpectralAnalysisSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diaphragm_groups: Vec<StructuralDiaphragmGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_properties: Vec<StructuralLinearLinkProperty>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<StructuralLinkElement>,
 }
 
 impl From<StructuralModel> for ExtendedStructuralModel {
@@ -801,6 +897,9 @@ impl ExtendedStructuralModel {
             stability_analysis_settings: Vec::new(),
             response_spectra: Vec::new(),
             spectral_analysis_settings: Vec::new(),
+            diaphragm_groups: Vec::new(),
+            link_properties: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -828,6 +927,8 @@ impl ExtendedStructuralModel {
             stability_analysis_setting_count: self.stability_analysis_settings.len(),
             response_spectrum_count: self.response_spectra.len(),
             spectral_analysis_setting_count: self.spectral_analysis_settings.len(),
+            diaphragm_group_count: self.diaphragm_groups.len(),
+            link_count: self.links.len(),
         }
     }
 
@@ -851,6 +952,9 @@ impl ExtendedStructuralModel {
             && self.stability_analysis_settings.is_empty()
             && self.response_spectra.is_empty()
             && self.spectral_analysis_settings.is_empty()
+            && self.diaphragm_groups.is_empty()
+            && self.link_properties.is_empty()
+            && self.links.is_empty()
     }
 
     /// Deterministic canonical SHA-256 digest of the complete extended model.
@@ -1295,6 +1399,169 @@ impl ExtendedStructuralModel {
             &self.response_spectra,
             &self.spectral_analysis_settings,
         )?;
+
+        // 6. Tower/group-scoped diaphragm constraints
+        let mut diaph_names = BTreeSet::new();
+        let mut diaph_nodes = BTreeSet::new();
+        for (idx, dg) in self.diaphragm_groups.iter().enumerate() {
+            let gid = (idx + 1) as u32;
+            let trimmed = dg.name.trim();
+            if trimmed.is_empty() {
+                return Err(StructuralValidationError::EmptyCollection {
+                    entity: "diaphragm_group",
+                    id: gid,
+                    field: "name",
+                });
+            }
+            if !diaph_names.insert(trimmed.to_string()) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "diaphragm_group",
+                    id: gid,
+                });
+            }
+            if !matches!(dg.axis.as_str(), "X" | "Y" | "Z") {
+                return Err(StructuralValidationError::InvalidGeometry {
+                    entity: "diaphragm_group",
+                    id: gid,
+                    reason: format!("Invalid diaphragm axis '{}'; expected X, Y, or Z", dg.axis),
+                });
+            }
+            if dg.node_ids.len() < 2 {
+                return Err(StructuralValidationError::InvalidGeometry {
+                    entity: "diaphragm_group",
+                    id: gid,
+                    reason: "Diaphragm group requires at least 2 nodes".to_string(),
+                });
+            }
+            let mut local_seen = BTreeSet::new();
+            for &nid in &dg.node_ids {
+                if !node_map.contains_key(&nid) {
+                    return Err(StructuralValidationError::MissingReference {
+                        entity: "diaphragm_group",
+                        id: gid,
+                        target: "node",
+                        target_id: nid,
+                    });
+                }
+                if !local_seen.insert(nid) {
+                    return Err(StructuralValidationError::InvalidGeometry {
+                        entity: "diaphragm_group",
+                        id: gid,
+                        reason: format!("Duplicate node {nid} in diaphragm group '{}'", dg.name),
+                    });
+                }
+                if !diaph_nodes.insert(nid) {
+                    return Err(StructuralValidationError::InvalidGeometry {
+                        entity: "diaphragm_group",
+                        id: gid,
+                        reason: format!(
+                            "Node {nid} belongs to multiple diaphragm groups; twin-tower diaphragms must remain disjoint"
+                        ),
+                    });
+                }
+            }
+        }
+
+        // 7. Linear link properties & 2-node links
+        let mut link_prop_set = BTreeSet::new();
+        for lp in &self.link_properties {
+            if !link_prop_set.insert(lp.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "link_property",
+                    id: lp.id,
+                });
+            }
+            if lp.name.trim().is_empty() {
+                return Err(StructuralValidationError::EmptyCollection {
+                    entity: "link_property",
+                    id: lp.id,
+                    field: "name",
+                });
+            }
+            if !lp.dj2_m.is_finite() || !lp.dj3_m.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "link_property",
+                    id: lp.id,
+                    field: "dj2_m/dj3_m",
+                });
+            }
+            for k in lp.stiffness_si {
+                if !k.is_finite() || k < 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "link_property",
+                        id: lp.id,
+                        field: "stiffness_si",
+                    });
+                }
+            }
+            for c in lp.damping_si {
+                if !c.is_finite() || c < 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "link_property",
+                        id: lp.id,
+                        field: "damping_si",
+                    });
+                }
+            }
+        }
+
+        let mut link_set = BTreeSet::new();
+        for lk in &self.links {
+            if !link_set.insert(lk.id) {
+                return Err(StructuralValidationError::DuplicateId {
+                    entity: "link",
+                    id: lk.id,
+                });
+            }
+            if lk.name.trim().is_empty() {
+                return Err(StructuralValidationError::EmptyCollection {
+                    entity: "link",
+                    id: lk.id,
+                    field: "name",
+                });
+            }
+            if lk.node_i == lk.node_j {
+                return Err(StructuralValidationError::InvalidGeometry {
+                    entity: "link",
+                    id: lk.id,
+                    reason: format!(
+                        "2-node link '{}' cannot connect node {} to itself",
+                        lk.name, lk.node_i
+                    ),
+                });
+            }
+            if !node_map.contains_key(&lk.node_i) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "link",
+                    id: lk.id,
+                    target: "node",
+                    target_id: lk.node_i,
+                });
+            }
+            if !node_map.contains_key(&lk.node_j) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "link",
+                    id: lk.id,
+                    target: "node",
+                    target_id: lk.node_j,
+                });
+            }
+            if !link_prop_set.contains(&lk.property_id) {
+                return Err(StructuralValidationError::MissingReference {
+                    entity: "link",
+                    id: lk.id,
+                    target: "link_property",
+                    target_id: lk.property_id,
+                });
+            }
+            if !lk.local_axis_angle_deg.is_finite() {
+                return Err(StructuralValidationError::NonFiniteValue {
+                    entity: "link",
+                    id: lk.id,
+                    field: "local_axis_angle_deg",
+                });
+            }
+        }
 
         Ok(())
     }

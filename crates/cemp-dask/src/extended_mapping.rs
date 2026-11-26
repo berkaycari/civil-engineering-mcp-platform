@@ -377,7 +377,16 @@ pub fn convert_dask_intermediate_to_extended(
     for p in &inter.gusset_panels {
         surface_keys.push(format!("panel:{}", p.dask_id));
     }
-    for fp in inter.floor_plates.iter().filter(|_| structural_floors) {
+    for fp in inter.floor_plates.iter().filter(|fp| {
+        if !structural_floors {
+            return false;
+        }
+        match fp.extra_fields.get("thicknessMm") {
+            Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|v| v > 0.0),
+            _ => true,
+        }
+    }) {
         surface_keys.push(format!("floor:{}", fp.id));
     }
 
@@ -880,14 +889,24 @@ pub fn convert_dask_intermediate_to_extended(
     let mut architectural_clearance_opening_count = 0usize;
 
     for fp in &inter.floor_plates {
-        if !structural_floors {
+        let explicit_null_or_zero_thickness = match fp.extra_fields.get("thicknessMm") {
+            Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Number(n)) => !n.as_f64().is_some_and(|v| v > 0.0),
+            _ => false,
+        };
+        if !structural_floors || explicit_null_or_zero_thickness {
             entity_dispositions.push(EntityConversionRecord {
                 entity_kind: DaskEntityKind::FloorPlate,
                 dask_id: fp.id.clone(),
                 cemp_id: None,
                 target_cemp_refs: vec![],
                 status: EntityDispositionStatus::Complete,
-                reason: "Architectural floor contour retained in the intermediate model".into(),
+                reason: if explicit_null_or_zero_thickness {
+                    "Architectural floor contour with thickness=null/0 retained in intermediate model (excluded from structural AreaObj)"
+                        .into()
+                } else {
+                    "Architectural floor contour retained in the intermediate model".into()
+                },
             });
             if let Some(openings) = openings_by_floor.get(&fp.id) {
                 for opening in openings {

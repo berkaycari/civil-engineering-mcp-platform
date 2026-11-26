@@ -23,6 +23,7 @@ pub mod engineering_readiness;
 pub mod extended_loads;
 pub mod results;
 pub mod sap2000_extensions;
+pub mod sap2000_summary;
 pub mod solver;
 pub mod surfaces_and_connections;
 pub mod typed_serde;
@@ -69,20 +70,32 @@ pub use results::{
     STRUCTURAL_RESULTS_SCHEMA_VERSION, STRUCTURAL_RESULT_BUNDLE_SCHEMA_VERSION,
 };
 pub use sap2000_extensions::{
-    build_sap2000_model_build_spec, map_sap2000_results_to_bundles,
-    map_sap2000_snapshot_to_extended_model, Sap2000BuildGroupAssign, Sap2000BuildModalCase,
-    Sap2000BuildNodalForce, Sap2000BuildRsCase, Sap2000BuildRsFunc, Sap2000BuildThCase,
-    Sap2000BuildThFunc, Sap2000DatabaseTablesCrossCheck, Sap2000ExtensionError,
-    Sap2000LoadComboRef, Sap2000LoadPatternRef, Sap2000MappedModel, Sap2000MappedResults,
-    Sap2000ModelBuildSpec, Sap2000ModelMetadata, Sap2000NameMap, Sap2000RawArea,
-    Sap2000RawAreaForceShellRow, Sap2000RawAreaSection, Sap2000RawBaseReactRow, Sap2000RawFrame,
-    Sap2000RawFrameForceRow, Sap2000RawFrameSection, Sap2000RawJoint, Sap2000RawJointAccAbsRow,
-    Sap2000RawJointDisplRow, Sap2000RawJointReactRow, Sap2000RawLoadCase, Sap2000RawLoadCombo,
+    build_sap2000_model_build_spec, convert_csi_u_to_engineering_nu,
+    convert_engineering_nu_to_csi_u, is_sap2000_builtin_default_material,
+    map_sap2000_results_to_bundles, map_sap2000_snapshot_to_extended_model,
+    normalize_sap2000_model_path, validate_csi_orthotropic_elasticity, Sap2000BuildGroupAssign,
+    Sap2000BuildModalCase, Sap2000BuildNodalForce, Sap2000BuildRsCase, Sap2000BuildRsFunc,
+    Sap2000BuildThCase, Sap2000BuildThFunc, Sap2000DatabaseTablesCrossCheck, Sap2000DiaphragmGroup,
+    Sap2000ExtensionError, Sap2000LoadComboRef, Sap2000LoadPatternRef, Sap2000MappedModel,
+    Sap2000MappedResults, Sap2000ModelBuildSpec, Sap2000ModelMetadata, Sap2000NameMap,
+    Sap2000RawArea, Sap2000RawAreaForceShellRow, Sap2000RawAreaSection, Sap2000RawBaseReactRow,
+    Sap2000RawFrame, Sap2000RawFrameForceRow, Sap2000RawFrameSection, Sap2000RawJoint,
+    Sap2000RawJointAccAbsRow, Sap2000RawJointDisplRow, Sap2000RawJointReactRow, Sap2000RawLink,
+    Sap2000RawLinkForceRow, Sap2000RawLinkProperty, Sap2000RawLoadCase, Sap2000RawLoadCombo,
     Sap2000RawLoadComboItem, Sap2000RawLoadPattern, Sap2000RawMassSource, Sap2000RawMassSourceLoad,
     Sap2000RawMaterial, Sap2000RawModalPeriodRow, Sap2000RawModeShapeRow, Sap2000RawModelSnapshot,
-    Sap2000RawResultsSnapshot, Sap2000RawUnsupportedNotice, Sap2000SiBaseReaction,
-    Sap2000SiFactors, Sap2000UnitPreset, SAP2000_EXTENSIONS_SCHEMA_VERSION,
-    SAP2000_NAME_MAP_SCHEMA_VERSION,
+    Sap2000RawResultsSnapshot, Sap2000RawRsCaseDetail, Sap2000RawThCaseDetail,
+    Sap2000RawUnsupportedNotice, Sap2000SiBaseReaction, Sap2000SiFactors, Sap2000UnitPreset,
+    Sap2000UnusedDefaultNotice, SAP2000_EXTENSIONS_SCHEMA_VERSION, SAP2000_NAME_MAP_SCHEMA_VERSION,
+};
+pub use sap2000_summary::{
+    build_sap2000_compact_analysis_summary, parse_sap2000_solver_log,
+    parse_sap2000_solver_log_file, Sap2000CompactAnalysisSummary, Sap2000CriticalElementEnvelopes,
+    Sap2000CriticalForcePeak, Sap2000LogSummary, Sap2000MassSummary, Sap2000ModalSummaryRow,
+    Sap2000RawOutputFileRef, Sap2000ResultsDetailLevel, Sap2000SolverEquilibriumSummary,
+    Sap2000StaticEquilibriumEntry, Sap2000StoryTowerEnvelopeRow, Sap2000SummaryCaseStatus,
+    Sap2000SummaryInputContext, Sap2000TimeHistoryCaseEnvelope, Sap2000TowerEnvelopeSpec,
+    SAP2000_ANALYSIS_SUMMARY_SCHEMA_VERSION,
 };
 pub use solver::{
     DiagnosticSeverity, SolverDiagnostic, SolverDiagnosticCode, SolverLifecycleEvent,
@@ -91,7 +104,8 @@ pub use solver::{
 pub use surfaces_and_connections::{
     ConnectionModelKind, ExtendedStructuralModel, ExtendedStructuralModelSummary,
     LineSupportCoordinateSystem, MaterialReference, OrthotropicAxisConvention,
-    OrthotropicPropertyProvenance, RotationalDofBehavior, StructuralLineSupport,
+    OrthotropicPropertyProvenance, RotationalDofBehavior, StructuralDiaphragmGroup,
+    StructuralLineSupport, StructuralLinearLinkProperty, StructuralLinkElement,
     StructuralOrthotropicMaterial, StructuralSemiRigidJoint, StructuralSurface,
     StructuralSurfaceClassification, StructuralSurfaceLocalAxes, StructuralSurfaceOpening,
     StructuralSurfaceThickness, SurfaceNormalSense, SurfaceStiffnessType, TranslationalDofBehavior,
