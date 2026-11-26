@@ -314,7 +314,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       style={{ backgroundColor: "var(--surface)", color: "var(--on-surface)" }}
     >
       <TopBar
-        appVersion={appInfo?.app_version ?? "0.1.3"}
+        appVersion={appInfo?.app_version ?? "0.1.5"}
         toolCount={toolCount}
         serverRunning={serverStatus?.state === "RUNNING"}
         t={t}
