@@ -934,6 +934,9 @@ public sealed record Sap2000ResultsExtractRequest
     [JsonPropertyName("include_database_tables_cross_check")]
     public bool IncludeDatabaseTablesCrossCheck { get; init; } = true;
 
+    [JsonPropertyName("include_element_forces")]
+    public bool IncludeElementForces { get; init; } = true;
+
     [JsonPropertyName("expected_sdb_sha256")]
     public string? ExpectedSdbSha256 { get; init; }
 

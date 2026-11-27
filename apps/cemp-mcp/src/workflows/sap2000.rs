@@ -145,6 +145,8 @@ pub struct Sap2000ResultsExtractParams {
     pub include_mode_shapes: bool,
     #[serde(default = "default_true")]
     pub include_database_tables_cross_check: bool,
+    #[serde(default = "default_true")]
+    pub include_element_forces: bool,
     #[serde(default)]
     pub expected_sdb_sha256: Option<String>,
     #[serde(default)]
@@ -911,6 +913,7 @@ pub async fn handle_sap2000_results_extract_with_slot(
             "unit_preset": unit_str,
             "include_mode_shapes": params.include_mode_shapes,
             "include_database_tables_cross_check": params.include_database_tables_cross_check,
+            "include_element_forces": params.include_element_forces,
             "expected_sdb_sha256": expected_sha,
             "target_group": params.target_group,
             "detail_level": detail_str,

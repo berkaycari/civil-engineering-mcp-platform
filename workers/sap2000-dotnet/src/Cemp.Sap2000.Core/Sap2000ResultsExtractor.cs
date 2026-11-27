@@ -149,9 +149,15 @@ internal static class Sap2000ResultsExtractor
             var jointAccAbsRows = ExtractJointAccAbs(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var jointReactRows = ExtractJointReact(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var baseReactRows = ExtractBaseReact(binding, resultsObj);
-            var frameForceRows = ExtractFrameForce(binding, resultsObj, targetGroup, itemTypeGroupAll);
-            var areaForceRows = ExtractAreaForceShell(binding, resultsObj, targetGroup, itemTypeGroupAll);
-            var linkForceRows = ExtractLinkForce(binding, resultsObj, targetGroup, itemTypeGroupAll);
+            var frameForceRows = request.IncludeElementForces
+                ? ExtractFrameForce(binding, resultsObj, targetGroup, itemTypeGroupAll)
+                : [];
+            var areaForceRows = request.IncludeElementForces
+                ? ExtractAreaForceShell(binding, resultsObj, targetGroup, itemTypeGroupAll)
+                : [];
+            var linkForceRows = request.IncludeElementForces
+                ? ExtractLinkForce(binding, resultsObj, targetGroup, itemTypeGroupAll)
+                : [];
             var modalPeriodRows = ExtractModalPeriodsAndMassRatios(binding, resultsObj, dbTablesObj);
             var modeShapeRows = (request.IncludeModeShapes && detailLevel == "full")
                 ? ExtractModeShape(binding, resultsObj, targetGroup, itemTypeGroupAll)
@@ -605,9 +611,9 @@ internal static class Sap2000ResultsExtractor
         {
             list.Add(new Sap2000RawAreaForceShellRowDto
             {
-                AreaName = obj[i],
-                PointElm = ptElm[i],
-                LoadCase = lc[i],
+                AreaName = obj[i] ?? ptElm[i] ?? string.Empty,
+                PointElm = ptElm[i] ?? string.Empty,
+                LoadCase = lc[i] ?? string.Empty,
                 StepType = string.IsNullOrWhiteSpace(st[i]) ? null : st[i],
                 StepNum = Finite(sn[i], "AreaForceShell.StepNum"),
                 F11 = Finite(f11[i], "AreaForceShell.F11"),

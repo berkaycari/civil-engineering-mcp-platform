@@ -3264,6 +3264,26 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
     }));
 
     catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_reset",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_health"),
+        summary: "Shut down and clear the persistent cemp-sap2000-worker slot (e.g., after a Faulted timeout) so the next SAP2000 call spawns a fresh worker.",
+        preconditions: &["Clears only the persistent worker slot; does not modify .sdb files."],
+        tags: &["sap2000", "worker", "reset", "recovery"],
+        operations: op_list("cemp_sap2000_reset", ToolRiskClass::ReadOnly, &[
+            ("sap2000.worker.reset", "no params", "Shut down and clear the persistent SAP2000 worker slot", &["sap2000", "reset"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
         tool_name: "cemp_sap2000_model_inspect",
         profile: McpProfile::Sap2000,
         domain: "sap2000",

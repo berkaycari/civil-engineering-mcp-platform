@@ -101,10 +101,13 @@ public static class Sap2000LogParser
             {
                 warnings.Add(line);
             }
-            else if (upper.Contains("ZERO STIFFNESS", StringComparison.Ordinal)
+            else if ((upper.Contains("ZERO STIFFNESS", StringComparison.Ordinal)
+                      && !upper.Contains("NON-ZERO STIFFNESS", StringComparison.Ordinal)
+                      && !upper.Contains("NONZERO STIFFNESS", StringComparison.Ordinal))
                      || upper.Contains("LOST", StringComparison.Ordinal)
                      || upper.Contains("ILL-CONDITIONED", StringComparison.Ordinal)
-                     || upper.Contains("INSTABILITY", StringComparison.Ordinal))
+                     || (upper.Contains("INSTABILITY", StringComparison.Ordinal)
+                         && !upper.Contains("LIMITED INSTABILITY INFORMATION", StringComparison.Ordinal)))
             {
                 warnings.Add(line);
                 mechanisms.Add(line);

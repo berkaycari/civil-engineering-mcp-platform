@@ -1846,6 +1846,24 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_sap2000_reset",
+        description = "Shut down and clear the persistent cemp-sap2000-worker slot (e.g., after a Faulted timeout) so the next SAP2000 call spawns a fresh worker."
+    )]
+    pub async fn cemp_sap2000_reset(&self) -> Result<CallToolResult, McpError> {
+        self.sap2000_runtime
+            .shutdown("explicit cemp_sap2000_reset")
+            .await;
+        let payload = serde_json::json!({
+            "status": "reset",
+            "worker": "sap2000",
+            "message": "cemp-sap2000-worker shut down and slot cleared; next SAP2000 call will spawn a fresh worker."
+        });
+        Ok(CallToolResult::success(vec![Content::text(
+            serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        )]))
+    }
+
+    #[tool(
         name = "cemp_sap2000_model_inspect",
         description = "Inspect CSI SAP2000 model metadata, explicit unit presets, and load patterns/cases/combos via the isolated .NET 10 worker."
     )]

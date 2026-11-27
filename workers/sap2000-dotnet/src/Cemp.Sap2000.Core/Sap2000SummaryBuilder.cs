@@ -614,6 +614,10 @@ internal static class Sap2000SummaryBuilder
         Dictionary<(string Comp, string Id), Sap2000CriticalForcePeakDto> peaks,
         Sap2000CriticalForcePeakDto candidate)
     {
+        if (string.IsNullOrWhiteSpace(candidate.Component) || string.IsNullOrWhiteSpace(candidate.ElementId))
+        {
+            return;
+        }
         var key = (candidate.Component, candidate.ElementId);
         if (!peaks.TryGetValue(key, out var existing) || candidate.AbsValue > existing.AbsValue)
         {
