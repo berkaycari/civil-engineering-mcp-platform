@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-desktop"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "cemp-adapter-api",
  "cemp-mcp",

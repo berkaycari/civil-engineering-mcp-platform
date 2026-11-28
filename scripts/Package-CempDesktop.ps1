@@ -50,7 +50,20 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
         }
         Write-Host "[cemp-desktop] Running Tauri build (bundles: $Bundles)..."
-        npx tauri build --bundles $Bundles
+        if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Host "[cemp-desktop] TAURI_SIGNING_PRIVATE_KEY not set; disabling updater signature artifacts for local build."
+            $tempCfg = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "cemp-tauri-local-$([guid]::NewGuid().ToString('N')).json")
+            '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Path $tempCfg -Encoding UTF8
+            try {
+                npx tauri build --bundles $Bundles --config $tempCfg
+            }
+            finally {
+                Remove-Item -Path $tempCfg -Force -ErrorAction SilentlyContinue
+            }
+        }
+        else {
+            npx tauri build --bundles $Bundles
+        }
         if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
     }
     finally {
