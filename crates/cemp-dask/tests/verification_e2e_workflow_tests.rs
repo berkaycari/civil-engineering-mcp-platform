@@ -765,6 +765,7 @@ fn test_e2e_calibrated_dask_workflow_promotes_level7_and_verifies_cross_artifact
     .expect("write verification_report.json");
 
     let mut manifest = ArtifactManifest::new(project.id.clone(), project.revision);
+    let workspace = workspace.as_path();
     let paths = DaskWorkflowArtifactPaths {
         dask_source_rel_path: "dask_model.json".into(),
         extended_model_rel_path: "extended_model.json".into(),
@@ -774,10 +775,11 @@ fn test_e2e_calibrated_dask_workflow_promotes_level7_and_verifies_cross_artifact
         rfem_static_results_rel_path: Some("results/rfem_static.json".into()),
         rfem_dynamic_results_rel_path: Some("results/rfem_dynamic.json".into()),
         verification_report_rel_path: Some("results/verification_report.json".into()),
+        ..Default::default()
     };
 
     let provenance_bundle = verify_and_register_dask_workflow_artifacts(
-        &workspace,
+        workspace,
         &project,
         &mut manifest,
         &converted,
@@ -786,7 +788,7 @@ fn test_e2e_calibrated_dask_workflow_promotes_level7_and_verifies_cross_artifact
     .expect("register cross-artifact provenance chain");
 
     let check =
-        verify_dask_cross_artifact_provenance(&workspace, &project, &manifest, &provenance_bundle);
+        verify_dask_cross_artifact_provenance(workspace, &project, &manifest, &provenance_bundle);
     assert!(
         check.all_valid,
         "Expected all cross-artifact checks valid, failures: {:?}",
@@ -810,7 +812,7 @@ fn test_e2e_calibrated_dask_workflow_promotes_level7_and_verifies_cross_artifact
         );
     }
 
-    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(workspace);
 }
 
 #[test]
@@ -929,6 +931,7 @@ fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
     .unwrap();
 
     let mut manifest = ArtifactManifest::new(project.id.clone(), project.revision);
+    let workspace = workspace.as_path();
     let paths = DaskWorkflowArtifactPaths {
         dask_source_rel_path: "dask_model.json".into(),
         extended_model_rel_path: "extended_model.json".into(),
@@ -938,10 +941,11 @@ fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
         rfem_static_results_rel_path: Some("results/rfem_static.json".into()),
         rfem_dynamic_results_rel_path: Some("results/rfem_dynamic.json".into()),
         verification_report_rel_path: None,
+        ..Default::default()
     };
 
     let bundle = verify_and_register_dask_workflow_artifacts(
-        &workspace,
+        workspace,
         &project,
         &mut manifest,
         &converted,
@@ -956,7 +960,7 @@ fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
     )
     .unwrap();
     let xlsx_tamper =
-        verify_dask_cross_artifact_provenance(&workspace, &project, &manifest, &bundle);
+        verify_dask_cross_artifact_provenance(workspace, &project, &manifest, &bundle);
     assert!(!xlsx_tamper.all_valid);
     assert!(!xlsx_tamper.manifest_all_valid);
     assert!(xlsx_tamper
@@ -967,8 +971,7 @@ fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
     // 2. Restore Excel, tamper AutoCAD DXF bytes
     fs::write(workspace.join("quantities.xlsx"), &original_xlsx).unwrap();
     fs::write(workspace.join("drawing.dxf"), b"TAMPERED-DXF").unwrap();
-    let dxf_tamper =
-        verify_dask_cross_artifact_provenance(&workspace, &project, &manifest, &bundle);
+    let dxf_tamper = verify_dask_cross_artifact_provenance(workspace, &project, &manifest, &bundle);
     assert!(!dxf_tamper.all_valid);
     assert!(!dxf_tamper.manifest_all_valid);
     assert!(dxf_tamper
@@ -981,7 +984,7 @@ fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
     let mut bumped_project = project.clone();
     bumped_project.revision += 1;
     let rev_drift =
-        verify_dask_cross_artifact_provenance(&workspace, &bumped_project, &manifest, &bundle);
+        verify_dask_cross_artifact_provenance(workspace, &bumped_project, &manifest, &bundle);
     assert!(!rev_drift.all_valid);
     assert!(
         rev_drift
@@ -992,7 +995,7 @@ fn test_e2e_cross_artifact_provenance_detects_tampering_and_revision_drift() {
         rev_drift.failures
     );
 
-    let _ = fs::remove_dir_all(&workspace);
+    let _ = fs::remove_dir_all(workspace);
 }
 
 #[test]
@@ -1203,4 +1206,194 @@ fn test_m6761_engineering_provenance_hardening_negative_and_positive_gates() {
         rep_ok.promotion.achieved_level,
         VerificationLevel::EngineeringChecked
     );
+}
+
+#[test]
+fn sap2000_artifacts_in_dask_provenance_chain_and_tamper_detection() {
+    use cemp_structural::{
+        map_sap2000_results_to_bundles, Sap2000RawBaseReactRow, Sap2000RawJointDisplRow,
+        Sap2000RawJointReactRow, Sap2000RawModalPeriodRow, Sap2000RawResultsSnapshot,
+    };
+
+    let workspace = std::env::temp_dir().join(format!(
+        "cemp_dask_sap_prov_{}_{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    let dask_path = workspace.join("dask_model.json");
+    let sample_json = calibrated_dask_1_3_json(true);
+    fs::write(&dask_path, sample_json).unwrap();
+
+    let converted = cemp_dask::parse_and_convert_dask_to_extended_file(
+        &dask_path,
+        &DaskExtendedConversionOptions::default(),
+    )
+    .expect("convert");
+    let project = Project::new("SAP-CHAIN", UnitSystemPreset::SiMmN);
+    project
+        .save_to_file(&workspace.join("cemp_project.json"))
+        .unwrap();
+    let mut manifest = ArtifactManifest::new(project.id.clone(), project.revision);
+
+    fs::write(
+        workspace.join("extended_model.json"),
+        serde_json::to_string_pretty(&converted.extended_model).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("entity_id_map.json"),
+        serde_json::to_string_pretty(&converted.entity_id_map).unwrap(),
+    )
+    .unwrap();
+    fs::create_dir_all(workspace.join("sap2000")).unwrap();
+    let sdb_rel = "sap2000/model.sdb";
+    let sdb_bytes = b"MOCK_SOLVED_SDB_BINARY_V26";
+    fs::write(workspace.join(sdb_rel), sdb_bytes).unwrap();
+    let sdb_sha = cemp_project::sha256_workspace_file_safe(&workspace, sdb_rel)
+        .unwrap()
+        .1;
+
+    let raw_snap = Sap2000RawResultsSnapshot {
+        model_file: sdb_rel.into(),
+        present_eunits_code: 9,
+        program_version: Some("26.2.0".into()),
+        oapi_version: Some(2.006),
+        joint_displ_rows: vec![Sap2000RawJointDisplRow {
+            joint_name: "2".into(),
+            load_case: "DEAD".into(),
+            step_type: None,
+            step_num: 0.0,
+            u1: 0.1,
+            u2: 0.0,
+            u3: -0.05,
+            r1: 0.0,
+            r2: 0.0,
+            r3: 0.0,
+        }],
+        joint_react_rows: vec![Sap2000RawJointReactRow {
+            joint_name: "1".into(),
+            load_case: "DEAD".into(),
+            step_type: None,
+            step_num: 0.0,
+            f1: 0.0,
+            f2: 0.0,
+            f3: 10.0,
+            m1: 0.0,
+            m2: 0.0,
+            m3: 0.0,
+        }],
+        base_react_rows: vec![Sap2000RawBaseReactRow {
+            load_case: "DEAD".into(),
+            step_type: None,
+            step_num: 0.0,
+            fx: 0.0,
+            fy: 0.0,
+            fz: 10.0,
+            mx: 0.0,
+            my: 0.0,
+            mz: 0.0,
+        }],
+        frame_force_rows: vec![],
+        area_force_rows: vec![],
+        link_force_rows: vec![],
+        modal_period_rows: vec![Sap2000RawModalPeriodRow {
+            load_case: "MODAL".into(),
+            mode_num: 1,
+            period_s: 0.25,
+            frequency_hz: 4.0,
+            circ_freq_rad_s: 25.1327,
+            eigen_value: 631.65,
+            ux: 0.9,
+            uy: 0.0,
+            uz: 0.0,
+            rx: 0.0,
+            ry: 0.0,
+            rz: 0.0,
+            sum_ux: 0.9,
+            sum_uy: 0.0,
+            sum_uz: 0.0,
+            sum_rx: 0.0,
+            sum_ry: 0.0,
+            sum_rz: 0.0,
+        }],
+        mode_shape_rows: vec![],
+        joint_acc_abs_rows: vec![],
+    };
+    let mapped = map_sap2000_results_to_bundles(
+        &raw_snap,
+        None,
+        Some(project.id.clone()),
+        Some(project.revision),
+        Some(sdb_sha.clone()),
+    )
+    .expect("map sap2000 results");
+    fs::write(
+        workspace.join("sap2000/static_results.json"),
+        serde_json::to_string_pretty(&mapped.result_bundle).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("sap2000/dynamic_results.json"),
+        serde_json::to_string_pretty(mapped.dynamic_result_bundle.as_ref().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    let workspace = workspace.as_path();
+    let paths = DaskWorkflowArtifactPaths {
+        dask_source_rel_path: "dask_model.json".into(),
+        extended_model_rel_path: "extended_model.json".into(),
+        entity_id_map_rel_path: "entity_id_map.json".into(),
+        sap2000_model_rel_path: Some(sdb_rel.into()),
+        sap2000_static_results_rel_path: Some("sap2000/static_results.json".into()),
+        sap2000_dynamic_results_rel_path: Some("sap2000/dynamic_results.json".into()),
+        ..Default::default()
+    };
+
+    let bundle = verify_and_register_dask_workflow_artifacts(
+        workspace,
+        &project,
+        &mut manifest,
+        &converted,
+        &paths,
+    )
+    .expect("register with sap2000 artifacts");
+    assert_eq!(
+        bundle.sap2000_model_sha256.as_deref(),
+        Some(sdb_sha.as_str())
+    );
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|a| a.path == sdb_rel
+            && a.artifact_type == cemp_project::manifest::ArtifactType::ModelSdb));
+
+    let chain = bundle
+        .to_cross_artifact_chain(workspace, &project, &manifest)
+        .expect("build chain with sap2000 nodes");
+    assert!(chain.nodes.iter().any(|n| n.role == "sap2000_model"));
+    assert!(chain
+        .nodes
+        .iter()
+        .any(|n| n.role == "sap2000_static_results"));
+    assert!(chain
+        .nodes
+        .iter()
+        .any(|n| n.role == "sap2000_dynamic_results"));
+
+    let ok = verify_dask_cross_artifact_provenance(workspace, &project, &manifest, &bundle);
+    assert!(ok.all_valid, "expected valid chain: {:?}", ok.failures);
+
+    // Tamper .sdb bytes -> must fail closed
+    fs::write(workspace.join(sdb_rel), b"TAMPERED_SDB").unwrap();
+    let tampered = verify_dask_cross_artifact_provenance(workspace, &project, &manifest, &bundle);
+    assert!(!tampered.all_valid);
+    assert!(tampered
+        .failures
+        .iter()
+        .any(|f| f.contains("sap2000") || f.contains("Modified") || f.contains("SHA-256")));
+    let _ = fs::remove_dir_all(workspace);
 }

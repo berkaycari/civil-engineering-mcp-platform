@@ -281,12 +281,60 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             />
             <span>{t.settings.modulesTitle}</span>
           </div>
-          <span
-            className="font-mono-num text-[11px]"
-            style={{ color: "var(--on-surface-variant)" }}
-          >
-            {draft.profiles.length}/{profiles.length}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                setDraft({
+                  ...draft,
+                  profiles: profiles.some((p) => p.focused_default)
+                    ? profiles.filter((p) => p.focused_default).map((p) => p.id)
+                    : ["core"],
+                })
+              }
+              className="px-2 py-0.5 rounded font-mono-num text-[10px] font-medium cursor-pointer"
+              style={{
+                backgroundColor:
+                  draft.profiles.length === 1 && draft.profiles[0] === "core"
+                    ? "var(--primary)"
+                    : "var(--surface-high)",
+                color:
+                  draft.profiles.length === 1 && draft.profiles[0] === "core"
+                    ? "var(--on-primary)"
+                    : "var(--on-surface-variant)",
+              }}
+            >
+              Focused
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setDraft({
+                  ...draft,
+                  profiles: profiles.map((p) => p.id),
+                })
+              }
+              className="px-2 py-0.5 rounded font-mono-num text-[10px] font-medium cursor-pointer"
+              style={{
+                backgroundColor:
+                  profiles.length > 0 && draft.profiles.length === profiles.length
+                    ? "var(--primary)"
+                    : "var(--surface-high)",
+                color:
+                  profiles.length > 0 && draft.profiles.length === profiles.length
+                    ? "var(--on-primary)"
+                    : "var(--on-surface-variant)",
+              }}
+            >
+              All ({profiles.length})
+            </button>
+            <span
+              className="font-mono-num text-[11px]"
+              style={{ color: "var(--on-surface-variant)" }}
+            >
+              {draft.profiles.length}/{profiles.length}
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -309,6 +357,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   style={{ color: "var(--on-surface)" }}
                 >
                   {p.id}
+                  {typeof p.tool_count === "number" ? ` (${p.tool_count})` : ""}
                 </span>
                 {active ? (
                   <CheckCircle2

@@ -727,7 +727,7 @@ async fn test_handshake_and_capability_negotiation_matrix() {
         .await
         .unwrap();
     assert!(matches!(health, WorkerHealthStatus::Healthy { .. }));
-    rt_valid.shutdown_all("test complete").await;
+    let _ = rt_valid.shutdown_all("test complete").await;
     assert_eq!(
         rt_valid.worker_state("cemp-test-worker").unwrap(),
         WorkerLifecycleState::Stopped
@@ -1366,7 +1366,7 @@ async fn test_crash_recovery_bounded_restarts_and_unreconciled_mutation_protecti
 
     let restarted = rt.try_restart_worker("cemp-test-worker").await.unwrap();
     assert_eq!(restarted.state, WorkerLifecycleState::Ready);
-    rt.shutdown_all("done").await;
+    let _ = rt.shutdown_all("done").await;
 }
 
 #[tokio::test]
@@ -1494,7 +1494,7 @@ async fn test_multi_worker_supervision_protocol_frame_violations_and_audit_redac
         .unwrap_err();
     assert!(matches!(oversized_err, WorkerRuntimeError::Protocol(_)));
 
-    rt.shutdown_all("test complete").await;
+    let _ = rt.shutdown_all("test complete").await;
 
     // Verify audit log never leaks raw request payload contents
     let audit_events = rt.audit_log().snapshot();
@@ -1560,7 +1560,7 @@ async fn test_ipc_v1_1_worker_runtime_transfers_6mb_payload_within_small_ndjson_
     let op_staging = temp.path().join(".cemp-staging").join("op-v11-6mb");
     assert!(!op_staging.exists());
 
-    rt.shutdown_all("test complete").await;
+    let _ = rt.shutdown_all("test complete").await;
 }
 
 #[tokio::test]
@@ -1610,7 +1610,7 @@ async fn test_ipc_v1_1_worker_runtime_preserves_v1_0_compatibility_when_feature_
         .unwrap_err();
     assert!(matches!(err, WorkerRuntimeError::Protocol(_)));
 
-    rt.shutdown_all("test complete").await;
+    let _ = rt.shutdown_all("test complete").await;
 }
 
 #[tokio::test]
@@ -1761,7 +1761,7 @@ async fn test_convergence_worker_runtime_timeout_locks_uncertain_mutation_until_
         .iter()
         .any(|e| e.event_kind == SharedAuditKind::ReconciliationPerformed));
 
-    rt.shutdown_all("test complete").await;
+    let _ = rt.shutdown_all("test complete").await;
 }
 
 #[test]

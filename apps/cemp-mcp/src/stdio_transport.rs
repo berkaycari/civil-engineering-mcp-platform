@@ -5,6 +5,7 @@ use rmcp::{
     transport::Transport,
 };
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Stdin, Stdout};
@@ -22,6 +23,7 @@ pub const MAX_MCP_JSONRPC_DEPTH: usize = 64;
 pub struct CempStdioTransport<R, W> {
     reader: BufReader<R>,
     writer: Arc<Mutex<W>>,
+    pending_call_names: Arc<Mutex<HashMap<String, String>>>,
     line_buf: Vec<u8>,
 }
 
@@ -42,6 +44,7 @@ where
         Self {
             reader: BufReader::new(reader),
             writer: Arc::new(Mutex::new(writer)),
+            pending_call_names: Arc::new(Mutex::new(HashMap::new())),
             line_buf: Vec::with_capacity(4096),
         }
     }
@@ -76,8 +79,21 @@ where
         item: TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
         let writer = self.writer.clone();
+        let pending_calls = self.pending_call_names.clone();
         async move {
-            let mut bytes = serde_json::to_vec(&item)
+            let mut value = serde_json::to_value(&item)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+            {
+                let mut map = pending_calls.lock().await;
+                crate::structured_output::enrich_outgoing_jsonrpc_value(&mut value, &map);
+                if let Some(id_key) = value
+                    .get("id")
+                    .and_then(crate::structured_output::jsonrpc_id_key)
+                {
+                    map.remove(&id_key);
+                }
+            }
+            let mut bytes = serde_json::to_vec(&value)
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
             bytes.push(b'\n');
             let mut guard = writer.lock().await;
@@ -161,7 +177,15 @@ where
                     sanitize_initialize_experimental(&mut value);
 
                     match serde_json::from_value::<ClientJsonRpcMessage>(value.clone()) {
-                        Ok(msg) => return Some(msg),
+                        Ok(msg) => {
+                            let extracted =
+                                crate::structured_output::extract_call_tool_names(&value);
+                            if !extracted.is_empty() {
+                                let mut map = self.pending_call_names.lock().await;
+                                map.extend(extracted);
+                            }
+                            return Some(msg);
+                        }
                         Err(err) => {
                             if is_notification_without_id(&value) {
                                 eprintln!("[cemp-mcp] Ignoring unsupported notification: {err}");

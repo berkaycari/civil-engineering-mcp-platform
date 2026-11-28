@@ -129,7 +129,12 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
     assert!(endpoint.starts_with("http://127.0.0.1:"));
     assert!(endpoint.ends_with("/mcp"));
     assert!(running.pid.is_some());
-    assert!(running.verified_tool_count.unwrap_or(0) >= 60);
+    assert!(
+        running.verified_tool_count.unwrap_or(0) >= 5
+            && running.verified_tool_count.unwrap_or(0) < 40,
+        "focused core startup should expose compact core toolset, got {:?}",
+        running.verified_tool_count
+    );
 
     // 2. Duplicate start must be rejected
     let dup_err = supervisor
@@ -348,7 +353,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
         last_message: None,
         last_error: None,
         connected_sessions: 0,
-        verified_tool_count: Some(84),
+        verified_tool_count: Some(88),
         protocol_version: Some("2025-03-26".to_string()),
     };
 
@@ -554,7 +559,7 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
         last_message: None,
         last_error: None,
         connected_sessions: 0,
-        verified_tool_count: Some(84),
+        verified_tool_count: Some(88),
         protocol_version: None,
     };
 
@@ -719,4 +724,49 @@ fn custom_config_path_override_connects_inspects_and_disconnects() {
     )
     .expect("disconnect via saved override");
     assert!(!disc.client.configured);
+}
+
+#[tokio::test]
+async fn desktop_settings_default_uses_focused_core_and_preserves_saved_profiles() {
+    let root = TempDir::new().unwrap();
+    let paths = test_paths(&root);
+    let mut cfg = load_or_init_settings(&paths.settings_file);
+    assert_eq!(cfg.profiles, vec!["core".to_string()]);
+
+    cfg.profiles = vec!["core".to_string(), "cad".to_string(), "sap2000".to_string()];
+    validate_settings(&cfg).expect("valid custom profiles");
+    let raw = serde_json::to_string_pretty(&cfg).unwrap();
+    fs::write(&paths.settings_file, raw).unwrap();
+
+    let reloaded = load_or_init_settings(&paths.settings_file);
+    assert_eq!(
+        reloaded.profiles,
+        vec!["core".to_string(), "cad".to_string(), "sap2000".to_string()]
+    );
+
+    let mut all_cfg = reloaded.clone();
+    all_cfg.profiles = vec!["all".to_string()];
+    let validated_all =
+        validate_settings(&all_cfg).expect("explicit all-tools option remains valid");
+    assert_eq!(validated_all.profiles.len(), cemp_adapter_api::McpProfile::ALL.len());
+
+    let catalog = cemp_mcp::catalog::build_platform_tool_catalog();
+    let active = std::collections::BTreeSet::from([cemp_adapter_api::McpProfile::Core]);
+    let summaries = cemp_mcp::catalog::build_profile_summaries(&catalog, &active);
+    assert!(summaries
+        .iter()
+        .any(|s| s.profile == cemp_adapter_api::McpProfile::Core && s.active && s.tool_count > 0));
+    let total_profile_tools: usize = summaries.iter().map(|s| s.tool_count).sum();
+    assert_eq!(total_profile_tools, catalog.len());
+
+    let integrations = cemp_mcp::desktop_introspection::build_integrations_report(
+        std::path::Path::new(&reloaded.workspace_path),
+    )
+    .await;
+    assert!(integrations.integrations.iter().all(|item| {
+        !item.installation_status.is_empty()
+            && !item.connectivity_status.is_empty()
+            && !item.capability_status.is_empty()
+            && !item.capability_notes.is_empty()
+    }));
 }

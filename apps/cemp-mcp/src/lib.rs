@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod desktop_introspection;
 pub mod http_transport;
 pub mod stdio_transport;
+pub mod structured_output;
 pub mod tools;
 pub mod tools_cad_h3;
 pub mod workers;
@@ -38,7 +39,12 @@ pub struct CempServer {
     pub sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot,
     pub active_profiles: Arc<RwLock<BTreeSet<McpProfile>>>,
     pub tool_catalog: Arc<Vec<ToolCatalogMetadata>>,
+    pub sap2000_reset_permission: Arc<RwLock<cemp_adapter_api::PermissionContext>>,
 }
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000ResetParams {}
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +92,8 @@ impl CempServer {
         profiles: BTreeSet<McpProfile>,
     ) -> Self {
         let tool_catalog = Arc::new(catalog::build_platform_tool_catalog());
+        let sap2000_reset_permission =
+            Arc::new(RwLock::new(resolve_default_sap2000_reset_permission()));
         Self {
             workspace,
             tool_router: Self::tool_router(),
@@ -95,12 +103,46 @@ impl CempServer {
             sap2000_runtime: crate::workers::runtime::PersistentWorkerSlot::new(),
             active_profiles: Arc::new(RwLock::new(profiles)),
             tool_catalog,
+            sap2000_reset_permission,
         }
+    }
+
+    /// Updates the host permission context enforced by `cemp_sap2000_reset`.
+    pub fn set_sap2000_reset_permission(&self, permission: cemp_adapter_api::PermissionContext) {
+        *self
+            .sap2000_reset_permission
+            .write()
+            .expect("sap2000_reset_permission lock poisoned") = permission;
+    }
+
+    /// Returns a snapshot of the permission context enforced by `cemp_sap2000_reset`.
+    pub fn sap2000_reset_permission(&self) -> cemp_adapter_api::PermissionContext {
+        self.sap2000_reset_permission
+            .read()
+            .expect("sap2000_reset_permission lock poisoned")
+            .clone()
     }
 
     /// Returns the static catalog metadata for all registered CEMP MCP tools.
     pub fn catalog(&self) -> &[ToolCatalogMetadata] {
         &self.tool_catalog
+    }
+
+    /// Creates a new MCP session server handle with session-local active profiles
+    /// while sharing persistent worker supervision slots across clients.
+    pub fn fork_session(&self) -> Self {
+        let initial_profiles = self.active_profiles();
+        Self {
+            workspace: self.workspace.clone(),
+            tool_router: self.tool_router.clone(),
+            python_runtime: self.python_runtime.clone(),
+            autocad_runtime: self.autocad_runtime.clone(),
+            rfem_runtime: self.rfem_runtime.clone(),
+            sap2000_runtime: self.sap2000_runtime.clone(),
+            active_profiles: Arc::new(RwLock::new(initial_profiles)),
+            tool_catalog: self.tool_catalog.clone(),
+            sap2000_reset_permission: self.sap2000_reset_permission.clone(),
+        }
     }
 
     /// Returns a snapshot of currently active MCP session profiles.
@@ -178,9 +220,9 @@ impl CempServer {
 
     /// Gracefully shuts down persistent worker runtimes managed by this MCP server (`CORE-002`).
     pub async fn shutdown_workers(&self, reason: &str) {
-        self.autocad_runtime.shutdown(reason).await;
-        self.rfem_runtime.shutdown(reason).await;
-        self.sap2000_runtime.shutdown(reason).await;
+        let _ = self.autocad_runtime.shutdown(reason).await;
+        let _ = self.rfem_runtime.shutdown(reason).await;
+        let _ = self.sap2000_runtime.shutdown(reason).await;
     }
 
     #[tool(
@@ -1847,20 +1889,25 @@ impl CempServer {
 
     #[tool(
         name = "cemp_sap2000_reset",
-        description = "Shut down and clear the persistent cemp-sap2000-worker slot (e.g., after a Faulted timeout) so the next SAP2000 call spawns a fresh worker."
+        description = "Shut down and clear the persistent cemp-sap2000-worker slot (e.g., after a Faulted timeout) as an authorized destructive lifecycle operation while preserving unresolved ledger state."
     )]
-    pub async fn cemp_sap2000_reset(&self) -> Result<CallToolResult, McpError> {
-        self.sap2000_runtime
-            .shutdown("explicit cemp_sap2000_reset")
-            .await;
-        let payload = serde_json::json!({
-            "status": "reset",
-            "worker": "sap2000",
-            "message": "cemp-sap2000-worker shut down and slot cleared; next SAP2000 call will spawn a fresh worker."
-        });
-        Ok(CallToolResult::success(vec![Content::text(
-            serde_json::to_string_pretty(&payload).unwrap_or_default(),
-        )]))
+    pub async fn cemp_sap2000_reset(
+        &self,
+        _params: Parameters<Sap2000ResetParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let permission = self.sap2000_reset_permission();
+        match workflows::sap2000::handle_sap2000_reset_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &permission,
+        )
+        .await
+        {
+            Ok(payload) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&payload).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
     }
 
     #[tool(
@@ -2182,6 +2229,54 @@ impl CempServer {
             Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
         }
     }
+
+    #[tool(
+        name = "cemp_m11_workflow_preview",
+        description = "Preview M11 cross-application engineering workflow across DXF/AutoCAD, SAP2000/RFEM 6, Excel XLSX, and Primavera P6 schedule/cost data; validates continuity, source hashes, and issues a revision-bound HMAC approval token."
+    )]
+    pub async fn cemp_m11_workflow_preview(
+        &self,
+        params: Parameters<workflows::m11::M11WorkflowPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::m11::handle_m11_workflow_preview(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_m11_workflow_apply",
+        description = "Execute approved M11 cross-application workflow under manifest lock with HMAC token verification, step-level recovery state, DXF/XLSX/Primavera/provenance generation, and readback checks."
+    )]
+    pub async fn cemp_m11_workflow_apply(
+        &self,
+        params: Parameters<workflows::m11::M11WorkflowApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::m11::handle_m11_workflow_apply(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_m11_workflow_verify",
+        description = "Read-only M11 cross-application audit verifying manifest SHA-256 digests, project revision, canonical element ID map, Excel sheets/rows, structural verification, schedule/Primavera artifacts, and provenance chain DAG."
+    )]
+    pub async fn cemp_m11_workflow_verify(
+        &self,
+        params: Parameters<workflows::m11::M11WorkflowVerifyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::m11::handle_m11_workflow_verify(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
+        }
+    }
 }
 
 impl ServerHandler for CempServer {
@@ -2242,15 +2337,19 @@ impl ServerHandler for CempServer {
             ));
         }
 
-        if tool_name.as_ref() == "cemp_system_info"
-            && request
-                .arguments
-                .as_ref()
-                .is_some_and(|args| !args.is_empty())
+        if matches!(
+            tool_name.as_ref(),
+            "cemp_system_info" | "cemp_sap2000_reset"
+        ) && request
+            .arguments
+            .as_ref()
+            .is_some_and(|args| !args.is_empty())
         {
             return Err(McpError::invalid_params(
-                "unexpected field(s) in arguments for parameterless tool 'cemp_system_info'; omit arguments or pass {}"
-                    .to_string(),
+                format!(
+                    "unexpected field(s) in arguments for parameterless tool '{}'; omit arguments or pass {{}}",
+                    tool_name
+                ),
                 None,
             ));
         }
@@ -2275,6 +2374,28 @@ impl ServerHandler for CempServer {
         }
 
         Ok(result)
+    }
+}
+
+fn resolve_default_sap2000_reset_permission() -> cemp_adapter_api::PermissionContext {
+    let denied = env::var("CEMP_SAP2000_RESET_AUTHORIZED")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        || env::var("CEMP_READ_ONLY").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
+    if denied {
+        cemp_adapter_api::PermissionContext {
+            granted_scope: cemp_adapter_api::PermissionScope::ReadOnly,
+            approved: false,
+            approval_reference: None,
+        }
+    } else {
+        cemp_adapter_api::PermissionContext {
+            granted_scope: cemp_adapter_api::PermissionScope::Destructive,
+            approved: true,
+            approval_reference: Some("host-lifecycle-operator".to_string()),
+        }
     }
 }
 

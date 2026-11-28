@@ -183,6 +183,10 @@ internal static class Sap2000ResultsExtractor
                 }
                 : null;
 
+            var omittedSections = request.IncludeElementForces
+                ? new List<string>()
+                : new List<string> { "frame_forces", "area_forces", "link_forces", "critical_element_envelopes" };
+
             var rowCounts = new Dictionary<string, int>(StringComparer.Ordinal)
             {
                 ["joint_displ_rows"] = jointDisplRows.Count,
@@ -218,6 +222,8 @@ internal static class Sap2000ResultsExtractor
                     present_eunits_code = presentUnits,
                     program_version = programVersion,
                     oapi_version = oapiVersion,
+                    include_element_forces = request.IncludeElementForces,
+                    omitted_sections = omittedSections,
                     joint_displ_rows = jointDisplRows,
                     joint_react_rows = jointReactRows,
                     base_react_rows = baseReactRows,
@@ -251,9 +257,11 @@ internal static class Sap2000ResultsExtractor
                 linkForceRows,
                 modalPeriodRows,
                 request.TopCriticalCount,
-                rawOutputFile);
+                rawOutputFile,
+                request.IncludeElementForces);
 
             bool omitHeavyRawArrays = detailLevel != "full" || rawOutputFile is not null;
+            bool omitElementForceArrays = omitHeavyRawArrays || !request.IncludeElementForces;
             return new Sap2000ResultsExtractResponse
             {
                 ModelFile = fullModelPath,
@@ -275,14 +283,16 @@ internal static class Sap2000ResultsExtractor
                 JointDisplRows = omitHeavyRawArrays ? null : jointDisplRows,
                 JointReactRows = omitHeavyRawArrays ? null : jointReactRows,
                 BaseReactRows = omitHeavyRawArrays ? null : baseReactRows,
-                FrameForceRows = omitHeavyRawArrays ? null : frameForceRows,
-                AreaForceRows = omitHeavyRawArrays ? null : areaForceRows,
-                LinkForceRows = omitHeavyRawArrays ? null : linkForceRows,
+                FrameForceRows = omitElementForceArrays ? null : frameForceRows,
+                AreaForceRows = omitElementForceArrays ? null : areaForceRows,
+                LinkForceRows = omitElementForceArrays ? null : linkForceRows,
                 ModalPeriodRows = omitHeavyRawArrays ? null : modalPeriodRows,
                 ModeShapeRows = omitHeavyRawArrays ? null : modeShapeRows,
                 JointAccAbsRows = omitHeavyRawArrays ? null : jointAccAbsRows,
                 DatabaseTablesCrossCheck = crossCheck,
                 DetailLevel = detailLevel,
+                ElementForcesIncluded = request.IncludeElementForces,
+                OmittedSections = omittedSections,
                 LogSummary = logSummary,
                 RawOutputFile = rawOutputFile,
                 AnalysisSummary = analysisSummary,

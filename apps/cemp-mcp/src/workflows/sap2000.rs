@@ -324,16 +324,52 @@ async fn run_sap2000_capability_ext(
         .await;
 
     if outcome.state != OperationState::Succeeded {
+        let prefix =
+            if outcome.state == OperationState::Cancelled || outcome.cancellation_acknowledged {
+                "CANCELLED"
+            } else {
+                "ERR_WORKER_FAILED"
+            };
         let msg = outcome
             .error
-            .map(|err| format!("{}: {}", err.code, err.message))
-            .unwrap_or_else(|| "SAP2000 worker operation failed.".to_string());
+            .map(|err| {
+                if outcome.cancellation_acknowledged {
+                    format!("CANCELLED ({}): {}", err.code, err.message)
+                } else {
+                    format!("{}: {}", err.code, err.message)
+                }
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    "{prefix}: SAP2000 worker operation ended in {:?}",
+                    outcome.state
+                )
+            });
         return Err(msg);
     }
 
-    outcome
+    let mut data = outcome
         .data
-        .ok_or_else(|| "SAP2000 worker returned empty data.".to_string())
+        .ok_or_else(|| "SAP2000 worker returned empty data.".to_string())?;
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert(
+            "worker_operation_id".to_string(),
+            json!(outcome.operation_id),
+        );
+        if !outcome.warnings.is_empty() {
+            obj.insert("worker_warnings".to_string(), json!(outcome.warnings));
+        }
+        if !outcome.progress_events.is_empty() {
+            obj.insert(
+                "progress_events".to_string(),
+                json!(outcome.progress_events),
+            );
+        }
+        if outcome.cancellation_acknowledged {
+            obj.insert("cancellation_acknowledged".to_string(), json!(true));
+        }
+    }
+    Ok(data)
 }
 
 pub async fn handle_sap2000_health_with_slot(
@@ -573,6 +609,146 @@ pub async fn handle_sap2000_analysis_preview_with_slot(
     Ok(raw)
 }
 
+fn is_valid_sha256_hex(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn verify_requested_cases_finished(
+    raw: &Value,
+    requested_cases: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    let case_statuses = raw["case_statuses"].as_array().ok_or_else(|| {
+        "SAP2000_SOLVE_UNVERIFIED: Missing case_statuses in solver response.".to_string()
+    })?;
+    let executed: Vec<String> = raw["cases_executed"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let expected: Vec<String> = if let Some(req) = requested_cases {
+        let cleaned: Vec<String> = req
+            .iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            executed.clone()
+        } else {
+            cleaned
+        }
+    } else {
+        executed.clone()
+    };
+    if expected.is_empty() {
+        return Err(
+            "SAP2000_SOLVE_UNVERIFIED: No executed load cases reported by SAP2000 solver."
+                .to_string(),
+        );
+    }
+    for target in &expected {
+        if let Some(req) = requested_cases {
+            if !req.is_empty() && !executed.iter().any(|c| c == target) {
+                return Err(format!(
+                    "SAP2000_SOLVE_UNVERIFIED: Requested load case '{}' missing from cases_executed {:?}.",
+                    target, executed
+                ));
+            }
+        }
+        let finished = case_statuses.iter().any(|st| {
+            st["case_name"].as_str() == Some(target.as_str())
+                && st["status_code"].as_i64() == Some(4)
+        });
+        if !finished {
+            return Err(format!(
+                "SAP2000_SOLVE_UNVERIFIED: Load case '{}' did not reach Finished (status_code == 4).",
+                target
+            ));
+        }
+    }
+    Ok(expected)
+}
+
+fn resolve_workspace_project_revision(
+    workspace: &Path,
+    param_project_id: Option<&str>,
+    param_project_revision: Option<u64>,
+) -> Result<(Option<String>, Option<u64>), String> {
+    let proj_path = workspace.join("cemp_project.json");
+    if !proj_path.is_file() {
+        return Ok((
+            param_project_id.map(ToString::to_string),
+            param_project_revision,
+        ));
+    }
+    let project = cemp_project::Project::load_from_file(&proj_path)
+        .map_err(|e| format!("Failed to load workspace cemp_project.json: {e}"))?;
+    if let Some(pid) = param_project_id {
+        if pid != project.id {
+            return Err(format!(
+                "PROJECT_MISMATCH: Requested project_id '{}' does not match workspace project '{}'.",
+                pid, project.id
+            ));
+        }
+    }
+    if let Some(prev) = param_project_revision {
+        if prev != project.revision {
+            return Err(format!(
+                "REVISION_MISMATCH: Requested project_revision {} does not match current workspace revision {}.",
+                prev, project.revision
+            ));
+        }
+    }
+    Ok((Some(project.id), Some(project.revision)))
+}
+
+pub async fn handle_sap2000_reset_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    permission: &cemp_adapter_api::PermissionContext,
+) -> Result<Value, String> {
+    let report = slot
+        .shutdown_authorized(permission, "explicit cemp_sap2000_reset")
+        .await?;
+    if !report.unresolved_operation_ids.is_empty() {
+        Sap2000AnalysisLedger::record_worker_reset_unresolved(
+            workspace,
+            &report.unresolved_operation_ids,
+        )?;
+    }
+    let unresolved_records = Sap2000AnalysisLedger::list_unresolved(workspace)?;
+    let reset_ops = Sap2000AnalysisLedger::worker_reset_unresolved_operations(workspace)?;
+    let unresolved_models: Vec<Value> = unresolved_records
+        .iter()
+        .map(|rec| {
+            json!({
+                "model_file": rec.model_file,
+                "operation_id": rec.operation_id,
+                "lifecycle_state": rec.lifecycle_state,
+            })
+        })
+        .collect();
+    let reconciliation_required = !unresolved_records.is_empty() || !reset_ops.is_empty();
+    Ok(json!({
+        "status": "reset",
+        "worker": "sap2000",
+        "had_active_runtime": report.had_active_runtime,
+        "stopped_workers": report.stopped_workers,
+        "permission_scope": "Destructive",
+        "reconciliation_required": reconciliation_required,
+        "unresolved_models": unresolved_models,
+        "preserved_unresolved_operations": reset_ops,
+        "message": if reconciliation_required {
+            "cemp-sap2000-worker shut down and slot cleared; unresolved operation state preserved and requires cemp_sap2000_analysis_reconcile before further work on affected model(s)."
+        } else {
+            "cemp-sap2000-worker shut down and slot cleared; next SAP2000 call will spawn a fresh worker."
+        }
+    }))
+}
+
 pub async fn handle_sap2000_analysis_run_with_slot(
     workspace: &Path,
     slot: &PersistentWorkerSlot,
@@ -597,6 +773,8 @@ pub async fn handle_sap2000_analysis_run_with_slot(
             None,
         )
     };
+
+    Sap2000AnalysisLedger::ensure_no_unresolved(workspace, &resolved_model_file)?;
 
     let plan_hash = compute_analysis_plan_hash(
         &resolved_model_file,
@@ -683,6 +861,41 @@ pub async fn handle_sap2000_analysis_run_with_slot(
         }
     };
 
+    let status_str = raw["analysis_status"].as_str().unwrap_or("");
+    let status_valid = if params.allow_mock_host {
+        matches!(status_str, "completed" | "mock_completed")
+    } else {
+        status_str == "completed"
+    };
+    if !status_valid {
+        let msg = format!(
+            "SAP2000_SOLVE_UNVERIFIED: Expected completed analysis_status, got '{status_str}'."
+        );
+        let _ = Sap2000AnalysisLedger::mark_terminal(
+            workspace,
+            &resolved_model_file,
+            &operation_id,
+            SolverLifecycleState::ReconciliationRequired,
+            true,
+            None,
+            &msg,
+        );
+        return Err(msg);
+    }
+
+    if let Err(msg) = verify_requested_cases_finished(&raw, params.load_cases.as_deref()) {
+        let _ = Sap2000AnalysisLedger::mark_terminal(
+            workspace,
+            &resolved_model_file,
+            &operation_id,
+            SolverLifecycleState::ReconciliationRequired,
+            true,
+            None,
+            &msg,
+        );
+        return Err(msg);
+    }
+
     let is_locked = raw["is_locked"].as_bool().unwrap_or(false);
     if !is_locked {
         let msg = "SAP2000_MODEL_NOT_LOCKED_AFTER_SOLVE: Solver completed but model is not locked.";
@@ -690,7 +903,7 @@ pub async fn handle_sap2000_analysis_run_with_slot(
             workspace,
             &resolved_model_file,
             &operation_id,
-            SolverLifecycleState::TimedOut,
+            SolverLifecycleState::ReconciliationRequired,
             true,
             None,
             msg,
@@ -698,11 +911,96 @@ pub async fn handle_sap2000_analysis_run_with_slot(
         return Err(msg.to_string());
     }
 
-    let sdb_sha_after = raw["sdb_sha256_after"]
+    let worker_sha_after = raw["sdb_sha256_after"]
         .as_str()
-        .map(ToString::to_string)
-        .or_else(|| sdb_sha_before.clone())
-        .unwrap_or_else(|| plan_hash.clone());
+        .map(str::trim)
+        .filter(|s| is_valid_sha256_hex(s))
+        .map(ToString::to_string);
+
+    let sdb_sha_after = if !params.allow_mock_host {
+        let disk_sha = match compute_file_sha256_hex(Path::new(&resolved_model_file)) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!(
+                    "SAP2000_SOLVE_UNVERIFIED: Solved .sdb file missing or unreadable on disk ({e})."
+                );
+                let _ = Sap2000AnalysisLedger::mark_terminal(
+                    workspace,
+                    &resolved_model_file,
+                    &operation_id,
+                    SolverLifecycleState::ReconciliationRequired,
+                    true,
+                    None,
+                    &msg,
+                );
+                return Err(msg);
+            }
+        };
+        let Some(reported) = worker_sha_after else {
+            let msg = "SAP2000_SOLVE_UNVERIFIED: Missing or invalid post-solve sdb_sha256_after from SAP2000 worker.";
+            let _ = Sap2000AnalysisLedger::mark_terminal(
+                workspace,
+                &resolved_model_file,
+                &operation_id,
+                SolverLifecycleState::ReconciliationRequired,
+                true,
+                None,
+                msg,
+            );
+            return Err(msg.to_string());
+        };
+        if !reported.eq_ignore_ascii_case(&disk_sha) {
+            let msg = format!(
+                "SAP2000_SOLVE_UNVERIFIED: Post-solve .sdb SHA-256 mismatch (worker={}, disk={}).",
+                reported, disk_sha
+            );
+            let _ = Sap2000AnalysisLedger::mark_terminal(
+                workspace,
+                &resolved_model_file,
+                &operation_id,
+                SolverLifecycleState::ReconciliationRequired,
+                true,
+                None,
+                &msg,
+            );
+            return Err(msg);
+        }
+        disk_sha
+    } else if let Ok(disk_sha) = compute_file_sha256_hex(Path::new(&resolved_model_file)) {
+        if let Some(reported) = worker_sha_after {
+            if !reported.eq_ignore_ascii_case(&disk_sha) {
+                let msg = format!(
+                    "SAP2000_SOLVE_UNVERIFIED: Mock .sdb SHA-256 mismatch (worker={}, disk={}).",
+                    reported, disk_sha
+                );
+                let _ = Sap2000AnalysisLedger::mark_terminal(
+                    workspace,
+                    &resolved_model_file,
+                    &operation_id,
+                    SolverLifecycleState::ReconciliationRequired,
+                    true,
+                    None,
+                    &msg,
+                );
+                return Err(msg);
+            }
+        }
+        disk_sha
+    } else if let Some(reported) = worker_sha_after {
+        reported
+    } else {
+        let msg = "SAP2000_SOLVE_UNVERIFIED: Missing post-solve sdb_sha256_after.";
+        let _ = Sap2000AnalysisLedger::mark_terminal(
+            workspace,
+            &resolved_model_file,
+            &operation_id,
+            SolverLifecycleState::ReconciliationRequired,
+            true,
+            None,
+            msg,
+        );
+        return Err(msg.to_string());
+    };
 
     Sap2000AnalysisLedger::mark_terminal(
         workspace,
@@ -711,7 +1009,7 @@ pub async fn handle_sap2000_analysis_run_with_slot(
         SolverLifecycleState::Completed,
         false,
         Some(&sdb_sha_after),
-        "SAP2000 analysis completed and model locked.",
+        "SAP2000 analysis completed, requested cases finished, and saved .sdb verified.",
     )?;
 
     let evidence = SolverExecutionEvidence {
@@ -721,7 +1019,7 @@ pub async fn handle_sap2000_analysis_run_with_slot(
         lifecycle_state: SolverLifecycleState::Completed,
         is_fake_solver: raw["is_mock_data"].as_bool().unwrap_or(true),
         has_results: is_locked,
-        solved_model_sha256: sdb_sha_after,
+        solved_model_sha256: sdb_sha_after.clone(),
         result_bundle_sha256: None,
         result_archive_path: None,
         manifest_integrity_valid: None,
@@ -736,6 +1034,8 @@ pub async fn handle_sap2000_analysis_run_with_slot(
         None
     };
     if let Some(obj) = raw.as_object_mut() {
+        obj.insert("sdb_sha256_after".to_string(), json!(sdb_sha_after));
+        obj.insert("post_solve_verified".to_string(), json!(true));
         obj.insert("analysis_plan_hash".to_string(), json!(plan_hash));
         obj.insert(
             "solver_execution_evidence".to_string(),
@@ -884,12 +1184,53 @@ pub async fn handle_sap2000_results_extract_with_slot(
         None => None,
     };
 
-    let expected_sha = params.expected_sdb_sha256.clone().or_else(|| {
-        Sap2000AnalysisLedger::get_record(workspace, &resolved_model_file)
-            .ok()
-            .flatten()
-            .and_then(|r| r.sdb_sha256_after)
-    });
+    Sap2000AnalysisLedger::ensure_no_unresolved(workspace, &resolved_model_file)?;
+
+    let (bound_project_id, bound_project_revision) = resolve_workspace_project_revision(
+        workspace,
+        params.project_id.as_deref(),
+        params.project_revision,
+    )?;
+
+    let ledger_record = Sap2000AnalysisLedger::get_record(workspace, &resolved_model_file)?;
+    let ledger_verified_sha = ledger_record
+        .as_ref()
+        .filter(|r| {
+            !r.unresolved && r.lifecycle_state == cemp_structural::SolverLifecycleState::Completed
+        })
+        .and_then(|r| r.sdb_sha256_after.clone());
+
+    if let (Some(req_sha), Some(led_sha)) = (&params.expected_sdb_sha256, &ledger_verified_sha) {
+        if !req_sha.trim().eq_ignore_ascii_case(led_sha.trim()) {
+            return Err(format!(
+                "SAP2000_SDB_HASH_MISMATCH: expected_sdb_sha256 '{}' does not match verified ledger solved hash '{}'.",
+                req_sha, led_sha
+            ));
+        }
+    }
+
+    let disk_sdb_sha_before = if !params.allow_mock_host
+        && Path::new(&resolved_model_file).is_file()
+    {
+        let sha = compute_file_sha256_hex(Path::new(&resolved_model_file))?;
+        if let Some(ref led_sha) = ledger_verified_sha {
+            if !sha.eq_ignore_ascii_case(led_sha.trim()) {
+                return Err(format!(
+                    "SAP2000_SDB_HASH_MISMATCH: Disk .sdb SHA-256 '{}' does not match verified ledger solved hash '{}'.",
+                    sha, led_sha
+                ));
+            }
+        }
+        Some(sha)
+    } else {
+        None
+    };
+
+    let expected_sha = params
+        .expected_sdb_sha256
+        .clone()
+        .or_else(|| ledger_verified_sha.clone())
+        .or_else(|| disk_sdb_sha_before.clone());
 
     let detail_str = match params.detail_level {
         cemp_structural::Sap2000ResultsDetailLevel::Summary => "summary",
@@ -926,9 +1267,85 @@ pub async fn handle_sap2000_results_extract_with_slot(
     .await?;
     normalize_response_model_file(&mut raw);
 
+    let expected_eunits = params.unit_preset.sap2000_eunits_code();
+    let returned_eunits = raw["present_eunits_code"]
+        .as_i64()
+        .map(|v| v as i32)
+        .ok_or_else(|| "SAP2000_UNIT_UNVERIFIED: Missing present_eunits_code.".to_string())?;
+    if returned_eunits != expected_eunits {
+        return Err(format!(
+            "SAP2000_UNIT_MISMATCH: Expected eUnits code {} for {:?}, got {}.",
+            expected_eunits, params.unit_preset, returned_eunits
+        ));
+    }
+
+    let disk_sdb_sha = if !params.allow_mock_host {
+        Some(compute_file_sha256_hex(Path::new(&resolved_model_file))?)
+    } else {
+        None
+    };
+
+    if let Some(ref d_sha) = disk_sdb_sha {
+        let worker_sha = raw["sdb_sha256"].as_str().map(str::trim).ok_or_else(|| {
+            "SAP2000_SDB_UNVERIFIED: Missing sdb_sha256 from extraction worker.".to_string()
+        })?;
+        if !worker_sha.eq_ignore_ascii_case(d_sha) {
+            return Err(format!(
+                "SAP2000_SDB_HASH_MISMATCH: Worker reported sdb_sha256 '{}', actual disk SHA-256 is '{}'.",
+                worker_sha, d_sha
+            ));
+        }
+    }
+
+    let selected_cases: Vec<String> = raw["selected_cases"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let selected_combos: Vec<String> = raw["selected_combos"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(req_cases) = params.load_cases.as_ref() {
+        for c in req_cases {
+            if !selected_cases.iter().any(|sc| sc == c.trim()) {
+                return Err(format!(
+                    "SAP2000_CASE_BINDING_MISMATCH: Requested load case '{}' missing from selected_cases {:?}.",
+                    c, selected_cases
+                ));
+            }
+        }
+    }
+    if let Some(req_combos) = params.load_combos.as_ref() {
+        for cb in req_combos {
+            if !selected_combos.iter().any(|sc| sc == cb.trim()) {
+                return Err(format!(
+                    "SAP2000_COMBO_BINDING_MISMATCH: Requested load combo '{}' missing from selected_combos {:?}.",
+                    cb, selected_combos
+                ));
+            }
+        }
+    }
+
     let offloaded_to_disk = raw.get("raw_output_file").is_some_and(|v| !v.is_null());
     let has_inline_raw_rows = raw.get("joint_displ_rows").is_some_and(|v| v.is_array());
-    let model_sha = raw["sdb_sha256"].as_str().map(ToString::to_string);
+    let model_sha = disk_sdb_sha
+        .clone()
+        .or_else(|| raw["sdb_sha256"].as_str().map(ToString::to_string));
+
+    let opt_array = |field: &str| -> Value {
+        raw.get(field)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!([]))
+    };
 
     if has_inline_raw_rows
         && params.detail_level == cemp_structural::Sap2000ResultsDetailLevel::Full
@@ -939,77 +1356,52 @@ pub async fn handle_sap2000_results_extract_with_slot(
                 .as_str()
                 .map(cemp_structural::normalize_sap2000_model_path)
                 .unwrap_or_else(|| resolved_model_file.clone()),
-            present_eunits_code: raw["present_eunits_code"]
-                .as_i64()
-                .unwrap_or(params.unit_preset.sap2000_eunits_code() as i64)
-                as i32,
+            present_eunits_code: returned_eunits,
             program_version: raw["program_version"].as_str().map(ToString::to_string),
             oapi_version: raw["oapi_version"].as_f64(),
-            joint_displ_rows: serde_json::from_value(
-                raw.get("joint_displ_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid joint_displ_rows: {e}"))?,
-            joint_react_rows: serde_json::from_value(
-                raw.get("joint_react_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid joint_react_rows: {e}"))?,
-            base_react_rows: serde_json::from_value(
-                raw.get("base_react_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid base_react_rows: {e}"))?,
-            frame_force_rows: serde_json::from_value(
-                raw.get("frame_force_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid frame_force_rows: {e}"))?,
-            area_force_rows: serde_json::from_value(
-                raw.get("area_force_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid area_force_rows: {e}"))?,
-            link_force_rows: serde_json::from_value(
-                raw.get("link_force_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid link_force_rows: {e}"))?,
-            modal_period_rows: serde_json::from_value(
-                raw.get("modal_period_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid modal_period_rows: {e}"))?,
-            mode_shape_rows: serde_json::from_value(
-                raw.get("mode_shape_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid mode_shape_rows: {e}"))?,
-            joint_acc_abs_rows: serde_json::from_value(
-                raw.get("joint_acc_abs_rows")
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
-            )
-            .map_err(|e| format!("Invalid joint_acc_abs_rows: {e}"))?,
+            joint_displ_rows: serde_json::from_value(opt_array("joint_displ_rows"))
+                .map_err(|e| format!("Invalid joint_displ_rows: {e}"))?,
+            joint_react_rows: serde_json::from_value(opt_array("joint_react_rows"))
+                .map_err(|e| format!("Invalid joint_react_rows: {e}"))?,
+            base_react_rows: serde_json::from_value(opt_array("base_react_rows"))
+                .map_err(|e| format!("Invalid base_react_rows: {e}"))?,
+            frame_force_rows: if params.include_element_forces {
+                serde_json::from_value(opt_array("frame_force_rows"))
+                    .map_err(|e| format!("Invalid frame_force_rows: {e}"))?
+            } else {
+                Vec::new()
+            },
+            area_force_rows: if params.include_element_forces {
+                serde_json::from_value(opt_array("area_force_rows"))
+                    .map_err(|e| format!("Invalid area_force_rows: {e}"))?
+            } else {
+                Vec::new()
+            },
+            link_force_rows: if params.include_element_forces {
+                serde_json::from_value(opt_array("link_force_rows"))
+                    .map_err(|e| format!("Invalid link_force_rows: {e}"))?
+            } else {
+                Vec::new()
+            },
+            modal_period_rows: serde_json::from_value(opt_array("modal_period_rows"))
+                .map_err(|e| format!("Invalid modal_period_rows: {e}"))?,
+            mode_shape_rows: serde_json::from_value(opt_array("mode_shape_rows"))
+                .map_err(|e| format!("Invalid mode_shape_rows: {e}"))?,
+            joint_acc_abs_rows: serde_json::from_value(opt_array("joint_acc_abs_rows"))
+                .map_err(|e| format!("Invalid joint_acc_abs_rows: {e}"))?,
         };
 
-        let mapped = cemp_structural::map_sap2000_results_to_bundles(
+        let mapped = cemp_structural::map_sap2000_results_to_bundles_with_options(
             &raw_snapshot,
             params.name_map.as_ref(),
-            params.project_id.clone(),
-            params.project_revision,
+            bound_project_id.clone(),
+            bound_project_revision,
             model_sha.clone(),
+            params.include_element_forces,
         )?;
 
         let mut effective_bundle_sha = mapped.result_bundle_sha256.clone();
+        let mut persisted_bundle_path: Option<String> = None;
         if let Some(ref out_rel) = params.output_bundle_path {
             let out_path = cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
                 .map_err(|e| format!("Invalid output_bundle_path '{}': {e}", out_rel))?;
@@ -1025,6 +1417,7 @@ pub async fn handle_sap2000_results_extract_with_slot(
             effective_bundle_sha = persisted
                 .canonical_sha256()
                 .map_err(|e| format!("Failed to compute persisted bundle SHA-256: {e}"))?;
+            persisted_bundle_path = Some(normalize_resolved_path(&out_path));
         }
 
         let summary_missing = raw.get("analysis_summary").is_none_or(|v| v.is_null());
@@ -1032,8 +1425,9 @@ pub async fn handle_sap2000_results_extract_with_slot(
             Some(cemp_structural::build_sap2000_compact_analysis_summary(
                 &raw_snapshot,
                 &cemp_structural::Sap2000SummaryInputContext {
-                    sdb_sha256: model_sha,
+                    sdb_sha256: model_sha.clone(),
                     detail_level: params.detail_level,
+                    include_element_forces: params.include_element_forces,
                     log_summary: cemp_structural::parse_sap2000_solver_log_file(
                         &resolved_model_file,
                     ),
@@ -1054,6 +1448,9 @@ pub async fn handle_sap2000_results_extract_with_slot(
                 "result_bundle_sha256".to_string(),
                 json!(effective_bundle_sha),
             );
+            if let Some(path) = persisted_bundle_path {
+                obj.insert("result_bundle_path".to_string(), json!(path));
+            }
             if let Some(dyn_bundle) = &mapped.dynamic_result_bundle {
                 obj.insert(
                     "dynamic_result_bundle".to_string(),
@@ -1090,12 +1487,19 @@ pub async fn handle_sap2000_results_extract_with_slot(
                     cemp_structural::Sap2000RawResultsSnapshot,
                 >(&disk_bytes)
                 {
-                    let mapped = cemp_structural::map_sap2000_results_to_bundles(
+                    let disk_json: Option<Value> = serde_json::from_slice(&disk_bytes).ok();
+                    let effective_inc_forces = disk_json
+                        .as_ref()
+                        .and_then(|v| v.get("include_element_forces"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(params.include_element_forces);
+                    let mapped = cemp_structural::map_sap2000_results_to_bundles_with_options(
                         &raw_snapshot,
                         params.name_map.as_ref(),
-                        params.project_id.clone(),
-                        params.project_revision,
-                        model_sha,
+                        bound_project_id.clone(),
+                        bound_project_revision,
+                        model_sha.clone(),
+                        effective_inc_forces,
                     )?;
                     let out_path =
                         cemp_project::manifest::resolve_safe_workspace_path(workspace, out_rel)
@@ -1120,6 +1524,42 @@ pub async fn handle_sap2000_results_extract_with_slot(
                 }
             }
         }
+    }
+
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert(
+            "element_forces_included".to_string(),
+            json!(params.include_element_forces),
+        );
+        if !params.include_element_forces && obj.get("omitted_sections").is_none_or(|v| v.is_null())
+        {
+            obj.insert(
+                "omitted_sections".to_string(),
+                json!([
+                    "frame_forces",
+                    "area_forces",
+                    "link_forces",
+                    "critical_element_envelopes"
+                ]),
+            );
+        }
+        obj.insert(
+            "extraction_binding".to_string(),
+            json!({
+                "model_file": resolved_model_file,
+                "sdb_sha256": model_sha,
+                "requested_cases": params.load_cases,
+                "selected_cases": selected_cases,
+                "requested_combos": params.load_combos,
+                "selected_combos": selected_combos,
+                "unit_preset": unit_str,
+                "present_eunits_code": returned_eunits,
+                "project_id": bound_project_id,
+                "project_revision": bound_project_revision,
+                "element_forces_included": params.include_element_forces,
+                "verified_against_ledger": ledger_verified_sha.is_some(),
+            }),
+        );
     }
 
     Ok(raw)
@@ -1982,6 +2422,8 @@ pub async fn handle_sap2000_model_apply_with_slot(
             params.model_file
         ));
     }
+
+    Sap2000AnalysisLedger::ensure_no_unresolved(workspace, &plan.resolved_model_file)?;
 
     SignedApprovalToken::verify_and_consume(
         Some(workspace),

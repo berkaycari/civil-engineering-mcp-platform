@@ -2098,6 +2098,24 @@ pub fn map_sap2000_results_to_bundles(
     project_revision: Option<u64>,
     model_sha256: Option<String>,
 ) -> Result<Sap2000MappedResults, String> {
+    map_sap2000_results_to_bundles_with_options(
+        raw,
+        name_map,
+        project_id,
+        project_revision,
+        model_sha256,
+        true,
+    )
+}
+
+pub fn map_sap2000_results_to_bundles_with_options(
+    raw: &Sap2000RawResultsSnapshot,
+    name_map: Option<&Sap2000NameMap>,
+    project_id: Option<String>,
+    project_revision: Option<u64>,
+    model_sha256: Option<String>,
+    include_element_forces: bool,
+) -> Result<Sap2000MappedResults, String> {
     let preset =
         Sap2000UnitPreset::from_sap2000_eunits_code(raw.present_eunits_code).ok_or_else(|| {
             format!(
@@ -2289,6 +2307,14 @@ pub fn map_sap2000_results_to_bundles(
         ],
     );
 
+    let mut warnings = Vec::new();
+    if !include_element_forces {
+        warnings.push(
+            "ELEMENT_FORCES_OMITTED: Frame, area, and link internal forces were explicitly omitted (include_element_forces=false); empty force tables do not represent zero internal forces."
+                .to_string(),
+        );
+    }
+
     let result_set = StructuralResultSet {
         schema_version: STRUCTURAL_RESULTS_SCHEMA_VERSION.to_string(),
         source: source.clone(),
@@ -2298,7 +2324,7 @@ pub fn map_sap2000_results_to_bundles(
         surface_internal_forces,
         loading_catalog,
         unit_metadata,
-        warnings: Vec::new(),
+        warnings,
     };
     let result_bundle =
         StructuralResultBundle::build_si(result_set, project_id.clone(), project_revision)

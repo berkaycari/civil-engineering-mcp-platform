@@ -585,5 +585,5 @@ async fn sap7_live_windows_portal_m63_and_orgu_avlu_r05_readback_match() {
         );
     }
 
-    slot.shutdown("sap7 live e2e done").await;
+    let _ = slot.shutdown("sap7 live e2e done").await;
 }

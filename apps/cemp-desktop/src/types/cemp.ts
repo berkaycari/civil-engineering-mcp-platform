@@ -43,6 +43,9 @@ export interface ProfileOptionInfo {
   id: string;
   label: string;
   description: string;
+  tool_count?: number;
+  operation_count?: number;
+  focused_default?: boolean;
 }
 
 export type DesktopTheme = "system" | "dark" | "light";
@@ -155,6 +158,10 @@ export interface IntegrationInventoryItem {
   runtime_available: boolean;
   runtime_details: string;
   connected_and_operational: boolean;
+  installation_status?: string;
+  connectivity_status?: string;
+  capability_status?: string;
+  capability_notes?: string[];
   configuration_required: boolean;
   configuration_requirements: string[];
   status_code: string;

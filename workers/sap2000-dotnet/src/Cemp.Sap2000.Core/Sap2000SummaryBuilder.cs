@@ -111,7 +111,8 @@ internal static class Sap2000SummaryBuilder
         List<Sap2000RawLinkForceRowDto> linkForceRows,
         List<Sap2000RawModalPeriodRowDto> modalPeriodRows,
         int topCriticalCount,
-        Sap2000RawOutputFileRefDto? rawOutputFile)
+        Sap2000RawOutputFileRefDto? rawOutputFile,
+        bool includeElementForces = true)
     {
         var (forceToN, lengthToM) = GetSiFactors(presentEUnitsCode);
         var momentToNm = forceToN * lengthToM;
@@ -586,21 +587,39 @@ internal static class Sap2000SummaryBuilder
             }
         }
 
+        var omittedSections = includeElementForces
+            ? null
+            : new List<string> { "frame_forces", "area_forces", "link_forces", "critical_element_envelopes" };
+        var criticalEnvelopes = includeElementForces
+            ? new Sap2000CriticalElementEnvelopesDto
+            {
+                Included = true,
+                OmittedReason = null,
+                Frames = CollectTopNPeaks(framePeaks, topN),
+                Links = CollectTopNPeaks(linkPeaks, topN),
+                Areas = CollectTopNPeaks(areaPeaks, topN),
+            }
+            : new Sap2000CriticalElementEnvelopesDto
+            {
+                Included = false,
+                OmittedReason = "Omitted because include_element_forces=false.",
+                Frames = [],
+                Links = [],
+                Areas = [],
+            };
+
         return new Sap2000CompactAnalysisSummaryDto
         {
             SchemaVersion = "cemp.sap2000.analysis_summary.v1",
             DetailLevel = detailLevel,
+            ElementForcesIncluded = includeElementForces,
+            OmittedSections = omittedSections,
             SolverAndEquilibrium = solverSummary,
             SelfWeightEquilibrium = selfWeightEquilibrium,
             ModalTable = modalTable,
             StoryTowerEnvelopes = storyTowerEnvelopes,
             TimeHistoryEnvelopes = thEnvelopes,
-            CriticalElementEnvelopes = new Sap2000CriticalElementEnvelopesDto
-            {
-                Frames = CollectTopNPeaks(framePeaks, topN),
-                Links = CollectTopNPeaks(linkPeaks, topN),
-                Areas = CollectTopNPeaks(areaPeaks, topN),
-            },
+            CriticalElementEnvelopes = criticalEnvelopes,
             RawOutputFile = rawOutputFile,
         };
     }

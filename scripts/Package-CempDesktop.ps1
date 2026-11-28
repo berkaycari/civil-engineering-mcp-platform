@@ -1,7 +1,9 @@
 # Packages CEMP Desktop and bundled CEMP runtime/worker assets for Windows (NSIS/MSI).
 param(
     [string]$Bundles = "nsis,msi",
-    [switch]$SkipDotNetWorkers
+    [switch]$SkipDotNetWorkers,
+    [switch]$SkipValidation,
+    [switch]$IncludeReleaseTest
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,6 +13,15 @@ $DesktopDir = Join-Path $RepoRoot "apps\cemp-desktop"
 
 Push-Location $RepoRoot
 try {
+    if (-not $SkipValidation) {
+        $validateScript = Join-Path $PSScriptRoot "Validate-CempRelease.ps1"
+        $validateArgs = @{}
+        if ($SkipDotNetWorkers) { $validateArgs.SkipDotNet = $true }
+        if ($IncludeReleaseTest) { $validateArgs.IncludeReleaseTest = $true }
+        Write-Host "[cemp-desktop] Running local release validation gate before packaging..."
+        & $validateScript @validateArgs
+        if ($LASTEXITCODE -ne 0) { throw "Release validation gate failed" }
+    }
     if (-not $SkipDotNetWorkers) {
         $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
         if ($null -ne $dotnetCmd) {

@@ -58,14 +58,38 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
     ? Object.entries(SHORT_LABELS).map(([id, label]) => ({ id, label, status: null }))
     : integrations.map(item => {
         const host = DESKTOP_HOSTS.has(item.id);
-        const available = host ? item.installed_on_machine : item.connected_and_operational;
-        const status = host
-          ? available ? t.home.installationDetected : t.home.installationNotDetected
+        const installStatus =
+          item.installation_status ??
+          (item.installed_on_machine ? "INSTALLED" : "NOT_INSTALLED");
+        const connectStatus =
+          item.connectivity_status ??
+          (item.connected_and_operational ? "CONNECTED" : "NOT_CONNECTED");
+        const capabilityStatus =
+          item.capability_status ??
+          (item.connected_and_operational ? "FULL" : item.installed_on_machine ? "PARTIAL" : "UNAVAILABLE");
+        const installed = item.installed_on_machine;
+        const connected = item.connected_and_operational;
+        const fullyReady = installed && connected && capabilityStatus === "FULL";
+        const available = host ? installed : connected;
+        const partial = host
+          ? installed && (!connected || capabilityStatus !== "FULL")
+          : connected && capabilityStatus !== "FULL";
+        const statusSummary = host
+          ? !installed
+            ? t.home.installationNotDetected
+            : connected && !partial
+              ? t.home.installationDetected
+              : `${t.home.installationDetected} (${connectStatus})`
           : item.status_code;
         return {
           id: item.id,
           label: SHORT_LABELS[item.id] ?? item.name,
-          status: { available, details: `${item.name}: ${status}. ${item.explanation}` },
+          status: {
+            available,
+            fullyReady,
+            partial,
+            details: `${item.name}: ${statusSummary} [Install=${installStatus}, Connect=${connectStatus}, Capability=${capabilityStatus}]. ${item.explanation}`,
+          },
         };
       });
 
@@ -107,7 +131,14 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({
                       <StatusIcon
                         className="integration-result-mark absolute inset-0 h-3 w-3"
                         strokeWidth={2.5}
-                        style={{ animationDelay, color: status.available ? "var(--tertiary)" : "var(--error)" }}
+                        style={{
+                          animationDelay,
+                          color: status.fullyReady
+                            ? "var(--tertiary)"
+                            : status.partial
+                              ? "var(--primary)"
+                              : "var(--error)",
+                        }}
                       />
                     )}
                   </span>

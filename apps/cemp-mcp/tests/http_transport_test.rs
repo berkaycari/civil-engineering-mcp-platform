@@ -297,3 +297,244 @@ async fn streamable_http_security_handshake_tools_list_and_call() {
     let _ = server_task.await;
     let _ = fs::remove_dir_all(ws);
 }
+
+#[tokio::test]
+async fn streamable_http_two_clients_session_local_profiles_and_structured_outputs() {
+    let ws = temp_workspace("two_clients");
+    let token = generate_http_token();
+    let bound = BoundHttpServer::bind(HttpTransportConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        workspace: ws.clone(),
+        initial_profiles: std::collections::BTreeSet::from([McpProfile::Core]),
+        auth_token: token.clone(),
+        allow_non_loopback: false,
+        exit_on_stdin_eof: false,
+        ready_file: None,
+    })
+    .await
+    .expect("bind http");
+
+    let endpoint = bound.readiness.endpoint.clone();
+    let shared_sap_slot = bound.shared_server.sap2000_runtime.clone();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let server_task = tokio::spawn(async move {
+        bound.serve_until(shutdown_rx).await.expect("serve http");
+    });
+
+    async fn open_session(
+        client: &reqwest::Client,
+        endpoint: &str,
+        token: &str,
+        name: &str,
+    ) -> String {
+        let init_resp = client
+            .post(endpoint)
+            .bearer_auth(token)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": { "name": name, "version": "0.1.0" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+        let sid = init_resp
+            .headers()
+            .get("mcp-session-id")
+            .expect("session header")
+            .to_str()
+            .unwrap()
+            .to_string();
+        let _ = client
+            .post(endpoint)
+            .bearer_auth(token)
+            .header("Mcp-Session-Id", &sid)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .send()
+            .await
+            .unwrap();
+        sid
+    }
+
+    let client_a = reqwest::Client::new();
+    let client_b = reqwest::Client::new();
+    let sid_a = open_session(&client_a, &endpoint, &token, "client-a").await;
+    let sid_b = open_session(&client_b, &endpoint, &token, "client-b").await;
+
+    // 1. Both start with focused Core profile and advertise outputSchema on critical tools
+    let list_a0 = parse_sse_first_json(
+        &client_a
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .header("Mcp-Session-Id", &sid_a)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    );
+    let tools_a0 = list_a0["result"]["tools"].as_array().unwrap();
+    let project_init_tool = tools_a0
+        .iter()
+        .find(|t| t["name"] == "cemp_project_init")
+        .expect("cemp_project_init active in Core");
+    assert!(
+        project_init_tool.get("outputSchema").is_some(),
+        "critical workflow tool must expose outputSchema in tools/list"
+    );
+
+    // 2. Client A enables Sap2000 profile on ITS OWN session
+    let enable_resp = client_a
+        .post(&endpoint)
+        .bearer_auth(&token)
+        .header("Mcp-Session-Id", &sid_a)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "cemp_capabilities_search",
+                "arguments": { "enable_profiles": ["sap2000"] }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(enable_resp.status(), reqwest::StatusCode::OK);
+
+    // 3. Client A now sees cemp_sap2000_health + cemp_sap2000_reset with outputSchema; Client B still sees only Core!
+    let list_a1 = parse_sse_first_json(
+        &client_a
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .header("Mcp-Session-Id", &sid_a)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({"jsonrpc": "2.0", "id": 12, "method": "tools/list"}))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    );
+    let names_a1: Vec<&str> = list_a1["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names_a1.contains(&"cemp_sap2000_health"));
+    assert!(names_a1.contains(&"cemp_sap2000_reset"));
+
+    let list_b1 = parse_sse_first_json(
+        &client_b
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .header("Mcp-Session-Id", &sid_b)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({"jsonrpc": "2.0", "id": 13, "method": "tools/list"}))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    );
+    let names_b1: Vec<&str> = list_b1["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        !names_b1.contains(&"cemp_sap2000_health"),
+        "Client B must NOT receive Client A's session-local SAP2000 profile activation"
+    );
+
+    // 4. Critical workflow call returns BOTH text content AND validated structuredContent
+    let call_init = parse_sse_first_json(
+        &client_a
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .header("Mcp-Session-Id", &sid_a)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {
+                    "name": "cemp_project_init",
+                    "arguments": { "project_name": "HTTP-TWO-CLIENT", "unit_preset": "SI_M_KN" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    );
+    assert!(call_init["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("HTTP-TWO-CLIENT"));
+    assert_eq!(call_init["result"]["structuredContent"]["status"], "ok");
+    assert_eq!(
+        call_init["result"]["structuredContent"]["tool_name"],
+        "cemp_project_init"
+    );
+
+    // 5. Shared worker supervision slot check (call cemp_sap2000_health in mock mode -> populates shared_sap_slot!)
+    let call_sap = parse_sse_first_json(
+        &client_a
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .header("Mcp-Session-Id", &sid_a)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {
+                    "name": "cemp_sap2000_health",
+                    "arguments": { "allow_mock_host": true }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(call_sap["result"]["isError"], false);
+    assert!(
+        shared_sap_slot.inspect(|rt| rt.is_some()).await,
+        "shared worker supervision slot must be populated across HTTP sessions"
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = fs::remove_dir_all(ws);
+}

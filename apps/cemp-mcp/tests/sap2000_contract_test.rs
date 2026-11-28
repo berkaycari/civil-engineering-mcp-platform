@@ -138,7 +138,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
             "unexpected err: {err_results}"
         );
     }
-    live_slot.shutdown("live test done").await;
+    let _ = live_slot.shutdown("live test done").await;
 
     // 2. Explicit offline mock contract mode (allow_mock_host = true): all 4 capabilities succeed with is_mock_data=true
     let mock_slot = PersistentWorkerSlot::new();
@@ -279,7 +279,7 @@ async fn h6_04_sap2000_live_blocked_and_mock_contract_roundtrip() {
         .is_empty());
     assert!(!results["frame_forces"].as_array().unwrap().is_empty());
 
-    mock_slot.shutdown("mock test done").await;
+    let _ = mock_slot.shutdown("mock test done").await;
 }
 
 #[tokio::test]
@@ -347,7 +347,7 @@ async fn sap1_live_oapi_health_and_isolated_sdb_metadata_smoke() {
     assert!(inspect["oapi_version"].as_f64().unwrap_or(0.0) >= 2.006);
     assert!(inspect["joint_count"].as_i64().unwrap_or(0) > 0);
 
-    slot.shutdown("sap1 live smoke done").await;
+    let _ = slot.shutdown("sap1 live smoke done").await;
 }
 
 #[tokio::test]
@@ -441,7 +441,7 @@ async fn sap2_live_model_inspect_maps_frame_and_shell_sdb_to_validated_extended_
         );
     }
 
-    slot.shutdown("sap2 live test done").await;
+    let _ = slot.shutdown("sap2 live test done").await;
 }
 
 #[tokio::test]
@@ -627,7 +627,7 @@ async fn sap3_hmac_token_replay_tamper_and_reconciliation_ledger_test() {
         "completed"
     );
 
-    slot.shutdown("sap3 offline test done").await;
+    let _ = slot.shutdown("sap3 offline test done").await;
 }
 
 #[tokio::test]
@@ -707,7 +707,7 @@ async fn sap3_live_scratch_solve_and_reconcile() {
     assert_eq!(reconcile["all_target_cases_finished"], true);
     assert_eq!(reconcile["reconciled_outcome"], "COMPLETED_VERIFIED");
 
-    slot.shutdown("sap3 live test done").await;
+    let _ = slot.shutdown("sap3 live test done").await;
 }
 
 #[tokio::test]
@@ -901,7 +901,7 @@ async fn sap4_live_results_extract_si_crosscheck_and_provenance_seal() {
         prov["record_sha256"]
     );
 
-    slot.shutdown("sap4 live test done").await;
+    let _ = slot.shutdown("sap4 live test done").await;
 }
 
 #[tokio::test]
@@ -1051,5 +1051,5 @@ async fn sap2000_5_issues_regression_mock_e2e() {
         "unexpected err: {blocked_preview}"
     );
 
-    slot.shutdown("regression e2e done").await;
+    let _ = slot.shutdown("regression e2e done").await;
 }

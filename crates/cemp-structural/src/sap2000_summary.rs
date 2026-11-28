@@ -324,14 +324,34 @@ pub struct Sap2000CriticalForcePeak {
     pub unit: String,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sap2000CriticalElementEnvelopes {
+    #[serde(default = "default_true")]
+    pub included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_reason: Option<String>,
     #[serde(default)]
     pub frames: Vec<Sap2000CriticalForcePeak>,
     #[serde(default)]
     pub links: Vec<Sap2000CriticalForcePeak>,
     #[serde(default)]
     pub areas: Vec<Sap2000CriticalForcePeak>,
+}
+
+impl Default for Sap2000CriticalElementEnvelopes {
+    fn default() -> Self {
+        Self {
+            included: true,
+            omitted_reason: None,
+            frames: Vec::new(),
+            links: Vec::new(),
+            areas: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -346,6 +366,10 @@ pub struct Sap2000RawOutputFileRef {
 pub struct Sap2000CompactAnalysisSummary {
     pub schema_version: String,
     pub detail_level: Sap2000ResultsDetailLevel,
+    #[serde(default = "default_true")]
+    pub element_forces_included: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_sections: Vec<String>,
     pub solver_and_equilibrium: Sap2000SolverEquilibriumSummary,
     #[serde(default)]
     pub self_weight_equilibrium: Vec<Sap2000StaticEquilibriumEntry>,
@@ -360,10 +384,11 @@ pub struct Sap2000CompactAnalysisSummary {
     pub raw_output_file: Option<Sap2000RawOutputFileRef>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Sap2000SummaryInputContext {
     pub sdb_sha256: Option<String>,
     pub detail_level: Sap2000ResultsDetailLevel,
+    pub include_element_forces: bool,
     pub log_summary: Option<Sap2000LogSummary>,
     pub cases: Vec<Sap2000SummaryCaseStatus>,
     pub mass_sources: Vec<Sap2000RawMassSource>,
@@ -374,6 +399,24 @@ pub struct Sap2000SummaryInputContext {
     pub joint_towers: BTreeMap<String, String>,
     pub top_critical_count: usize,
     pub raw_output_file: Option<Sap2000RawOutputFileRef>,
+}
+
+impl Default for Sap2000SummaryInputContext {
+    fn default() -> Self {
+        Self {
+            sdb_sha256: None,
+            detail_level: Sap2000ResultsDetailLevel::default(),
+            include_element_forces: true,
+            log_summary: None,
+            cases: Vec::new(),
+            mass_sources: Vec::new(),
+            mass_summary: None,
+            joint_coords_m: BTreeMap::new(),
+            joint_towers: BTreeMap::new(),
+            top_critical_count: 0,
+            raw_output_file: None,
+        }
+    }
 }
 
 fn push_top_peak(
@@ -889,19 +932,45 @@ pub fn build_sap2000_compact_analysis_summary(
         }
     }
 
+    let omitted_sections = if ctx.include_element_forces {
+        Vec::new()
+    } else {
+        vec![
+            "frame_forces".to_string(),
+            "area_forces".to_string(),
+            "link_forces".to_string(),
+            "critical_element_envelopes".to_string(),
+        ]
+    };
+    let critical_element_envelopes = if ctx.include_element_forces {
+        Sap2000CriticalElementEnvelopes {
+            included: true,
+            omitted_reason: None,
+            frames: collect_top_n_peaks(frame_peaks, top_n),
+            links: collect_top_n_peaks(link_peaks, top_n),
+            areas: collect_top_n_peaks(area_peaks, top_n),
+        }
+    } else {
+        Sap2000CriticalElementEnvelopes {
+            included: false,
+            omitted_reason: Some("Omitted because include_element_forces=false.".to_string()),
+            frames: Vec::new(),
+            links: Vec::new(),
+            areas: Vec::new(),
+        }
+    };
+
     Ok(Sap2000CompactAnalysisSummary {
         schema_version: SAP2000_ANALYSIS_SUMMARY_SCHEMA_VERSION.to_string(),
         detail_level: ctx.detail_level,
+        element_forces_included: ctx.include_element_forces,
+        omitted_sections,
         solver_and_equilibrium,
         self_weight_equilibrium,
         modal_table,
         story_tower_envelopes,
         time_history_envelopes,
-        critical_element_envelopes: Sap2000CriticalElementEnvelopes {
-            frames: collect_top_n_peaks(frame_peaks, top_n),
-            links: collect_top_n_peaks(link_peaks, top_n),
-            areas: collect_top_n_peaks(area_peaks, top_n),
-        },
+        critical_element_envelopes,
         raw_output_file: ctx.raw_output_file.clone(),
     })
 }
@@ -1106,6 +1175,7 @@ mod tests {
         let ctx = Sap2000SummaryInputContext {
             sdb_sha256: Some("a".repeat(64)),
             detail_level: Sap2000ResultsDetailLevel::Summary,
+            include_element_forces: true,
             log_summary: Some(parsed),
             cases: vec![Sap2000SummaryCaseStatus {
                 case_name: "TH-X".into(),
@@ -1128,6 +1198,9 @@ mod tests {
         };
 
         let summary = build_sap2000_compact_analysis_summary(&raw, &ctx).expect("summary built");
+        assert!(summary.element_forces_included);
+        assert!(summary.omitted_sections.is_empty());
+        assert!(summary.critical_element_envelopes.included);
         assert_eq!(
             summary.schema_version,
             SAP2000_ANALYSIS_SUMMARY_SCHEMA_VERSION
@@ -1160,6 +1233,22 @@ mod tests {
         assert!(!summary.critical_element_envelopes.frames.is_empty());
         assert!(!summary.critical_element_envelopes.links.is_empty());
         assert!(!summary.critical_element_envelopes.areas.is_empty());
+
+        let mut omitted_ctx = ctx;
+        omitted_ctx.include_element_forces = false;
+        let omitted_summary =
+            build_sap2000_compact_analysis_summary(&raw, &omitted_ctx).expect("omitted summary");
+        assert!(!omitted_summary.element_forces_included);
+        assert!(!omitted_summary.critical_element_envelopes.included);
+        assert!(omitted_summary
+            .critical_element_envelopes
+            .omitted_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("include_element_forces=false")));
+        assert!(omitted_summary
+            .omitted_sections
+            .contains(&"critical_element_envelopes".to_string()));
+        assert!(omitted_summary.critical_element_envelopes.frames.is_empty());
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

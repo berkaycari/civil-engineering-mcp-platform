@@ -44,6 +44,9 @@ pub struct ProfileOptionInfo {
     pub id: String,
     pub label: String,
     pub description: String,
+    pub tool_count: usize,
+    pub operation_count: usize,
+    pub focused_default: bool,
 }
 
 #[tauri::command]
@@ -188,6 +191,11 @@ pub async fn get_profiles() -> Result<Vec<ProfileOptionInfo>, String> {
             "DASK structural competition validation, mass/stock & assembly",
         ),
     ];
+    let catalog = cemp_mcp::catalog::build_platform_tool_catalog();
+    let summaries = cemp_mcp::catalog::build_profile_summaries(
+        &catalog,
+        &std::collections::BTreeSet::from([McpProfile::Core]),
+    );
     Ok(McpProfile::ALL
         .iter()
         .map(|p| {
@@ -197,10 +205,14 @@ pub async fn get_profiles() -> Result<Vec<ProfileOptionInfo>, String> {
                 .find(|(k, _, _)| *k == id)
                 .copied()
                 .unwrap_or((id, id, ""));
+            let summary = summaries.iter().find(|s| s.profile == *p);
             ProfileOptionInfo {
                 id: id.to_string(),
                 label: label.to_string(),
                 description: desc.to_string(),
+                tool_count: summary.map(|s| s.tool_count).unwrap_or(0),
+                operation_count: summary.map(|s| s.operation_count).unwrap_or(0),
+                focused_default: *p == McpProfile::Core,
             }
         })
         .collect())

@@ -552,6 +552,7 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
                 unit_preset: Sap2000UnitPreset::NMeterC,
                 include_mode_shapes: false,
                 include_database_tables_cross_check: false,
+                include_element_forces: true,
                 expected_sdb_sha256: Some(solved_sha),
                 output_bundle_path: None,
                 project_id: Some("SAP6-B6".to_string()),
@@ -983,6 +984,7 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
                 unit_preset: Sap2000UnitPreset::NMeterC,
                 include_mode_shapes: false,
                 include_database_tables_cross_check: false,
+                include_element_forces: true,
                 expected_sdb_sha256: Some(solved_sha),
                 output_bundle_path: Some(bundle_rel.to_string()),
                 project_id: Some(proj.id.clone()),
@@ -1168,6 +1170,7 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
                 unit_preset: Sap2000UnitPreset::NMeterC,
                 include_mode_shapes: false,
                 include_database_tables_cross_check: false,
+                include_element_forces: true,
                 expected_sdb_sha256: Some(solved_sha),
                 output_bundle_path: Some("results/r05_modal.json".to_string()),
                 project_id: Some(proj.id.clone()),
@@ -1201,5 +1204,5 @@ async fn sap6_live_windows_b6_sdof_th_and_orgu_avlu_r05_e2e() {
         println!("SAP-6 LIVE R05 AUDIT: solved MODAL-DASK-EIGEN and honestly rejected uncoupled rigid-body mechanism ({err}); original SHA-256 unchanged.");
     }
 
-    slot.shutdown("sap6 live e2e done").await;
+    let _ = slot.shutdown("sap6 live e2e done").await;
 }

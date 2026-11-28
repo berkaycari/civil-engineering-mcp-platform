@@ -328,6 +328,7 @@ async fn sap8_profile_10_tool_parity_and_failure_recovery_ledger() {
         .collect();
     let expected: BTreeSet<&str> = [
         "cemp_sap2000_health",
+        "cemp_sap2000_reset",
         "cemp_sap2000_model_inspect",
         "cemp_sap2000_model_preview",
         "cemp_sap2000_model_apply",
@@ -342,7 +343,7 @@ async fn sap8_profile_10_tool_parity_and_failure_recovery_ledger() {
     .collect();
     assert_eq!(
         sap_tools, expected,
-        "McpProfile::Sap2000 must expose all 10 tools"
+        "McpProfile::Sap2000 must expose all 11 tools"
     );
 
     // 2. Verify Response Spectrum spec serialization roundtrip
@@ -529,6 +530,7 @@ async fn sap8_live_windows_response_spectrum_cqc_and_group_scaling() {
             unit_preset: Sap2000UnitPreset::NMeterC,
             include_mode_shapes: false,
             include_database_tables_cross_check: false,
+            include_element_forces: true,
             expected_sdb_sha256: Some(solved_sha),
             output_bundle_path: Some("results/rs_tower_bundle.json".to_string()),
             project_id: Some(proj.id.clone()),
@@ -582,5 +584,455 @@ async fn sap8_live_windows_response_spectrum_cqc_and_group_scaling() {
         dyn_bundle.result_set.modal_results[0].modes[0].frequency.value()
     );
 
-    slot.shutdown("sap8 live test done").await;
+    let _ = slot.shutdown("sap8 live test done").await;
+}
+
+#[tokio::test]
+async fn sap_reset_lifecycle_auth_shutdown_propagation_and_unresolved_restart_guard() {
+    use cemp_adapter_api::{PermissionContext, PermissionScope, ToolRiskClass, WorkerAuditLog};
+    use cemp_mcp::workers::registry::WorkerRegistry;
+    use cemp_mcp::workers::runtime::WorkerRuntime;
+    use cemp_mcp::workers::sap2000::Sap2000AnalysisLedger;
+    use cemp_mcp::workflows::sap2000::{
+        handle_sap2000_model_apply_with_slot, handle_sap2000_model_preview_with_slot,
+        handle_sap2000_reset_with_slot, Sap2000ModelApplyParams, Sap2000ModelPreviewParams,
+    };
+    use cemp_mcp::CempServer;
+    use rmcp::model::{CallToolRequestParam, ErrorCode};
+    use rmcp::{ServiceError, ServiceExt};
+    use std::path::PathBuf;
+
+    configure_test_signing_key();
+    let ws = tempfile::tempdir().expect("tempdir reset test");
+
+    // 1. Catalog classification & strict empty schema
+    let catalog = build_platform_tool_catalog();
+    let reset_meta = catalog
+        .iter()
+        .find(|m| m.tool_name == "cemp_sap2000_reset")
+        .expect("cemp_sap2000_reset catalog entry");
+    assert_eq!(reset_meta.risk_class, ToolRiskClass::ApprovedMutation);
+    assert_eq!(reset_meta.permission_scope, PermissionScope::Destructive);
+    assert!(reset_meta.requires_approval);
+
+    let server = CempServer::with_profiles(
+        ws.path().to_path_buf(),
+        BTreeSet::from([McpProfile::Core, McpProfile::Sap2000]),
+    );
+    let reset_tool = server
+        .list_active_tools()
+        .into_iter()
+        .find(|t| t.name == "cemp_sap2000_reset")
+        .expect("cemp_sap2000_reset listed");
+    assert_eq!(
+        reset_tool.input_schema.get("additionalProperties"),
+        Some(&serde_json::json!(false))
+    );
+
+    // 2. Runtime rejects unexpected fields on cemp_sap2000_reset (-32602 INVALID_PARAMS), allows {}
+    let (srv_t, cli_t) = tokio::io::duplex(65536);
+    let srv_handle = tokio::spawn(async move {
+        let running = server.serve(srv_t).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    let client = ().serve(cli_t).await.unwrap();
+    let bad = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_sap2000_reset".into(),
+            arguments: Some(serde_json::Map::from_iter([(
+                "unexpected_arg".to_string(),
+                serde_json::json!(true),
+            )])),
+        })
+        .await
+        .expect_err("unexpected field must fail with -32602");
+    match bad {
+        ServiceError::McpError(e) => assert_eq!(e.code, ErrorCode::INVALID_PARAMS),
+        other => panic!("expected INVALID_PARAMS, got {other:?}"),
+    }
+    let ok_empty = client
+        .call_tool(CallToolRequestParam {
+            name: "cemp_sap2000_reset".into(),
+            arguments: Some(serde_json::Map::new()),
+        })
+        .await
+        .expect("empty {} reset succeeds");
+    assert_eq!(ok_empty.is_error, Some(false));
+    let _ = client.cancel().await;
+    let _ = srv_handle.await;
+
+    // 3. Enforce Destructive authorization & approval
+    let slot = PersistentWorkerSlot::new();
+    let denied = handle_sap2000_reset_with_slot(
+        ws.path(),
+        &slot,
+        &PermissionContext {
+            granted_scope: PermissionScope::ReadOnly,
+            approved: true,
+            approval_reference: None,
+        },
+    )
+    .await
+    .expect_err("ReadOnly must be denied Destructive worker reset");
+    assert!(denied.contains("ERR_PERMISSION_DENIED"));
+
+    let unapproved = handle_sap2000_reset_with_slot(
+        ws.path(),
+        &slot,
+        &PermissionContext {
+            granted_scope: PermissionScope::Destructive,
+            approved: false,
+            approval_reference: None,
+        },
+    )
+    .await
+    .expect_err("unapproved Destructive reset must fail");
+    assert!(unapproved.contains("ERR_APPROVAL_REQUIRED"));
+
+    // 4. Unresolved operation state survives reset AND restart, blocking analysis_run, model_apply, and results_extract
+    let sdb_rel = "unresolved_target.sdb";
+    let prev = handle_sap2000_analysis_preview_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisPreviewParams {
+            model_file: sdb_rel.to_string(),
+            load_cases: Some(vec!["DEAD".into()]),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("preview");
+    let tok = prev["approval_token"].as_str().unwrap().to_string();
+    let _ = handle_sap2000_analysis_run_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000AnalysisRunParams {
+            model_file: sdb_rel.to_string(),
+            load_cases: Some(vec!["DEAD".into()]),
+            allow_unlock_before_run: true,
+            approved: true,
+            approval_token: tok,
+            timeout_ms: Some(60_000),
+            allow_mock_host: true,
+            simulate_timeout: true,
+        },
+    )
+    .await
+    .expect_err("simulated timeout");
+
+    let reset_res = handle_sap2000_reset_with_slot(
+        ws.path(),
+        &slot,
+        &PermissionContext {
+            granted_scope: PermissionScope::Destructive,
+            approved: true,
+            approval_reference: Some("test-op".into()),
+        },
+    )
+    .await
+    .expect("authorized reset after timeout succeeds");
+    assert_eq!(reset_res["reconciliation_required"], true);
+    assert!(reset_res["unresolved_models"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty()));
+
+    // Simulate process restart with a brand new PersistentWorkerSlot
+    let restarted_slot = PersistentWorkerSlot::new();
+    let rec = Sap2000AnalysisLedger::get_record(ws.path(), sdb_rel)
+        .unwrap()
+        .expect("ledger record survived reset/restart");
+    assert!(rec.unresolved);
+
+    // Consequential work (results_extract and model_apply) must be blocked until reconcile!
+    let extract_err = handle_sap2000_results_extract_with_slot(
+        ws.path(),
+        &restarted_slot,
+        &Sap2000ResultsExtractParams {
+            model_file: sdb_rel.to_string(),
+            load_cases: Some(vec!["DEAD".into()]),
+            load_combos: None,
+            unit_preset: Sap2000UnitPreset::KnMeterC,
+            include_mode_shapes: false,
+            include_database_tables_cross_check: false,
+            include_element_forces: true,
+            expected_sdb_sha256: None,
+            output_bundle_path: None,
+            project_id: None,
+            project_revision: None,
+            name_map: None,
+            target_group: None,
+            detail_level: cemp_structural::Sap2000ResultsDetailLevel::Summary,
+            raw_output_path: None,
+            top_critical_count: 5,
+            tower_definitions: Vec::new(),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect_err("results_extract must block when model ledger is unresolved");
+    assert!(extract_err.contains("RECONCILIATION_REQUIRED"));
+
+    let ext = build_rs_balsa_tower_spec();
+    let ext_json = serde_json::to_value(&ext).unwrap();
+    let _ = ext_json;
+    let model_path = ws.path().join("ext_model.json");
+    let base = StructuralModel {
+        metadata: StructuralModelMetadata {
+            model_name: "Tiny".into(),
+            model_id: Some("RST-1".into()),
+            unit_system: "MetricSI".into(),
+            coordinate_system: "cartesian_z_up".into(),
+            gravity_direction: [0.0, 0.0, -1.0],
+            software_source: Some("CEMP Test".into()),
+            comment: None,
+        },
+        nodes: vec![
+            StructuralNode {
+                id: 1,
+                x: LengthMeter::new(0.0),
+                y: LengthMeter::new(0.0),
+                z: LengthMeter::new(0.0),
+                support_id: None,
+                comment: None,
+            },
+            StructuralNode {
+                id: 2,
+                x: LengthMeter::new(0.0),
+                y: LengthMeter::new(0.0),
+                z: LengthMeter::new(3.0),
+                support_id: None,
+                comment: None,
+            },
+        ],
+        lines: vec![StructuralLine {
+            id: 1,
+            node_ids: vec![1, 2],
+            line_type: LineType::Line,
+            comment: None,
+        }],
+        materials: vec![StructuralMaterial {
+            id: 1,
+            name: "BALSA".to_string(),
+            category: MaterialCategory::Timber,
+            elastic_modulus: StressPa::new(3.2e9),
+            shear_modulus: Some(StressPa::new(1.8e8)),
+            poisson_ratio: PoissonRatio::try_new(0.3).unwrap(),
+            unit_weight: SpecificWeightNM3::new(1470.9975),
+            density: Some(DensityKgM3::new(150.0)),
+            thermal_expansion_coefficient: Some(ThermalExpansionPerK::new(1.2e-5)),
+            yield_strength: None,
+            ultimate_strength: None,
+            comment: None,
+        }],
+        cross_sections: vec![StructuralCrossSection {
+            id: 1,
+            name: "SEC1".to_string(),
+            shape_type: "rectangle:10x10mm".to_string(),
+            material_id: 1,
+            area: AreaM2::new(1e-4),
+            moment_of_inertia_y: SecondMomentOfAreaM4::new(1e-8),
+            moment_of_inertia_z: SecondMomentOfAreaM4::new(1e-8),
+            torsion_constant: SecondMomentOfAreaM4::new(1e-9),
+            shear_area_y: None,
+            shear_area_z: None,
+            comment: None,
+        }],
+        members: vec![StructuralMember {
+            id: 1,
+            line_id: 1,
+            member_type: MemberType::Column,
+            section_id: 1,
+            rotation_angle_rad: AngleRad::new(0.0),
+            start_hinge_id: None,
+            end_hinge_id: None,
+            comment: None,
+        }],
+        nodal_supports: vec![],
+        member_hinges: vec![],
+        load_cases: vec![],
+        load_combinations: vec![],
+        static_analysis_settings: vec![],
+        nodal_forces: vec![],
+        nodal_moments: vec![],
+        member_loads: vec![],
+    };
+    let ext_model = ExtendedStructuralModel::from_base(base);
+    std::fs::write(&model_path, serde_json::to_string(&ext_model).unwrap()).unwrap();
+    let m_prev = handle_sap2000_model_preview_with_slot(
+        ws.path(),
+        &restarted_slot,
+        &Sap2000ModelPreviewParams {
+            model_file: sdb_rel.to_string(),
+            extended_model_path: Some("ext_model.json".into()),
+            extended_model_json: None,
+            groups: None,
+            overwrite: true,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("model preview");
+    let m_tok = m_prev["approval_token"].as_str().unwrap().to_string();
+    let apply_err = handle_sap2000_model_apply_with_slot(
+        ws.path(),
+        &restarted_slot,
+        &Sap2000ModelApplyParams {
+            model_file: sdb_rel.to_string(),
+            extended_model_path: Some("ext_model.json".into()),
+            extended_model_json: None,
+            groups: None,
+            overwrite: true,
+            approved: true,
+            approval_token: m_tok,
+            verify_readback: false,
+            readback_tolerance_m: None,
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect_err("model_apply must block when model ledger is unresolved");
+    assert!(apply_err.contains("RECONCILIATION_REQUIRED"));
+
+    // 5. Reconcile clears the unresolved gate and allows subsequent work cleanly
+    handle_sap2000_analysis_reconcile_with_slot(
+        ws.path(),
+        &restarted_slot,
+        &Sap2000AnalysisReconcileParams {
+            model_file: sdb_rel.to_string(),
+            target_cases: Some(vec!["DEAD".into()]),
+            allow_mock_host: true,
+        },
+    )
+    .await
+    .expect("reconcile succeeds");
+
+    // 6. Verify shutdown error propagation from WorkerRuntime::shutdown_all (unknown state / invalid shutdown transition)
+    let reg = WorkerRegistry::new(
+        vec![ws.path().to_path_buf()],
+        vec![ws.path().to_path_buf()],
+        WorkerAuditLog::new(16),
+    )
+    .unwrap();
+    let mut rt = WorkerRuntime::new(reg, Some(ws.path().to_path_buf()));
+    let err_stop = rt
+        .stop_worker("missing-worker-id", "test")
+        .await
+        .expect_err("missing worker must fail");
+    assert!(err_stop.to_string().contains("missing-worker-id"));
+    let _ = restarted_slot.shutdown("cleanup").await;
+    let _ = PathBuf::new();
+}
+
+#[tokio::test]
+async fn sap_include_element_forces_default_and_omission_and_binding_checks() {
+    let ws = tempfile::tempdir().expect("tempdir element forces");
+    let proj = cemp_project::Project::new("SAP-FORCES", cemp_project::UnitSystemPreset::SiMKn);
+    proj.save_to_file(&ws.path().join("cemp_project.json"))
+        .unwrap();
+    let slot = PersistentWorkerSlot::new();
+
+    // Default (include_element_forces = true) via serde default
+    let with_forces: Sap2000ResultsExtractParams = serde_json::from_value(serde_json::json!({
+        "model_file": "tower.sdb",
+        "load_cases": ["DEAD"],
+        "load_combos": ["1.2DEAD+1.6LIVE"],
+        "unit_preset": "kn_meter_c",
+        "output_bundle_path": "results/with_forces_bundle.json",
+        "allow_mock_host": true
+    }))
+    .expect("deserialize with default include_element_forces");
+    assert!(with_forces.include_element_forces);
+    let resp_inc = handle_sap2000_results_extract_with_slot(ws.path(), &slot, &with_forces)
+        .await
+        .expect("extract with element forces");
+    assert_eq!(resp_inc["element_forces_included"], true);
+    assert_eq!(
+        resp_inc["analysis_summary"]["element_forces_included"],
+        true
+    );
+    assert_eq!(
+        resp_inc["analysis_summary"]["critical_element_envelopes"]["included"],
+        true
+    );
+    assert!(
+        !resp_inc["analysis_summary"]["critical_element_envelopes"]["frames"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(resp_inc["extraction_binding"]["project_id"], proj.id);
+    assert_eq!(
+        resp_inc["extraction_binding"]["project_revision"],
+        proj.revision
+    );
+
+    // Explicit omission (include_element_forces = false)
+    let omitted = Sap2000ResultsExtractParams {
+        model_file: "tower.sdb".into(),
+        load_cases: Some(vec!["DEAD".into()]),
+        load_combos: Some(vec!["1.2DEAD+1.6LIVE".into()]),
+        unit_preset: Sap2000UnitPreset::KnMeterC,
+        include_mode_shapes: false,
+        include_database_tables_cross_check: false,
+        include_element_forces: false,
+        expected_sdb_sha256: None,
+        output_bundle_path: Some("results/omitted_forces_bundle.json".into()),
+        project_id: Some(proj.id.clone()),
+        project_revision: Some(proj.revision),
+        name_map: None,
+        target_group: None,
+        detail_level: cemp_structural::Sap2000ResultsDetailLevel::Full,
+        raw_output_path: Some("results/omitted_raw.json".into()),
+        top_critical_count: 10,
+        tower_definitions: Vec::new(),
+        allow_mock_host: true,
+    };
+    let resp_omitted = handle_sap2000_results_extract_with_slot(ws.path(), &slot, &omitted)
+        .await
+        .expect("extract omitting element forces");
+    assert_eq!(resp_omitted["element_forces_included"], false);
+    assert!(resp_omitted["omitted_sections"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "frame_forces")));
+    assert_eq!(
+        resp_omitted["analysis_summary"]["element_forces_included"],
+        false
+    );
+    assert_eq!(
+        resp_omitted["analysis_summary"]["critical_element_envelopes"]["included"],
+        false
+    );
+    assert!(
+        resp_omitted["analysis_summary"]["critical_element_envelopes"]["omitted_reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("include_element_forces=false"))
+    );
+    // Verify raw disk export & bundle export explicitly record omission
+    let raw_disk: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(ws.path().join("results/omitted_raw.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(raw_disk["include_element_forces"], false);
+    assert!(raw_disk["omitted_sections"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "frame_forces")));
+    let bundle_disk: cemp_structural::StructuralResultBundle = serde_json::from_str(
+        &std::fs::read_to_string(ws.path().join("results/omitted_forces_bundle.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(bundle_disk
+        .result_set
+        .warnings
+        .iter()
+        .any(|w| w.contains("ELEMENT_FORCES_OMITTED")));
+
+    // Revision mismatch rejects extraction cleanly
+    let mut bad_rev = with_forces;
+    bad_rev.project_revision = Some(proj.revision + 99);
+    let rev_err = handle_sap2000_results_extract_with_slot(ws.path(), &slot, &bad_rev)
+        .await
+        .expect_err("stale project revision must be rejected");
+    assert!(rev_err.contains("REVISION_MISMATCH"));
+
+    let _ = slot.shutdown("forces test done").await;
 }

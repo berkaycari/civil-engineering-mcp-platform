@@ -185,6 +185,8 @@ pub struct CapabilityDescribeReport {
     pub estimated_schema_tokens: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_schema: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
 }
 
 fn parse_profile_vec(items: &[String], field_name: &str) -> Result<BTreeSet<McpProfile>, String> {
@@ -712,6 +714,7 @@ pub fn handle_capability_describe(
         } else {
             None
         },
+        output_schema: crate::structured_output::output_schema_for_tool(&meta.tool_name),
     })
 }
 
@@ -3268,19 +3271,28 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         profile: McpProfile::Sap2000,
         domain: "sap2000",
         always_loaded: false,
-        risk_class: ToolRiskClass::ReadOnly,
-        permission_scope: None,
-        requires_approval: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::Destructive),
+        requires_approval: true,
         requires_preview_token: false,
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_sap2000_health"),
-        summary: "Shut down and clear the persistent cemp-sap2000-worker slot (e.g., after a Faulted timeout) so the next SAP2000 call spawns a fresh worker.",
-        preconditions: &["Clears only the persistent worker slot; does not modify .sdb files."],
-        tags: &["sap2000", "worker", "reset", "recovery"],
-        operations: op_list("cemp_sap2000_reset", ToolRiskClass::ReadOnly, &[
-            ("sap2000.worker.reset", "no params", "Shut down and clear the persistent SAP2000 worker slot", &["sap2000", "reset"]),
-        ]),
+        summary: "Shut down and clear the persistent cemp-sap2000-worker slot (e.g., after a Faulted timeout) as a destructive lifecycle operation while preserving unresolved ledger state.",
+        preconditions: &[
+            "Requires destructive worker lifecycle authorization.",
+            "Propagates worker shutdown errors and preserves unresolved operation state requiring reconciliation.",
+        ],
+        tags: &["sap2000", "worker", "reset", "recovery", "lifecycle"],
+        operations: vec![OperationDescriptor {
+            operation_id: "sap2000.worker.reset".to_string(),
+            tool_name: "cemp_sap2000_reset".to_string(),
+            action_selector: "no params".to_string(),
+            summary: "Shut down and clear the persistent SAP2000 worker slot".to_string(),
+            permission_scope: PermissionScope::Destructive,
+            risk_class: ToolRiskClass::ApprovedMutation,
+            tags: vec!["sap2000".into(), "reset".into(), "lifecycle".into()],
+        }],
     }));
 
     catalog.push(make_tool_meta(ToolSpecSeed {
@@ -3901,6 +3913,69 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         ]),
     }));
 
+    // -------------------------------------------------------------------------
+    // M11 Cross-Application Engineering Workflow (3 tools)
+    // -------------------------------------------------------------------------
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_m11_workflow_preview",
+        profile: McpProfile::Dask,
+        domain: "cross_app",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_m11_workflow_apply"),
+        summary: "Preview M11 cross-application workflow across DXF/AutoCAD, SAP2000, RFEM 6, Excel, and Primavera P6; verifies continuity, source hashes, and issues HMAC approval token.",
+        preconditions: &["Requires initialized cemp_project.json + manifest.json in workspace."],
+        tags: &["m11", "cross_app", "dxf", "autocad", "sap2000", "rfem", "excel", "primavera", "schedule", "dask", "continuity"],
+        operations: op_list("cemp_m11_workflow_preview", ToolRiskClass::PreviewCompute, &[
+            ("m11.workflow.preview", "stories/elements", "Build structural/schedule/entity-map plan, verify continuity and source hashes, and issue approval token", &["m11", "preview"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_m11_workflow_apply",
+        profile: McpProfile::Dask,
+        domain: "cross_app",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_m11_workflow_verify"),
+        summary: "Apply approved M11 cross-application workflow under manifest lock with HMAC token verification, step-level recovery, DXF/XLSX/Primavera outputs, and provenance DAG.",
+        preconditions: &["Requires approved=true and single-use HMAC approval_token from cemp_m11_workflow_preview."],
+        tags: &["m11", "cross_app", "apply", "dxf", "excel", "primavera", "manifest", "provenance", "sap2000", "rfem"],
+        operations: op_list("cemp_m11_workflow_apply", ToolRiskClass::ApprovedMutation, &[
+            ("m11.workflow.apply", "approved=true", "Write structural model, DXF drawing, entity map, XLSX workbook, Primavera XER/PMXML, and manifest provenance chain", &["m11", "apply"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_m11_workflow_verify",
+        profile: McpProfile::Dask,
+        domain: "cross_app",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::EngineeringChecked,
+        paired_tool: Some("cemp_m11_workflow_apply"),
+        summary: "Audit M11 cross-application artifacts read-only against manifest SHA-256 digests, project revision, entity map, Excel sheets, structural verification, and Primavera exports.",
+        preconditions: &["Fails closed on any hash drift, stale manifest entry, or unresolved partial failure."],
+        tags: &["m11", "cross_app", "verify", "audit", "manifest", "provenance", "sap2000", "rfem", "excel", "primavera"],
+        operations: op_list("cemp_m11_workflow_verify", ToolRiskClass::ReadOnly, &[
+            ("m11.workflow.verify", "provenance_chain_file", "Verify cross-application manifest hashes, continuity, solver checks, and provenance DAG", &["m11", "verify"]),
+        ]),
+    }));
+
     catalog
 }
 
@@ -3959,7 +4034,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 84);
+        assert_eq!(catalog.len(), 88);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

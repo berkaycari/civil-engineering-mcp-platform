@@ -224,6 +224,12 @@ internal static class Sap2000AnalysisRunner
                     $"SAP2000 File.Save('{fullModelPath}') unlocked the model!");
             }
             var sdbShaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPath);
+            if (string.IsNullOrWhiteSpace(sdbShaAfter) || !File.Exists(fullModelPath))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_SOLVED_FILE_UNVERIFIED",
+                    $"Solved model file '{fullModelPath}' could not be verified on disk after File.Save().");
+            }
             var logSummary = Sap2000LogParser.ParseLogFile(fullModelPath);
 
             return new Sap2000AnalysisResponse

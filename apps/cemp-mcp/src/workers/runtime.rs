@@ -2240,17 +2240,101 @@ impl WorkerRuntime {
         Ok(Some(exit))
     }
 
-    /// Gracefully stops all active workers managed by this runtime.
-    pub async fn shutdown_all(&mut self, reason: &str) {
-        let worker_ids: Vec<String> = self.slots.keys().cloned().collect();
-        for id in worker_ids {
-            let _ = self.stop_worker(&id, reason).await;
+    /// Collects any unresolved or in-flight operation IDs tracked by this runtime or its slots.
+    pub fn unresolved_operation_ids(&self) -> Vec<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for slot in self.slots.values() {
+            if let Some(op_id) = &slot.supervision.unreconciled_operation_id {
+                ids.insert(op_id.clone());
+            }
         }
+        for (op_id, entry) in &self.operation_ledger {
+            if matches!(
+                entry.state,
+                OperationState::Accepted
+                    | OperationState::Running
+                    | OperationState::CancellationRequested
+                    | OperationState::TimedOut
+                    | OperationState::Uncertain
+                    | OperationState::ReconciliationRequired
+            ) {
+                ids.insert(op_id.clone());
+            }
+        }
+        ids.into_iter().collect()
+    }
+
+    /// Returns `true` when any worker slot or operation ledger entry has unresolved state.
+    pub fn has_unresolved_operations(&self) -> bool {
+        !self.unresolved_operation_ids().is_empty()
+    }
+
+    /// Gracefully stops all active workers managed by this runtime, propagating the first error.
+    pub async fn shutdown_all(&mut self, reason: &str) -> Result<Vec<String>, WorkerRuntimeError> {
+        let worker_ids: Vec<String> = self.slots.keys().cloned().collect();
+        let mut stopped = Vec::new();
+        let mut first_err: Option<WorkerRuntimeError> = None;
+        for id in worker_ids {
+            match self.stop_worker(&id, reason).await {
+                Ok(_) => stopped.push(id),
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(stopped)
+    }
+
+    /// Enforces `PermissionScope::Destructive` and explicit approval before shutting down all workers.
+    pub async fn shutdown_all_authorized(
+        &mut self,
+        permission: &PermissionContext,
+        reason: &str,
+    ) -> Result<Vec<String>, WorkerRuntimeError> {
+        if !permission_scope_satisfies(permission.granted_scope, PermissionScope::Destructive) {
+            let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::PermissionDenied, "runtime");
+            ev.permission_scope = Some(permission.granted_scope);
+            ev.error_code = Some("ERR_PERMISSION_DENIED".into());
+            ev.detail = Some(format!(
+                "Worker lifecycle shutdown requires Destructive scope (granted={:?})",
+                permission.granted_scope
+            ));
+            self.registry.audit_log().record(ev);
+            return Err(WorkerRuntimeError::PermissionDenied {
+                capability_id: "worker.lifecycle.shutdown".to_string(),
+                required: PermissionScope::Destructive,
+                granted: permission.granted_scope,
+            });
+        }
+        if !permission.approved {
+            let mut ev = WorkerAuditEvent::new(WorkerAuditEventKind::PermissionDenied, "runtime");
+            ev.permission_scope = Some(permission.granted_scope);
+            ev.error_code = Some("ERR_APPROVAL_REQUIRED".into());
+            ev.detail = Some("Worker lifecycle shutdown requires explicit approval".into());
+            self.registry.audit_log().record(ev);
+            return Err(WorkerRuntimeError::ApprovalRequired {
+                capability_id: "worker.lifecycle.shutdown".to_string(),
+            });
+        }
+        self.shutdown_all(reason).await
     }
 
     pub fn workspace_dir(&self) -> Option<&Path> {
         self.workspace_dir.as_deref()
     }
+}
+
+/// Summary returned when shutting down or resetting a [`PersistentWorkerSlot`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SlotShutdownReport {
+    pub had_active_runtime: bool,
+    pub stopped_workers: Vec<String>,
+    pub unresolved_operation_ids: Vec<String>,
 }
 
 struct PersistentWorkerState {
@@ -2313,7 +2397,8 @@ impl PersistentWorkerSlot {
         };
         if needs_reinit {
             if let Some(mut old) = guard.take() {
-                old.runtime
+                let _ = old
+                    .runtime
                     .shutdown_all("worker launch configuration changed")
                     .await;
             }
@@ -2332,12 +2417,65 @@ impl PersistentWorkerSlot {
         f(guard.as_ref().map(|state| &state.runtime))
     }
 
-    /// Gracefully shuts down any active worker in this slot while leaving the slot empty.
-    pub async fn shutdown(&self, reason: &str) {
+    /// Inserts a pre-configured `WorkerRuntime` (intended for lifecycle/fault tests).
+    pub async fn seed_runtime_for_test(
+        &self,
+        runtime: WorkerRuntime,
+        launch_fingerprint: Vec<PathBuf>,
+    ) {
         let mut guard = self.inner.lock().await;
-        if let Some(mut state) = guard.take() {
-            state.runtime.shutdown_all(reason).await;
+        *guard = Some(PersistentWorkerState {
+            runtime,
+            launch_fingerprint,
+        });
+    }
+
+    /// Authorizes `PermissionScope::Destructive`, stops any active workers while propagating errors,
+    /// and clears the slot only after shutdown succeeds, returning preserved unresolved operations.
+    pub async fn shutdown_authorized(
+        &self,
+        permission: &PermissionContext,
+        reason: &str,
+    ) -> Result<SlotShutdownReport, String> {
+        if !permission_scope_satisfies(permission.granted_scope, PermissionScope::Destructive) {
+            return Err(format!(
+                "ERR_PERMISSION_DENIED: Worker lifecycle reset requires PermissionScope::Destructive (granted={:?})",
+                permission.granted_scope
+            ));
         }
+        if !permission.approved {
+            return Err(
+                "ERR_APPROVAL_REQUIRED: Worker lifecycle reset requires explicit authorization."
+                    .to_string(),
+            );
+        }
+
+        let mut guard = self.inner.lock().await;
+        let Some(state) = guard.as_mut() else {
+            return Ok(SlotShutdownReport::default());
+        };
+        let unresolved_operation_ids = state.runtime.unresolved_operation_ids();
+        let stopped_workers = state
+            .runtime
+            .shutdown_all_authorized(permission, reason)
+            .await
+            .map_err(|e| format!("SAP2000 worker shutdown failed: {e}"))?;
+        guard.take();
+        Ok(SlotShutdownReport {
+            had_active_runtime: true,
+            stopped_workers,
+            unresolved_operation_ids,
+        })
+    }
+
+    /// Gracefully shuts down any active worker in this slot while leaving the slot empty.
+    pub async fn shutdown(&self, reason: &str) -> Result<SlotShutdownReport, String> {
+        let perm = PermissionContext {
+            granted_scope: PermissionScope::Destructive,
+            approved: true,
+            approval_reference: Some("internal-slot-shutdown".to_string()),
+        };
+        self.shutdown_authorized(&perm, reason).await
     }
 }
 

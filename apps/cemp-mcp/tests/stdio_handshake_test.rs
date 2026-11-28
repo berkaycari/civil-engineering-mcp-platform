@@ -145,7 +145,28 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         !tool_names.contains(&"cemp_model_apply"),
         "Removed alias cemp_model_apply must not appear in tools/list"
     );
-    assert_eq!(tools.len(), 84);
+    assert_eq!(tools.len(), 88);
+    assert!(tool_names.contains(&"cemp_sap2000_reset"));
+    assert!(tool_names.contains(&"cemp_m11_workflow_preview"));
+    assert!(tool_names.contains(&"cemp_m11_workflow_apply"));
+    assert!(tool_names.contains(&"cemp_m11_workflow_verify"));
+
+    let project_init_tool = tools
+        .iter()
+        .find(|t| t["name"] == "cemp_project_init")
+        .expect("cemp_project_init in tools/list");
+    assert!(
+        project_init_tool["outputSchema"].is_object(),
+        "critical workflow tools/list entry must include outputSchema"
+    );
+    let m11_apply_tool = tools
+        .iter()
+        .find(|t| t["name"] == "cemp_m11_workflow_apply")
+        .expect("cemp_m11_workflow_apply in tools/list");
+    assert!(
+        m11_apply_tool["outputSchema"].is_object(),
+        "M11 workflow tools/list entry must include outputSchema"
+    );
 
     // Call cemp_system_info over real stdio
     stdin
@@ -165,6 +186,27 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         .expect("text content");
     let sys_info: Value = serde_json::from_str(content_text).expect("valid system info JSON");
     assert!(sys_info["cemp_version"].is_string());
+
+    // Call critical workflow tool cemp_project_init over stdio -> verifies structuredContent alongside content[0].text
+    stdin
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"cemp_project_init\",\"arguments\":{\"project_name\":\"Stdio Test Project\",\"unit_preset\":\"SI_MM_N\"}}}\n",
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut init_call_line = String::new();
+    reader.read_line(&mut init_call_line).unwrap();
+    let init_call_resp: Value =
+        serde_json::from_str(&init_call_line).expect("valid cemp_project_init JSON-RPC");
+    assert_eq!(init_call_resp["id"], 4);
+    assert_eq!(init_call_resp["result"]["isError"], false);
+    assert!(init_call_resp["result"]["content"][0]["text"].is_string());
+    let sc = &init_call_resp["result"]["structuredContent"];
+    assert_eq!(sc["schema_version"], "cemp.mcp.tool_result.v1");
+    assert_eq!(sc["tool_name"], "cemp_project_init");
+    assert_eq!(sc["status"], "ok");
+    assert!(sc["verification"]["project_id"].is_string());
 
     // Close stdin -> clean shutdown
     drop(stdin);

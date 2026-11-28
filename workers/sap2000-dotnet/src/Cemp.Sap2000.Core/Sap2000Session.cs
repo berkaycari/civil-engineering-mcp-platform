@@ -1134,6 +1134,12 @@ public sealed class MockSap2000Session : ISap2000Session
                 Errors = [],
                 Mechanisms = [],
             };
+        var sdbShaBefore = Sap2000ModelInspector.TryComputeFileSha256(normalizedModel);
+        string? sdbShaAfter = request.DryRun
+            ? null
+            : (Sap2000ModelInspector.TryComputeFileSha256(normalizedModel)
+                ?? ComputeDeterministicMockSha256($"{normalizedModel}|{string.Join(",", cases)}"));
+
         return new Sap2000AnalysisResponse
         {
             ModelFile = normalizedModel,
@@ -1141,6 +1147,8 @@ public sealed class MockSap2000Session : ISap2000Session
             CasesExecuted = cases,
             CaseStatuses = statuses,
             IsLocked = !request.DryRun,
+            SdbSha256Before = sdbShaBefore,
+            SdbSha256After = sdbShaAfter,
             IsMockData = true,
             VerificationLevel = "ContractVerified",
             SessionOwnership = nameof(Sap2000SessionOwnership.CempLaunchedOwned),
@@ -1148,6 +1156,12 @@ public sealed class MockSap2000Session : ISap2000Session
             LogSha256 = logSummary.LogSha256,
             LogSummary = logSummary,
         };
+    }
+
+    private static string ComputeDeterministicMockSha256(string seed)
+    {
+        var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(seed));
+        return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
     public Sap2000AnalysisReconcileResponse ReconcileAnalysis(Sap2000AnalysisReconcileRequest request)
@@ -1202,12 +1216,17 @@ public sealed class MockSap2000Session : ISap2000Session
         {
             new() { LoadCase = caseName, Fz = 100.0 },
         };
-        var frameForceRows = new List<Sap2000RawFrameForceRowDto>
-        {
-            new() { FrameName = "1", Station = 0.0, LoadCase = caseName, P = -100.0, V2 = 10.0, M3 = 20.0 },
-        };
+        var frameForceRows = request.IncludeElementForces
+            ? new List<Sap2000RawFrameForceRowDto>
+            {
+                new() { FrameName = "1", Station = 0.0, LoadCase = caseName, P = -100.0, V2 = 10.0, M3 = 20.0 },
+            }
+            : [];
         var areaForceRows = new List<Sap2000RawAreaForceShellRowDto>();
         var linkForceRows = new List<Sap2000RawLinkForceRowDto>();
+        var omittedSections = request.IncludeElementForces
+            ? new List<string>()
+            : new List<string> { "frame_forces", "area_forces", "link_forces", "critical_element_envelopes" };
         var modalPeriodRows = new List<Sap2000RawModalPeriodRowDto>
         {
             new() { LoadCase = "MODAL", ModeNum = 1, PeriodS = 0.5, FrequencyHz = 2.0, CircFreqRadS = 12.5663706, EigenValue = 157.91367, Ux = 0.85, SumUx = 0.85 },
@@ -1219,6 +1238,16 @@ public sealed class MockSap2000Session : ISap2000Session
         };
 
         var logSummary = Sap2000LogParser.ParseLogFile(normalizedModel);
+        var sdbShaCurrent = Sap2000ModelInspector.TryComputeFileSha256(normalizedModel)
+            ?? ComputeDeterministicMockSha256($"{normalizedModel}|extract");
+        if (!string.IsNullOrWhiteSpace(request.ExpectedSdbSha256)
+            && File.Exists(normalizedModel)
+            && !string.Equals(request.ExpectedSdbSha256.Trim(), sdbShaCurrent, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_SDB_HASH_MISMATCH",
+                $"SAP2000 results extraction blocked: expected sdb_sha256 '{request.ExpectedSdbSha256}', actual '{sdbShaCurrent}'.");
+        }
         Sap2000RawOutputFileRefDto? rawOutputFile = null;
         if (!request.DryRun && !string.IsNullOrWhiteSpace(request.RawOutputPath))
         {
@@ -1239,6 +1268,8 @@ public sealed class MockSap2000Session : ISap2000Session
                 {
                     model_file = normalizedModel,
                     present_eunits_code = eunits,
+                    include_element_forces = request.IncludeElementForces,
+                    omitted_sections = omittedSections,
                     joint_displ_rows = jointDisplRows,
                     joint_react_rows = jointReactRows,
                     base_react_rows = baseReactRows,
@@ -1275,9 +1306,11 @@ public sealed class MockSap2000Session : ISap2000Session
             linkForceRows,
             modalPeriodRows,
             request.TopCriticalCount,
-            rawOutputFile);
+            rawOutputFile,
+            request.IncludeElementForces);
 
         var omitRaw = request.DryRun || detailLevel != "full" || rawOutputFile is not null;
+        var omitElementForceArrays = omitRaw || !request.IncludeElementForces;
         return new Sap2000ResultsExtractResponse
         {
             ModelFile = normalizedModel,
@@ -1287,15 +1320,17 @@ public sealed class MockSap2000Session : ISap2000Session
                 new Sap2000JointDisplacementDto("J-ROOF-1", combo, 0.0124, 0.0011, -0.0042),
                 new Sap2000JointDisplacementDto("J-ROOF-2", combo, 0.0121, 0.0010, -0.0039),
             ],
-            FrameForces =
-            [
-                new Sap2000FrameForceDto("C-101", combo, -1420.5, 42.3, 118.6),
-                new Sap2000FrameForceDto("B-201", combo, -15.2, 88.4, 245.1),
-            ],
+            FrameForces = request.IncludeElementForces
+                ? [
+                    new Sap2000FrameForceDto("C-101", combo, -1420.5, 42.3, 118.6),
+                    new Sap2000FrameForceDto("B-201", combo, -15.2, 88.4, 245.1),
+                ]
+                : [],
             IsMockData = true,
             VerificationLevel = "ContractVerified",
             PresentEUnitsCode = eunits,
             IsLocked = true,
+            SdbSha256 = sdbShaCurrent,
             PreviewOnly = request.DryRun,
             SelectedCases = [caseName],
             SelectedCombos = [combo],
@@ -1304,13 +1339,15 @@ public sealed class MockSap2000Session : ISap2000Session
             JointDisplRows = omitRaw ? null : jointDisplRows,
             JointReactRows = omitRaw ? null : jointReactRows,
             BaseReactRows = omitRaw ? null : baseReactRows,
-            FrameForceRows = omitRaw ? null : frameForceRows,
-            AreaForceRows = omitRaw ? null : areaForceRows,
-            LinkForceRows = omitRaw ? null : linkForceRows,
+            FrameForceRows = omitElementForceArrays ? null : frameForceRows,
+            AreaForceRows = omitElementForceArrays ? null : areaForceRows,
+            LinkForceRows = omitElementForceArrays ? null : linkForceRows,
             ModalPeriodRows = omitRaw ? null : modalPeriodRows,
             ModeShapeRows = omitRaw ? null : [],
             JointAccAbsRows = omitRaw ? null : jointAccAbsRows,
             DetailLevel = detailLevel,
+            ElementForcesIncluded = request.IncludeElementForces,
+            OmittedSections = omittedSections,
             LogSummary = logSummary,
             RawOutputFile = rawOutputFile,
             AnalysisSummary = analysisSummary,

@@ -6,8 +6,9 @@
 
 use crate::CempServer;
 use axum::{
+    body::{to_bytes, Body},
     extract::{Request, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, get},
@@ -394,7 +395,7 @@ impl BoundHttpServer {
 
         let factory_server = shared_server.clone();
         let mut mcp_service = StreamableHttpService::new(
-            move || Ok(factory_server.clone()),
+            move || Ok(factory_server.fork_session()),
             session_manager.clone(),
             StreamableHttpServerConfig {
                 sse_keep_alive: Some(Duration::from_secs(15)),
@@ -410,7 +411,24 @@ impl BoundHttpServer {
             session_manager: session_manager.clone(),
         };
 
-        let mcp_handler = any(move |req: Request| async move { mcp_service.call(req).await });
+        let mcp_handler = any(move |req: Request| async move {
+            let is_post = req.method() == Method::POST;
+            let (parts, body) = req.into_parts();
+            let req_bytes = to_bytes(body, 16 * 1024 * 1024).await.unwrap_or_default();
+            let pending_calls = if is_post {
+                serde_json::from_slice::<serde_json::Value>(&req_bytes)
+                    .map(|v| crate::structured_output::extract_call_tool_names(&v))
+                    .unwrap_or_default()
+            } else {
+                std::collections::HashMap::new()
+            };
+            let rebuilt = Request::from_parts(parts, Body::from(req_bytes));
+            let resp = mcp_service.call(rebuilt).await;
+            if !is_post {
+                return resp.into_response();
+            }
+            enrich_http_post_response(resp.into_response(), &pending_calls).await
+        });
 
         let app = Router::new()
             .route("/health", get(health_handler))
@@ -519,4 +537,61 @@ pub async fn run_http_server(
 
     bound.serve_until(shutdown_rx).await?;
     Ok(())
+}
+
+async fn enrich_http_post_response(
+    resp: Response,
+    pending_calls: &std::collections::HashMap<String, String>,
+) -> Response {
+    let content_type = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = to_bytes(body, 32 * 1024 * 1024).await else {
+        return Response::from_parts(parts, Body::empty());
+    };
+
+    let enriched_bytes = if content_type.contains("application/json") {
+        if let Ok(mut json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            crate::structured_output::enrich_outgoing_jsonrpc_value(&mut json_val, pending_calls);
+            serde_json::to_vec(&json_val).unwrap_or_else(|_| bytes.to_vec())
+        } else {
+            bytes.to_vec()
+        }
+    } else if content_type.contains("text/event-stream") {
+        let text = String::from_utf8_lossy(&bytes);
+        let mut out = String::with_capacity(text.len() + 256);
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if let Some(payload) = trimmed.strip_prefix("data:") {
+                let json_str = payload.trim();
+                if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                    crate::structured_output::enrich_outgoing_jsonrpc_value(
+                        &mut json_val,
+                        pending_calls,
+                    );
+                    if let Ok(reencoded) = serde_json::to_string(&json_val) {
+                        out.push_str("data: ");
+                        out.push_str(&reencoded);
+                        if line.ends_with("\r\n") {
+                            out.push_str("\r\n");
+                        } else if line.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        continue;
+                    }
+                }
+            }
+            out.push_str(line);
+        }
+        out.into_bytes()
+    } else {
+        bytes.to_vec()
+    };
+
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from(enriched_bytes))
 }

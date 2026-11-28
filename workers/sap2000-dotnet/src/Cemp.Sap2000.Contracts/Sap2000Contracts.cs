@@ -1280,6 +1280,12 @@ public sealed record Sap2000ResultsExtractResponse
     [JsonPropertyName("detail_level")]
     public string? DetailLevel { get; init; }
 
+    [JsonPropertyName("element_forces_included")]
+    public bool ElementForcesIncluded { get; init; } = true;
+
+    [JsonPropertyName("omitted_sections")]
+    public List<string> OmittedSections { get; init; } = [];
+
     [JsonPropertyName("log_summary")]
     public Sap2000LogSummaryDto? LogSummary { get; init; }
 
@@ -1658,6 +1664,13 @@ public sealed record Sap2000CriticalForcePeakDto
 
 public sealed record Sap2000CriticalElementEnvelopesDto
 {
+    [JsonPropertyName("included")]
+    public bool Included { get; init; } = true;
+
+    [JsonPropertyName("omitted_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OmittedReason { get; init; }
+
     [JsonPropertyName("frames")]
     public List<Sap2000CriticalForcePeakDto> Frames { get; init; } = [];
 
@@ -1690,6 +1703,13 @@ public sealed record Sap2000CompactAnalysisSummaryDto
 
     [JsonPropertyName("detail_level")]
     public string DetailLevel { get; init; } = "summary";
+
+    [JsonPropertyName("element_forces_included")]
+    public bool ElementForcesIncluded { get; init; } = true;
+
+    [JsonPropertyName("omitted_sections")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OmittedSections { get; init; }
 
     [JsonPropertyName("solver_and_equilibrium")]
     public required Sap2000SolverEquilibriumSummaryDto SolverAndEquilibrium { get; init; }

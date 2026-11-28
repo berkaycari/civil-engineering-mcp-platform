@@ -86,6 +86,7 @@ async fn sap5_offline_mock_extract_provenance_and_verify_blocks_level7() {
             unit_preset: Sap2000UnitPreset::KnMeterC,
             include_mode_shapes: false,
             include_database_tables_cross_check: false,
+            include_element_forces: true,
             expected_sdb_sha256: None,
             output_bundle_path: Some(bundle_rel.to_string()),
             project_id: Some(proj.id.clone()),
@@ -181,7 +182,7 @@ async fn sap5_offline_mock_extract_provenance_and_verify_blocks_level7() {
         "expected Blocked or Failed, got {:?}",
         verify_rep.report.promotion.gate_status
     );
-    slot.shutdown("sap5 offline test done").await;
+    let _ = slot.shutdown("sap5 offline test done").await;
 }
 
 #[tokio::test]
@@ -307,6 +308,7 @@ async fn sap5_live_windows_benchmark_b_suite_and_verify() {
                 unit_preset: Sap2000UnitPreset::KnMeterC,
                 include_mode_shapes: false,
                 include_database_tables_cross_check: true,
+                include_element_forces: true,
                 expected_sdb_sha256: Some(solved_sha),
                 output_bundle_path: Some(bundle_rel.to_string()),
                 project_id: Some(proj.id.clone()),
@@ -421,5 +423,5 @@ async fn sap5_live_windows_benchmark_b_suite_and_verify() {
         );
     }
 
-    slot.shutdown("sap5 live test done").await;
+    let _ = slot.shutdown("sap5 live test done").await;
 }

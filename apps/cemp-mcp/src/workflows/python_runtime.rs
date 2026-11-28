@@ -164,30 +164,6 @@ fn find_worker_root_from_executable(exe: &Path) -> Option<PathBuf> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::find_worker_root_from_executable;
-
-    #[test]
-    fn resolves_packaged_python_for_desktop_and_server() {
-        let install = tempfile::tempdir().unwrap();
-        let staged = install.path().join("staged");
-        let worker_root = staged.join("workers").join("python-runtime");
-        std::fs::create_dir_all(&worker_root).unwrap();
-        std::fs::write(worker_root.join("run_worker.py"), "").unwrap();
-
-        for exe in [
-            install.path().join("cemp-desktop.exe"),
-            staged.join("bin").join("cemp-mcp.exe"),
-        ] {
-            assert_eq!(
-                find_worker_root_from_executable(&exe),
-                Some(worker_root.clone())
-            );
-        }
-    }
-}
-
 pub async fn handle_python_runtime_info(
     manager: &PythonWorkerManager,
     params: &PythonRuntimeInfoParams,
@@ -308,4 +284,28 @@ fn encode_python_error(err: &PythonRuntimeError) -> Result<CallToolResult, McpEr
     });
     let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| err.to_string());
     Ok(CallToolResult::error(vec![Content::text(text)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_worker_root_from_executable;
+
+    #[test]
+    fn resolves_packaged_python_for_desktop_and_server() {
+        let install = tempfile::tempdir().unwrap();
+        let staged = install.path().join("staged");
+        let worker_root = staged.join("workers").join("python-runtime");
+        std::fs::create_dir_all(&worker_root).unwrap();
+        std::fs::write(worker_root.join("run_worker.py"), "").unwrap();
+
+        for exe in [
+            install.path().join("cemp-desktop.exe"),
+            staged.join("bin").join("cemp-mcp.exe"),
+        ] {
+            assert_eq!(
+                find_worker_root_from_executable(&exe),
+                Some(worker_root.clone())
+            );
+        }
+    }
 }

@@ -27,7 +27,7 @@ use std::path::Path;
 pub const DASK_PROVENANCE_CHAIN_SCHEMA_VERSION: &str = "cemp.dask.provenance_chain.v1";
 
 /// Workspace-relative artifact paths bound into a single DASK revision provenance chain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DaskWorkflowArtifactPaths {
     pub dask_source_rel_path: String,
     pub extended_model_rel_path: String,
@@ -40,6 +40,12 @@ pub struct DaskWorkflowArtifactPaths {
     pub rfem_static_results_rel_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfem_dynamic_results_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_model_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_static_results_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_dynamic_results_rel_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_report_rel_path: Option<String>,
 }
@@ -72,6 +78,18 @@ pub struct DaskCrossArtifactProvenanceBundle {
     pub rfem_dynamic_results_rel_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfem_dynamic_results_canonical_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_model_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_model_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_static_results_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_static_results_canonical_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_dynamic_results_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sap2000_dynamic_results_canonical_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_report_rel_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +181,46 @@ impl DaskCrossArtifactProvenanceBundle {
                 rel_path: rel.to_string(),
                 sha256: dyn_file_sha,
                 parent_roles: vec!["extended_structural_model".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        if let (Some(rel), Some(sha)) = (
+            self.sap2000_model_rel_path.as_deref(),
+            self.sap2000_model_sha256.as_deref(),
+        ) {
+            nodes.push(CrossArtifactNode {
+                role: "sap2000_model".into(),
+                artifact_type: ArtifactType::ModelSdb,
+                rel_path: rel.to_string(),
+                sha256: sha.to_string(),
+                parent_roles: vec!["extended_structural_model".into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        let sap_parent_role = if self.sap2000_model_rel_path.is_some() {
+            "sap2000_model"
+        } else {
+            "extended_structural_model"
+        };
+        if let Some(rel) = self.sap2000_static_results_rel_path.as_deref() {
+            let static_file_sha = sha256_file_safe(workspace, rel, "sap2000_static_results")?.1;
+            nodes.push(CrossArtifactNode {
+                role: "sap2000_static_results".into(),
+                artifact_type: ArtifactType::AnalysisResultJson,
+                rel_path: rel.to_string(),
+                sha256: static_file_sha,
+                parent_roles: vec![sap_parent_role.into()],
+                source_revision: Some(self.project_revision),
+            });
+        }
+        if let Some(rel) = self.sap2000_dynamic_results_rel_path.as_deref() {
+            let dyn_file_sha = sha256_file_safe(workspace, rel, "sap2000_dynamic_results")?.1;
+            nodes.push(CrossArtifactNode {
+                role: "sap2000_dynamic_results".into(),
+                artifact_type: ArtifactType::AnalysisResultJson,
+                rel_path: rel.to_string(),
+                sha256: dyn_file_sha,
+                parent_roles: vec![sap_parent_role.into()],
                 source_revision: Some(self.project_revision),
             });
         }
@@ -443,7 +501,7 @@ pub fn verify_and_register_dask_workflow_artifacts(
     let (dyn_rel, dyn_sha) = if let Some(rel) = paths.rfem_dynamic_results_rel_path.as_deref() {
         let (norm, bundle): (String, StructuralDynamicResultBundle) =
             load_workspace_json(workspace, rel, "rfem_dynamic_results")?;
-        validate_dynamic_bundle_link(project, &norm, &expected_ext_sha, &bundle)?;
+        validate_dynamic_bundle_link(project, &norm, &expected_ext_sha, None, &bundle)?;
         manifest
             .add_artifact_from_file(workspace, &norm, ArtifactType::AnalysisResultJson)
             .map_err(|e| DaskError::Io(e.to_string()))?;
@@ -452,6 +510,65 @@ pub fn verify_and_register_dask_workflow_artifacts(
         (None, None)
     };
 
+    let (sap_model_rel, sap_model_sha) = if let Some(rel) = paths.sap2000_model_rel_path.as_deref()
+    {
+        let (norm, sha) = sha256_file_safe(workspace, rel, "sap2000_model")?;
+        manifest
+            .add_artifact_from_file(workspace, &norm, ArtifactType::ModelSdb)
+            .map_err(|e| DaskError::Io(e.to_string()))?;
+        (Some(norm), Some(sha))
+    } else {
+        (None, None)
+    };
+
+    let (sap_static_rel, sap_static_sha) = if let Some(rel) =
+        paths.sap2000_static_results_rel_path.as_deref()
+    {
+        let (norm, bundle): (String, StructuralResultBundle) =
+            load_workspace_json(workspace, rel, "sap2000_static_results")?;
+        let computed_sha = validate_static_bundle_link(project, &norm, &bundle)?;
+        if let (Some(model_sha), Some(source_id)) = (
+            sap_model_sha.as_deref(),
+            bundle.result_set.source.model_id.as_deref(),
+        ) {
+            if source_id != model_sha && source_id != expected_ext_sha {
+                return Err(DaskError::InvalidValue {
+                        entity: "sap2000_static_results",
+                        id: norm,
+                        field: "source.model_id".into(),
+                        reason: format!(
+                            "SAP2000 static bundle source model_id '{source_id}' does not match SAP2000 .sdb '{model_sha}'"
+                        ),
+                    });
+            }
+        }
+        manifest
+            .add_artifact_from_file(workspace, &norm, ArtifactType::AnalysisResultJson)
+            .map_err(|e| DaskError::Io(e.to_string()))?;
+        (Some(norm), Some(computed_sha))
+    } else {
+        (None, None)
+    };
+
+    let (sap_dyn_rel, sap_dyn_sha) =
+        if let Some(rel) = paths.sap2000_dynamic_results_rel_path.as_deref() {
+            let (norm, bundle): (String, StructuralDynamicResultBundle) =
+                load_workspace_json(workspace, rel, "sap2000_dynamic_results")?;
+            validate_dynamic_bundle_link(
+                project,
+                &norm,
+                &expected_ext_sha,
+                sap_model_sha.as_deref(),
+                &bundle,
+            )?;
+            manifest
+                .add_artifact_from_file(workspace, &norm, ArtifactType::AnalysisResultJson)
+                .map_err(|e| DaskError::Io(e.to_string()))?;
+            (Some(norm), Some(bundle.canonical_sha256))
+        } else {
+            (None, None)
+        };
+
     let (ver_rel, ver_sha) = if let Some(rel) = paths.verification_report_rel_path.as_deref() {
         let (norm, report): (String, StructuralVerificationReport) =
             load_workspace_json(workspace, rel, "verification_report")?;
@@ -459,8 +576,8 @@ pub fn verify_and_register_dask_workflow_artifacts(
             project,
             &norm,
             &expected_ext_sha,
-            static_sha.as_deref(),
-            dyn_sha.as_deref(),
+            static_sha.as_deref().or(sap_static_sha.as_deref()),
+            dyn_sha.as_deref().or(sap_dyn_sha.as_deref()),
             &report,
         )?;
         manifest
@@ -489,6 +606,12 @@ pub fn verify_and_register_dask_workflow_artifacts(
         rfem_static_results_canonical_sha256: static_sha,
         rfem_dynamic_results_rel_path: dyn_rel,
         rfem_dynamic_results_canonical_sha256: dyn_sha,
+        sap2000_model_rel_path: sap_model_rel,
+        sap2000_model_sha256: sap_model_sha,
+        sap2000_static_results_rel_path: sap_static_rel,
+        sap2000_static_results_canonical_sha256: sap_static_sha,
+        sap2000_dynamic_results_rel_path: sap_dyn_rel,
+        sap2000_dynamic_results_canonical_sha256: sap_dyn_sha,
         verification_report_rel_path: ver_rel,
         verification_report_sha256: ver_sha,
         manifest_canonical_hash: manifest.canonical_hash(),
@@ -663,7 +786,7 @@ pub fn verify_dask_cross_artifact_provenance(
             "rfem_dynamic_results",
         )
         .and_then(|(norm, db)| {
-            validate_dynamic_bundle_link(project, &norm, &bundle.extended_model_sha256, &db)?;
+            validate_dynamic_bundle_link(project, &norm, &bundle.extended_model_sha256, None, &db)?;
             Ok(db.canonical_sha256)
         }) {
             Ok(sha) if sha == expected => {
@@ -673,6 +796,71 @@ pub fn verify_dask_cross_artifact_provenance(
                 "RFEM dynamic results SHA-256 drifted: expected '{expected}' vs '{sha}'"
             )),
             Err(e) => failures.push(format!("RFEM dynamic results verification error: {e}")),
+        }
+    }
+
+    if let (Some(rel), Some(expected)) = (
+        bundle.sap2000_model_rel_path.as_deref(),
+        bundle.sap2000_model_sha256.as_deref(),
+    ) {
+        match sha256_file_safe(workspace, rel, "sap2000_model") {
+            Ok((_, sha)) if sha == expected => {
+                checks_passed.push("sap2000_model_sha256_verified".into());
+            }
+            Ok((_, sha)) => failures.push(format!(
+                "SAP2000 model '{rel}' SHA-256 drifted: expected '{expected}' vs '{sha}'"
+            )),
+            Err(e) => failures.push(format!("SAP2000 model verification error: {e}")),
+        }
+    }
+
+    if let (Some(rel), Some(expected)) = (
+        bundle.sap2000_static_results_rel_path.as_deref(),
+        bundle.sap2000_static_results_canonical_sha256.as_deref(),
+    ) {
+        match load_workspace_json::<StructuralResultBundle>(
+            workspace,
+            rel,
+            "sap2000_static_results",
+        )
+        .and_then(|(norm, sb)| validate_static_bundle_link(project, &norm, &sb))
+        {
+            Ok(sha) if sha == expected => {
+                checks_passed.push("sap2000_static_results_verified".into());
+            }
+            Ok(sha) => failures.push(format!(
+                "SAP2000 static results SHA-256 drifted: expected '{expected}' vs '{sha}'"
+            )),
+            Err(e) => failures.push(format!("SAP2000 static results verification error: {e}")),
+        }
+    }
+
+    if let (Some(rel), Some(expected)) = (
+        bundle.sap2000_dynamic_results_rel_path.as_deref(),
+        bundle.sap2000_dynamic_results_canonical_sha256.as_deref(),
+    ) {
+        match load_workspace_json::<StructuralDynamicResultBundle>(
+            workspace,
+            rel,
+            "sap2000_dynamic_results",
+        )
+        .and_then(|(norm, db)| {
+            validate_dynamic_bundle_link(
+                project,
+                &norm,
+                &bundle.extended_model_sha256,
+                bundle.sap2000_model_sha256.as_deref(),
+                &db,
+            )?;
+            Ok(db.canonical_sha256)
+        }) {
+            Ok(sha) if sha == expected => {
+                checks_passed.push("sap2000_dynamic_results_verified".into());
+            }
+            Ok(sha) => failures.push(format!(
+                "SAP2000 dynamic results SHA-256 drifted: expected '{expected}' vs '{sha}'"
+            )),
+            Err(e) => failures.push(format!("SAP2000 dynamic results verification error: {e}")),
         }
     }
 
@@ -690,8 +878,14 @@ pub fn verify_dask_cross_artifact_provenance(
                 project,
                 &norm,
                 &bundle.extended_model_sha256,
-                bundle.rfem_static_results_canonical_sha256.as_deref(),
-                bundle.rfem_dynamic_results_canonical_sha256.as_deref(),
+                bundle
+                    .rfem_static_results_canonical_sha256
+                    .as_deref()
+                    .or(bundle.sap2000_static_results_canonical_sha256.as_deref()),
+                bundle
+                    .rfem_dynamic_results_canonical_sha256
+                    .as_deref()
+                    .or(bundle.sap2000_dynamic_results_canonical_sha256.as_deref()),
                 &report,
             )?;
             Ok(report.report_sha256)
@@ -758,6 +952,7 @@ fn validate_dynamic_bundle_link(
     project: &Project,
     norm: &str,
     expected_ext_sha: &str,
+    alternate_model_sha: Option<&str>,
     bundle: &StructuralDynamicResultBundle,
 ) -> Result<(), DaskError> {
     let recomputed = bundle
@@ -801,13 +996,15 @@ fn validate_dynamic_bundle_link(
             ),
         });
     }
-    if bundle.model_sha256.as_deref() != Some(expected_ext_sha) {
+    let matches_model = bundle.model_sha256.as_deref() == Some(expected_ext_sha)
+        || (alternate_model_sha.is_some() && bundle.model_sha256.as_deref() == alternate_model_sha);
+    if !matches_model {
         return Err(DaskError::InvalidValue {
-            entity: "rfem_dynamic_results",
+            entity: "dynamic_results",
             id: norm.to_string(),
             field: "model_sha256".into(),
             reason: format!(
-                "dynamic bundle model_sha256 '{:?}' does not match model '{expected_ext_sha}'",
+                "dynamic bundle model_sha256 '{:?}' does not match model '{expected_ext_sha}' or solver model '{alternate_model_sha:?}'",
                 bundle.model_sha256
             ),
         });

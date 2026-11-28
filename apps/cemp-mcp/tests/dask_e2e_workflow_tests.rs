@@ -229,8 +229,8 @@ async fn h8_isolated_scratch_dask_e2e_workflows_a_through_e(
         .await?;
     let search_report: CapabilitiesSearchReport =
         serde_json::from_str(&search_res.content[0].as_text().unwrap().text)?;
-    assert_eq!(search_report.matched_tool_count, 6);
-    assert_eq!(search_report.total_catalog_tools, 84);
+    assert_eq!(search_report.matched_tool_count, 9);
+    assert_eq!(search_report.total_catalog_tools, 88);
 
     // Workflow A.1: Inspect & validate DASK model
     let inspect_res = client
@@ -495,7 +495,7 @@ async fn h8_dask_strict_schema_and_calibration_fail_closed_gates() {
 
     let client = H8TestClient.serve(client_transport).await.unwrap();
     let tools = client.list_tools(None).await.unwrap().tools;
-    assert_eq!(tools.len(), 9); // 3 always-loaded + 6 Dask tools
+    assert_eq!(tools.len(), 12); // 3 always-loaded + 6 Dask + 3 M11 cross-app tools
 
     // Unknown field rejected (-32602) on Dask tool
     let bad = client
@@ -556,4 +556,70 @@ async fn h8_dask_strict_schema_and_calibration_fail_closed_gates() {
     let _ = client.cancel().await;
     let _ = server_handle.await;
     let _ = fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn dask_concurrent_manifest_registration_preserves_all_updates() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let proj = cemp_project::Project::new("DASK-CONC", cemp_project::UnitSystemPreset::SiMmN);
+    proj.save_to_file(&ws.path().join("cemp_project.json"))
+        .unwrap();
+    cemp_project::ArtifactManifest::new(proj.id.clone(), proj.revision)
+        .save_atomically(&ws.path().join("manifest.json"))
+        .unwrap();
+
+    let json_a = minimal_synthetic_dask_json();
+    let json_b = json_a.replace("SYN-H8", "SYN-H8-B");
+
+    let ws_a = ws.path().to_path_buf();
+    let ws_b = ws.path().to_path_buf();
+
+    let fut_a = tokio::task::spawn_blocking(move || {
+        cemp_mcp::workflows::dask::handle_dask_convert_extended(
+            &ws_a,
+            &cemp_mcp::workflows::dask::DaskConvertExtendedParams {
+                model_file: None,
+                model_json: Some(json_a),
+                calibration_options_file: None,
+                calibration_options: None,
+                output_extended_model_file: Some("ext_a.json".into()),
+                output_entity_id_map_file: Some("map_a.json".into()),
+                include_inline_model: false,
+                register_manifest: true,
+            },
+        )
+    });
+    let fut_b = tokio::task::spawn_blocking(move || {
+        cemp_mcp::workflows::dask::handle_dask_convert_extended(
+            &ws_b,
+            &cemp_mcp::workflows::dask::DaskConvertExtendedParams {
+                model_file: None,
+                model_json: Some(json_b),
+                calibration_options_file: None,
+                calibration_options: None,
+                output_extended_model_file: Some("ext_b.json".into()),
+                output_entity_id_map_file: Some("map_b.json".into()),
+                include_inline_model: false,
+                register_manifest: true,
+            },
+        )
+    });
+
+    let (res_a, res_b) = tokio::join!(fut_a, fut_b);
+    res_a.unwrap().expect("concurrent reg A succeeds");
+    res_b.unwrap().expect("concurrent reg B succeeds");
+
+    let manifest = cemp_project::ArtifactManifest::load_from_file(&ws.path().join("manifest.json"))
+        .expect("reload manifest");
+    for expected in ["ext_a.json", "map_a.json", "ext_b.json", "map_b.json"] {
+        assert!(
+            manifest.artifacts.iter().any(|a| a.path == expected),
+            "concurrent registration dropped '{expected}': {:?}",
+            manifest
+                .artifacts
+                .iter()
+                .map(|a| &a.path)
+                .collect::<Vec<_>>()
+        );
+    }
 }

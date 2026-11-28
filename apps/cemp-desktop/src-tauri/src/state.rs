@@ -76,10 +76,8 @@ impl Default for DesktopSettings {
         Self {
             settings_version: 1,
             workspace_path: default_workspace_dir().to_string_lossy().to_string(),
-            profiles: McpProfile::ALL
-                .iter()
-                .map(|p| p.as_str().to_string())
-                .collect(),
+            // Focused startup toolset using Core discovery; saved settings preserve custom choices.
+            profiles: vec![McpProfile::Core.as_str().to_string()],
             transport_mode: TransportPreference::StreamableHttp,
             auto_port: false,
             http_port: 43120,
@@ -197,8 +195,12 @@ pub fn validate_profiles(raw: &[String]) -> Result<BTreeSet<McpProfile>, String>
     }
     let mut set = BTreeSet::new();
     for item in raw {
-        let parsed = McpProfile::parse(item)?;
-        set.insert(parsed);
+        if item.trim().eq_ignore_ascii_case("all") {
+            set.extend(McpProfile::ALL);
+        } else {
+            let parsed = McpProfile::parse(item)?;
+            set.insert(parsed);
+        }
     }
     Ok(set)
 }

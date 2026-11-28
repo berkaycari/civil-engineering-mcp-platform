@@ -273,10 +273,28 @@ struct Sap2000AnalysisLedgerSchema {
 pub struct Sap2000AnalysisLedger;
 
 impl Sap2000AnalysisLedger {
-    fn canonical_key(model_file: &str) -> String {
-        cemp_structural::normalize_sap2000_model_path(model_file)
+    fn canonical_key_in_workspace(workspace: Option<&std::path::Path>, model_file: &str) -> String {
+        let candidate = if let Some(ws) = workspace {
+            let trimmed = model_file.trim();
+            let p = std::path::Path::new(trimmed);
+            if p.is_relative() {
+                cemp_project::manifest::resolve_safe_workspace_path(ws, trimmed)
+                    .unwrap_or_else(|_| ws.join(trimmed))
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                trimmed.to_string()
+            }
+        } else {
+            model_file.to_string()
+        };
+        cemp_structural::normalize_sap2000_model_path(&candidate)
             .trim()
             .to_ascii_lowercase()
+    }
+
+    fn canonical_key(workspace: &std::path::Path, model_file: &str) -> String {
+        Self::canonical_key_in_workspace(Some(workspace), model_file)
     }
 
     fn read_and_update<F, R>(workspace: &std::path::Path, mut op: F) -> Result<R, String>
@@ -356,7 +374,7 @@ impl Sap2000AnalysisLedger {
         analysis_plan_hash: &str,
         sdb_sha256_before: Option<&str>,
     ) -> Result<(), String> {
-        let key = Self::canonical_key(model_file);
+        let key = Self::canonical_key(workspace, model_file);
         Self::read_and_update(workspace, |ledger, now_ms| {
             if let Some(existing) = ledger.operations.get(&key) {
                 if existing.unresolved {
@@ -396,7 +414,7 @@ impl Sap2000AnalysisLedger {
         sdb_sha256_after: Option<&str>,
         detail: &str,
     ) -> Result<(), String> {
-        let key = Self::canonical_key(model_file);
+        let key = Self::canonical_key(workspace, model_file);
         Self::read_and_update(workspace, |ledger, now_ms| {
             if let Some(rec) = ledger.operations.get_mut(&key) {
                 if rec.operation_id == operation_id {
@@ -420,8 +438,8 @@ impl Sap2000AnalysisLedger {
         sdb_sha256_current: Option<&str>,
         detail: &str,
     ) -> Result<Option<Sap2000AnalysisLedgerRecord>, String> {
-        let key = Self::canonical_key(model_file);
-        Self::read_and_update(workspace, |ledger, now_ms| {
+        let key = Self::canonical_key(workspace, model_file);
+        let rec = Self::read_and_update(workspace, |ledger, now_ms| {
             if let Some(rec) = ledger.operations.get_mut(&key) {
                 rec.unresolved = false;
                 rec.lifecycle_state = if reconciled_outcome.contains("COMPLETED") {
@@ -437,6 +455,184 @@ impl Sap2000AnalysisLedger {
                 return Ok(Some(rec.clone()));
             }
             Ok(None)
+        })?;
+        Self::clear_worker_reset_unresolved(workspace, Some(&key))?;
+        Ok(rec)
+    }
+
+    /// Fails closed if `model_file` has an unresolved operation in `sap2000_analysis_ledger.json`
+    /// or an unresolved worker-reset state targeting `model_file` or the worker slot.
+    pub fn ensure_no_unresolved(
+        workspace: &std::path::Path,
+        model_file: &str,
+    ) -> Result<(), String> {
+        let key = Self::canonical_key(workspace, model_file);
+        if let Some(existing) = Self::get_record(workspace, model_file)? {
+            if existing.unresolved {
+                return Err(format!(
+                    "RECONCILIATION_REQUIRED: Unresolved SAP2000 operation '{}' (state={:?}) exists for '{}'. Run cemp_sap2000_analysis_reconcile before any consequential work.",
+                    existing.operation_id, existing.lifecycle_state, existing.model_file
+                ));
+            }
+        }
+        let reset_state = Self::load_worker_reset_state(workspace)?;
+        if !reset_state.unresolved_operations.is_empty() {
+            return Err(format!(
+                "RECONCILIATION_REQUIRED: Unresolved SAP2000 worker operation(s) {:?} survived worker reset/restart. Run cemp_sap2000_analysis_reconcile for '{}' before continuing.",
+                reset_state.unresolved_operations, model_file
+            ));
+        }
+        let _ = key;
+        Ok(())
+    }
+
+    /// Lists all unresolved model records currently stored in `.cemp/sap2000_analysis_ledger.json`.
+    pub fn list_unresolved(
+        workspace: &std::path::Path,
+    ) -> Result<Vec<Sap2000AnalysisLedgerRecord>, String> {
+        let ledger_file = workspace.join(".cemp").join("sap2000_analysis_ledger.json");
+        if !ledger_file.exists() {
+            return Ok(Vec::new());
+        }
+        let contents = std::fs::read_to_string(&ledger_file).map_err(|e| {
+            format!(
+                "Failed to read SAP2000 analysis ledger '{}': {e}. Fail-closed.",
+                ledger_file.display()
+            )
+        })?;
+        let parsed: Sap2000AnalysisLedgerSchema = serde_json::from_str(&contents).map_err(|e| {
+            format!(
+                "SAP2000 analysis ledger '{}' is corrupted: {e}. Fail-closed.",
+                ledger_file.display()
+            )
+        })?;
+        let mut records: Vec<Sap2000AnalysisLedgerRecord> = parsed
+            .operations
+            .into_values()
+            .filter(|r| r.unresolved)
+            .collect();
+        records.sort_by(|a, b| a.model_file.cmp(&b.model_file));
+        Ok(records)
+    }
+
+    /// Records any in-flight/uncertain worker operation IDs preserved across reset/restart.
+    pub fn record_worker_reset_unresolved(
+        workspace: &std::path::Path,
+        operation_ids: &[String],
+    ) -> Result<(), String> {
+        if operation_ids.is_empty() {
+            return Ok(());
+        }
+        let ledger_dir = workspace.join(".cemp");
+        std::fs::create_dir_all(&ledger_dir).map_err(|e| e.to_string())?;
+        let lock_path = ledger_dir.join("sap2000_analysis_ledger.lock");
+        let _lock =
+            cemp_project::acquire_advisory_lock(&lock_path, std::time::Duration::from_secs(5))?;
+        let mut state = Self::load_worker_reset_state_unlocked(workspace)?;
+        for id in operation_ids {
+            if !id.trim().is_empty() && !state.unresolved_operations.contains(id) {
+                state.unresolved_operations.push(id.clone());
+            }
+        }
+        state.unresolved_operations.sort();
+        state.unresolved_operations.dedup();
+        let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
+        cemp_project::write_file_atomically(
+            &ledger_dir.join("sap2000_worker_recovery.json"),
+            &bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn worker_reset_unresolved_operations(
+        workspace: &std::path::Path,
+    ) -> Result<Vec<String>, String> {
+        Ok(Self::load_worker_reset_state(workspace)?.unresolved_operations)
+    }
+
+    fn clear_worker_reset_unresolved(
+        workspace: &std::path::Path,
+        _resolved_key: Option<&str>,
+    ) -> Result<(), String> {
+        let ledger_dir = workspace.join(".cemp");
+        let file = ledger_dir.join("sap2000_worker_recovery.json");
+        if !file.exists() {
+            return Ok(());
+        }
+        let lock_path = ledger_dir.join("sap2000_analysis_ledger.lock");
+        let _lock =
+            cemp_project::acquire_advisory_lock(&lock_path, std::time::Duration::from_secs(5))?;
+        let state = Sap2000WorkerRecoveryState {
+            unresolved_operations: Vec::new(),
+        };
+        let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
+        cemp_project::write_file_atomically(&file, &bytes).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn load_worker_reset_state(
+        workspace: &std::path::Path,
+    ) -> Result<Sap2000WorkerRecoveryState, String> {
+        let file = workspace.join(".cemp").join("sap2000_worker_recovery.json");
+        if !file.exists() {
+            return Ok(Sap2000WorkerRecoveryState::default());
+        }
+        let ledger_dir = workspace.join(".cemp");
+        let lock_path = ledger_dir.join("sap2000_analysis_ledger.lock");
+        let _lock =
+            cemp_project::acquire_advisory_lock(&lock_path, std::time::Duration::from_secs(5))?;
+        Self::load_worker_reset_state_unlocked(workspace)
+    }
+
+    fn load_worker_reset_state_unlocked(
+        workspace: &std::path::Path,
+    ) -> Result<Sap2000WorkerRecoveryState, String> {
+        let file = workspace.join(".cemp").join("sap2000_worker_recovery.json");
+        if !file.exists() {
+            return Ok(Sap2000WorkerRecoveryState::default());
+        }
+        let contents = std::fs::read_to_string(&file).map_err(|e| {
+            format!(
+                "Failed to read SAP2000 worker recovery state '{}': {e}. Fail-closed.",
+                file.display()
+            )
+        })?;
+        serde_json::from_str(&contents).map_err(|e| {
+            format!(
+                "SAP2000 worker recovery state '{}' is corrupted: {e}. Fail-closed.",
+                file.display()
+            )
+        })
+    }
+
+    /// Marks an interrupted/uncertain non-analysis operation (e.g., failed apply) on `model_file` as unresolved.
+    pub fn record_unresolved_external(
+        workspace: &std::path::Path,
+        model_file: &str,
+        operation_id: &str,
+        plan_hash: &str,
+        sdb_sha256_before: Option<&str>,
+        detail: &str,
+    ) -> Result<(), String> {
+        let key = Self::canonical_key(workspace, model_file);
+        Self::read_and_update(workspace, |ledger, now_ms| {
+            ledger.operations.insert(
+                key.clone(),
+                Sap2000AnalysisLedgerRecord {
+                    target_key: key.clone(),
+                    model_file: model_file.to_string(),
+                    operation_id: operation_id.to_string(),
+                    analysis_plan_hash: plan_hash.to_string(),
+                    sdb_sha256_before: sdb_sha256_before.map(ToString::to_string),
+                    sdb_sha256_after: None,
+                    lifecycle_state: cemp_structural::SolverLifecycleState::ReconciliationRequired,
+                    unresolved: true,
+                    detail: detail.to_string(),
+                    updated_at_epoch_ms: now_ms,
+                },
+            );
+            Ok(())
         })
     }
 
@@ -451,7 +647,13 @@ impl Sap2000AnalysisLedger {
         let contents = std::fs::read_to_string(&ledger_file).map_err(|e| e.to_string())?;
         let parsed: Sap2000AnalysisLedgerSchema =
             serde_json::from_str(&contents).map_err(|e| e.to_string())?;
-        let key = Self::canonical_key(model_file);
+        let key = Self::canonical_key(workspace, model_file);
         Ok(parsed.operations.get(&key).cloned())
     }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Sap2000WorkerRecoveryState {
+    #[serde(default)]
+    unresolved_operations: Vec<String>,
 }

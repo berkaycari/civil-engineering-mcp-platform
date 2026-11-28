@@ -1,6 +1,6 @@
 //! H8 DASK competition orchestration MCP tool workflows (`cemp_dask_*`).
 
-use crate::tools::{acquire_workbook_lock, load_project_and_manifest};
+use crate::tools::load_project_and_manifest;
 use cemp_dask::{
     apply_dask_calibration_update, build_dask_assembly_schedule, compare_dask_models,
     parse_and_convert_dask_file, parse_and_convert_dask_str, reconcile_dask_mass_and_stock,
@@ -11,6 +11,7 @@ use cemp_dask::{
     DaskMassReconciliationOptions, DaskModel, DaskRevisionComparisonReport,
     DaskWorkflowArtifactPaths,
 };
+use cemp_project::acquire_advisory_lock;
 use cemp_project::manifest::{resolve_safe_workspace_path, ArtifactType};
 use cemp_project::security::write_file_atomically;
 use cemp_structural::ExtendedStructuralModel;
@@ -18,6 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 fn load_dask_model_and_conversion(
     workspace: &Path,
@@ -253,9 +255,11 @@ pub fn handle_dask_convert_extended(
     }
 
     if params.register_manifest {
+        let lock_dir = workspace.join(".cemp");
+        fs::create_dir_all(&lock_dir).map_err(|e| e.to_string())?;
+        let _lock = acquire_advisory_lock(&lock_dir.join("manifest.lock"), Duration::from_secs(5))?;
         let (_project, maybe_manifest) = load_project_and_manifest(workspace)?;
         if let Some(mut manifest) = maybe_manifest {
-            let _lock = acquire_workbook_lock(&workspace.join("manifest.json"))?;
             if let Some(rel) = out_ext_rel.as_deref() {
                 manifest
                     .add_artifact_from_file(workspace, rel, ArtifactType::MetadataJson)
@@ -504,14 +508,6 @@ pub fn handle_dask_cross_artifact_verify(
     workspace: &Path,
     params: &DaskCrossArtifactVerifyParams,
 ) -> Result<DaskCrossArtifactVerifyToolReport, String> {
-    let (maybe_project, maybe_manifest) = load_project_and_manifest(workspace)?;
-    let project = maybe_project.ok_or_else(|| {
-        "cemp_project.json not found in workspace; initialize project first".to_string()
-    })?;
-    let mut manifest = maybe_manifest.ok_or_else(|| {
-        "manifest.json not found in workspace; initialize project first".to_string()
-    })?;
-
     let options = if let Some(rel) = params.calibration_options_file.as_deref() {
         let p = resolve_safe_workspace_path(workspace, rel).map_err(|e| e.to_string())?;
         let raw = fs::read_to_string(&p).map_err(|e| e.to_string())?;
@@ -520,7 +516,7 @@ pub fn handle_dask_cross_artifact_verify(
         DaskExtendedConversionOptions::default()
     };
 
-    let bundle = if params.register_artifacts {
+    let (project, manifest, bundle) = if params.register_artifacts {
         let paths = params
             .paths
             .as_ref()
@@ -529,7 +525,17 @@ pub fn handle_dask_cross_artifact_verify(
             .map_err(|e| e.to_string())?;
         let ext_res = cemp_dask::parse_and_convert_dask_to_extended_file(&dask_path, &options)
             .map_err(|e| e.to_string())?;
-        let _lock = acquire_workbook_lock(&workspace.join("manifest.json"))?;
+
+        let lock_dir = workspace.join(".cemp");
+        fs::create_dir_all(&lock_dir).map_err(|e| e.to_string())?;
+        let _lock = acquire_advisory_lock(&lock_dir.join("manifest.lock"), Duration::from_secs(5))?;
+        let (maybe_project, maybe_manifest) = load_project_and_manifest(workspace)?;
+        let project = maybe_project.ok_or_else(|| {
+            "cemp_project.json not found in workspace; initialize project first".to_string()
+        })?;
+        let mut manifest = maybe_manifest.ok_or_else(|| {
+            "manifest.json not found in workspace; initialize project first".to_string()
+        })?;
         let b = verify_and_register_dask_workflow_artifacts(
             workspace,
             &project,
@@ -539,16 +545,24 @@ pub fn handle_dask_cross_artifact_verify(
         )
         .map_err(|e| e.to_string())?;
         write_workspace_json_atomic(workspace, "manifest.json", &manifest)?;
-        b
+        (project, manifest, b)
     } else {
+        let (maybe_project, maybe_manifest) = load_project_and_manifest(workspace)?;
+        let project = maybe_project.ok_or_else(|| {
+            "cemp_project.json not found in workspace; initialize project first".to_string()
+        })?;
+        let manifest = maybe_manifest.ok_or_else(|| {
+            "manifest.json not found in workspace; initialize project first".to_string()
+        })?;
         let rel = params
             .bundle_file
             .as_deref()
             .ok_or_else(|| "'bundle_file' is required when register_artifacts=false".to_string())?;
         let p = resolve_safe_workspace_path(workspace, rel).map_err(|e| e.to_string())?;
         let raw = fs::read_to_string(&p).map_err(|e| e.to_string())?;
-        serde_json::from_str::<DaskCrossArtifactProvenanceBundle>(&raw)
-            .map_err(|e| format!("invalid provenance bundle JSON: {e}"))?
+        let b = serde_json::from_str::<DaskCrossArtifactProvenanceBundle>(&raw)
+            .map_err(|e| format!("invalid provenance bundle JSON: {e}"))?;
+        (project, manifest, b)
     };
 
     let verification_report =

@@ -80,6 +80,14 @@ pub struct IntegrationInventoryItem {
     pub runtime_available: bool,
     pub runtime_details: String,
     pub connected_and_operational: bool,
+    #[serde(default)]
+    pub installation_status: String,
+    #[serde(default)]
+    pub connectivity_status: String,
+    #[serde(default)]
+    pub capability_status: String,
+    #[serde(default)]
+    pub capability_notes: Vec<String>,
     pub configuration_required: bool,
     pub configuration_requirements: Vec<String>,
     pub status_code: String,
@@ -398,6 +406,24 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             .ok()
             .is_some_and(|v| !v.trim().is_empty());
 
+    let rfem_grpc_reachable = if is_windows && sys.rfem_installed {
+        std::net::TcpStream::connect_timeout(
+            &"127.0.0.1:9000".parse().unwrap(),
+            std::time::Duration::from_millis(120),
+        )
+        .is_ok()
+    } else {
+        false
+    };
+
+    let pmxml_xsd_found = extract_detected_path(sys.primavera_details.as_deref())
+        .and_then(|exe_path| {
+            std::path::Path::new(&exe_path)
+                .parent()
+                .map(Path::to_path_buf)
+        })
+        .is_some_and(|dir| has_any_xsd_file(&dir));
+
     let mut integrations = Vec::new();
 
     // 1. Autodesk AutoCAD
@@ -445,6 +471,35 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             )
         };
 
+        let install_st = if !is_windows {
+            "UNSUPPORTED_OS"
+        } else if sys.autocad_installed {
+            "INSTALLED"
+        } else {
+            "NOT_INSTALLED"
+        };
+        let connect_st = if connected {
+            "CONNECTED"
+        } else if is_windows && sys.autocad_installed && worker_ok {
+            "NOT_CONNECTED"
+        } else {
+            "UNAVAILABLE"
+        };
+        let cap_st = if connected {
+            "FULL"
+        } else if is_windows && sys.autocad_installed && worker_ok {
+            "PARTIAL"
+        } else {
+            "UNAVAILABLE"
+        };
+        let cap_notes = vec![if connected {
+            "Interactive AutoCAD COM session attached and operational.".to_string()
+        } else if is_windows && sys.autocad_installed && worker_ok {
+            "Installed + worker ready; acoreconsole headless supported, interactive attach requires running AutoCAD session with CEMP.AutoCad.bundle.".to_string()
+        } else {
+            "Use Headless DXF engine for non-COM drawing inspection and edits.".to_string()
+        }];
+
         integrations.push(IntegrationInventoryItem {
             id: "autocad".to_string(),
             name: "Autodesk AutoCAD".to_string(),
@@ -467,6 +522,10 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
                 ".NET Runtime not detected".to_string()
             },
             connected_and_operational: connected,
+            installation_status: install_st.to_string(),
+            connectivity_status: connect_st.to_string(),
+            capability_status: cap_st.to_string(),
+            capability_notes: cap_notes,
             configuration_required: config_req,
             configuration_requirements: vec![
                 "Licensed Autodesk AutoCAD on Windows".to_string(),
@@ -483,6 +542,12 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
     {
         let worker_ok = rfem_script.is_some();
         let runtime_ok = rfem_python.is_some();
+        let connected = is_windows
+            && sys.rfem_installed
+            && worker_ok
+            && runtime_ok
+            && rfem_api_key_present
+            && rfem_grpc_reachable;
         let (status_code, config_req, explanation) = if !is_windows {
             (
                 "UNSUPPORTED_OS",
@@ -515,12 +580,44 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
                 true,
                 "RFEM 6 and worker are available; launch RFEM 6 with gRPC API enabled and configure CEMP_RFEM_API_KEY / Dlubal API key.".to_string(),
             )
-        } else {
+        } else if !rfem_grpc_reachable {
             (
                 "AVAILABLE_NOT_CONNECTED",
-                false,
-                "RFEM 6, worker, Python runtime, and API key are configured. Use cemp_rfem_health to verify live gRPC port 9000 connectivity.".to_string(),
+                true,
+                "RFEM 6, worker, Python runtime, and API key are configured, but localhost:9000 gRPC endpoint is not currently listening.".to_string(),
             )
+        } else {
+            (
+                "OPERATIONAL",
+                false,
+                "RFEM 6 gRPC port 9000 reachable with worker, Python runtime, and API key configured.".to_string(),
+            )
+        };
+
+        let install_st = if !is_windows {
+            "UNSUPPORTED_OS"
+        } else if sys.rfem_installed {
+            "INSTALLED"
+        } else {
+            "NOT_INSTALLED"
+        };
+        let connect_st = if connected {
+            "CONNECTED"
+        } else if is_windows && sys.rfem_installed {
+            "NOT_CONNECTED"
+        } else {
+            "UNAVAILABLE"
+        };
+        let cap_st = if connected {
+            "FULL"
+        } else if is_windows && sys.rfem_installed && worker_ok && runtime_ok {
+            if rfem_api_key_present {
+                "PARTIAL"
+            } else {
+                "BLOCKED"
+            }
+        } else {
+            "UNAVAILABLE"
         };
 
         integrations.push(IntegrationInventoryItem {
@@ -543,7 +640,11 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
                 .as_ref()
                 .map(|p| format!("RFEM Python at {}", p.display()))
                 .unwrap_or_else(|| "RFEM Python interpreter not detected".to_string()),
-            connected_and_operational: false,
+            connected_and_operational: connected,
+            installation_status: install_st.to_string(),
+            connectivity_status: connect_st.to_string(),
+            capability_status: cap_st.to_string(),
+            capability_notes: vec![explanation.clone()],
             configuration_required: config_req,
             configuration_requirements: vec![
                 "Licensed Dlubal RFEM 6 with gRPC API enabled on 127.0.0.1:9000".to_string(),
@@ -592,6 +693,28 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             )
         };
 
+        let install_st = if !is_windows {
+            "UNSUPPORTED_OS"
+        } else if sys.sap2000_installed {
+            "INSTALLED"
+        } else {
+            "NOT_INSTALLED"
+        };
+        let ready_on_demand =
+            is_windows && sys.sap2000_installed && worker_ok && sys.dotnet_runtime_installed;
+        let connect_st = if ready_on_demand {
+            "ON_DEMAND_STA_COM"
+        } else {
+            "UNAVAILABLE"
+        };
+        let cap_st = if ready_on_demand {
+            "FULL"
+        } else if worker_ok && sys.dotnet_runtime_installed {
+            "MOCK_ONLY"
+        } else {
+            "UNAVAILABLE"
+        };
+
         integrations.push(IntegrationInventoryItem {
             id: "sap2000".to_string(),
             name: "CSI SAP2000".to_string(),
@@ -614,6 +737,10 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
                 ".NET Runtime not detected".to_string()
             },
             connected_and_operational: false,
+            installation_status: install_st.to_string(),
+            connectivity_status: connect_st.to_string(),
+            capability_status: cap_st.to_string(),
+            capability_notes: vec![explanation.clone()],
             configuration_required: config_req,
             configuration_requirements: vec![
                 "Licensed CSI SAP2000 on Windows with SAP2000v1.dll OAPI".to_string(),
@@ -653,6 +780,14 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             runtime_available: true,
             runtime_details: "Native Rust OOXML engine active".to_string(),
             connected_and_operational: true,
+            installation_status: if sys.excel_installed { "INSTALLED" } else { "BUILTIN_ONLY" }.to_string(),
+            connectivity_status: if is_windows && sys.excel_installed { "COM_AVAILABLE" } else { "BUILTIN" }.to_string(),
+            capability_status: if is_windows && sys.excel_installed { "FULL" } else { "PARTIAL" }.to_string(),
+            capability_notes: vec![if is_windows && sys.excel_installed {
+                "Headless OOXML patching + Windows Microsoft Excel COM formula recalculation available.".to_string()
+            } else {
+                "Headless OOXML read/patch ready; live Excel COM formula recalculation unavailable.".to_string()
+            }],
             configuration_required: false,
             configuration_requirements: vec![
                 "Optional: Microsoft Excel on Windows for live formula recalculation".to_string(),
@@ -690,6 +825,26 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             runtime_available: true,
             runtime_details: "Native Rust CPM & XER/PMXML engine active".to_string(),
             connected_and_operational: true,
+            installation_status: if sys.primavera_installed {
+                "INSTALLED"
+            } else {
+                "BUILTIN_ONLY"
+            }
+            .to_string(),
+            connectivity_status: if sys.primavera_installed {
+                "APP_DETECTED_BUILTIN_PARSER"
+            } else {
+                "BUILTIN"
+            }
+            .to_string(),
+            capability_status: if pmxml_xsd_found { "FULL" } else { "PARTIAL" }.to_string(),
+            capability_notes: vec![if pmxml_xsd_found {
+                "Rust CPM/XER/PMXML engine + local Primavera P6 XSD schema detected.".to_string()
+            } else if sys.primavera_installed {
+                "Rust CPM & XER/PMXML export/import ready; official PMXML .xsd schema not found locally and P6 DB import is not automated.".to_string()
+            } else {
+                "Rust CPM & XER/PMXML export/import ready without desktop P6; official PMXML .xsd schema not available locally.".to_string()
+            }],
             configuration_required: false,
             configuration_requirements: vec![
                 "Optional: Oracle Primavera P6 Professional on Windows for GUI import".to_string(),
@@ -718,6 +873,10 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             runtime_available: true,
             runtime_details: "Native Rust geometry & DXF engine active".to_string(),
             connected_and_operational: true,
+            installation_status: "BUILTIN".to_string(),
+            connectivity_status: "BUILTIN".to_string(),
+            capability_status: "FULL".to_string(),
+            capability_notes: vec!["Headless DXF geometry engine operational.".to_string()],
             configuration_required: false,
             configuration_requirements: Vec::new(),
             status_code: "OPERATIONAL".to_string(),
@@ -771,6 +930,15 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             runtime_available: py_runtime.available,
             runtime_details: py_diag_summary,
             connected_and_operational: operational,
+            installation_status: if py_runtime.selected_interpreter.is_some() {
+                "INSTALLED"
+            } else {
+                "NOT_INSTALLED"
+            }
+            .to_string(),
+            connectivity_status: if operational { "READY" } else { "UNAVAILABLE" }.to_string(),
+            capability_status: if operational { "FULL" } else { "UNAVAILABLE" }.to_string(),
+            capability_notes: vec![explanation.clone()],
             configuration_required: !operational,
             configuration_requirements: vec![format!(
                 "Python interpreter ({}) and CEMP Python worker files",
@@ -800,6 +968,10 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             runtime_available: true,
             runtime_details: "Native Rust structural verification & DASK workflow engines active".to_string(),
             connected_and_operational: true,
+            installation_status: "BUILTIN".to_string(),
+            connectivity_status: "BUILTIN".to_string(),
+            capability_status: "FULL".to_string(),
+            capability_notes: vec!["Deterministic structural verification CHK-01..CHK-16 and DASK provenance operational.".to_string()],
             configuration_required: false,
             configuration_requirements: Vec::new(),
             status_code: "OPERATIONAL".to_string(),
@@ -830,4 +1002,24 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
         available_workers_count,
         integrations,
     }
+}
+
+fn has_any_xsd_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("xsd"))
+        {
+            return true;
+        }
+        if p.is_dir() && has_any_xsd_file(&p) {
+            return true;
+        }
+    }
+    false
 }
