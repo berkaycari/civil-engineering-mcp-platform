@@ -1249,6 +1249,7 @@ fn check_connectivity(
         }
     }
 
+    let mut coupling_adj: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     if let Some(extended) = ext {
         for surface in &extended.surfaces {
             let n = surface.boundary_node_ids.len();
@@ -1277,6 +1278,30 @@ fn check_connectivity(
                     adj.entry(surf_anchor).or_default().insert(op_anchor);
                     adj.entry(op_anchor).or_default().insert(surf_anchor);
                 }
+            }
+        }
+        for link in &extended.links {
+            adj.entry(link.node_i).or_default().insert(link.node_j);
+            adj.entry(link.node_j).or_default().insert(link.node_i);
+            coupling_adj
+                .entry(link.node_i)
+                .or_default()
+                .insert(link.node_j);
+            coupling_adj
+                .entry(link.node_j)
+                .or_default()
+                .insert(link.node_i);
+            connected_nodes.insert(link.node_i);
+            connected_nodes.insert(link.node_j);
+        }
+        for group in &extended.rigid_body_node_groups {
+            for pair in group.windows(2) {
+                adj.entry(pair[0]).or_default().insert(pair[1]);
+                adj.entry(pair[1]).or_default().insert(pair[0]);
+                coupling_adj.entry(pair[0]).or_default().insert(pair[1]);
+                coupling_adj.entry(pair[1]).or_default().insert(pair[0]);
+                connected_nodes.insert(pair[0]);
+                connected_nodes.insert(pair[1]);
             }
         }
     }
@@ -1308,6 +1333,19 @@ fn check_connectivity(
                 Some(format!("{} nodes", comp.len())),
             ));
         }
+    }
+
+    let continuity_gaps =
+        detect_column_story_continuity_gaps(model, ext, node_map, line_map, &coupling_adj);
+    for (member_id, z_lvl_m, reason) in &continuity_gaps {
+        issues.push(format!(
+            "Column/vertical member {member_id} bypasses story elevation z={z_lvl_m:.4} m ({reason})"
+        ));
+        entities.push(VerificationEntityRef::new(
+            "member",
+            Some(member_id.to_string()),
+            Some(format!("story_continuity_gap_z={z_lvl_m:.4}m")),
+        ));
     }
 
     if !issues.is_empty() {
@@ -1344,6 +1382,282 @@ fn check_connectivity(
         "All nodes are uniquely located and form a single connected structural graph with non-zero member lengths.",
         false,
     )
+}
+
+/// Identifies vertical/column members that pass through an active intermediate story
+/// elevation (or meet an upper/intermediate story elevation beside framing) without
+/// sharing a node or link/rigid-body constraint with any story beam, floor surface,
+/// or diaphragm group at that elevation.
+pub fn find_column_story_continuity_gaps(
+    model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
+    node_map: &BTreeMap<u32, &crate::StructuralNode>,
+    line_map: &BTreeMap<u32, &crate::StructuralLine>,
+    coupling_adj: &BTreeMap<u32, BTreeSet<u32>>,
+) -> Vec<(u32, f64, String)> {
+    let min_model_z = model
+        .nodes
+        .iter()
+        .map(|n| n.z.value())
+        .filter(|z| z.is_finite())
+        .fold(f64::INFINITY, f64::min);
+    if !min_model_z.is_finite() {
+        return Vec::new();
+    }
+
+    struct RawStoryEntry {
+        z_m: f64,
+        node_ids: Vec<u32>,
+        diaph_box: Option<[f64; 4]>, // [min_x, max_x, min_y, max_y]
+    }
+
+    let mut raw_stories: Vec<RawStoryEntry> = Vec::new();
+    for member in &model.members {
+        if member.member_type != crate::MemberType::Beam {
+            continue;
+        }
+        let Some(line) = line_map.get(&member.line_id) else {
+            continue;
+        };
+        let mut z_min = f64::INFINITY;
+        let mut z_max = f64::NEG_INFINITY;
+        let mut x_min = f64::INFINITY;
+        let mut x_max = f64::NEG_INFINITY;
+        let mut y_min = f64::INFINITY;
+        let mut y_max = f64::NEG_INFINITY;
+        let mut valid_n = 0usize;
+        for &nid in &line.node_ids {
+            if let Some(n) = node_map.get(&nid) {
+                z_min = z_min.min(n.z.value());
+                z_max = z_max.max(n.z.value());
+                x_min = x_min.min(n.x.value());
+                x_max = x_max.max(n.x.value());
+                y_min = y_min.min(n.y.value());
+                y_max = y_max.max(n.y.value());
+                valid_n += 1;
+            }
+        }
+        if valid_n < 2 {
+            continue;
+        }
+        let horiz_len = ((x_max - x_min).powi(2) + (y_max - y_min).powi(2)).sqrt();
+        let z_mid = 0.5 * (z_min + z_max);
+        if (z_max - z_min) <= 2.0e-3 && horiz_len > 5.0e-3 && z_mid > min_model_z + 2.0e-3 {
+            raw_stories.push(RawStoryEntry {
+                z_m: z_mid,
+                node_ids: line.node_ids.clone(),
+                diaph_box: None,
+            });
+        }
+    }
+
+    if let Some(extended) = ext {
+        for surface in &extended.surfaces {
+            if !matches!(
+                surface.classification,
+                crate::StructuralSurfaceClassification::FloorPlate
+                    | crate::StructuralSurfaceClassification::RoofSlab
+            ) {
+                continue;
+            }
+            let mut z_min = f64::INFINITY;
+            let mut z_max = f64::NEG_INFINITY;
+            let mut valid_n = 0usize;
+            for &nid in &surface.boundary_node_ids {
+                if let Some(n) = node_map.get(&nid) {
+                    z_min = z_min.min(n.z.value());
+                    z_max = z_max.max(n.z.value());
+                    valid_n += 1;
+                }
+            }
+            if valid_n >= 3 {
+                let z_mid = 0.5 * (z_min + z_max);
+                if (z_max - z_min) <= 2.0e-3 && z_mid > min_model_z + 2.0e-3 {
+                    raw_stories.push(RawStoryEntry {
+                        z_m: z_mid,
+                        node_ids: surface.boundary_node_ids.clone(),
+                        diaph_box: None,
+                    });
+                }
+            }
+        }
+
+        for dg in &extended.diaphragm_groups {
+            if !dg.axis.eq_ignore_ascii_case("Z") {
+                continue;
+            }
+            let mut z_sum = 0.0;
+            let mut z_min = f64::INFINITY;
+            let mut z_max = f64::NEG_INFINITY;
+            let mut x_min = f64::INFINITY;
+            let mut x_max = f64::NEG_INFINITY;
+            let mut y_min = f64::INFINITY;
+            let mut y_max = f64::NEG_INFINITY;
+            let mut count = 0usize;
+            for &nid in &dg.node_ids {
+                if let Some(n) = node_map.get(&nid) {
+                    z_sum += n.z.value();
+                    z_min = z_min.min(n.z.value());
+                    z_max = z_max.max(n.z.value());
+                    x_min = x_min.min(n.x.value());
+                    x_max = x_max.max(n.x.value());
+                    y_min = y_min.min(n.y.value());
+                    y_max = y_max.max(n.y.value());
+                    count += 1;
+                }
+            }
+            if count >= 2 {
+                let z_mean = z_sum / (count as f64);
+                if (z_max - z_min) <= 5.0e-3 && z_mean > min_model_z + 2.0e-3 {
+                    raw_stories.push(RawStoryEntry {
+                        z_m: z_mean,
+                        node_ids: dg.node_ids.clone(),
+                        diaph_box: Some([x_min, x_max, y_min, y_max]),
+                    });
+                }
+            }
+        }
+    }
+
+    if raw_stories.is_empty() {
+        return Vec::new();
+    }
+
+    raw_stories.sort_by(|a, b| a.z_m.total_cmp(&b.z_m));
+    struct StoryCluster {
+        z_m: f64,
+        framing_nodes: BTreeSet<u32>,
+        connected_nodes: BTreeSet<u32>,
+        framing_xy: Vec<[f64; 2]>,
+        diaph_boxes: Vec<[f64; 4]>,
+    }
+    let mut clusters: Vec<StoryCluster> = Vec::new();
+    for entry in raw_stories {
+        if let Some(last) = clusters
+            .last_mut()
+            .filter(|c| (entry.z_m - c.z_m).abs() <= 2.0e-3)
+        {
+            last.framing_nodes.extend(entry.node_ids);
+            if let Some(b) = entry.diaph_box {
+                last.diaph_boxes.push(b);
+            }
+        } else {
+            clusters.push(StoryCluster {
+                z_m: entry.z_m,
+                framing_nodes: entry.node_ids.into_iter().collect(),
+                connected_nodes: BTreeSet::new(),
+                framing_xy: Vec::new(),
+                diaph_boxes: entry.diaph_box.into_iter().collect(),
+            });
+        }
+    }
+
+    for cluster in &mut clusters {
+        let mut queue: VecDeque<u32> = VecDeque::new();
+        for &nid in &cluster.framing_nodes {
+            if cluster.connected_nodes.insert(nid) {
+                queue.push_back(nid);
+            }
+            if let Some(n) = node_map.get(&nid) {
+                cluster.framing_xy.push([n.x.value(), n.y.value()]);
+            }
+        }
+        while let Some(u) = queue.pop_front() {
+            if let Some(neighbors) = coupling_adj.get(&u) {
+                for &v in neighbors {
+                    if cluster.connected_nodes.insert(v) {
+                        queue.push_back(v);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut gaps = Vec::new();
+    for member in &model.members {
+        let Some(line) = line_map.get(&member.line_id) else {
+            continue;
+        };
+        let mut z_bot = f64::INFINITY;
+        let mut z_top = f64::NEG_INFINITY;
+        let mut x_min = f64::INFINITY;
+        let mut x_max = f64::NEG_INFINITY;
+        let mut y_min = f64::INFINITY;
+        let mut y_max = f64::NEG_INFINITY;
+        let mut valid_n = 0usize;
+        for &nid in &line.node_ids {
+            if let Some(n) = node_map.get(&nid) {
+                z_bot = z_bot.min(n.z.value());
+                z_top = z_top.max(n.z.value());
+                x_min = x_min.min(n.x.value());
+                x_max = x_max.max(n.x.value());
+                y_min = y_min.min(n.y.value());
+                y_max = y_max.max(n.y.value());
+                valid_n += 1;
+            }
+        }
+        if valid_n < 2 {
+            continue;
+        }
+        let horiz_span = ((x_max - x_min).powi(2) + (y_max - y_min).powi(2)).sqrt();
+        let is_column_or_vertical = member.member_type == crate::MemberType::Column
+            || (horiz_span <= 5.0e-3 && (z_top - z_bot) > 1.0e-2);
+        if !is_column_or_vertical {
+            continue;
+        }
+        let cx = 0.5 * (x_min + x_max);
+        let cy = 0.5 * (y_min + y_max);
+
+        for cluster in &clusters {
+            let is_interior = cluster.z_m > z_bot + 2.0e-3 && cluster.z_m < z_top - 2.0e-3;
+            let is_endpoint =
+                (cluster.z_m - z_bot).abs() <= 2.0e-3 || (cluster.z_m - z_top).abs() <= 2.0e-3;
+            if !is_interior && !is_endpoint {
+                continue;
+            }
+            let near_xy_tol = if is_interior { 0.050 } else { 0.025 };
+            let near_framing_xy = cluster
+                .framing_xy
+                .iter()
+                .any(|p| ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt() <= near_xy_tol);
+            let inside_diaphragm_box = is_interior
+                && cluster.diaph_boxes.iter().any(|b| {
+                    cx >= b[0] - 0.025
+                        && cx <= b[1] + 0.025
+                        && cy >= b[2] - 0.025
+                        && cy <= b[3] + 0.025
+                });
+            if !near_framing_xy && !inside_diaphragm_box {
+                continue;
+            }
+
+            let has_connected_node_at_story = line.node_ids.iter().any(|nid| {
+                node_map.get(nid).is_some_and(|n| {
+                    (n.z.value() - cluster.z_m).abs() <= 5.0e-3
+                        && cluster.connected_nodes.contains(nid)
+                })
+            });
+            if !has_connected_node_at_story {
+                let reason = if is_interior {
+                    "unsplit or unlinked at intermediate story elevation"
+                } else {
+                    "column endpoint near story framing shares no node or link"
+                };
+                gaps.push((member.id, cluster.z_m, reason.to_string()));
+            }
+        }
+    }
+    gaps
+}
+
+fn detect_column_story_continuity_gaps(
+    model: &StructuralModel,
+    ext: Option<&ExtendedStructuralModel>,
+    node_map: &BTreeMap<u32, &crate::StructuralNode>,
+    line_map: &BTreeMap<u32, &crate::StructuralLine>,
+    coupling_adj: &BTreeMap<u32, BTreeSet<u32>>,
+) -> Vec<(u32, f64, String)> {
+    find_column_story_continuity_gaps(model, ext, node_map, line_map, coupling_adj)
 }
 
 fn connected_components(adj: &BTreeMap<u32, BTreeSet<u32>>) -> Vec<BTreeSet<u32>> {

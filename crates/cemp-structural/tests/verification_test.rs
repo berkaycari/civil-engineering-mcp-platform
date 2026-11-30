@@ -1015,3 +1015,253 @@ fn test_generic_dask_compatible_multi_finding_diagnostics_without_silent_discard
     assert!(!rep.promotion.promoted_to_engineering_checked);
     assert_eq!(rep.promotion.gate_status, GateStatus::Failed);
 }
+
+#[test]
+fn test_column_story_continuity_gap_fails_chk02_and_passes_when_linked() {
+    use cemp_structural::{
+        verify_extended_structural_engineering, ExtendedStructuralModel, StructuralLine,
+        StructuralLinearLinkProperty, StructuralLinkElement,
+    };
+
+    // Column 1 spans z = 0..0.20 m unsplit while Beam 3 at z = 0.10 m stops 6 mm away in Y.
+    let mut base = portal_frame_model();
+    base.nodes = vec![
+        StructuralNode {
+            id: 1,
+            x: Length::meters(0.0),
+            y: Length::meters(0.0),
+            z: Length::meters(0.0),
+            support_id: Some(1),
+            comment: None,
+        },
+        StructuralNode {
+            id: 2,
+            x: Length::meters(0.0),
+            y: Length::meters(0.0),
+            z: Length::meters(0.20),
+            support_id: None,
+            comment: None,
+        },
+        StructuralNode {
+            id: 3,
+            x: Length::meters(0.20),
+            y: Length::meters(0.0),
+            z: Length::meters(0.0),
+            support_id: Some(1),
+            comment: None,
+        },
+        StructuralNode {
+            id: 4,
+            x: Length::meters(0.20),
+            y: Length::meters(0.0),
+            z: Length::meters(0.10),
+            support_id: None,
+            comment: None,
+        },
+        StructuralNode {
+            id: 5,
+            x: Length::meters(0.20),
+            y: Length::meters(0.0),
+            z: Length::meters(0.20),
+            support_id: None,
+            comment: None,
+        },
+        StructuralNode {
+            id: 6,
+            x: Length::meters(0.0),
+            y: Length::meters(-0.006),
+            z: Length::meters(0.10),
+            support_id: None,
+            comment: None,
+        },
+        StructuralNode {
+            id: 7,
+            x: Length::meters(0.20),
+            y: Length::meters(-0.006),
+            z: Length::meters(0.10),
+            support_id: None,
+            comment: None,
+        },
+    ];
+    base.lines = vec![
+        StructuralLine {
+            id: 1,
+            line_type: LineType::Line,
+            node_ids: vec![1, 2],
+            comment: None,
+        },
+        StructuralLine {
+            id: 2,
+            line_type: LineType::Line,
+            node_ids: vec![3, 4],
+            comment: None,
+        },
+        StructuralLine {
+            id: 3,
+            line_type: LineType::Line,
+            node_ids: vec![4, 5],
+            comment: None,
+        },
+        StructuralLine {
+            id: 4,
+            line_type: LineType::Line,
+            node_ids: vec![2, 5],
+            comment: None,
+        },
+        StructuralLine {
+            id: 5,
+            line_type: LineType::Line,
+            node_ids: vec![6, 7],
+            comment: None,
+        },
+    ];
+    base.members = vec![
+        StructuralMember {
+            id: 1,
+            line_id: 1,
+            member_type: MemberType::Column,
+            section_id: 1,
+            start_hinge_id: None,
+            end_hinge_id: None,
+            rotation_angle_rad: Angle::radians(0.0),
+            comment: None,
+        },
+        StructuralMember {
+            id: 2,
+            line_id: 2,
+            member_type: MemberType::Column,
+            section_id: 1,
+            start_hinge_id: None,
+            end_hinge_id: None,
+            rotation_angle_rad: Angle::radians(0.0),
+            comment: None,
+        },
+        StructuralMember {
+            id: 3,
+            line_id: 3,
+            member_type: MemberType::Column,
+            section_id: 1,
+            start_hinge_id: None,
+            end_hinge_id: None,
+            rotation_angle_rad: Angle::radians(0.0),
+            comment: None,
+        },
+        StructuralMember {
+            id: 4,
+            line_id: 4,
+            member_type: MemberType::Beam,
+            section_id: 1,
+            start_hinge_id: None,
+            end_hinge_id: None,
+            rotation_angle_rad: Angle::radians(0.0),
+            comment: None,
+        },
+        StructuralMember {
+            id: 5,
+            line_id: 5,
+            member_type: MemberType::Beam,
+            section_id: 1,
+            start_hinge_id: None,
+            end_hinge_id: None,
+            rotation_angle_rad: Angle::radians(0.0),
+            comment: None,
+        },
+    ];
+    base.nodal_supports = vec![StructuralNodalSupport {
+        id: 1,
+        node_ids: vec![1, 3],
+        translation_x: TranslationalDofBehavior::Fixed,
+        translation_y: TranslationalDofBehavior::Fixed,
+        translation_z: TranslationalDofBehavior::Fixed,
+        rotation_x: RotationalDofBehavior::Fixed,
+        rotation_y: RotationalDofBehavior::Fixed,
+        rotation_z: RotationalDofBehavior::Fixed,
+        comment: None,
+    }];
+    base.nodal_forces = vec![StructuralNodalForce {
+        id: 1,
+        load_case_id: 1,
+        node_id: 2,
+        fx: Force::newtons(10.0),
+        fy: Force::newtons(0.0),
+        fz: Force::newtons(0.0),
+        comment: None,
+    }];
+
+    let mut ext = ExtendedStructuralModel::from_base(base);
+    ext.link_properties.push(StructuralLinearLinkProperty {
+        id: 1,
+        name: "GLUE_6MM".into(),
+        dof_active: [true; 6],
+        dof_fixed: [false; 6],
+        stiffness_si: [1.0e8, 1.0e8, 1.0e8, 25.0, 25.0, 25.0],
+        damping_si: [0.0; 6],
+        dj2_m: 0.0,
+        dj3_m: 0.0,
+        ke_coupled: false,
+        ce_coupled: false,
+        comment: None,
+    });
+    // Node 7 is linked to Node 4 at z=0.10, while Column 1 (Node 1 -> Node 2) bypasses z=0.10 completely!
+    ext.links.push(StructuralLinkElement {
+        id: 1,
+        name: "LK_COL2_BEAM".into(),
+        node_i: 4,
+        node_j: 7,
+        property_id: 1,
+        local_axis_angle_deg: 0.0,
+        comment: None,
+    });
+
+    let ctx = VerificationEvidenceContext::default();
+    let rep_unsplit = verify_extended_structural_engineering(&ext, None, &ctx);
+    let chk02 = rep_unsplit
+        .checks
+        .iter()
+        .find(|c| c.check_id == "CHK-02-CONNECTIVITY")
+        .unwrap();
+    assert_eq!(chk02.status, CheckStatus::Fail);
+    assert!(chk02.message.contains("bypasses story elevation"));
+
+    // Split Column 1 at z=0.10 (Node 8) and add glue link Node 8 <-> Node 6
+    ext.base.nodes.push(StructuralNode {
+        id: 8,
+        x: Length::meters(0.0),
+        y: Length::meters(0.0),
+        z: Length::meters(0.10),
+        support_id: None,
+        comment: None,
+    });
+    ext.base.lines[0].node_ids = vec![1, 8];
+    ext.base.lines.push(StructuralLine {
+        id: 6,
+        line_type: LineType::Line,
+        node_ids: vec![8, 2],
+        comment: None,
+    });
+    ext.base.members.push(StructuralMember {
+        id: 6,
+        line_id: 6,
+        member_type: MemberType::Column,
+        section_id: 1,
+        start_hinge_id: None,
+        end_hinge_id: None,
+        rotation_angle_rad: Angle::radians(0.0),
+        comment: None,
+    });
+    ext.links.push(StructuralLinkElement {
+        id: 2,
+        name: "LK_COL1_BEAM".into(),
+        node_i: 8,
+        node_j: 6,
+        property_id: 1,
+        local_axis_angle_deg: 0.0,
+        comment: None,
+    });
+
+    let rep_fixed = verify_extended_structural_engineering(&ext, None, &ctx);
+    assert_eq!(
+        check_status(&rep_fixed, "CHK-02-CONNECTIVITY"),
+        CheckStatus::Pass
+    );
+}

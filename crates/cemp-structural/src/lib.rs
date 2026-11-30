@@ -112,14 +112,15 @@ pub use surfaces_and_connections::{
     StructuralSurfaceThickness, SurfaceNormalSense, SurfaceStiffnessType, TranslationalDofBehavior,
 };
 pub use verification::{
-    verify_dynamic_structural_engineering, verify_extended_structural_engineering,
-    verify_structural_engineering, AnalysisLoadingFactor, AnalysisProvenanceEvidence,
-    CheckSeverity, CheckStatus, ConnectionClassification, ConnectionEnd, ConnectionStiffnessSpec,
-    DeclaredResultUnits, EngineeringCheckResult, EvidenceReference, GateStatus,
-    HumanEngineeringReview, InputProvenanceStatus, InputProvenanceSummary, LoadingVerificationSpec,
-    MaterialConstitutiveModel, PromotionOutcome, PropertyProvenanceRecord, SolverExecutionEvidence,
-    StructuralVerificationReport, SupportReactionConvention, UnitVerificationSpec,
-    UnsupportedEntityKind, UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
+    find_column_story_continuity_gaps, verify_dynamic_structural_engineering,
+    verify_extended_structural_engineering, verify_structural_engineering, AnalysisLoadingFactor,
+    AnalysisProvenanceEvidence, CheckSeverity, CheckStatus, ConnectionClassification,
+    ConnectionEnd, ConnectionStiffnessSpec, DeclaredResultUnits, EngineeringCheckResult,
+    EvidenceReference, GateStatus, HumanEngineeringReview, InputProvenanceStatus,
+    InputProvenanceSummary, LoadingVerificationSpec, MaterialConstitutiveModel, PromotionOutcome,
+    PropertyProvenanceRecord, SolverExecutionEvidence, StructuralVerificationReport,
+    SupportReactionConvention, UnitVerificationSpec, UnsupportedEntityKind,
+    UnsupportedEntityNotice, VerificationCategory, VerificationEntityRef,
     VerificationEvidenceContext, VerificationFreshnessReport, VerificationTolerances,
     STRUCTURAL_VERIFICATION_SCHEMA_VERSION,
 };
