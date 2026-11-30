@@ -883,6 +883,8 @@ pub fn create_benchmark_portal_frame() -> cemp_structural::StructuralModel {
             shape_type: "I-Section".to_string(),
             material_id: 1,
             area: Area::square_meters(0.00781),
+            depth_m: None,
+            breadth_m: None,
             shear_area_y: Some(Area::square_meters(0.003)),
             shear_area_z: Some(Area::square_meters(0.003)),
             moment_of_inertia_y: SecondMomentOfArea::meters4(5.696e-5),

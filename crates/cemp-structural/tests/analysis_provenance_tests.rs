@@ -75,6 +75,8 @@ fn cantilever_model() -> StructuralModel {
             material_id: 1,
             shape_type: "I_section".into(),
             area: Area::square_meters(2.85e-3),
+            depth_m: None,
+            breadth_m: None,
             moment_of_inertia_y: SecondMomentOfArea::meters4(1.94e-5),
             moment_of_inertia_z: SecondMomentOfArea::meters4(1.42e-6),
             torsion_constant: SecondMomentOfArea::meters4(6.98e-8),

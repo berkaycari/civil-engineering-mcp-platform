@@ -118,6 +118,22 @@ public static class Sap2000ModelBuilder
             }
         }
 
+        foreach (var fs in spec.FrameSections)
+        {
+            if (fs.DepthM is double d && (!double.IsFinite(d) || d <= 0.0))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_FRAME_SECTION",
+                    $"FrameSection '{fs.Name}' has invalid DepthM={d}; must be finite > 0.");
+            }
+            if (fs.BreadthM is double b && (!double.IsFinite(b) || b <= 0.0))
+            {
+                throw new Sap2000BlockedException(
+                    "SAP2000_INVALID_FRAME_SECTION",
+                    $"FrameSection '{fs.Name}' has invalid BreadthM={b}; must be finite > 0.");
+            }
+        }
+
         foreach (var fr in spec.Frames)
         {
             if (fr.ReleaseI.Length != 6 || fr.ReleaseJ.Length != 6
@@ -388,35 +404,71 @@ public static class Sap2000ModelBuilder
         var propFrame = binding.SapModelInterface.GetProperty("PropFrame")?.GetValue(sapModel)
             ?? throw new InvalidOperationException("cSapModel.PropFrame returned null.");
         var propFrameType = binding.PropFrameInterface;
+        static bool IsRectangularPropType(string? propType)
+        {
+            if (string.IsNullOrWhiteSpace(propType))
+            {
+                return false;
+            }
+            var norm = propType.Trim();
+            return norm.Equals("Rectangular", StringComparison.OrdinalIgnoreCase)
+                || norm.Equals("Rectangle", StringComparison.OrdinalIgnoreCase)
+                || norm.StartsWith("rectangle:", StringComparison.OrdinalIgnoreCase)
+                || norm.StartsWith("rectangular:", StringComparison.OrdinalIgnoreCase);
+        }
         foreach (var fs in spec.FrameSections)
         {
             var matName = string.IsNullOrWhiteSpace(fs.MaterialName)
                 ? (spec.Materials.FirstOrDefault()?.Name ?? "S235")
                 : fs.MaterialName;
-            var t = Math.Max(0.01, Math.Sqrt(Math.Max(fs.Area, 1e-6)));
-            Sap2000AssemblyLoader.InvokeIntReturn(
-                propFrameType,
-                propFrame,
-                "SetGeneral",
-                fs.Name,
-                matName,
-                t,
-                t,
-                fs.Area,
-                fs.As2,
-                fs.As3,
-                fs.Torsion,
-                fs.I22,
-                fs.I33,
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-                Math.Sqrt(Math.Max(fs.I22, 1e-12) / Math.Max(fs.Area, 1e-8)),
-                Math.Sqrt(Math.Max(fs.I33, 1e-12) / Math.Max(fs.Area, 1e-8)),
-                -1,
-                "",
-                "");
+            if (IsRectangularPropType(fs.PropType)
+                && fs.DepthM is double depthM && double.IsFinite(depthM) && depthM > 0.0
+                && fs.BreadthM is double breadthM && double.IsFinite(breadthM) && breadthM > 0.0)
+            {
+                Sap2000AssemblyLoader.InvokeIntReturn(
+                    propFrameType,
+                    propFrame,
+                    "SetRectangle",
+                    fs.Name,
+                    matName,
+                    depthM,
+                    breadthM,
+                    -1,
+                    "",
+                    "");
+            }
+            else
+            {
+                var t3 = fs.DepthM is double dm && double.IsFinite(dm) && dm > 0.0
+                    ? dm
+                    : Math.Sqrt(Math.Max(fs.Area, 1e-12));
+                var t2 = fs.BreadthM is double bm && double.IsFinite(bm) && bm > 0.0
+                    ? bm
+                    : Math.Sqrt(Math.Max(fs.Area, 1e-12));
+                Sap2000AssemblyLoader.InvokeIntReturn(
+                    propFrameType,
+                    propFrame,
+                    "SetGeneral",
+                    fs.Name,
+                    matName,
+                    t3,
+                    t2,
+                    fs.Area,
+                    fs.As2,
+                    fs.As3,
+                    fs.Torsion,
+                    fs.I22,
+                    fs.I33,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    Math.Sqrt(Math.Max(fs.I22, 1e-18) / Math.Max(fs.Area, 1e-12)),
+                    Math.Sqrt(Math.Max(fs.I33, 1e-18) / Math.Max(fs.Area, 1e-12)),
+                    -1,
+                    "",
+                    "");
+            }
         }
 
         var propArea = binding.SapModelInterface.GetProperty("PropArea")?.GetValue(sapModel)

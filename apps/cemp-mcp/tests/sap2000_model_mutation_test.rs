@@ -113,6 +113,8 @@ fn build_portal_m63_extended_model(top_z_m: f64) -> ExtendedStructuralModel {
             material_id: 1,
             shape_type: "General".to_string(),
             area: AreaM2::new(7.808e-3),
+            depth_m: None,
+            breadth_m: None,
             shear_area_y: Some(AreaM2::new(2.48e-3)),
             shear_area_z: Some(AreaM2::new(4.97e-3)),
             moment_of_inertia_y: SecondMomentOfAreaM4::new(5.696e-5),

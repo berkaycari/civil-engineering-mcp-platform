@@ -916,6 +916,35 @@ internal static class Sap2000ModelInspector
             Sap2000AssemblyLoader.InvokeIntReturn(binding.PropFrameInterface, propFrame!, "GetSectProps", spArgs);
 
             sectionMaterialMap.TryGetValue(name, out var matName);
+            double? depthM = null;
+            double? breadthM = null;
+            if (propTypeName.Equals("Rectangular", StringComparison.OrdinalIgnoreCase))
+            {
+                var rectArgs = new object?[] { name, "", "", 0.0, 0.0, 0, "", "" };
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.PropFrameInterface, propFrame!, "GetRectangle", rectArgs) is int rectRc && rectRc == 0)
+                {
+                    depthM = Finite(Convert.ToDouble(rectArgs[3], CultureInfo.InvariantCulture), $"PropFrame[{name}].T3");
+                    breadthM = Finite(Convert.ToDouble(rectArgs[4], CultureInfo.InvariantCulture), $"PropFrame[{name}].T2");
+                    if (string.IsNullOrWhiteSpace(matName) && rectArgs[2] is string rectMat && !string.IsNullOrWhiteSpace(rectMat))
+                    {
+                        matName = rectMat;
+                    }
+                }
+            }
+            else if (propTypeName.Equals("General", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(matName))
+            {
+                var genArgs = new object?[]
+                {
+                    name, "", "", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, "", "",
+                };
+                if (Sap2000AssemblyLoader.InvokeMethod(binding.PropFrameInterface, propFrame!, "GetGeneral", genArgs) is int genRc && genRc == 0
+                    && genArgs[2] is string genMat && !string.IsNullOrWhiteSpace(genMat))
+                {
+                    matName = genMat;
+                }
+            }
+
             list.Add(new Sap2000FrameSectionDto
             {
                 Name = name,
@@ -927,6 +956,8 @@ internal static class Sap2000ModelInspector
                 Torsion = Finite(Convert.ToDouble(spArgs[4], CultureInfo.InvariantCulture), $"PropFrame[{name}].Torsion"),
                 I22 = Finite(Convert.ToDouble(spArgs[5], CultureInfo.InvariantCulture), $"PropFrame[{name}].I22"),
                 I33 = Finite(Convert.ToDouble(spArgs[6], CultureInfo.InvariantCulture), $"PropFrame[{name}].I33"),
+                DepthM = depthM,
+                BreadthM = breadthM,
             });
         }
         return list;

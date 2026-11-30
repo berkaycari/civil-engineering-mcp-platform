@@ -130,6 +130,8 @@ fn minimal_readback_fixture() -> (
             shape_type: "Rectangular".to_string(),
             material_id: 1,
             area: AreaM2::new(3.6e-5),
+            depth_m: Some(LengthMeter::new(0.006)),
+            breadth_m: Some(LengthMeter::new(0.006)),
             shear_area_y: None,
             shear_area_z: None,
             moment_of_inertia_y: SecondMomentOfAreaM4::new(1.08e-10),
@@ -451,6 +453,8 @@ fn build_connected_ortho_scratch_tower() -> (ExtendedStructuralModel, Vec<String
             shape_type: "Rectangular".to_string(),
             material_id: 1,
             area: AreaM2::new(3.6e-5),
+            depth_m: Some(LengthMeter::new(0.006)),
+            breadth_m: Some(LengthMeter::new(0.006)),
             shear_area_y: Some(AreaM2::new(3.0e-5)),
             shear_area_z: Some(AreaM2::new(3.0e-5)),
             moment_of_inertia_y: SecondMomentOfAreaM4::new(1.08e-10),
@@ -1179,4 +1183,92 @@ async fn live_sap2000_rigid_offset_and_lumped_mass_scratch() {
     .await
     .expect("live rigid constraint and mass modifier readback");
     assert_eq!(output["is_mock_data"], false);
+}
+
+#[tokio::test]
+async fn readback_rejects_10mm_inflated_general_section_and_verifies_live_6x6mm_rectangle() {
+    let (spec, snap) = minimal_readback_fixture();
+    verify_sap2000_model_readback_against_spec(&snap, &spec, 1.0e-6).expect("6x6mm rect match");
+
+    // 1. Negative check: if SAP2000 falls back to SetGeneral + 10 mm, readback must fail!
+    let mut inflated_snap = snap.clone();
+    inflated_snap.frame_sections[0].prop_type = "General".to_string();
+    inflated_snap.frame_sections[0].depth_m = None;
+    inflated_snap.frame_sections[0].breadth_m = None;
+    let err =
+        verify_sap2000_model_readback_against_spec(&inflated_snap, &spec, 1.0e-6).unwrap_err();
+    assert!(err.contains("prop_type mismatch"));
+
+    let mut wrong_dim_snap = snap.clone();
+    wrong_dim_snap.frame_sections[0].depth_m = Some(0.01);
+    let dim_err =
+        verify_sap2000_model_readback_against_spec(&wrong_dim_snap, &spec, 1.0e-6).unwrap_err();
+    assert!(dim_err.contains("depth_m (T3) mismatch"));
+
+    // 2. Live SAP2000 .sdb roundtrip check when SAP2000 is installed
+    if locate_sap2000_worker_exe().is_none() {
+        return;
+    }
+    configure_test_signing_key();
+    let ws = tempfile::tempdir().expect("tempdir rect6");
+    let slot = PersistentWorkerSlot::new();
+    let health = cemp_mcp::workflows::sap2000::handle_sap2000_health_with_slot(
+        ws.path(),
+        &slot,
+        &cemp_mcp::workflows::sap2000::Sap2000HealthParams {
+            include_com_probe: true,
+            attach_to_running: false,
+            process_id: None,
+            verify_oapi_version: true,
+            allow_mock_host: false,
+        },
+    )
+    .await;
+    let Ok(hval) = health else {
+        return;
+    };
+    if hval.get("sap2000_installed").and_then(|v| v.as_bool()) != Some(true) {
+        return;
+    }
+
+    let proj = cemp_project::Project::new("RECT-6X6-TEST", cemp_project::UnitSystemPreset::SiMKn);
+    proj.save_to_file(&ws.path().join("cemp_project.json"))
+        .unwrap();
+    cemp_project::ArtifactManifest::new(proj.id.clone(), proj.revision)
+        .save_atomically(&ws.path().join("manifest.json"))
+        .unwrap();
+
+    let sdb_rel = "rect_6x6_verify.sdb";
+    let built =
+        build_sap2000_scratch_model_with_slot(ws.path(), &slot, sdb_rel, &spec, true, false)
+            .await
+            .expect("live SAP2000 build with 6x6mm rectangle");
+    assert_eq!(built["is_mock_data"], false);
+
+    let inspected = handle_sap2000_model_inspect_with_slot(
+        ws.path(),
+        &slot,
+        &Sap2000ModelInspectParams {
+            model_file: sdb_rel.to_string(),
+            unit_preset: Sap2000UnitPreset::NMeterC,
+            attach_to_running: false,
+            process_id: None,
+            include_model_data: true,
+            allow_mock_host: false,
+        },
+    )
+    .await
+    .expect("live inspect rect_6x6");
+    let live_snap: Sap2000RawModelSnapshot =
+        serde_json::from_value(inspected["model_snapshot"].clone()).expect("live snapshot");
+    let s6 = live_snap
+        .frame_sections
+        .iter()
+        .find(|s| s.name == "S6")
+        .expect("S6 readback present");
+    assert_eq!(s6.prop_type, "Rectangular");
+    assert!((s6.depth_m.expect("T3 depth_m") - 0.006).abs() < 1.0e-9);
+    assert!((s6.breadth_m.expect("T2 breadth_m") - 0.006).abs() < 1.0e-9);
+    verify_sap2000_model_readback_against_spec(&live_snap, &spec, 1.0e-5)
+        .expect("live 6x6mm rectangular section readback matches spec");
 }

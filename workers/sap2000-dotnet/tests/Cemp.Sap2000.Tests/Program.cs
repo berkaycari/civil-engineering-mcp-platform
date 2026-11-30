@@ -26,7 +26,8 @@ public static class Program
         TestBuilderFailClosedSpecValidation();
         TestIssue1And5InspectParityAndLogParser();
         TestIssue2CompactSummaryAndRawDiskOffload();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 15 tests passed.");
+        TestRectangular6x6mmSectionContractAndLiveRoundtrip();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 16 tests passed.");
         return 0;
     }
 
@@ -572,6 +573,142 @@ public static class Program
                 "Modal table must include participating mass ratios.");
             Assert(resp.AnalysisSummary.CriticalElementEnvelopes.Frames.Count > 0,
                 "Critical element envelopes must be populated.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestRectangular6x6mmSectionContractAndLiveRoundtrip()
+    {
+        // 1. Contract serialization + fail-closed validation of DepthM/BreadthM
+        var dto = new Sap2000FrameSectionDto
+        {
+            Name = "S6",
+            PropType = "Rectangular",
+            MaterialName = "BALSA",
+            Area = 3.6e-5,
+            As2 = 3.0e-5,
+            As3 = 3.0e-5,
+            Torsion = 1.825e-10,
+            I22 = 1.08e-10,
+            I33 = 1.08e-10,
+            DepthM = 0.006,
+            BreadthM = 0.006,
+        };
+        var json = JsonSerializer.Serialize(dto, Sap2000ProtocolConstants.StrictJsonOptions);
+        var roundtrip = JsonSerializer.Deserialize<Sap2000FrameSectionDto>(json, Sap2000ProtocolConstants.StrictJsonOptions)!;
+        Assert(roundtrip.DepthM == 0.006 && roundtrip.BreadthM == 0.006, "DepthM/BreadthM roundtrip mismatch.");
+
+        var badThrew = false;
+        try
+        {
+            Sap2000ModelBuilder.ValidateBuildSpec(new Sap2000ModelBuildSpecDto
+            {
+                FrameSections = [dto with { DepthM = 0.0 }],
+            });
+        }
+        catch (Sap2000BlockedException ex)
+        {
+            badThrew = ex.ErrorCode == "SAP2000_INVALID_FRAME_SECTION";
+        }
+        Assert(badThrew, "ValidateBuildSpec must reject non-positive DepthM.");
+
+        // 2. Live SAP2000 SetRectangle + GetRectangle readback when SAP2000 is installed
+        using var session = new StaComSap2000Session();
+        var health = session.ProbeHealth(new Sap2000HealthRequest());
+        if (!health.Sap2000Installed)
+        {
+            return;
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"cemp_sap_rect6_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sdbPath = Path.Combine(tempDir, "rect_6x6.sdb");
+            var spec = new Sap2000ModelBuildSpecDto
+            {
+                MergeTolM = 1.0e-4,
+                Materials =
+                [
+                    new Sap2000MaterialDto
+                    {
+                        Name = "BALSA_ISO",
+                        MatType = "Other",
+                        SymType = 0,
+                        UnitWeight = 1471.0,
+                        MassDensity = 150.0,
+                        E = 3.2e9,
+                        Nu = 0.3,
+                        Alpha = 0.0,
+                    },
+                ],
+                FrameSections =
+                [
+                    new Sap2000FrameSectionDto
+                    {
+                        Name = "S6_RECT",
+                        PropType = "Rectangular",
+                        MaterialName = "BALSA_ISO",
+                        Area = 3.6e-5,
+                        As2 = 3.0e-5,
+                        As3 = 3.0e-5,
+                        Torsion = 1.8252e-10,
+                        I22 = 1.08e-10,
+                        I33 = 1.08e-10,
+                        DepthM = 0.006,
+                        BreadthM = 0.006,
+                    },
+                    new Sap2000FrameSectionDto
+                    {
+                        Name = "S4x8_GEN",
+                        PropType = "General",
+                        MaterialName = "BALSA_ISO",
+                        Area = 3.2e-5,
+                        As2 = 2.667e-5,
+                        As3 = 2.667e-5,
+                        Torsion = 1.16e-10,
+                        I22 = 4.267e-11,
+                        I33 = 1.707e-10,
+                    },
+                ],
+                Joints =
+                [
+                    new Sap2000JointDto { Name = "1", X = 0.0, Y = 0.0, Z = 0.0, Restraint = [true, true, true, true, true, true], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                    new Sap2000JointDto { Name = "2", X = 0.0, Y = 0.0, Z = 0.1, Restraint = new bool[6], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                    new Sap2000JointDto { Name = "3", X = 0.1, Y = 0.0, Z = 0.1, Restraint = new bool[6], Spring = new double[6], Mass = new double[6], LocalAxesDeg = new double[3] },
+                ],
+                Frames =
+                [
+                    new Sap2000FrameDto { Name = "F_COL", Point1 = "1", Point2 = "2", SectionName = "S6_RECT", ReleaseI = new bool[6], ReleaseJ = new bool[6], ReleaseStartStiffness = new double[6], ReleaseEndStiffness = new double[6], LocalAxisAngleDeg = 0.0 },
+                    new Sap2000FrameDto { Name = "F_BEAM", Point1 = "2", Point2 = "3", SectionName = "S4x8_GEN", ReleaseI = new bool[6], ReleaseJ = new bool[6], ReleaseStartStiffness = new double[6], ReleaseEndStiffness = new double[6], LocalAxisAngleDeg = 0.0 },
+                ],
+            };
+            var applyResp = session.ApplyModel(new Sap2000ModelApplyRequest
+            {
+                ModelFile = sdbPath,
+                Spec = spec,
+                Overwrite = true,
+            });
+            Assert(!applyResp.IsMockData && File.Exists(sdbPath), "Live ApplyModel must write .sdb.");
+
+            var inspectResp = session.InspectModel(new Sap2000ModelInspectRequest
+            {
+                ModelFile = sdbPath,
+                UnitPreset = "n_meter_c",
+                IncludeModelData = true,
+            });
+            var rectRead = inspectResp.ModelSnapshot!.FrameSections.First(s => s.Name == "S6_RECT");
+            Assert(rectRead.PropType == "Rectangular", $"Expected PropType=Rectangular, got {rectRead.PropType}");
+            Assert(rectRead.DepthM is double rd && Math.Abs(rd - 0.006) < 1e-9, $"Expected T3=0.006 m, got {rectRead.DepthM}");
+            Assert(rectRead.BreadthM is double rb && Math.Abs(rb - 0.006) < 1e-9, $"Expected T2=0.006 m, got {rectRead.BreadthM}");
+            Assert(Math.Abs(rectRead.Area - 3.6e-5) < 1e-9, $"Expected Area=3.6e-5 m^2, got {rectRead.Area}");
+
+            var genRead = inspectResp.ModelSnapshot!.FrameSections.First(s => s.Name == "S4x8_GEN");
+            Assert(genRead.PropType == "General", $"Expected PropType=General, got {genRead.PropType}");
+            Assert(Math.Abs(genRead.Area - 3.2e-5) < 1e-9, $"Expected General Area=3.2e-5 m^2, got {genRead.Area}");
         }
         finally
         {

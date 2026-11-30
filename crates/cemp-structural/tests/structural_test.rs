@@ -89,6 +89,8 @@ fn create_valid_test_model() -> StructuralModel {
             shape_type: "I-Section".to_string(),
             material_id: 1,
             area: Area::square_meters(0.00538),
+            depth_m: None,
+            breadth_m: None,
             shear_area_y: Some(Area::square_meters(0.0025)),
             shear_area_z: Some(Area::square_meters(0.0028)),
             moment_of_inertia_y: SecondMomentOfArea::meters4(8.356e-5),

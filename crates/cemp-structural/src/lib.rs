@@ -332,6 +332,12 @@ pub struct StructuralCrossSection {
     pub material_id: u32,
     /// Cross-sectional area A.
     pub area: AreaM2,
+    /// Optional rectangular/parametric section depth (bending around local y / SAP2000 T3) in meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_m: Option<LengthMeter>,
+    /// Optional rectangular/parametric section breadth/width (bending around local z / SAP2000 T2) in meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breadth_m: Option<LengthMeter>,
     /// Effective shear area in local y direction Ay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shear_area_y: Option<AreaM2>,
@@ -782,6 +788,24 @@ impl StructuralModel {
                         entity: "cross_section",
                         id: sec.id,
                         field: "shear_area_z",
+                    });
+                }
+            }
+            if let Some(d) = &sec.depth_m {
+                if !d.is_finite() || d.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "cross_section",
+                        id: sec.id,
+                        field: "depth_m",
+                    });
+                }
+            }
+            if let Some(b) = &sec.breadth_m {
+                if !b.is_finite() || b.value() <= 0.0 {
+                    return Err(StructuralValidationError::NonFiniteValue {
+                        entity: "cross_section",
+                        id: sec.id,
+                        field: "breadth_m",
                     });
                 }
             }

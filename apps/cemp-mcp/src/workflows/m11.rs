@@ -1067,6 +1067,8 @@ fn build_structural_model_and_entity_map(
             shape_type: "Rectangle".to_string(),
             material_id: 1,
             area: AreaM2::new(area),
+            depth_m: Some(LengthMeter::new(h)),
+            breadth_m: Some(LengthMeter::new(b)),
             shear_area_y: Some(AreaM2::new(area * (5.0 / 6.0))),
             shear_area_z: Some(AreaM2::new(area * (5.0 / 6.0))),
             moment_of_inertia_y: SecondMomentOfAreaM4::new(iy),

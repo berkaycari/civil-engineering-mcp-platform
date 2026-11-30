@@ -122,6 +122,8 @@ fn connected_balsa_cantilever_extended() -> ExtendedStructuralModel {
             shape_type: "Rectangular".to_string(),
             material_id: 1,
             area: Area::square_meters(3.6e-5),
+            depth_m: Some(cemp_units::LengthMeter::new(0.006)),
+            breadth_m: Some(cemp_units::LengthMeter::new(0.006)),
             shear_area_y: Some(Area::square_meters(3.0e-5)),
             shear_area_z: Some(Area::square_meters(3.0e-5)),
             moment_of_inertia_y: SecondMomentOfAreaM4::new(1.08e-10),

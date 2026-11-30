@@ -575,6 +575,10 @@ pub struct Sap2000RawFrameSection {
     pub i22: f64,
     pub i33: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breadth_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_referenced: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_element_count: Option<usize>,
@@ -1161,6 +1165,14 @@ pub fn map_sap2000_snapshot_to_extended_model(
             shape_type: sec.prop_type.clone(),
             material_id: mat_id,
             area: AreaM2::new(sec.area * f.area_to_m2),
+            depth_m: sec
+                .depth_m
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| LengthMeter::new(v * f.length_to_m)),
+            breadth_m: sec
+                .breadth_m
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| LengthMeter::new(v * f.length_to_m)),
             shear_area_y: (sec.as2 > 0.0).then(|| AreaM2::new(sec.as2 * f.area_to_m2)),
             shear_area_z: (sec.as3 > 0.0).then(|| AreaM2::new(sec.as3 * f.area_to_m2)),
             // SAP2000 major bending axis is local 3 (I33), minor is local 2 (I22) -> CEMP Iy / Iz
@@ -2824,13 +2836,54 @@ pub fn build_sap2000_model_build_spec(
         });
     }
 
+    let is_rectangular_shape = |shape_type: &str| -> bool {
+        let low = shape_type.trim().to_ascii_lowercase();
+        low == "rectangular"
+            || low == "rectangle"
+            || low.starts_with("rectangle:")
+            || low.starts_with("rectangular:")
+    };
+    let parse_rect_dims_m = |shape_type: &str| -> Option<(f64, f64)> {
+        let trimmed = shape_type.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("rectangle:")
+            .or_else(|| lower.strip_prefix("rectangular:"))?;
+        let dims = rest.strip_suffix("mm").unwrap_or(rest).trim();
+        let (b_str, d_str) = dims.split_once('x')?;
+        let b_mm: f64 = b_str.trim().parse().ok()?;
+        let d_mm: f64 = d_str.trim().parse().ok()?;
+        if b_mm.is_finite() && b_mm > 0.0 && d_mm.is_finite() && d_mm > 0.0 {
+            Some((d_mm / 1000.0, b_mm / 1000.0))
+        } else {
+            None
+        }
+    };
+
     let mut sec_names: BTreeMap<u32, String> = BTreeMap::new();
     let mut frame_sections = Vec::new();
     for s in &ext.base.cross_sections {
         sec_names.insert(s.id, s.name.clone());
+        let parsed = parse_rect_dims_m(&s.shape_type);
+        let depth_m = s
+            .depth_m
+            .map(|v| v.value())
+            .or_else(|| parsed.map(|(d, _)| d));
+        let breadth_m = s
+            .breadth_m
+            .map(|v| v.value())
+            .or_else(|| parsed.map(|(_, b)| b));
+        let prop_type = if is_rectangular_shape(&s.shape_type)
+            && depth_m.is_some_and(|v| v.is_finite() && v > 0.0)
+            && breadth_m.is_some_and(|v| v.is_finite() && v > 0.0)
+        {
+            "Rectangular".to_string()
+        } else {
+            s.shape_type.clone()
+        };
         frame_sections.push(Sap2000RawFrameSection {
             name: s.name.clone(),
-            prop_type: s.shape_type.clone(),
+            prop_type,
             material_name: mat_names.get(&s.material_id).cloned(),
             area: s.area.value(),
             as2: s.shear_area_y.map(|a| a.value()).unwrap_or(0.0),
@@ -2838,6 +2891,8 @@ pub fn build_sap2000_model_build_spec(
             torsion: s.torsion_constant.value(),
             i22: s.moment_of_inertia_z.value(),
             i33: s.moment_of_inertia_y.value(),
+            depth_m,
+            breadth_m,
             is_referenced: None,
             assigned_element_count: None,
         });
@@ -3747,6 +3802,8 @@ mod tests {
                 torsion: 1.0e-5,
                 i22: 2.0e-5,
                 i33: 8.0e-5,
+                depth_m: Some(0.2),
+                breadth_m: Some(0.1),
                 is_referenced: None,
                 assigned_element_count: None,
             }],
@@ -4180,6 +4237,8 @@ mod tests {
                 torsion: 1e-9,
                 i22: 2e-9,
                 i33: 2e-9,
+                depth_m: None,
+                breadth_m: None,
                 is_referenced: None,
                 assigned_element_count: None,
             }],

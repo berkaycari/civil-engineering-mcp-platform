@@ -123,6 +123,8 @@ fn synthetic_portal_model() -> StructuralModel {
             material_id: 1,
             shape_type: "HEB".to_string(),
             area: Area::square_meters(0.00781),
+            depth_m: None,
+            breadth_m: None,
             moment_of_inertia_y: SecondMomentOfArea::meters4(56.96e-6),
             moment_of_inertia_z: SecondMomentOfArea::meters4(20.03e-6),
             torsion_constant: SecondMomentOfArea::meters4(59.28e-8),

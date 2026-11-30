@@ -388,6 +388,12 @@ public sealed record Sap2000FrameSectionDto
     [JsonPropertyName("i33")]
     public required double I33 { get; init; }
 
+    [JsonPropertyName("depth_m")]
+    public double? DepthM { get; init; }
+
+    [JsonPropertyName("breadth_m")]
+    public double? BreadthM { get; init; }
+
     [JsonPropertyName("is_referenced")]
     public bool? IsReferenced { get; init; }
 

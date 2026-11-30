@@ -2235,6 +2235,124 @@ pub fn verify_sap2000_model_readback_against_spec(
         }
     }
 
+    if !spec.frame_sections.is_empty() {
+        let read_secs: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawFrameSection> =
+            snapshot
+                .frame_sections
+                .iter()
+                .map(|fs| (fs.name.as_str(), fs))
+                .collect();
+        for expected in &spec.frame_sections {
+            let actual = read_secs
+                .get(expected.name.as_str())
+                .ok_or_else(|| format!("missing readback frame section '{}'", expected.name))?;
+            let exp_is_rect = {
+                let low = expected.prop_type.trim().to_ascii_lowercase();
+                (low == "rectangular"
+                    || low == "rectangle"
+                    || low.starts_with("rectangle:")
+                    || low.starts_with("rectangular:"))
+                    && expected.depth_m.is_some_and(|v| v.is_finite() && v > 0.0)
+                    && expected.breadth_m.is_some_and(|v| v.is_finite() && v > 0.0)
+            };
+            if exp_is_rect {
+                if !actual.prop_type.eq_ignore_ascii_case("Rectangular") {
+                    return Err(format!(
+                        "frame section '{}' prop_type mismatch (expected Rectangular, readback '{}')",
+                        expected.name, actual.prop_type
+                    ));
+                }
+                let exp_d = expected.depth_m.unwrap();
+                let exp_b = expected.breadth_m.unwrap();
+                let act_d = actual.depth_m.ok_or_else(|| {
+                    format!(
+                        "readback Rectangular frame section '{}' missing depth_m (T3)",
+                        expected.name
+                    )
+                })? * f.length_to_m;
+                let act_b = actual.breadth_m.ok_or_else(|| {
+                    format!(
+                        "readback Rectangular frame section '{}' missing breadth_m (T2)",
+                        expected.name
+                    )
+                })? * f.length_to_m;
+                if !approx_eq_rel_or_abs(act_d, exp_d, 1.0e-4, tol_m.max(1.0e-6)) {
+                    return Err(format!(
+                        "frame section '{}' depth_m (T3) mismatch (expected {:.6e} m, readback {:.6e} m)",
+                        expected.name, exp_d, act_d
+                    ));
+                }
+                if !approx_eq_rel_or_abs(act_b, exp_b, 1.0e-4, tol_m.max(1.0e-6)) {
+                    return Err(format!(
+                        "frame section '{}' breadth_m (T2) mismatch (expected {:.6e} m, readback {:.6e} m)",
+                        expected.name, exp_b, act_b
+                    ));
+                }
+            } else if expected.prop_type.eq_ignore_ascii_case("General")
+                && !actual.prop_type.eq_ignore_ascii_case("General")
+            {
+                return Err(format!(
+                    "frame section '{}' prop_type mismatch (expected General, readback '{}')",
+                    expected.name, actual.prop_type
+                ));
+            }
+            if let (Some(exp_mat), Some(act_mat)) = (&expected.material_name, &actual.material_name)
+            {
+                if act_mat != exp_mat {
+                    return Err(format!(
+                        "frame section '{}' material mismatch (expected '{}', readback '{}')",
+                        expected.name, exp_mat, act_mat
+                    ));
+                }
+            }
+            let act_area = actual.area * f.area_to_m2;
+            if !approx_eq_rel_or_abs(act_area, expected.area, 1.0e-3, 1.0e-12) {
+                return Err(format!(
+                    "frame section '{}' area mismatch (expected {:.6e} m2, readback {:.6e} m2)",
+                    expected.name, expected.area, act_area
+                ));
+            }
+            let act_i22 = actual.i22 * f.i4_to_m4;
+            if !approx_eq_rel_or_abs(act_i22, expected.i22, 1.0e-3, 1.0e-16) {
+                return Err(format!(
+                    "frame section '{}' i22 mismatch (expected {:.6e} m4, readback {:.6e} m4)",
+                    expected.name, expected.i22, act_i22
+                ));
+            }
+            let act_i33 = actual.i33 * f.i4_to_m4;
+            if !approx_eq_rel_or_abs(act_i33, expected.i33, 1.0e-3, 1.0e-16) {
+                return Err(format!(
+                    "frame section '{}' i33 mismatch (expected {:.6e} m4, readback {:.6e} m4)",
+                    expected.name, expected.i33, act_i33
+                ));
+            }
+            let act_torsion = actual.torsion * f.i4_to_m4;
+            let torsion_rel_tol = if exp_is_rect { 2.0e-2 } else { 1.0e-3 };
+            if !approx_eq_rel_or_abs(act_torsion, expected.torsion, torsion_rel_tol, 1.0e-16) {
+                return Err(format!(
+                    "frame section '{}' torsion mismatch (expected {:.6e} m4, readback {:.6e} m4)",
+                    expected.name, expected.torsion, act_torsion
+                ));
+            }
+            if !exp_is_rect {
+                let act_as2 = actual.as2 * f.area_to_m2;
+                if !approx_eq_rel_or_abs(act_as2, expected.as2, 1.0e-3, 1.0e-12) {
+                    return Err(format!(
+                        "frame section '{}' as2 mismatch (expected {:.6e} m2, readback {:.6e} m2)",
+                        expected.name, expected.as2, act_as2
+                    ));
+                }
+                let act_as3 = actual.as3 * f.area_to_m2;
+                if !approx_eq_rel_or_abs(act_as3, expected.as3, 1.0e-3, 1.0e-12) {
+                    return Err(format!(
+                        "frame section '{}' as3 mismatch (expected {:.6e} m2, readback {:.6e} m2)",
+                        expected.name, expected.as3, act_as3
+                    ));
+                }
+            }
+        }
+    }
+
     let read_materials: std::collections::BTreeMap<&str, &cemp_structural::Sap2000RawMaterial> =
         snapshot
             .materials

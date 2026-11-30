@@ -554,6 +554,8 @@ pub fn convert_dask_to_cemp(
             shape_type: format!("{}:{}x{}mm", sec.shape, sec.breadth_mm, sec.depth_mm),
             material_id: mat_id,
             area,
+            depth_m: Some(d_m),
+            breadth_m: Some(b_m),
             shear_area_y: None,
             shear_area_z: None,
             moment_of_inertia_y: iy,
