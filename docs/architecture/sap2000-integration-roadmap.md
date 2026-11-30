@@ -720,7 +720,7 @@ All milestones below (`SAP-0` through `SAP-8`) have progressed to **`IMPLEMENTED
 | **Tests** | Preview/tamper/nonce-replay unit tests, offline builder validation tests, live isolated scratch creation + readback match test (`PORTAL-M63` & `Orgu_Avlu_R05` geometry round-trip). |
 | **Live acceptance** | Live `model_preview` -> `model_apply` builds `PORTAL-M63` and `Orgu_Avlu_R05` `.sdb` from `ExtendedStructuralModel` with `VERIFIED_MATCH` readback report. |
 | **DASK relevance** | Automates `.sdb` generation directly from `Orgu_Avlu_R05_ExtendedModel.json` (eliminating manual modeling drift vs RFEM 6). |
-| **Risks** | SAP2000 auto-merging close points if `SetMergeTol` exceeds balsa gusset/splice spacing (`6 mm` offsets vs default tolerance — must explicitly set `SetMergeTol` to `1e-4 m` / `0.1 mm`!). |
+| **Risks** | SAP2000 auto-merging close points if `SetMergeTol` exceeds balsa gusset/splice spacing (`6 mm` offsets vs default tolerance — must explicitly set `SetMergeTol` to `1e-4 m` / `0.1 mm`!). Also note: CSI `SAP2000v1.dll` OAPI (`cView` exposes only `RefreshView`/`RefreshWindow`, `cOptions` only `Get/SetDimensions` and `Get/SetDefaultFunctionFolder`, `cNamedDisplay` only name management) provides **no API** to toggle GUI display options (`Extrude Frames`, `Fill Objects`); users toggle those interactively in SAP2000's `View -> Set Display Options`. |
 | **Exit criteria** | Readback verification passes `VERIFIED_MATCH`; `SetMergeTol` safety enforced; replay/tamper attacks rejected. |
 | **Status** | `IMPLEMENTED_AND_VERIFIED` — see [SAP-7 Acceptance Record](../milestones/sap2000-model-creation-mutation-acceptance-sap-7.md) |
 

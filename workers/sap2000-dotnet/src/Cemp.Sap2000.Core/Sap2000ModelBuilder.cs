@@ -312,6 +312,9 @@ public static class Sap2000ModelBuilder
         ValidateBuildSpec(spec);
 
         // Start a clean model in N_m_C (eUnits = 10)
+        // Note: CSI SAP2000v1.dll OAPI exposes only cView.{RefreshView, RefreshWindow},
+        // cOptions.{Get/SetDefaultFunctionFolder, Get/SetDimensions}, and cNamedDisplay;
+        // there is no supported OAPI setter for GUI Extrude Frames / Fill Objects display options.
         var unitsNmC = Enum.ToObject(binding.UnitsEnum, 10);
         Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "InitializeNewModel", unitsNmC);
         Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, fileObj, "NewBlank");
