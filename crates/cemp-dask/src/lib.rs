@@ -37,8 +37,8 @@ pub use extended_mapping::{
     convert_accelerogram_g_samples_to_mps2, convert_dask_intermediate_to_extended,
     convert_dask_to_extended_model, parse_and_convert_dask_to_extended_file,
     parse_and_convert_dask_to_extended_str, DaskAccelerogramInput, DaskExtendedConversionOptions,
-    DaskExtendedConversionResult, DaskExtendedMappingSummary, DaskJointStiffnessOverride,
-    DaskOrthotropicMaterialOverride,
+    DaskExtendedConversionResult, DaskExtendedMappingSummary, DaskFaceOffsetJointCouplingOptions,
+    DaskJointStiffnessOverride, DaskOrthotropicMaterialOverride,
 };
 pub use id_map::{DaskEntityIdMap, DaskEntityKind, IdMapEntry};
 pub use provenance_chain::{

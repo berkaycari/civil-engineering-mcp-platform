@@ -722,3 +722,232 @@ fn bridge_geometry_sets_both_competition_axes_and_rejects_transverse_input() {
         parse_and_convert_dask_to_extended_str(&doc.to_string(), &measured_options()).unwrap_err();
     assert!(error.to_string().contains("Bridge-parallel excitation"));
 }
+
+#[test]
+fn face_offset_joint_coupling_splits_columns_and_tags_estimated_provenance() {
+    use cemp_dask::DaskFaceOffsetJointCouplingOptions;
+    use cemp_structural::{
+        verify_extended_structural_engineering, CheckStatus, VerificationEvidenceContext,
+    };
+
+    // 2-story DASK 1.4.0 model with 6 mm beam-to-column face offset and 3 mm wall-to-column offset.
+    let doc = json!({
+        "schemaVersion": "1.4.0",
+        "version": "SYN-FACE-OFFSET",
+        "projectId": "DASK-FACE-OFFSET",
+        "alternativeId": "ALT-A",
+        "scenarioId": "R05-FACE",
+        "track": "structural",
+        "scope": "Face-offset 3-6mm joint coupling test",
+        "units": { "length": "mm", "mass": "g", "angle": "deg" },
+        "coordinates": { "handedness": "right", "vertical": "+Z", "origin": [0, 0, 0] },
+        "provenance": { "adapter": "unit-test", "limitations": [] },
+        "levels": [
+            { "id": "L00", "index": 0, "name": "Base", "zMm": 0.0, "axisZMm": 0.0 },
+            { "id": "L01", "index": 1, "name": "Story 1", "zMm": 100.0, "axisZMm": 100.0 },
+            { "id": "L02", "index": 2, "name": "Story 2", "zMm": 200.0, "axisZMm": 200.0 }
+        ],
+        "nodes": [
+            { "id": "C1_B", "position": [0.0, 0.0, 0.0] },
+            { "id": "C1_T", "position": [0.0, 0.0, 200.0] },
+            { "id": "C2_B", "position": [100.0, 0.0, 0.0] },
+            { "id": "C2_T", "position": [100.0, 0.0, 200.0] },
+            { "id": "B1_A", "position": [-6.0, -6.0, 100.0] },
+            { "id": "B1_B", "position": [106.0, -6.0, 100.0] },
+            { "id": "B2_A", "position": [-6.0, -6.0, 200.0] },
+            { "id": "B2_B", "position": [106.0, -6.0, 200.0] },
+            { "id": "W0", "position": [3.0, 0.0, 0.0] },
+            { "id": "W1", "position": [97.0, 0.0, 0.0] },
+            { "id": "W2", "position": [97.0, 0.0, 200.0] },
+            { "id": "W3", "position": [3.0, 0.0, 200.0] }
+        ],
+        "sections": [
+            { "id": "S6", "shape": "rectangle", "breadthMm": 6.0, "depthMm": 6.0, "material": "balsa" }
+        ],
+        "columnLines": [
+            { "id": "CL-1", "tower": "A", "partIds": ["C01"] },
+            { "id": "CL-2", "tower": "A", "partIds": ["C02"] }
+        ],
+        "parts": [
+            {
+                "id": "C01", "kind": "rod", "role": "column", "tower": "A",
+                "columnLineId": "CL-1", "levelRange": [0, 2],
+                "nodeA": "C1_B", "nodeB": "C1_T", "sectionId": "S6",
+                "mass": { "lowG": 1.2, "highG": 1.2, "basis": "measured" }
+            },
+            {
+                "id": "C02", "kind": "rod", "role": "column", "tower": "A",
+                "columnLineId": "CL-2", "levelRange": [0, 2],
+                "nodeA": "C2_B", "nodeB": "C2_T", "sectionId": "S6",
+                "mass": { "lowG": 1.2, "highG": 1.2, "basis": "measured" }
+            },
+            {
+                "id": "K01", "kind": "rod", "role": "beam", "tower": "A",
+                "levelRange": [1, 1], "nodeA": "B1_A", "nodeB": "B1_B", "sectionId": "S6",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured" }
+            },
+            {
+                "id": "K02", "kind": "rod", "role": "beam", "tower": "A",
+                "levelRange": [2, 2], "nodeA": "B2_A", "nodeB": "B2_B", "sectionId": "S6",
+                "mass": { "lowG": 0.6, "highG": 0.6, "basis": "measured" }
+            },
+            {
+                "id": "WALL-1", "kind": "panel", "role": "wall", "tower": "A",
+                "levelRange": [0, 2], "polygonNodeIds": ["W0", "W1", "W2", "W3"],
+                "thicknessMm": 3.0,
+                "localAxes": { "u": [1, 0, 0], "v": [0, 0, 1], "n": [0, -1, 0] },
+                "grainDirection": [0, 0, 1],
+                "mass": { "lowG": 3.0, "highG": 3.0, "basis": "measured" }
+            }
+        ],
+        "joints": [
+            {
+                "id": "J-C1-K1", "kind": "other",
+                "nodeIds": ["C1_B", "C1_T", "B1_A", "B1_B"],
+                "partIds": ["C01", "K01"],
+                "adhesiveMass": { "lowG": 0.05, "highG": 0.05, "basis": "measured" }
+            },
+            {
+                "id": "J-C2-K1", "kind": "other",
+                "nodeIds": ["C2_B", "C2_T", "B1_A", "B1_B"],
+                "partIds": ["C02", "K01"],
+                "adhesiveMass": { "lowG": 0.05, "highG": 0.05, "basis": "measured" }
+            },
+            {
+                "id": "J-C1-K2", "kind": "other",
+                "nodeIds": ["C1_B", "C1_T", "B2_A", "B2_B"],
+                "partIds": ["C01", "K02"],
+                "adhesiveMass": { "lowG": 0.05, "highG": 0.05, "basis": "measured" }
+            },
+            {
+                "id": "J-C2-K2", "kind": "other",
+                "nodeIds": ["C2_B", "C2_T", "B2_A", "B2_B"],
+                "partIds": ["C02", "K02"],
+                "adhesiveMass": { "lowG": 0.05, "highG": 0.05, "basis": "measured" }
+            },
+            {
+                "id": "J-W-C1", "kind": "panel-edge",
+                "nodeIds": ["W0", "W3", "C1_B", "C1_T"],
+                "partIds": ["WALL-1", "C01"],
+                "adhesiveMass": { "lowG": 0.05, "highG": 0.05, "basis": "measured" }
+            },
+            {
+                "id": "J-W-C2", "kind": "panel-edge",
+                "nodeIds": ["W1", "W2", "C2_B", "C2_T"],
+                "partIds": ["WALL-1", "C02"],
+                "adhesiveMass": { "lowG": 0.05, "highG": 0.05, "basis": "measured" }
+            }
+        ],
+        "stocks": [],
+        "inputRecords": []
+    });
+
+    // 1. Default strict mode: rectangular dims carried, but continuity gaps flagged & CHK-02 fails.
+    let strict = parse_and_convert_dask_to_extended_str(
+        &doc.to_string(),
+        &DaskExtendedConversionOptions::default(),
+    )
+    .unwrap();
+    let sec = &strict.extended_model.base.cross_sections[0];
+    assert_eq!(sec.depth_m.map(|v| v.value()), Some(0.006));
+    assert_eq!(sec.breadth_m.map(|v| v.value()), Some(0.006));
+    assert!(strict.extended_model.links.is_empty());
+    assert!(strict.summary.column_story_continuity_gap_count > 0);
+    assert!(strict
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "COLUMN_STORY_CONTINUITY_GAP"));
+    let strict_rep = verify_extended_structural_engineering(
+        &strict.extended_model,
+        None,
+        &VerificationEvidenceContext::default(),
+    );
+    assert_eq!(
+        strict_rep
+            .checks
+            .iter()
+            .find(|c| c.check_id == "CHK-02-CONNECTIVITY")
+            .unwrap()
+            .status,
+        CheckStatus::Fail
+    );
+
+    // 2. Attempting Measured provenance on uncalibrated analytic glue links is rejected.
+    let bad_opts = DaskExtendedConversionOptions {
+        face_offset_joint_coupling: Some(DaskFaceOffsetJointCouplingOptions {
+            stiffness_provenance: InputProvenanceStatus::Measured,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(parse_and_convert_dask_to_extended_str(&doc.to_string(), &bad_opts).is_err());
+
+    // 3. Analytic face-offset mode with Estimated provenance splits columns, creates glue links, conserves mass, and passes CHK-02.
+    let mut opts = measured_options();
+    opts.face_offset_joint_coupling = Some(DaskFaceOffsetJointCouplingOptions {
+        enabled: true,
+        max_face_offset_m: 0.009,
+        translational_stiffness_n_m: 1.0e8,
+        rotational_stiffness_nm_rad: 25.0,
+        stiffness_provenance: InputProvenanceStatus::Estimated,
+        generate_story_diaphragms: true,
+    });
+    let coupled = parse_and_convert_dask_to_extended_str(&doc.to_string(), &opts).unwrap();
+    assert!(coupled.summary.generated_station_node_count >= 4);
+    assert!(coupled.summary.generated_glue_link_count >= 6);
+    assert_eq!(coupled.summary.column_story_continuity_gap_count, 0);
+    assert!(coupled.summary.mass_conservation_residual_kg < 1.0e-12);
+    assert_eq!(coupled.extended_model.diaphragm_groups.len(), 2);
+    assert!(coupled.provenance_records.iter().any(|p| {
+        p.entity_type == "link_property"
+            && p.status == InputProvenanceStatus::Estimated
+            && p.critical
+    }));
+
+    let coupled_rep = verify_extended_structural_engineering(
+        &coupled.extended_model,
+        None,
+        &VerificationEvidenceContext::default(),
+    );
+    assert_eq!(
+        coupled_rep
+            .checks
+            .iter()
+            .find(|c| c.check_id == "CHK-02-CONNECTIVITY")
+            .unwrap()
+            .status,
+        CheckStatus::Pass
+    );
+    assert!(!coupled_rep.promotion.promoted_to_engineering_checked);
+
+    // 4. Read-only test against real R05 model when present on disk:
+    let r05_path = Path::new(
+        r"C:\Users\Berkay\Desktop\dask yarışma\02_Gelistirme\12_Orgu_Avlu\R05\Orgu_Avlu_R05_Model.json",
+    );
+    if r05_path.exists() {
+        let r05_opts = DaskExtendedConversionOptions {
+            face_offset_joint_coupling: Some(DaskFaceOffsetJointCouplingOptions {
+                enabled: true,
+                max_face_offset_m: 0.009,
+                translational_stiffness_n_m: 1.0e8,
+                rotational_stiffness_nm_rad: 25.0,
+                stiffness_provenance: InputProvenanceStatus::Estimated,
+                generate_story_diaphragms: true,
+            }),
+            ..Default::default()
+        };
+        let r05_strict = parse_and_convert_dask_to_extended_file(
+            r05_path,
+            &DaskExtendedConversionOptions::default(),
+        )
+        .unwrap();
+        let r05_coupled = parse_and_convert_dask_to_extended_file(r05_path, &r05_opts).unwrap();
+        assert!(r05_strict.summary.column_story_continuity_gap_count > 0);
+        assert!(
+            r05_coupled.summary.column_story_continuity_gap_count
+                < r05_strict.summary.column_story_continuity_gap_count
+        );
+        assert!(r05_coupled.summary.generated_glue_link_count > 100);
+        assert!(r05_coupled.summary.mass_conservation_residual_kg < 1.0e-9);
+    }
+}

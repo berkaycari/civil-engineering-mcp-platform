@@ -15,13 +15,14 @@ use crate::schema::{DaskModel, DaskSchemaVersion};
 use crate::units::gravity_g_to_mps2;
 use crate::validation::validate_dask_model;
 use cemp_structural::{
-    AccelerationTimeHistory, AccelerationUnitTag, AccelerogramSourceKind, CombinationType,
-    ConnectionModelKind, DampingModel, ExcitationAxis, ExtendedStructuralModel,
-    InputProvenanceStatus, LineSupportCoordinateSystem, LoadActionCategory, LoadCombinationItem,
-    LoadToMassConversion, MassMatrixType, MaterialCategory, MaterialReference,
-    ModalEigenSolverMethod, OrthotropicAxisConvention, OrthotropicPropertyProvenance,
-    PropertyProvenanceRecord, RotationalDofBehavior, StaticAnalysisType,
-    StructuralDampingDefinition, StructuralLineSupport, StructuralLoadCase,
+    find_column_story_continuity_gaps, AccelerationTimeHistory, AccelerationUnitTag,
+    AccelerogramSourceKind, CombinationType, ConnectionModelKind, DampingModel, ExcitationAxis,
+    ExtendedStructuralModel, InputProvenanceStatus, LineSupportCoordinateSystem,
+    LoadActionCategory, LoadCombinationItem, LoadToMassConversion, MassMatrixType,
+    MaterialCategory, MaterialReference, ModalEigenSolverMethod, OrthotropicAxisConvention,
+    OrthotropicPropertyProvenance, PropertyProvenanceRecord, RotationalDofBehavior,
+    StaticAnalysisType, StructuralDampingDefinition, StructuralLineSupport,
+    StructuralLinearLinkProperty, StructuralLinkElement, StructuralLoadCase,
     StructuralLoadCombination, StructuralModalAnalysisSettings, StructuralNodalMass,
     StructuralNodalSupport, StructuralOrthotropicMaterial, StructuralSemiRigidJoint,
     StructuralStaticAnalysisSettings, StructuralSurface, StructuralSurfaceClassification,
@@ -103,6 +104,63 @@ fn default_scale_one() -> f64 {
     1.0
 }
 
+/// Explicit analytical coupling mode converting physical DASK face-offset `joints`
+/// (`3–6 mm` rod/panel separations without `rigidNodePairs`) into intermediate station
+/// nodes plus 2-node glue interface `StructuralLinkElement`s.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaskFaceOffsetJointCouplingOptions {
+    #[serde(default = "default_true_flag")]
+    pub enabled: bool,
+    /// Maximum centerline/edge separation (m) treated as physical face contact (default `0.009` m = 9 mm).
+    #[serde(default = "default_max_face_offset_m")]
+    pub max_face_offset_m: f64,
+    /// Default translational glue interface stiffness (N/m) when no joint calibration override exists.
+    #[serde(default = "default_glue_translational_stiffness_nm")]
+    pub translational_stiffness_n_m: f64,
+    /// Default rotational glue interface stiffness (N*m/rad) when no joint calibration override exists.
+    #[serde(default = "default_glue_rotational_stiffness_nm_rad")]
+    pub rotational_stiffness_nm_rad: f64,
+    /// Explicit provenance tag for uncalibrated glue springs (`Estimated` or `Assumed`; never `Measured`).
+    #[serde(default = "default_estimated_provenance")]
+    pub stiffness_provenance: InputProvenanceStatus,
+    /// Also generate disjoint tower/level Z-diaphragm groups from DASK `levels`.
+    #[serde(default)]
+    pub generate_story_diaphragms: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn default_max_face_offset_m() -> f64 {
+    0.009
+}
+
+fn default_glue_translational_stiffness_nm() -> f64 {
+    1.0e8
+}
+
+fn default_glue_rotational_stiffness_nm_rad() -> f64 {
+    25.0
+}
+
+fn default_estimated_provenance() -> InputProvenanceStatus {
+    InputProvenanceStatus::Estimated
+}
+
+impl Default for DaskFaceOffsetJointCouplingOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_face_offset_m: default_max_face_offset_m(),
+            translational_stiffness_n_m: default_glue_translational_stiffness_nm(),
+            rotational_stiffness_nm_rad: default_glue_rotational_stiffness_nm_rad(),
+            stiffness_provenance: default_estimated_provenance(),
+            generate_story_diaphragms: false,
+        }
+    }
+}
+
 /// Explicit engineering options controlling M6.7.5 extended structural mapping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DaskExtendedConversionOptions {
@@ -157,6 +215,9 @@ pub struct DaskExtendedConversionOptions {
     /// Optional explicit coplanar opening polygons keyed by DASK opening ID (`4+` boundary node IDs on parent surface).
     #[serde(default)]
     pub coplanar_opening_polygons: BTreeMap<String, Vec<String>>,
+    /// Optional explicit analytical coupling mode for physical face-offset `joints` (`3–6 mm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_offset_joint_coupling: Option<DaskFaceOffsetJointCouplingOptions>,
 }
 
 fn default_unknown_provenance() -> InputProvenanceStatus {
@@ -212,6 +273,7 @@ impl Default for DaskExtendedConversionOptions {
             kyh2: None,
             base_elevation_tolerance_m: default_base_elevation_tol_m(),
             coplanar_opening_polygons: BTreeMap::new(),
+            face_offset_joint_coupling: None,
         }
     }
 }
@@ -239,6 +301,12 @@ pub struct DaskExtendedMappingSummary {
     pub accelerogram_count: usize,
     pub time_history_case_count: usize,
     pub critical_unmeasured_property_count: usize,
+    #[serde(default)]
+    pub generated_station_node_count: usize,
+    #[serde(default)]
+    pub generated_glue_link_count: usize,
+    #[serde(default)]
+    pub column_story_continuity_gap_count: usize,
 }
 
 /// Complete output of M6.7.5 full DASK-to-`ExtendedStructuralModel` conversion.
@@ -301,7 +369,18 @@ pub fn convert_dask_intermediate_to_extended(
 
     let inter = &base_output.intermediate_model;
     let mut base_model = base_output.partial_structural_model.clone();
-    let rod_stations = crate::analysis_inputs::rod_stations(inter, &base_output.entity_id_map)?;
+    let mut rod_stations = crate::analysis_inputs::rod_stations(inter, &base_output.entity_id_map)?;
+    let face_offset_plan = match &options.face_offset_joint_coupling {
+        Some(cfg) if cfg.enabled => {
+            Some(crate::analysis_inputs::prepare_face_offset_joint_couplings(
+                inter,
+                &mut base_model,
+                &mut rod_stations,
+                cfg.max_face_offset_m,
+            ))
+        }
+        _ => None,
+    };
     let structural_floors = options.floor_plate_thickness_m.is_some();
     if !structural_floors {
         let retained_nodes: BTreeSet<_> = base_model
@@ -315,6 +394,16 @@ pub fn convert_dask_intermediate_to_extended(
                     .iter()
                     .chain(&inter.gusset_panels)
                     .flat_map(|panel| panel.polygon_node_cemp_ids.iter().copied()),
+            )
+            .chain(
+                face_offset_plan
+                    .iter()
+                    .flat_map(|p| p.panel_polygons.values().flatten().copied()),
+            )
+            .chain(
+                face_offset_plan
+                    .iter()
+                    .flat_map(|p| p.pending_links.iter().flat_map(|l| [l.node_i, l.node_j])),
             )
             .collect();
         let contour_nodes: BTreeSet<_> = inter
@@ -489,6 +578,41 @@ pub fn convert_dask_intermediate_to_extended(
                 target_cemp_refs: vec![],
                 status: EntityDispositionStatus::Complete,
                 reason: "Explicit rigid contact mapped to solver connectivity".into(),
+            });
+            continue;
+        }
+        if let Some(link_indices) = face_offset_plan
+            .as_ref()
+            .and_then(|p| p.coupled_joint_ids.get(&joint.dask_id))
+        {
+            let j_prov = options
+                .joint_stiffness_overrides
+                .get(&joint.dask_id)
+                .map(|ov| ov.provenance)
+                .unwrap_or_else(|| {
+                    options
+                        .face_offset_joint_coupling
+                        .as_ref()
+                        .map(|c| c.stiffness_provenance)
+                        .unwrap_or(InputProvenanceStatus::Estimated)
+                });
+            entity_dispositions.push(EntityConversionRecord {
+                entity_kind: DaskEntityKind::Joint,
+                dask_id: joint.dask_id.clone(),
+                cemp_id: Some(joint.cemp_id),
+                target_cemp_refs: link_indices
+                    .iter()
+                    .map(|idx| format!("link:{}", idx + 1))
+                    .collect(),
+                status: if j_prov == InputProvenanceStatus::Measured {
+                    EntityDispositionStatus::Complete
+                } else {
+                    EntityDispositionStatus::Partial
+                },
+                reason: format!(
+                    "Face-offset joint mapped to {} 2-node glue link(s) with {j_prov:?} stiffness provenance",
+                    link_indices.len()
+                ),
             });
             continue;
         }
@@ -835,12 +959,16 @@ pub fn convert_dask_intermediate_to_extended(
     let mut surface_opening_count = 0usize;
 
     for panel in &inter.wall_panels {
+        let poly_override = face_offset_plan
+            .as_ref()
+            .and_then(|p| p.panel_polygons.get(&panel.dask_id).map(Vec::as_slice));
         let surf = build_panel_surface(
             panel,
             StructuralSurfaceClassification::WallPanel,
             SurfaceStiffnessType::Standard,
             false,
             &id_map,
+            poly_override,
         )?;
         wall_surface_count += 1;
         entity_dispositions.push(EntityConversionRecord {
@@ -856,12 +984,16 @@ pub fn convert_dask_intermediate_to_extended(
     }
 
     for gusset in &inter.gusset_panels {
+        let poly_override = face_offset_plan
+            .as_ref()
+            .and_then(|p| p.panel_polygons.get(&gusset.dask_id).map(Vec::as_slice));
         let surf = build_panel_surface(
             gusset,
             StructuralSurfaceClassification::GussetPlate,
             SurfaceStiffnessType::Standard,
             false,
             &id_map,
+            poly_override,
         )?;
         gusset_surface_count += 1;
         entity_dispositions.push(EntityConversionRecord {
@@ -1540,6 +1672,138 @@ pub fn convert_dask_intermediate_to_extended(
         inter.scenario_id
     ));
 
+    let mut link_properties: Vec<StructuralLinearLinkProperty> = Vec::new();
+    let mut links: Vec<StructuralLinkElement> = Vec::new();
+    let generated_station_node_count = face_offset_plan
+        .as_ref()
+        .map(|p| p.generated_station_node_count)
+        .unwrap_or(0);
+    if let (Some(cfg), Some(plan)) = (&options.face_offset_joint_coupling, &face_offset_plan) {
+        if cfg.enabled && !plan.pending_links.is_empty() {
+            let mut next_prop_id = 1u32;
+            let mut prop_by_joint: BTreeMap<String, u32> = BTreeMap::new();
+            let mut default_prop_id: Option<u32> = None;
+
+            for (idx, pending) in plan.pending_links.iter().enumerate() {
+                let prop_id = if let Some(ov) = options
+                    .joint_stiffness_overrides
+                    .get(&pending.joint_dask_id)
+                {
+                    if let Some(&pid) = prop_by_joint.get(&pending.joint_dask_id) {
+                        pid
+                    } else {
+                        let pid = next_prop_id;
+                        next_prop_id += 1;
+                        let kt = ov
+                            .axial_translational_stiffness_n_m
+                            .unwrap_or(cfg.translational_stiffness_n_m);
+                        let kr = ov.rotational_stiffness_nm_rad;
+                        link_properties.push(StructuralLinearLinkProperty {
+                            id: pid,
+                            name: format!("DASK_GLUE_{}", pending.joint_dask_id),
+                            dof_active: [true; 6],
+                            dof_fixed: [false; 6],
+                            stiffness_si: [kt, kt, kt, kr, kr, kr],
+                            damping_si: [0.0; 6],
+                            dj2_m: 0.0,
+                            dj3_m: 0.0,
+                            ke_coupled: false,
+                            ce_coupled: false,
+                            comment: Some(format!(
+                                "dask_joint={} prov={:?}",
+                                pending.joint_dask_id, ov.provenance
+                            )),
+                        });
+                        provenance_records.push(PropertyProvenanceRecord {
+                            entity_type: "link_property".into(),
+                            entity_id: Some(pid),
+                            property_name: "face_offset_glue_link_stiffness".into(),
+                            status: ov.provenance,
+                            critical: true,
+                            source_reference: Some(
+                                ov.source_reference
+                                    .clone()
+                                    .unwrap_or_else(|| format!("dask:joint:{}", pending.joint_dask_id)),
+                            ),
+                            note: Some(format!(
+                                "Calibrated face-offset glue link ({:?}): kt={kt:.3e} N/m, kr={kr:.3} N*m/rad",
+                                ov.provenance
+                            )),
+                        });
+                        prop_by_joint.insert(pending.joint_dask_id.clone(), pid);
+                        pid
+                    }
+                } else {
+                    *default_prop_id.get_or_insert_with(|| {
+                        let pid = next_prop_id;
+                        next_prop_id += 1;
+                        let kt = cfg.translational_stiffness_n_m;
+                        let kr = cfg.rotational_stiffness_nm_rad;
+                        link_properties.push(StructuralLinearLinkProperty {
+                            id: pid,
+                            name: "DASK_FACE_GLUE_LINK".to_string(),
+                            dof_active: [true; 6],
+                            dof_fixed: [false; 6],
+                            stiffness_si: [kt, kt, kt, kr, kr, kr],
+                            damping_si: [0.0; 6],
+                            dj2_m: 0.0,
+                            dj3_m: 0.0,
+                            ke_coupled: false,
+                            ce_coupled: false,
+                            comment: Some(format!(
+                                "Analytic face-offset glue spring (prov={:?})",
+                                cfg.stiffness_provenance
+                            )),
+                        });
+                        provenance_records.push(PropertyProvenanceRecord {
+                            entity_type: "link_property".into(),
+                            entity_id: Some(pid),
+                            property_name: "face_offset_glue_link_stiffness".into(),
+                            status: cfg.stiffness_provenance,
+                            critical: true,
+                            source_reference: Some(
+                                "options:face_offset_joint_coupling".to_string(),
+                            ),
+                            note: Some(format!(
+                                "Analytic face-offset glue link ({:?}, unmeasured): kt={kt:.3e} N/m, kr={kr:.3} N*m/rad; blocks EngineeringChecked without coupon measurement",
+                                cfg.stiffness_provenance
+                            )),
+                        });
+                        pid
+                    })
+                };
+                links.push(StructuralLinkElement {
+                    id: (idx as u32) + 1,
+                    name: format!("LK_FACE_{}", idx + 1),
+                    node_i: pending.node_i,
+                    node_j: pending.node_j,
+                    property_id: prop_id,
+                    local_axis_angle_deg: 0.0,
+                    comment: Some(format!(
+                        "dask_joint={} dist={:.3}mm prov={:?}",
+                        pending.joint_dask_id,
+                        pending.distance_m * 1000.0,
+                        cfg.stiffness_provenance
+                    )),
+                });
+            }
+
+            diagnostics.push(DaskDiagnostic {
+                code: "FACE_OFFSET_GLUE_LINKS_GENERATED".into(),
+                severity: "info".into(),
+                entity_kind: Some(DaskEntityKind::Joint),
+                dask_id: None,
+                message: format!(
+                    "Generated {} intermediate station node(s) and {} 2-node glue link(s) across <= {:.2} mm face offsets (stiffness provenance: {:?})",
+                    generated_station_node_count,
+                    links.len(),
+                    cfg.max_face_offset_m * 1000.0,
+                    cfg.stiffness_provenance
+                ),
+            });
+        }
+    }
+
     let mut extended_model = ExtendedStructuralModel {
         base: base_model,
         orthotropic_materials,
@@ -1555,6 +1819,8 @@ pub fn convert_dask_intermediate_to_extended(
         accelerograms: vec![kyh1_th, kyh2_th],
         time_history_analysis_settings,
         time_history_cases,
+        link_properties,
+        links,
         ..Default::default()
     };
 
@@ -1576,6 +1842,26 @@ pub fn convert_dask_intermediate_to_extended(
         &mut extended_model,
         &rod_stations,
     )?;
+    if !aliases.is_empty() && !extended_model.links.is_empty() {
+        for lk in &mut extended_model.links {
+            if let Some(&mapped_i) = aliases.get(&lk.node_i) {
+                lk.node_i = mapped_i;
+            }
+            if let Some(&mapped_j) = aliases.get(&lk.node_j) {
+                lk.node_j = mapped_j;
+            }
+        }
+        extended_model.links.retain(|lk| lk.node_i != lk.node_j);
+    }
+    if options
+        .face_offset_joint_coupling
+        .as_ref()
+        .is_some_and(|c| c.enabled && c.generate_story_diaphragms)
+    {
+        extended_model.diaphragm_groups =
+            crate::analysis_inputs::build_story_diaphragm_groups(inter, &extended_model);
+    }
+
     let active_nodes: BTreeSet<_> = extended_model.base.nodes.iter().map(|n| n.id).collect();
     for entry in &mut entity_dispositions {
         if entry.entity_kind == DaskEntityKind::Node {
@@ -1600,6 +1886,59 @@ pub fn convert_dask_intermediate_to_extended(
             reason: e.to_string(),
         })?;
 
+    let member_dask_by_cemp: BTreeMap<u32, String> = inter
+        .rods
+        .iter()
+        .map(|r| (r.cemp_member_id, r.dask_id.clone()))
+        .collect();
+    let node_map: BTreeMap<u32, &cemp_structural::StructuralNode> = extended_model
+        .base
+        .nodes
+        .iter()
+        .map(|n| (n.id, n))
+        .collect();
+    let line_map: BTreeMap<u32, &cemp_structural::StructuralLine> = extended_model
+        .base
+        .lines
+        .iter()
+        .map(|l| (l.id, l))
+        .collect();
+    let mut coupling_adj: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for lk in &extended_model.links {
+        coupling_adj.entry(lk.node_i).or_default().insert(lk.node_j);
+        coupling_adj.entry(lk.node_j).or_default().insert(lk.node_i);
+    }
+    for grp in &extended_model.rigid_body_node_groups {
+        for pair in grp.windows(2) {
+            coupling_adj.entry(pair[0]).or_default().insert(pair[1]);
+            coupling_adj.entry(pair[1]).or_default().insert(pair[0]);
+        }
+    }
+    let continuity_gaps = find_column_story_continuity_gaps(
+        &extended_model.base,
+        Some(&extended_model),
+        &node_map,
+        &line_map,
+        &coupling_adj,
+    );
+    let column_story_continuity_gap_count = continuity_gaps.len();
+    for (member_id, z_lvl_m, reason) in continuity_gaps {
+        let dask_id = member_dask_by_cemp.get(&member_id).cloned();
+        diagnostics.push(DaskDiagnostic {
+            code: "COLUMN_STORY_CONTINUITY_GAP".into(),
+            severity: "warning".into(),
+            entity_kind: Some(DaskEntityKind::RodPart),
+            dask_id: dask_id.clone(),
+            message: format!(
+                "Member {} ({}) bypasses story elevation z={:.4} m: {}",
+                member_id,
+                dask_id.as_deref().unwrap_or("split_segment"),
+                z_lvl_m,
+                reason
+            ),
+        });
+    }
+
     let critical_unmeasured = provenance_records
         .iter()
         .filter(|p| p.critical && p.status != InputProvenanceStatus::Measured)
@@ -1616,6 +1955,7 @@ pub fn convert_dask_intermediate_to_extended(
 
     let mass_residual = (mass_report.total_source_mass_kg - total_distributed_nodal_mass_kg).abs();
     let ext_summary = extended_model.summary();
+    let generated_glue_link_count = extended_model.links.len();
     let summary = DaskExtendedMappingSummary {
         orthotropic_material_count: ext_summary.orthotropic_material_count,
         surface_thickness_count: ext_summary.surface_thickness_count,
@@ -1642,6 +1982,9 @@ pub fn convert_dask_intermediate_to_extended(
         accelerogram_count: ext_summary.accelerogram_count,
         time_history_case_count: ext_summary.time_history_case_count,
         critical_unmeasured_property_count: critical_unmeasured,
+        generated_station_node_count,
+        generated_glue_link_count,
+        column_story_continuity_gap_count,
     };
 
     Ok(DaskExtendedConversionResult {
@@ -1705,6 +2048,48 @@ fn validate_options(options: &DaskExtendedConversionOptions) -> Result<(), DaskE
             field: "default_semi_rigid_rotational_stiffness_nm_rad".into(),
             reason: "must be finite positive".into(),
         });
+    }
+    if let Some(cfg) = &options.face_offset_joint_coupling {
+        if cfg.enabled {
+            if !cfg.max_face_offset_m.is_finite()
+                || cfg.max_face_offset_m <= 0.0
+                || cfg.max_face_offset_m > 0.05
+            {
+                return Err(DaskError::InvalidValue {
+                    entity: "options",
+                    id: "face_offset_joint_coupling".into(),
+                    field: "max_face_offset_m".into(),
+                    reason: "must be finite in (0, 0.05] meters".into(),
+                });
+            }
+            if !cfg.translational_stiffness_n_m.is_finite()
+                || cfg.translational_stiffness_n_m <= 0.0
+            {
+                return Err(DaskError::InvalidValue {
+                    entity: "options",
+                    id: "face_offset_joint_coupling".into(),
+                    field: "translational_stiffness_n_m".into(),
+                    reason: "must be finite positive".into(),
+                });
+            }
+            if !cfg.rotational_stiffness_nm_rad.is_finite() || cfg.rotational_stiffness_nm_rad < 0.0
+            {
+                return Err(DaskError::InvalidValue {
+                    entity: "options",
+                    id: "face_offset_joint_coupling".into(),
+                    field: "rotational_stiffness_nm_rad".into(),
+                    reason: "must be finite non-negative".into(),
+                });
+            }
+            if cfg.stiffness_provenance == InputProvenanceStatus::Measured {
+                return Err(DaskError::InvalidValue {
+                    entity: "options",
+                    id: "face_offset_joint_coupling".into(),
+                    field: "stiffness_provenance".into(),
+                    reason: "Uncalibrated face-offset glue springs cannot be tagged Measured; use Estimated or Assumed".into(),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -1908,6 +2293,7 @@ fn build_panel_surface(
     surface_type: SurfaceStiffnessType,
     diaphragm_rigid_in_plane: bool,
     id_map: &DaskEntityIdMap,
+    polygon_override: Option<&[u32]>,
 ) -> Result<StructuralSurface, DaskError> {
     let surf_key = format!("panel:{}", panel.dask_id);
     let surf_id = lookup_ext(id_map, DaskEntityKind::StructuralSurface, &surf_key)?;
@@ -1937,7 +2323,9 @@ fn build_panel_surface(
         surface_type,
         classification,
         thickness_id,
-        boundary_node_ids: panel.polygon_node_cemp_ids.clone(),
+        boundary_node_ids: polygon_override
+            .map(|p| p.to_vec())
+            .unwrap_or_else(|| panel.polygon_node_cemp_ids.clone()),
         boundary_line_ids: vec![],
         openings: vec![],
         local_axes: StructuralSurfaceLocalAxes {

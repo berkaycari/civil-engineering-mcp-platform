@@ -179,6 +179,8 @@ pub struct DaskConvertExtendedReport {
     pub canonical_extended_model_sha256: String,
     pub canonical_id_map_sha256: String,
     pub summary: DaskExtendedMappingSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuity_diagnostics_sample: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_extended_model_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,11 +276,22 @@ pub fn handle_dask_convert_extended(
         }
     }
 
+    let continuity_diagnostics_sample: Vec<String> = res
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.code == "COLUMN_STORY_CONTINUITY_GAP" || d.code == "FACE_OFFSET_GLUE_LINKS_GENERATED"
+        })
+        .take(25)
+        .map(|d| format!("[{}] {}: {}", d.severity, d.code, d.message))
+        .collect();
+
     Ok(DaskConvertExtendedReport {
         model_version: model.version,
         canonical_extended_model_sha256: ext_sha,
         canonical_id_map_sha256: id_map_sha,
         summary: res.summary,
+        continuity_diagnostics_sample,
         output_extended_model_file: out_ext_rel,
         output_entity_id_map_file: out_map_rel,
         extended_model: if params.include_inline_model {
