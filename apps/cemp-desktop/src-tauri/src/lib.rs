@@ -27,6 +27,7 @@ pub fn run() {
             let paths = DesktopPaths::resolve(resource_dir);
             let settings = load_or_init_settings(&paths.settings_file);
             let logs = DesktopLogStore::new(&paths.log_dir);
+            integrations::ensure_autocad_bundle_installed(&paths, &logs);
             logs.push(
                 LogLevel::Info,
                 "desktop",

@@ -101,6 +101,38 @@ if (process.env.CEMP_SKIP_STAGE !== "1") {
       }
     }
 
+    // Stage the in-process AutoCAD .NET plugin bundle (CEMP.AutoCad.bundle) so end users
+    // get live AutoCAD integration without running repository PowerShell scripts.
+    const stagedBundleDir = path.join(stagedWorkersDir, "autocad-bundle", "CEMP.AutoCad.bundle");
+    const publishedBundle = path.join(repoRoot, "workers", "autocad-dotnet", "dist", "staging", "CEMP.AutoCad.bundle");
+    const pluginBinDir = path.join(repoRoot, "workers", "autocad-dotnet", "src", "Cemp.AutoCad.Plugin", "bin", "Release", "net10.0-windows");
+    const sourcePkgXml = path.join(repoRoot, "workers", "autocad-dotnet", "bundle", "CEMP.AutoCad.bundle", "PackageContents.xml");
+    const requiredPluginDlls = [
+      "Cemp.AutoCad.Plugin.dll",
+      "Cemp.AutoCad.Core.dll",
+      "Cemp.AutoCad.Contracts.dll",
+    ];
+
+    if (
+      fs.existsSync(path.join(publishedBundle, "PackageContents.xml"))
+      && requiredPluginDlls.every((dll) => fs.existsSync(path.join(publishedBundle, "Contents", "Win64", dll)))
+    ) {
+      copyDirClean(publishedBundle, stagedBundleDir);
+      console.log("[cemp-desktop] Staged AutoCAD .NET plugin bundle (from dist/staging).");
+    } else if (
+      fs.existsSync(sourcePkgXml)
+      && requiredPluginDlls.every((dll) => fs.existsSync(path.join(pluginBinDir, dll)))
+    ) {
+      fs.rmSync(stagedBundleDir, { recursive: true, force: true });
+      const win64Dir = path.join(stagedBundleDir, "Contents", "Win64");
+      ensureDir(win64Dir);
+      fs.copyFileSync(sourcePkgXml, path.join(stagedBundleDir, "PackageContents.xml"));
+      for (const dll of requiredPluginDlls) {
+        fs.copyFileSync(path.join(pluginBinDir, dll), path.join(win64Dir, dll));
+      }
+      console.log("[cemp-desktop] Staged AutoCAD .NET plugin bundle (from Release build).");
+    }
+
     const sapCandidates = [
       path.join(repoRoot, "workers", "sap2000-dotnet", "src", "Cemp.Sap2000.Worker", "bin", "Release", "net10.0"),
       path.join(repoRoot, "bin", "sap2000-worker"),
