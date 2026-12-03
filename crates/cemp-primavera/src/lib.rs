@@ -13,6 +13,7 @@
 
 pub mod capability_matrix;
 pub mod encoding;
+pub mod eppm_adapter;
 pub mod export_canonical;
 pub mod export_fs;
 pub mod export_profile;
@@ -42,6 +43,14 @@ pub use capability_matrix::{
 pub use encoding::{
     compute_xer_bytes_sha256, decode_xer_bytes, decode_xer_bytes_with_warnings, encode_xer_text,
     DetectedEncoding, XerEncoding, XerEncodingError, XerSecurityLimits,
+};
+pub use eppm_adapter::{
+    EppmActivityRecord, EppmAdapterConfig, EppmAdapterError, EppmAllowedWriteOperation,
+    EppmCalendarRecord, EppmClient, EppmCredentials, EppmImmutableSnapshot, EppmJobJournal,
+    EppmJobJournalState, EppmJobKind, EppmPage, EppmProjectSummary, EppmRelationshipRecord,
+    EppmRemoteJobPollStatus, EppmRestTransport, EppmServerCapabilities, EppmWbsRecord,
+    EppmWriteApplyResult, EppmWritePreviewPlan, EppmWriteReceipt, PrimaveraTargetDeployment,
+    EPPM_JOB_JOURNAL_SCHEMA_VERSION, EPPM_WRITE_APPROVAL_DOMAIN,
 };
 pub use export_canonical::{
     build_canonical_export_package, CanonicalExportPackage, ExportActivity,
