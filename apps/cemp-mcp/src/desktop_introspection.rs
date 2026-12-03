@@ -1061,6 +1061,26 @@ pub fn build_primavera_desktop_status_summary(
     }
 }
 
+/// Returns the single machine-readable P6-H12 workflow capability matrix used identically
+/// by CEMP Desktop and MCP discovery surfaces.
+pub fn get_primavera_workflow_capability_matrix() -> cemp_primavera::CompleteWorkflowCapabilityMatrix
+{
+    cemp_primavera::build_complete_workflow_capability_matrix()
+}
+
+/// Runtime capability availability check across all 6 functional tool families and target deployments.
+pub fn query_runtime_primavera_capability(
+    family: Option<cemp_primavera::WorkflowCapabilityFamily>,
+    deployment: Option<cemp_primavera::PrimaveraTargetDeployment>,
+    action: Option<cemp_primavera::CapabilityActionKind>,
+) -> Vec<cemp_primavera::WorkflowCapabilityEntry> {
+    let matrix = get_primavera_workflow_capability_matrix();
+    cemp_primavera::query_workflow_capability(&matrix, family, deployment, action)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
 /// Derives Desktop capability status and honest notes strictly from the
 /// repository's [`cemp_primavera::PrimaveraCapabilityMatrix`]. Never promotes
 /// `"FULL"` from file presence alone without executed XSD and P6 host evidence.

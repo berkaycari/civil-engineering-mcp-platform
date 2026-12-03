@@ -24,6 +24,7 @@ pub mod p6_extensions;
 pub mod pmxml_export;
 pub mod pmxml_parser;
 pub mod pmxml_xsd;
+pub mod workflow_capability_matrix;
 pub mod xer_audit;
 pub mod xer_calendar;
 pub mod xer_export;
@@ -105,6 +106,11 @@ pub use pmxml_parser::{
     PMXML_IMPORT_PROVENANCE_SCHEMA_VERSION, PMXML_INVENTORY_SCHEMA_VERSION,
 };
 pub use pmxml_xsd::validate_pmxml_against_local_xsd;
+pub use workflow_capability_matrix::{
+    build_complete_workflow_capability_matrix, query_workflow_capability, CapabilityActionKind,
+    CapabilityAvailability, CompleteWorkflowCapabilityMatrix, WorkflowCapabilityEntry,
+    WorkflowCapabilityFamily, WORKFLOW_CAPABILITY_MATRIX_SCHEMA_VERSION,
+};
 pub use xer_audit::{
     audit_xer_document, convert_domain_validation_issues, XerAuditCounts, XerAuditOverallStatus,
     XerAuditSummary, XerScheduleAuditReport, XER_AUDIT_REPORT_SCHEMA_VERSION,
