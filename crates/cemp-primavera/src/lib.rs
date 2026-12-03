@@ -17,6 +17,7 @@ pub mod export_canonical;
 pub mod export_fs;
 pub mod export_profile;
 pub mod fixture_catalog;
+pub mod host_roundtrip;
 pub mod p6_extensions;
 pub mod pmxml_export;
 pub mod xer_audit;
@@ -59,6 +60,13 @@ pub use export_profile::{
 pub use fixture_catalog::{
     build_sanitized_fixture_corpus, evaluate_host_fixture_gate, FixtureCatalogEntry, FixtureOrigin,
     FixtureVisibility, HostFixtureGateReport,
+};
+pub use host_roundtrip::{
+    build_p6_h1_operator_handoff_cases, check_update_existing_isolation,
+    compare_schedule_roundtrip, EntityIdentityRemap, FieldDelta, FieldDeltaKind,
+    HostRoundTripComparisonReport, HostRoundTripEvidenceRecord, HostRoundTripEvidenceStatus,
+    HostRoundTripPhase, P6HostEnvironment, P6ImportAction, P6ImportObjectAction,
+    P6ImportSettingsAllowlist, HOST_ROUNDTRIP_EVIDENCE_SCHEMA_VERSION,
 };
 pub use p6_extensions::{
     PrimaveraActivityCodeAssignment, PrimaveraActivityCodeScope, PrimaveraActivityCodeType,
