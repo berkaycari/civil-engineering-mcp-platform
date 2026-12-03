@@ -8,11 +8,13 @@
 pub mod build_and_validate;
 pub mod pdf_extract;
 pub mod primavera;
+pub mod primavera_hardening;
 pub mod scenario_and_compare;
 
 pub use build_and_validate::*;
 pub use pdf_extract::*;
 pub use primavera::*;
+pub use primavera_hardening::*;
 pub use scenario_and_compare::*;
 
 use cemp_project::manifest::{resolve_safe_workspace_path, ManifestError};

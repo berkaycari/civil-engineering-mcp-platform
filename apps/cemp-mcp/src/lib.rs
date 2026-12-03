@@ -1852,6 +1852,166 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_schedule_xer_patch_preview",
+        description = "Preview preservation-first Primavera P6 XER patch operations without mutating files, returning row/field diffs and a single-use HMAC approval token."
+    )]
+    pub async fn cemp_schedule_xer_patch_preview(
+        &self,
+        params: Parameters<workflows::scheduling::XerPatchPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_xer_patch_preview(&self.workspace, &params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_xer_patch_preview",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_xer_patch_apply",
+        description = "Apply an approved preservation-first Primavera P6 XER patch transactionally under advisory lock with source SHA-256 verification, atomic commit, independent readback, and manifest registration."
+    )]
+    pub async fn cemp_schedule_xer_patch_apply(
+        &self,
+        params: Parameters<workflows::scheduling::XerPatchApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_xer_patch_apply(&self.workspace, &params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_xer_patch_apply",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_resource_leveling",
+        description = "Run deterministic serial priority-based local resource leveling (cemp-heuristic-serial-priority.v1) preserving completed and in-progress work."
+    )]
+    pub async fn cemp_schedule_resource_leveling(
+        &self,
+        params: Parameters<workflows::scheduling::ResourceLevelingParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_resource_leveling(&params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_resource_leveling",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_earned_value",
+        description = "Compute deterministic Earned Value Management metrics (PV, EV, AC, BAC, CV, SV, CPI, SPI, ETC, EAC) at Activity, WBS, and Project levels."
+    )]
+    pub async fn cemp_schedule_earned_value(
+        &self,
+        params: Parameters<workflows::scheduling::EarnedValueParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_earned_value(&params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_earned_value",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_controls_preview",
+        description = "Preview P6-H5 recurring project controls: baseline assignment, progress updates, GAO/P6 schedule health audit, baseline variance report, and HMAC approval token."
+    )]
+    pub async fn cemp_schedule_controls_preview(
+        &self,
+        params: Parameters<workflows::scheduling::ControlsPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_controls_preview(&params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_controls_preview",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_controls_apply",
+        description = "Apply approved P6-H5 progress updates with HMAC approval token verification and optional atomic workspace snapshot persistence."
+    )]
+    pub async fn cemp_schedule_controls_apply(
+        &self,
+        params: Parameters<workflows::scheduling::ControlsApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_controls_apply(&self.workspace, &params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_controls_apply",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_author_preview",
+        description = "Preview P6-H9 project authoring: create from template, copy WBS subtree, bulk change, deterministic Global Change, Reflection 3-way merge, and P6 XLSX lane."
+    )]
+    pub async fn cemp_schedule_author_preview(
+        &self,
+        params: Parameters<workflows::scheduling::AuthorPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_author_preview(&params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_author_preview",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_author_apply",
+        description = "Apply approved P6-H9 authoring operation with HMAC approval token verification and optional atomic workspace state persistence."
+    )]
+    pub async fn cemp_schedule_author_apply(
+        &self,
+        params: Parameters<workflows::scheduling::AuthorApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_author_apply(&self.workspace, &params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_author_apply",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_schedule_portfolio_report",
+        description = "Build P6-H11 multi-project EPS/OBS portfolio read model, evaluate governance thresholds, and generate headless schedule reports."
+    )]
+    pub async fn cemp_schedule_portfolio_report(
+        &self,
+        params: Parameters<workflows::scheduling::PortfolioReportParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_portfolio_report(&params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_portfolio_report",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
+        name = "cemp_primavera_capability_matrix",
+        description = "Inspect P6-H12 machine-readable Primavera workflow capability matrix, live P6 Professional local install status, and offline vs operator-handoff boundaries."
+    )]
+    pub async fn cemp_primavera_capability_matrix(
+        &self,
+        params: Parameters<workflows::scheduling::PrimaveraCapabilityMatrixParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome = workflows::scheduling::handle_primavera_capability_matrix(&params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_primavera_capability_matrix",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
         name = "cemp_python_runtime_info",
         description = "Inspect discovered Python interpreter, runtime profile, protocol version, installed packages, and managed worker health without executing arbitrary code."
     )]

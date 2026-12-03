@@ -3830,6 +3830,206 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         ]),
     }));
 
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_xer_patch_preview",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_xer_patch_apply"),
+        summary: "Preview preservation-first Primavera P6 XER patch operations without mutating files, returning row/field diffs and a signed HMAC approval token.",
+        preconditions: &["Requires existing workspace-relative .xer source file and distinct destination path."],
+        tags: &["schedule", "primavera", "xer", "patch", "preview", "p6-h3", "yeni_degisiklik_onizleme"],
+        operations: op_list("cemp_schedule_xer_patch_preview", ToolRiskClass::PreviewCompute, &[
+            ("schedule.xer.patch_preview", "plan", "Compute byte-preserving XER patch preview and issue HMAC approval token", &["xer", "patch"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_xer_patch_apply",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_xer_audit"),
+        summary: "Apply approved preservation-first XER patch transactionally under advisory lock with source SHA-256 check, atomic commit, independent readback, and manifest registration.",
+        preconditions: &["Requires approved=true, expected_original_xer_sha256, and single-use HMAC approval_token from cemp_schedule_xer_patch_preview."],
+        tags: &["schedule", "primavera", "xer", "patch", "apply", "transactional", "p6-h3"],
+        operations: op_list("cemp_schedule_xer_patch_apply", ToolRiskClass::ApprovedMutation, &[
+            ("schedule.xer.patch_apply", "approved=true", "Publish patched XER atomically with journal and readback verification", &["xer", "apply"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_resource_leveling",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::EngineeringChecked,
+        paired_tool: Some("cemp_schedule_build"),
+        summary: "Run deterministic serial priority-based local resource leveling (cemp-heuristic-serial-priority.v1) preserving completed and in-progress work.",
+        preconditions: &["Requires typed LevelingActivityInput and LevelingResourceCapacity slices."],
+        tags: &["schedule", "primavera", "resource", "leveling", "kaynak_dengeleme", "p6-h10"],
+        operations: op_list("cemp_schedule_resource_leveling", ToolRiskClass::PreviewCompute, &[
+            ("schedule.resource.level_local", "activities/capacities", "Level resource overloads deterministically with local heuristic", &["resource", "leveling"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_earned_value",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::EngineeringChecked,
+        paired_tool: Some("cemp_schedule_controls_preview"),
+        summary: "Compute deterministic Earned Value Management metrics (PV, EV, AC, BAC, CV, SV, CPI, SPI, ETC, EAC) at Activity, WBS, and Project levels.",
+        preconditions: &["Requires EarnedValuePolicy and EarnedValueActivityInput rows."],
+        tags: &["schedule", "primavera", "earned_value", "evm", "cpi", "spi", "kazanilan_deger", "p6-h10"],
+        operations: op_list("cemp_schedule_earned_value", ToolRiskClass::ReadOnly, &[
+            ("schedule.cost.earned_value", "policy/inputs", "Calculate Activity, WBS, and Project EVM metrics", &["evm", "cost"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_controls_preview",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::EngineeringChecked,
+        paired_tool: Some("cemp_schedule_controls_apply"),
+        summary: "Preview P6-H5 recurring project controls: baseline assignment, periodic progress updates, GAO/P6 schedule health audit, variance report, and HMAC approval token.",
+        preconditions: &["Requires current ScheduleSnapshotRecord; optional baseline and progress updates."],
+        tags: &["schedule", "primavera", "baseline", "progress", "variance", "health", "ilerleme", "sapma", "p6-h5"],
+        operations: op_list("cemp_schedule_controls_preview", ToolRiskClass::PreviewCompute, &[
+            ("schedule.controls.preview", "current_snapshot/progress_updates", "Validate progress updates, run GAO/P6 health checks, and compute baseline variance", &["baseline", "variance"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_controls_apply",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_controls_preview"),
+        summary: "Apply approved P6-H5 progress updates with HMAC token verification and optional atomic workspace snapshot persistence.",
+        preconditions: &["Requires approved=true and single-use HMAC approval_token from cemp_schedule_controls_preview."],
+        tags: &["schedule", "primavera", "progress", "apply", "p6-h5"],
+        operations: op_list("cemp_schedule_controls_apply", ToolRiskClass::ApprovedMutation, &[
+            ("schedule.controls.apply", "approved=true", "Commit validated progress updates to next immutable snapshot revision", &["progress", "apply"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_author_preview",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_author_apply"),
+        summary: "Preview P6-H9 project authoring: create from template, copy WBS subtree, bulk change, deterministic Global Change, Reflection 3-way merge, and P6 XLSX lane.",
+        preconditions: &["Requires typed AuthoringOperationRequest."],
+        tags: &["schedule", "primavera", "authoring", "template", "wbs", "global_change", "reflection", "xlsx", "p6-h9"],
+        operations: op_list("cemp_schedule_author_preview", ToolRiskClass::PreviewCompute, &[
+            ("schedule.author.preview", "operation", "Simulate authoring/global-change/merge/xlsx operation and issue HMAC approval token", &["authoring", "preview"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_author_apply",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_author_preview"),
+        summary: "Apply approved P6-H9 authoring operation with HMAC token verification and optional atomic workspace state persistence.",
+        preconditions: &["Requires approved=true and single-use HMAC approval_token from cemp_schedule_author_preview."],
+        tags: &["schedule", "primavera", "authoring", "apply", "p6-h9"],
+        operations: op_list("cemp_schedule_author_apply", ToolRiskClass::ApprovedMutation, &[
+            ("schedule.author.apply", "approved=true", "Apply approved template/bulk/global-change/merge operation atomically", &["authoring", "apply"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_portfolio_report",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_primavera_capability_matrix"),
+        summary: "Build P6-H11 multi-project EPS/OBS portfolio read model, evaluate governance thresholds, and generate headless schedule reports.",
+        preconditions: &["Requires EPS/OBS nodes and PortfolioProjectEntry items."],
+        tags: &["schedule", "primavera", "portfolio", "eps", "obs", "governance", "report", "p6-h11"],
+        operations: op_list("cemp_schedule_portfolio_report", ToolRiskClass::ReadOnly, &[
+            ("schedule.portfolio.report", "projects/thresholds/report_selection", "Build portfolio rollup, evaluate thresholds, and emit headless report", &["portfolio", "report"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_primavera_capability_matrix",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_primavera_export"),
+        summary: "Inspect P6-H12 machine-readable Primavera workflow capability matrix, live P6 Professional local install status, and offline vs operator-handoff boundaries.",
+        preconditions: &["None (read-only capability discovery)."],
+        tags: &["schedule", "primavera", "capabilities", "matrix", "status", "p6-h12"],
+        operations: op_list("cemp_primavera_capability_matrix", ToolRiskClass::ReadOnly, &[
+            ("primavera.capabilities.matrix", "family/action", "Query verified offline, operator-handoff, and unavailable P6 capabilities", &["primavera", "capabilities"]),
+        ]),
+    }));
+
     // -------------------------------------------------------------------------
     // Profile: Python (3 tools)
     // -------------------------------------------------------------------------
@@ -4149,7 +4349,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 89);
+        assert_eq!(catalog.len(), 99);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,
