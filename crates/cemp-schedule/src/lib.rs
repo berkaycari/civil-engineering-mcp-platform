@@ -45,6 +45,7 @@ pub mod human_review;
 pub mod ids;
 pub mod import_draft;
 pub mod p6_parity;
+pub mod portfolio_governance;
 pub mod project;
 pub mod resource;
 pub mod resource_controls;
@@ -154,6 +155,16 @@ pub use p6_parity::{
     evaluate_cpm_parity, inspect_unsupported_scheduling_boundaries, CpmParityReport,
     ExpectedActivityReference, P6ParityMismatch, P6ScheduleSettingsProfile,
     UnsupportedSchedulingBoundaryDiagnostic, P6_PARITY_ENGINE_VERSION,
+};
+pub use portfolio_governance::{
+    build_portfolio_read_model, evaluate_portfolio_thresholds, generate_headless_schedule_report,
+    reconcile_pending_timesheets, validate_work_product_document_ref, CrossProjectLink, EpsNode,
+    HeadlessReportArtifact, HeadlessReportKind, HeadlessReportSelection, IssueRegisterEntry,
+    IssueStatus, ObsNode, PendingTimesheetEntry, PortfolioActivitySummary,
+    PortfolioGovernanceError, PortfolioProjectEntry, PortfolioProjectScope, PortfolioReadModel,
+    ResolvedCrossProjectLink, RiskRegisterEntry, ThresholdDefinition, ThresholdRuleKind,
+    TimesheetApprovalStatus, TimesheetReconciliationReport, WorkProductDocumentRef,
+    HEADLESS_REPORT_FORMAT_NATIVE_JSON,
 };
 pub use project::{Project, ScheduleMode};
 pub use resource::{Resource, ResourceAssignment, ResourceType, ResourceUnit};
