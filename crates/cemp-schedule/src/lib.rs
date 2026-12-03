@@ -23,6 +23,7 @@
 
 pub mod activity;
 pub mod analysis;
+pub mod authoring;
 pub mod budget_engine;
 pub mod calendar;
 pub mod calendar_engine;
@@ -47,6 +48,7 @@ pub mod import_draft;
 pub mod p6_parity;
 pub mod portfolio_governance;
 pub mod project;
+pub mod project_controls;
 pub mod resource;
 pub mod resource_controls;
 pub mod resource_cost;
@@ -61,6 +63,18 @@ pub use analysis::{
     calculate_schedule, calculate_schedule_with_config, compute_canonical_result_sha256,
     CalculationDiagnostic, DiagnosticSeverity, ScheduleCalculationOutput, ScheduleEngine,
     ScheduleEngineError,
+};
+pub use authoring::{
+    apply_bulk_authoring, apply_global_change, copy_wbs_subtree, create_project_from_template,
+    preview_bulk_authoring, preview_global_change, preview_p6_xlsx_lane,
+    preview_step_progress_impact, query_activities_paged, three_way_merge_reflection, ActivityNote,
+    ActivityStep, AuthoringError, AuthoringModelState, BulkAuthoringOp, BulkAuthoringPreview,
+    CodeScope, GlobalChangeAssignment, GlobalChangeCondition, GlobalChangePreview,
+    GlobalChangeRule, MergeConflict, P6DurationType, P6XlsxLanePreview, P6XlsxRowAction,
+    P6XlsxRowPreview, P6XlsxSubjectArea, ReflectionMergeResult, SanitizedProjectTemplate,
+    ScheduleObjectPage, ScopedCodeEntry, StepProgressImpactPreview, StepTemplate,
+    TemplateActivitySeed, TemplateDependencySeed, TypedUdfValue, UdfAssignment, WbsCopyOutcome,
+    AUTHORING_SCHEMA_VERSION,
 };
 pub use budget_engine::{
     compose_activity_costs, ActivityCostBasis, ActivityCostComposition, BudgetDiagnostic,
@@ -167,6 +181,17 @@ pub use portfolio_governance::{
     HEADLESS_REPORT_FORMAT_NATIVE_JSON,
 };
 pub use project::{Project, ScheduleMode};
+pub use project_controls::{
+    apply_progress_updates, assign_named_baseline, compute_baseline_variance_report,
+    compute_snapshot_sha256, preview_progress_updates, reconcile_snapshot_identities,
+    register_schedule_snapshot, run_schedule_health_audit, ActivityIdentityMatch,
+    ActivityRemapRule, ApprovedProgressException, BaselineAssignment, BaselineVarianceReport,
+    HealthSeverity, IdentityMatchKind, ProgressActivityDelta, ProgressFindingSeverity,
+    ProgressUpdateApplied, ProgressUpdateFinding, ProgressUpdatePolicy, ProgressUpdatePreview,
+    ProgressUpdateRecord, ProjectControlsError, ScheduleHealthConfig, ScheduleHealthFinding,
+    ScheduleHealthReport, ScheduleSnapshotRecord, SnapshotRole, VarianceReportRow,
+    VarianceRowClassification, PROJECT_CONTROLS_SCHEMA_VERSION,
+};
 pub use resource::{Resource, ResourceAssignment, ResourceType, ResourceUnit};
 pub use resource_controls::{
     compute_resource_usage_by_period, evaluate_effective_dated_assignment_cost,
