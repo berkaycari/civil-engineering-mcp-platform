@@ -130,6 +130,8 @@ pub struct ExportPrimaveraFileData {
     pub bytes_written: usize,
     pub verified_sha256: String,
     pub certification: ExportArtifactCertification,
+    #[serde(default)]
+    pub preview_artifact_written: bool,
     pub format_note: String,
     #[serde(default)]
     pub manifest_registered: bool,
@@ -497,7 +499,7 @@ pub fn handle_export_primavera_file(
         .map(|d| format!("[{}] {}", d.code, d.message))
         .collect();
 
-    let format_note = match params.format {
+    let base_format_note = match params.format {
         PrimaveraExportFormat::Xer => {
             "Primavera P6 XER export written atomically and post-write SHA-256 verified.".to_string()
         }
@@ -505,6 +507,17 @@ pub fn handle_export_primavera_file(
             "Oracle Primavera P6 XML (PMXML <APIBusinessObjects>) export written atomically; NOT Microsoft Project XML.".to_string()
         }
     };
+    let preview_artifact_written = params.mode == PrimaveraExportMode::Preview;
+    let format_note = if preview_artifact_written {
+        format!("PREVIEW DIAGNOSTIC ARTIFACT (NOT IMPORT-READY): {base_format_note}")
+    } else {
+        base_format_note
+    };
+    if preview_artifact_written {
+        warnings.push(
+            "[PREVIEW_WRITE] Mode=preview wrote a non-import-ready diagnostic artifact to workspace.".to_string(),
+        );
+    }
     if export_result.manifest.certification != ExportArtifactCertification::ImportReady {
         warnings.push(format!(
             "[CERTIFICATION:{:?}] Offline export cannot be certified ImportReady without genuine verified P6 artifacts / live M7.8 P6 verification.",
@@ -544,6 +557,7 @@ pub fn handle_export_primavera_file(
             bytes_written: written.bytes_written,
             verified_sha256: written.verified_sha256,
             certification: export_result.manifest.certification,
+            preview_artifact_written,
             format_note,
             manifest_registered,
             manifest_artifact_type,

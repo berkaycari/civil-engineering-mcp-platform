@@ -3543,9 +3543,9 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: true,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_schedule_xer_audit"),
-        summary: "Export canonical `ScheduleModel` to Primavera P6 `.xer` or native Oracle PMXML `<APIBusinessObjects>` enforcing M7.4 human review and manifest registration.",
-        preconditions: &["Defaults to `RequireHumanReview`; requires explicit `overwrite_authorized=true` to overwrite existing files."],
-        tags: &["schedule", "primavera", "p6", "xer", "pmxml", "export", "manifest", "turkish", "cp1254"],
+        summary: "Export canonical `ScheduleModel` to Primavera P6 `.xer` or native Oracle PMXML `<APIBusinessObjects>` enforcing M7.4 human review, truthful offline certification, and manifest registration.",
+        preconditions: &["Defaults to `RequireHumanReview`; offline exports never claim `ImportReady` without verified P6 host/XSD evidence; requires explicit `overwrite_authorized=true` to overwrite existing files."],
+        tags: &["schedule", "primavera", "p6", "xer", "pmxml", "export", "manifest", "turkish", "cp1254", "offline"],
         operations: op_list("cemp_schedule_primavera_export", ToolRiskClass::ManifestExport, &[
             ("schedule.primavera.export_xer", "format=xer", "Export Primavera P6 `.xer` with optional verified reference template", &["primavera", "xer"]),
             ("schedule.primavera.export_pmxml", "format=pmxml", "Export native Oracle P6 XML `<APIBusinessObjects>`", &["primavera", "pmxml"]),
@@ -3567,7 +3567,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_schedule_primavera_export"),
-        summary: "Read-only Primavera P6 `.xer` parser, Turkish CP1254/CP1252 decoder, relational integrity auditor, and canonical `ScheduleModel` mapper.",
+        summary: "Read-only Primavera P6 `.xer` parser, Turkish CP1254/CP1252 decoder, relational integrity auditor, and canonical `ScheduleModel` mapper (offline file exchange).",
         preconditions: &["Multi-project XERs require explicit `selected_project_id`; P6 dates remain strictly separate from CEMP CPM."],
         tags: &["schedule", "primavera", "p6", "xer", "audit", "turkish", "cp1254"],
         operations: op_list("cemp_schedule_xer_audit", ToolRiskClass::ReadOnly, &[

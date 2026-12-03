@@ -11,10 +11,12 @@
 //! - Does **not** expose MCP tools (`M7.7`), invoke live Primavera P6 COM/API services (`M7.8`),
 //!   or execute Python workers.
 
+pub mod capability_matrix;
 pub mod encoding;
 pub mod export_canonical;
 pub mod export_fs;
 pub mod export_profile;
+pub mod fixture_catalog;
 pub mod p6_extensions;
 pub mod pmxml_export;
 pub mod xer_audit;
@@ -26,6 +28,11 @@ pub mod xer_parser;
 pub mod xer_provenance;
 pub mod xer_template;
 
+pub use capability_matrix::{
+    default_primavera_capability_matrix, PrimaveraCapabilityCell, PrimaveraCapabilityMatrix,
+    PrimaveraCapabilityOperation, PrimaveraDatabaseMode, PrimaveraEvidenceLevel,
+    PRIMAVERA_CAPABILITY_MATRIX_SCHEMA_VERSION,
+};
 pub use encoding::{
     compute_xer_bytes_sha256, decode_xer_bytes, decode_xer_bytes_with_warnings, encode_xer_text,
     DetectedEncoding, XerEncoding, XerEncodingError, XerSecurityLimits,
@@ -49,6 +56,10 @@ pub use export_profile::{
     PrimaveraExportVersion, PRIMAVERA_EXPORT_MANIFEST_SCHEMA_VERSION,
     PRIMAVERA_EXPORT_VALIDATION_SCHEMA_VERSION,
 };
+pub use fixture_catalog::{
+    build_sanitized_fixture_corpus, evaluate_host_fixture_gate, FixtureCatalogEntry, FixtureOrigin,
+    FixtureVisibility, HostFixtureGateReport,
+};
 pub use p6_extensions::{
     PrimaveraActivityCodeAssignment, PrimaveraActivityCodeScope, PrimaveraActivityCodeType,
     PrimaveraActivityCodeValue, PrimaveraBaselineActivitySnapshot, PrimaveraBaselineSummary,
@@ -58,6 +69,7 @@ pub use p6_extensions::{
 };
 pub use pmxml_export::{
     export_schedule_model_to_pmxml, PmxmlExportError, PmxmlExportOptions, PmxmlSchemaSource,
+    PmxmlXsdValidationEvidence,
 };
 pub use xer_audit::{
     audit_xer_document, convert_domain_validation_issues, XerAuditCounts, XerAuditOverallStatus,

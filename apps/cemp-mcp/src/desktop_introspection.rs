@@ -416,13 +416,7 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
         false
     };
 
-    let pmxml_xsd_found = extract_detected_path(sys.primavera_details.as_deref())
-        .and_then(|exe_path| {
-            std::path::Path::new(&exe_path)
-                .parent()
-                .map(Path::to_path_buf)
-        })
-        .is_some_and(|dir| has_any_xsd_file(&dir));
+    let primavera_matrix = cemp_primavera::default_primavera_capability_matrix();
 
     let mut integrations = Vec::new();
 
@@ -800,10 +794,15 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
 
     // 5. Primavera P6 & CPM Schedule Engine
     {
+        let (cap_status, cap_notes) =
+            classify_primavera_desktop_capability(sys.primavera_installed, &primavera_matrix);
+        let detected_path = extract_detected_path(sys.primavera_details.as_deref());
+        let detected_version =
+            extract_primavera_version(sys.primavera_details.as_deref(), detected_path.as_deref());
         let explanation = if sys.primavera_installed {
-            "Rust deterministic CPM engine and XER/PMXML/PDF parsers are operational; Primavera P6 Professional detected.".to_string()
+            "Rust deterministic CPM engine and XER/PMXML/PDF parsers are operational (offline file exchange); Primavera P6 Professional desktop installation detected, live P6 host import/re-export unverified.".to_string()
         } else {
-            "Rust deterministic CPM engine and XER/PMXML/PDF parsers are operational (Primavera desktop client not installed).".to_string()
+            "Rust deterministic CPM engine and XER/PMXML/PDF parsers are operational (offline file exchange; Primavera desktop client not installed).".to_string()
         };
         integrations.push(IntegrationInventoryItem {
             id: "primavera".to_string(),
@@ -818,12 +817,12 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             ],
             os_supported: true,
             installed_on_machine: sys.primavera_installed,
-            detected_version: None,
-            detected_path: extract_detected_path(sys.primavera_details.as_deref()),
+            detected_version,
+            detected_path,
             worker_available: true,
             worker_path: Some("built-in (cemp-schedule / cemp-primavera)".to_string()),
             runtime_available: true,
-            runtime_details: "Native Rust CPM & XER/PMXML engine active".to_string(),
+            runtime_details: "Native Rust CPM & XER/PMXML offline engine active".to_string(),
             connected_and_operational: true,
             installation_status: if sys.primavera_installed {
                 "INSTALLED"
@@ -837,17 +836,12 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
                 "BUILTIN"
             }
             .to_string(),
-            capability_status: if pmxml_xsd_found { "FULL" } else { "PARTIAL" }.to_string(),
-            capability_notes: vec![if pmxml_xsd_found {
-                "Rust CPM/XER/PMXML engine + local Primavera P6 XSD schema detected.".to_string()
-            } else if sys.primavera_installed {
-                "Rust CPM & XER/PMXML export/import ready; official PMXML .xsd schema not found locally and P6 DB import is not automated.".to_string()
-            } else {
-                "Rust CPM & XER/PMXML export/import ready without desktop P6; official PMXML .xsd schema not available locally.".to_string()
-            }],
+            capability_status: cap_status.to_string(),
+            capability_notes: cap_notes,
             configuration_required: false,
             configuration_requirements: vec![
-                "Optional: Oracle Primavera P6 Professional on Windows for GUI import".to_string(),
+                "Optional: Oracle Primavera P6 Professional on Windows for operator-executed GUI import/re-export".to_string(),
+                "Optional: Authoritative Oracle p6apibo.xsd schema bundle for local XSD validation".to_string(),
             ],
             status_code: "OPERATIONAL".to_string(),
             explanation,
@@ -1004,22 +998,66 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
     }
 }
 
-fn has_any_xsd_file(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+/// Derives Desktop capability status and honest notes strictly from the
+/// repository's [`cemp_primavera::PrimaveraCapabilityMatrix`]. Never promotes
+/// `"FULL"` from file presence alone without executed XSD and P6 host evidence.
+pub fn classify_primavera_desktop_capability(
+    installed_on_machine: bool,
+    matrix: &cemp_primavera::PrimaveraCapabilityMatrix,
+) -> (&'static str, Vec<String>) {
+    let status = matrix.desktop_capability_status();
+    let xsd_status = if matrix.has_verified_xsd() {
+        "executed XSD validation verified"
+    } else {
+        "authoritative Oracle XSD validation unverified"
     };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("xsd"))
-        {
-            return true;
-        }
-        if p.is_dir() && has_any_xsd_file(&p) {
-            return true;
+    let host_status = if matrix.has_verified_host_import() && matrix.has_verified_host_reexport() {
+        "live P6 host import and re-export verified"
+    } else {
+        "live P6 host import/re-export unverified (operator GUI boundary)"
+    };
+    let install_note = if installed_on_machine {
+        "Desktop P6 Professional installation detected locally."
+    } else {
+        "Desktop P6 Professional executable not detected locally."
+    };
+
+    let notes = vec![
+        "Offline capabilities: CEMP deterministic CPM, XER read/audit, and XER/PMXML export operational.".to_string(),
+        install_note.to_string(),
+        format!("Verification boundaries: {xsd_status}; {host_status}."),
+    ];
+    (status, notes)
+}
+
+fn extract_primavera_version(details: Option<&str>, path: Option<&str>) -> Option<String> {
+    if let Some(p) = path {
+        for segment in Path::new(p).components() {
+            let s = segment.as_os_str().to_string_lossy();
+            if s.chars().any(|c| c.is_ascii_digit())
+                && s.contains('.')
+                && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+            {
+                return Some(s.to_string());
+            }
         }
     }
-    false
+    extract_detected_version(details, "Primavera P6")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primavera_desktop_capability_never_claims_full_from_default_matrix() {
+        let matrix = cemp_primavera::default_primavera_capability_matrix();
+        let (status_installed, notes_installed) =
+            classify_primavera_desktop_capability(true, &matrix);
+        assert_eq!(status_installed, "PARTIAL");
+        assert!(notes_installed.iter().any(|n| n.contains("unverified")));
+
+        let (status_absent, _) = classify_primavera_desktop_capability(false, &matrix);
+        assert_eq!(status_absent, "PARTIAL");
+    }
 }

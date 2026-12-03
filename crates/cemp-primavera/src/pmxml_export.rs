@@ -34,6 +34,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use thiserror::Error;
 
+/// Recorded result of executing an XSD validator against exact PMXML bytes (`P6-H0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PmxmlXsdValidationEvidence {
+    pub xml_sha256: String,
+    pub xsd_bundle_sha256: String,
+    pub validator_version: String,
+    pub validated_ok: bool,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
 /// Provenance of the external XSD schema against which PMXML is declared/checked.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -41,10 +53,17 @@ pub enum PmxmlSchemaSource {
     /// No Oracle Primavera P6 XSD is bundled in this offline workspace.
     #[default]
     NoneAvailable,
-    /// Caller supplies an explicit verified Oracle P6 XSD provenance record.
+    /// Legacy metadata-only XSD source claim. Kept for input compatibility, but NEVER
+    /// satisfies `xsd_schema_validated` or strict native compatibility without executed
+    /// validator evidence against the exact output XML bytes.
     VerifiedXsdSource {
         schema_version: String,
         xsd_sha256: String,
+        description: String,
+    },
+    /// Executed XSD validation evidence bound to the exact output XML SHA-256.
+    ExecutedXsdValidation {
+        evidence: PmxmlXsdValidationEvidence,
         description: String,
     },
 }
@@ -124,38 +143,10 @@ pub fn export_schedule_model_to_pmxml(
         &auth,
     );
 
-    let xsd_schema_validated = matches!(
+    let metadata_only_xsd_claim = matches!(
         &options.schema_source,
-        PmxmlSchemaSource::VerifiedXsdSource { xsd_sha256, .. } if !xsd_sha256.trim().is_empty()
+        PmxmlSchemaSource::VerifiedXsdSource { .. }
     );
-
-    if !xsd_schema_validated
-        && options.mode == PrimaveraExportMode::Strict
-        && options.compatibility_policy
-            == CompatibilityGatePolicy::RequireVerifiedNativeCompatibility
-    {
-        pkg.diagnostics.push(PrimaveraExportDiagnostic {
-            severity: ExportDiagnosticSeverity::Blocking,
-            code: "PMXML_OFFICIAL_XSD_UNAVAILABLE".to_string(),
-            entity_kind: Some("PmxmlSchema".to_string()),
-            entity_id: None,
-            field: Some("schema_source".to_string()),
-            message: "Authoritative Oracle Primavera P6 PMXML XSD schema is not present in workspace; refusing native ImportReady claim offline.".to_string(),
-            remediation: Some(
-                "Supply VerifiedXsdSource with Oracle P6 XSD or select CompatibilityGatePolicy::AllowSyntheticProfileOnly / Preview mode explicitly."
-                    .to_string(),
-            ),
-        });
-    } else if !xsd_schema_validated {
-        pkg.feature_notes.push(FeatureLossRecord {
-            entity_kind: "PmxmlSchema".to_string(),
-            entity_id: None,
-            field: "xsd_schema_validated".to_string(),
-            equivalence: ComparisonEquivalence::VersionTransformed,
-            detail: "Validated against internal PMXML profile & foreign keys only; official Oracle P6 XSD schema not bundled offline."
-                .to_string(),
-        });
-    }
 
     check_disallowed_xml_chars(&mut pkg, options.mode);
 
@@ -170,6 +161,63 @@ pub fn export_schedule_model_to_pmxml(
     let text_utf8 = String::from_utf8(bytes.clone())
         .map_err(|e| PmxmlExportError::Internal(format!("PMXML bytes not valid UTF-8: {e}")))?;
     let output_sha256 = compute_xer_bytes_sha256(&bytes);
+
+    let xsd_schema_validated = match &options.schema_source {
+        PmxmlSchemaSource::ExecutedXsdValidation { evidence, .. } => {
+            evidence.validated_ok
+                && evidence.errors.is_empty()
+                && !evidence.xsd_bundle_sha256.trim().is_empty()
+                && evidence.xml_sha256 == output_sha256
+        }
+        PmxmlSchemaSource::NoneAvailable | PmxmlSchemaSource::VerifiedXsdSource { .. } => false,
+    };
+
+    if !xsd_schema_validated
+        && options.mode == PrimaveraExportMode::Strict
+        && options.compatibility_policy
+            == CompatibilityGatePolicy::RequireVerifiedNativeCompatibility
+    {
+        if metadata_only_xsd_claim {
+            pkg.diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Blocking,
+                code: "PMXML_XSD_NOT_EXECUTED".to_string(),
+                entity_kind: Some("PmxmlSchema".to_string()),
+                entity_id: None,
+                field: Some("schema_source".to_string()),
+                message: "Metadata-only VerifiedXsdSource cannot satisfy strict XSD validation without executing an authoritative XSD validator against the exact output XML bytes.".to_string(),
+                remediation: Some(
+                    "Execute a local Oracle P6 XSD validation pass over the exact XML bytes or select CompatibilityGatePolicy::AllowSyntheticProfileOnly / Preview mode explicitly."
+                        .to_string(),
+                ),
+            });
+        } else {
+            pkg.diagnostics.push(PrimaveraExportDiagnostic {
+                severity: ExportDiagnosticSeverity::Blocking,
+                code: "PMXML_OFFICIAL_XSD_UNAVAILABLE".to_string(),
+                entity_kind: Some("PmxmlSchema".to_string()),
+                entity_id: None,
+                field: Some("schema_source".to_string()),
+                message: "Authoritative Oracle Primavera P6 PMXML XSD schema is not present in workspace; refusing native ImportReady claim offline.".to_string(),
+                remediation: Some(
+                    "Supply executed Oracle P6 XSD validation evidence or select CompatibilityGatePolicy::AllowSyntheticProfileOnly / Preview mode explicitly."
+                        .to_string(),
+                ),
+            });
+        }
+    } else if !xsd_schema_validated {
+        let detail = if metadata_only_xsd_claim {
+            "Metadata-only VerifiedXsdSource supplied without validator execution; xsd_schema_validated remains false."
+        } else {
+            "Validated against internal PMXML profile & foreign keys only; official Oracle P6 XSD schema not bundled offline."
+        };
+        pkg.feature_notes.push(FeatureLossRecord {
+            entity_kind: "PmxmlSchema".to_string(),
+            entity_id: None,
+            field: "xsd_schema_validated".to_string(),
+            equivalence: ComparisonEquivalence::VersionTransformed,
+            detail: detail.to_string(),
+        });
+    }
 
     let (syntax_well_formed, foreign_keys_verified, pmxml_profile_validated) =
         validate_pmxml_bytes(&bytes, &expected_namespace, &pkg);
@@ -223,7 +271,7 @@ pub fn export_schedule_model_to_pmxml(
         certification,
         syntax_well_formed,
         foreign_keys_verified,
-        xsd_schema_validated: false,
+        xsd_schema_validated,
         xer_round_trip_audited: false,
         pmxml_profile_validated,
         is_valid,
@@ -272,10 +320,18 @@ pub fn export_schedule_model_to_pmxml(
         review_eligibility: pkg.eligibility,
         template_sha256: match &options.schema_source {
             PmxmlSchemaSource::VerifiedXsdSource { xsd_sha256, .. } => Some(xsd_sha256.clone()),
+            PmxmlSchemaSource::ExecutedXsdValidation { evidence, .. } => {
+                Some(evidence.xsd_bundle_sha256.clone())
+            }
             PmxmlSchemaSource::NoneAvailable => None,
         },
         template_origin: Some(match &options.schema_source {
-            PmxmlSchemaSource::VerifiedXsdSource { .. } => "verified_xsd_source".to_string(),
+            PmxmlSchemaSource::VerifiedXsdSource { .. } => {
+                "metadata_only_xsd_unexecuted".to_string()
+            }
+            PmxmlSchemaSource::ExecutedXsdValidation { .. } => {
+                "executed_xsd_validation".to_string()
+            }
             PmxmlSchemaSource::NoneAvailable => "synthetic_profile_no_xsd".to_string(),
         }),
         output_sha256,

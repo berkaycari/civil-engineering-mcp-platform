@@ -1540,3 +1540,100 @@ async fn h6_03_pdf_extract_through_human_review_to_primavera_export() {
 
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn p6_h0_preview_export_label_and_desktop_capability_status_are_truthful() {
+    let h = McpHarness::start().await;
+    let model = build_sample_schedule(false);
+    let mut model_with_rev = model.clone();
+    let sha = model_with_rev.canonical_sha256().unwrap();
+    model_with_rev.revision.model_sha256 = Some(sha.clone());
+    let review = HumanReviewRecord {
+        schema_version: cemp_schedule::HUMAN_REVIEW_SCHEMA_VERSION.to_string(),
+        review_id: HumanReviewId::new("rev-h0-preview").unwrap(),
+        reviewer: ReviewerIdentity {
+            reviewer_id: ReviewerId::new("eng-berkay").unwrap(),
+            display_name: "Berkay Engineer".to_string(),
+            role: Some("Lead Planner".to_string()),
+        },
+        decision: ReviewDecision::Approved,
+        reviewed_at: TimestampUtc::from_ymd_hms(2026, 3, 2, 10, 0, 0).unwrap(),
+        decision_rationale: Some("Preview export test".to_string()),
+        review_policy_version: cemp_schedule::CURRENT_REVIEW_POLICY_VERSION.to_string(),
+        bound_source_document_hashes: BTreeMap::new(),
+        bound_extraction_batch_sha256: "0".repeat(64),
+        bound_reviewed_model_sha256: sha,
+        bound_project_id: model_with_rev.project.project_id.clone(),
+        bound_schedule_revision: model_with_rev.revision.schedule_revision,
+        field_decisions: Vec::new(),
+    };
+
+    // Fake metadata-only VerifiedXsdSource must be rejected in strict mode.
+    let (is_err_fake_xsd, fake_xsd_res) = h
+        .call_json(
+            "cemp_schedule_primavera_export",
+            json!({
+                "schedule_model": model_with_rev,
+                "human_review": review,
+                "format": "pmxml",
+                "target_version": "25.12",
+                "output_file": "exports/fake_xsd.xml",
+                "compatibility_policy": "require_verified_native_compatibility",
+                "pmxml_schema_source": {
+                    "kind": "verified_xsd_source",
+                    "schema_version": "25.12",
+                    "xsd_sha256": "deadbeef",
+                    "description": "unexecuted"
+                }
+            }),
+        )
+        .await;
+    assert!(
+        is_err_fake_xsd,
+        "Metadata-only XSD must be rejected: {fake_xsd_res}"
+    );
+
+    // Preview export must explicitly label preview_artifact_written and emit [PREVIEW_WRITE] warning.
+    let (is_err_prev, prev_res) = h
+        .call_json(
+            "cemp_schedule_primavera_export",
+            json!({
+                "schedule_model": model_with_rev,
+                "human_review": review,
+                "format": "pmxml",
+                "target_version": "25.12",
+                "mode": "preview",
+                "output_file": "exports/preview_diag.xml"
+            }),
+        )
+        .await;
+    assert!(
+        !is_err_prev,
+        "Preview PMXML export should succeed: {prev_res}"
+    );
+    assert_eq!(prev_res["result"]["preview_artifact_written"], true);
+    assert_eq!(
+        prev_res["result"]["certification"],
+        "preview_diagnostic_only"
+    );
+    assert!(prev_res["result"]["format_note"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("PREVIEW DIAGNOSTIC ARTIFACT"));
+    let warnings = prev_res["warnings"].as_array().unwrap();
+    assert!(warnings
+        .iter()
+        .any(|w| w.as_str().unwrap_or("").contains("[PREVIEW_WRITE]")));
+
+    // Desktop integration report must report PARTIAL for Primavera (never FULL offline).
+    let integrations =
+        cemp_mcp::desktop_introspection::build_integrations_report(&h.workspace).await;
+    let p6_item = integrations
+        .integrations
+        .iter()
+        .find(|i| i.id == "primavera")
+        .expect("primavera integration entry");
+    assert_eq!(p6_item.capability_status, "PARTIAL");
+
+    h.shutdown().await;
+}
