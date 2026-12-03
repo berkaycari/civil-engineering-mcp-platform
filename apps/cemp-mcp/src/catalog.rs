@@ -3571,12 +3571,36 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         preconditions: &["Multi-project XERs require explicit `selected_project_id`; P6 dates remain strictly separate from CEMP CPM."],
         tags: &["schedule", "primavera", "p6", "xer", "audit", "turkish", "cp1254"],
         operations: op_list("cemp_schedule_xer_audit", ToolRiskClass::ReadOnly, &[
+            ("schedule.xer.inventory", "inventory_only=true", "Inspect XER projects, detected encoding, calendars, baselines, and unsupported tables", &["xer", "inventory"]),
             ("schedule.xer.parse_strict", "parse_mode=strict", "Parse 9-token ERMHDR XER strictly rejecting malformed tables", &["xer", "strict"]),
             ("schedule.xer.parse_diagnostic", "parse_mode=diagnostic", "Parse XER collecting non-fatal structural diagnostics", &["xer", "diagnostic"]),
             ("schedule.xer.encoding_cp1254_turkish", "encoding=windows1254", "Decode Turkish Windows-1254 `.xer` exports cleanly", &["xer", "cp1254", "turkish"]),
             ("schedule.xer.encoding_heuristic_fallback", "encoding=auto_with_legacy_fallback", "Decode legacy CP1254/CP1252 XER with explicit heuristic warning", &["xer", "encoding"]),
             ("schedule.xer.relational_integrity_audit", "xer_file/xer_text", "Audit foreign keys across PROJECT, PROJWBS, TASK, TASKPRED, TASKRSRC, ACTVTYPE", &["xer", "audit"]),
             ("schedule.xer.map_to_schedule_model", "include_mapped_model=true", "Map P6 project into canonical `ScheduleModel` with optional CEMP CPM check", &["xer", "map"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_pmxml_audit",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_primavera_export"),
+        summary: "Read-only bounded Oracle Primavera P6 PMXML `<APIBusinessObjects>` inventory, local XSD validator, relational integrity auditor, and canonical `ScheduleModel` mapper.",
+        preconditions: &["Rejects DTD/ENTITY declarations and external schema URLs; multi-project PMXML requires explicit `selected_project_id` unless `inventory_only=true`."],
+        tags: &["schedule", "primavera", "p6", "pmxml", "xml", "xsd", "audit", "inventory"],
+        operations: op_list("cemp_schedule_pmxml_audit", ToolRiskClass::ReadOnly, &[
+            ("schedule.pmxml.inventory", "inventory_only=true", "Inspect PMXML `<Project>` entries, namespace, version, and object counts", &["pmxml", "inventory"]),
+            ("schedule.pmxml.parse_and_audit", "pmxml_file/pmxml_text", "Parse bounded PMXML `<APIBusinessObjects>` and verify foreign keys", &["pmxml", "audit"]),
+            ("schedule.pmxml.local_xsd_validate", "xsd_file", "Execute local DTD-free XSD validation against exact PMXML bytes", &["pmxml", "xsd"]),
+            ("schedule.pmxml.map_to_schedule_model", "include_mapped_model=true", "Map PMXML project into canonical `ScheduleModel` with optional CEMP CPM check", &["pmxml", "map"]),
         ]),
     }));
 
@@ -4034,7 +4058,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 88);
+        assert_eq!(catalog.len(), 89);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

@@ -1774,6 +1774,27 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_schedule_pmxml_audit",
+        description = "Read-only bounded Oracle Primavera P6 PMXML (<APIBusinessObjects>) inventory, DTD/XXE-safe parser, optional local XSD validator, relational integrity auditor, and canonical ScheduleModel mapper keeping host dates separate from M7.2 recalculated CPM."
+    )]
+    pub async fn cemp_schedule_pmxml_audit(
+        &self,
+        params: Parameters<workflows::scheduling::ReadAndAuditPmxmlParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_out = params
+            .0
+            .limits
+            .as_ref()
+            .map(|l| l.max_output_bytes)
+            .unwrap_or_else(|| {
+                workflows::scheduling::SchedulingMcpLimits::default().max_output_bytes
+            });
+        let outcome =
+            workflows::scheduling::handle_read_and_audit_pmxml(&self.workspace, &params.0);
+        workflows::scheduling::encode_tool_outcome("cemp_schedule_pmxml_audit", outcome, max_out)
+    }
+
+    #[tool(
         name = "cemp_schedule_what_if",
         description = "Non-destructive in-memory what-if simulation cloning a baseline ScheduleModel, applying typed duration/status/dependency/constraint/cost changes, recalculating CPM and optional costs, and returning deltas without mutating baseline or workspace."
     )]

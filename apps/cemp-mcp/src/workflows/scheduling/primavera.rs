@@ -9,16 +9,19 @@ use super::{
     SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION,
 };
 use cemp_primavera::{
-    audit_xer_document, build_synthetic_test_xer_template, compute_xer_bytes_sha256,
-    export_schedule_model_to_pmxml, export_schedule_model_to_xer, map_xer_to_schedule_model,
-    parse_xer_bytes, write_export_artifact_atomic, CompatibilityGatePolicy, DetectedEncoding,
+    audit_xer_document, build_synthetic_test_xer_template, build_xer_inventory_from_doc,
+    compute_xer_bytes_sha256, export_schedule_model_to_pmxml, export_schedule_model_to_xer,
+    inspect_pmxml_inventory, map_xer_to_schedule_model, parse_xer_bytes, read_and_map_pmxml_bytes,
+    write_export_artifact_atomic, CompatibilityGatePolicy, DetectedEncoding,
     ExportArtifactCertification, ExportAuthorizationPolicy, ExportDiagnosticSeverity,
-    ExportExecutionMetadata, ExportFileWriteError, PmxmlExportError, PmxmlExportOptions,
-    PmxmlSchemaSource, PrimaveraExportDiagnostic, PrimaveraExportFormat, PrimaveraExportManifest,
-    PrimaveraExportMode, PrimaveraExportResult, PrimaveraExportValidationReport,
-    PrimaveraExportVersion, XerEncoding, XerExportError, XerExportOptions, XerImportProvenance,
-    XerMappingError, XerParseError, XerParseMode, XerReadOptions, XerScheduleAuditReport,
-    XerSecurityLimits, XerTemplateOrigin, XerTemplateSpec,
+    ExportExecutionMetadata, ExportFileWriteError, PmxmlAuditReport, PmxmlExportError,
+    PmxmlExportOptions, PmxmlImportProvenance, PmxmlInventoryReport, PmxmlMappingError,
+    PmxmlParseError, PmxmlReadError, PmxmlReadOptions, PmxmlSchemaSource, PmxmlSecurityLimits,
+    PrimaveraExportDiagnostic, PrimaveraExportFormat, PrimaveraExportManifest, PrimaveraExportMode,
+    PrimaveraExportResult, PrimaveraExportValidationReport, PrimaveraExportVersion, XerEncoding,
+    XerExportError, XerExportOptions, XerImportProvenance, XerInventoryReport, XerMappingError,
+    XerParseError, XerParseMode, XerReadOptions, XerScheduleAuditReport, XerSecurityLimits,
+    XerTemplateOrigin, XerTemplateSpec,
 };
 use cemp_project::manifest::{ArtifactManifest, ArtifactType, ManifestError};
 use cemp_project::security::write_file_atomically;
@@ -176,6 +179,9 @@ pub struct ReadAndAuditScheduleParams {
     /// Optional import timestamp metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_at: Option<TimestampUtc>,
+    /// When `true`, return a cheap project/encoding/calendar/baseline inventory without failing on multi-project ambiguity.
+    #[serde(default)]
+    pub inventory_only: bool,
     /// Optional security/resource bounds override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<SchedulingMcpLimits>,
@@ -190,9 +196,65 @@ pub struct ReadAndAuditScheduleData {
     pub byte_len: usize,
     pub detected_encoding: DetectedEncoding,
     pub p6_reference_separation_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<XerInventoryReport>,
     pub audit_report: XerScheduleAuditReport,
     pub import_provenance: XerImportProvenance,
     pub audit_issues_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped_model: Option<ScheduleModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalculated_cpm: Option<CpmSummaryView>,
+}
+
+/// Input parameters for `cemp_schedule_pmxml_audit`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAndAuditPmxmlParams {
+    /// Workspace-relative path to a Primavera P6 PMXML `.xml` file (mutually exclusive with `pmxml_text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pmxml_file: Option<String>,
+    /// Optional bounded inline PMXML content string (UTF-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pmxml_text: Option<String>,
+    /// Explicit PMXML `<Project>` `Id` or `ObjectId` when multiple `<Project>` elements exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_project_id: Option<String>,
+    /// When `true`, return cheap PMXML project/namespace inventory without full mapping.
+    #[serde(default)]
+    pub inventory_only: bool,
+    /// Optionally compute CEMP M7.2 CPM strictly separately in `recalculated_cpm` (default `false`).
+    #[serde(default)]
+    pub compute_cpm_after_import: bool,
+    /// Include canonical mapped `ScheduleModel` in response (default `true`).
+    #[serde(default = "default_true")]
+    pub include_mapped_model: bool,
+    /// Include activity detail slice inside `recalculated_cpm` (default `true`).
+    #[serde(default = "default_true")]
+    pub include_cpm_activity_details: bool,
+    /// Optional workspace-relative local Oracle P6 `.xsd` file to execute local schema validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xsd_file: Option<String>,
+    /// Optional import timestamp metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_at: Option<TimestampUtc>,
+    /// Optional security/resource bounds override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<SchedulingMcpLimits>,
+}
+
+/// Structured output returned by `cemp_schedule_pmxml_audit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAndAuditPmxmlData {
+    pub source_sha256: String,
+    pub byte_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<PmxmlInventoryReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_report: Option<PmxmlAuditReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_provenance: Option<PmxmlImportProvenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapped_model: Option<ScheduleModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -634,6 +696,55 @@ pub fn handle_read_and_audit_schedule(
     };
 
     let doc = parse_xer_bytes(&raw_bytes, &read_options).map_err(map_xer_parse_error)?;
+
+    if params.inventory_only {
+        let inventory = build_xer_inventory_from_doc(&doc, params.encoding);
+        let mut audit_report =
+            audit_xer_document(&doc, read_options.selected_project_id.as_deref());
+        let audit_issues_truncated = audit_report.issues.len() > limits.max_detail_items;
+        if audit_issues_truncated {
+            audit_report.issues.truncate(limits.max_detail_items);
+        }
+        let provenance_rec = XerImportProvenance::from_document(
+            &doc,
+            params.selected_project_id.clone(),
+            None,
+            None,
+            params.imported_at,
+        );
+        return Ok(SchedulingToolResponse {
+            schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
+            success: true,
+            operation: "cemp_schedule_xer_audit".to_string(),
+            outcome: if inventory.encoding_ambiguous {
+                SchedulingOutcomeKind::SucceededWithWarnings
+            } else {
+                SchedulingOutcomeKind::Succeeded
+            },
+            error_kind: None,
+            error_code: None,
+            error_message: None,
+            result: Some(ReadAndAuditScheduleData {
+                selected_p6_proj_id: params.selected_project_id.clone().unwrap_or_default(),
+                source_sha256,
+                byte_len: doc.byte_len,
+                detected_encoding: doc.detected_encoding,
+                p6_reference_separation_note: provenance_rec.authority_boundary_note.clone(),
+                inventory: Some(inventory),
+                audit_report,
+                import_provenance: provenance_rec,
+                audit_issues_truncated,
+                mapped_model: None,
+                recalculated_cpm: None,
+            }),
+            diagnostics: Vec::new(),
+            provenance: None,
+            model_sha256: None,
+            revision: None,
+            warnings: doc.encoding_warnings.clone(),
+        });
+    }
+
     let mapping = match map_xer_to_schedule_model(&doc, &read_options) {
         Ok(m) => m,
         Err(err) => {
@@ -722,6 +833,7 @@ pub fn handle_read_and_audit_schedule(
             byte_len: doc.byte_len,
             detected_encoding: doc.detected_encoding,
             p6_reference_separation_note: mapping.provenance.authority_boundary_note.clone(),
+            inventory: None,
             audit_report,
             import_provenance: mapping.provenance,
             audit_issues_truncated,
@@ -1067,4 +1179,223 @@ fn map_xer_mapping_error(
     };
     SchedulingToolError::new(kind, "XER_MAPPING_FAILED", err.to_string())
         .with_partial_result(&partial_audit)
+}
+
+pub fn handle_read_and_audit_pmxml(
+    workspace: &Path,
+    params: &ReadAndAuditPmxmlParams,
+) -> Result<SchedulingToolResponse<ReadAndAuditPmxmlData>, SchedulingToolError> {
+    let limits = params.limits.clone().unwrap_or_default();
+    enforce_request_bounds(params, &limits)?;
+
+    let (source_label, raw_bytes): (Option<String>, Vec<u8>) =
+        match (&params.pmxml_file, &params.pmxml_text) {
+            (Some(_), Some(_)) => {
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::InvalidRequest,
+                    "AMBIGUOUS_PMXML_INPUT",
+                    "Provide either 'pmxml_file' OR 'pmxml_text', not both.",
+                ));
+            }
+            (None, None) => {
+                return Err(SchedulingToolError::new(
+                    SchedulingErrorKind::MissingScheduleReference,
+                    "MISSING_PMXML_INPUT",
+                    "Either workspace-relative 'pmxml_file' or 'pmxml_text' is required.",
+                ));
+            }
+            (Some(rel), None) => {
+                let (norm, canon) = resolve_safe_read_file(workspace, rel)?;
+                let bytes = read_bounded_workspace_bytes(&norm, &canon, limits.max_file_bytes)?;
+                (Some(norm), bytes)
+            }
+            (None, Some(text)) => {
+                let bytes = text.as_bytes().to_vec();
+                if bytes.len() > limits.max_file_bytes {
+                    return Err(SchedulingToolError::new(
+                        SchedulingErrorKind::FileTooLarge,
+                        "PMXML_TEXT_TOO_LARGE",
+                        format!(
+                            "Inline pmxml_text ({} bytes) exceeds limits.max_file_bytes ({} bytes)",
+                            bytes.len(),
+                            limits.max_file_bytes
+                        ),
+                    ));
+                }
+                (None, bytes)
+            }
+        };
+
+    let pmxml_limits = PmxmlSecurityLimits {
+        max_file_bytes: limits.max_file_bytes,
+        ..PmxmlSecurityLimits::default()
+    };
+
+    if params.inventory_only {
+        let inv =
+            inspect_pmxml_inventory(&raw_bytes, &pmxml_limits).map_err(map_pmxml_parse_error)?;
+        return Ok(SchedulingToolResponse {
+            schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
+            success: true,
+            operation: "cemp_schedule_pmxml_audit".to_string(),
+            outcome: SchedulingOutcomeKind::Succeeded,
+            error_kind: None,
+            error_code: None,
+            error_message: None,
+            result: Some(ReadAndAuditPmxmlData {
+                source_sha256: inv.source_sha256.clone(),
+                byte_len: inv.byte_len,
+                inventory: Some(inv),
+                audit_report: None,
+                import_provenance: None,
+                mapped_model: None,
+                recalculated_cpm: None,
+            }),
+            diagnostics: Vec::new(),
+            provenance: None,
+            model_sha256: None,
+            revision: None,
+            warnings: Vec::new(),
+        });
+    }
+
+    let local_xsd_bytes = if let Some(ref xsd_rel) = params.xsd_file {
+        let (norm, canon) = resolve_safe_read_file(workspace, xsd_rel)?;
+        Some(read_bounded_workspace_bytes(
+            &norm,
+            &canon,
+            limits.max_file_bytes,
+        )?)
+    } else {
+        None
+    };
+
+    let read_opts = PmxmlReadOptions {
+        limits: pmxml_limits,
+        selected_project_id: params.selected_project_id.clone(),
+        compute_cpm_after_import: params.compute_cpm_after_import,
+        local_xsd_bytes,
+        imported_at: params.imported_at,
+    };
+
+    let res = read_and_map_pmxml_bytes(&raw_bytes, &read_opts).map_err(|err| match err {
+        PmxmlReadError::Parse(e) => map_pmxml_parse_error(e),
+        PmxmlReadError::Mapping(e) => {
+            let kind = match &e {
+                PmxmlMappingError::AmbiguousMultiProject { .. } => {
+                    SchedulingErrorKind::ProjectSelectionRequired
+                }
+                PmxmlMappingError::SelectedProjectNotFound { .. } => {
+                    SchedulingErrorKind::InvalidRequest
+                }
+                PmxmlMappingError::MissingProject | PmxmlMappingError::InvalidCanonicalModel(_) => {
+                    SchedulingErrorKind::ReferentialIntegrityFailure
+                }
+            };
+            SchedulingToolError::new(kind, "PMXML_MAPPING_FAILED", e.to_string())
+        }
+    })?;
+
+    enforce_model_collection_limits(&res.model, &limits)?;
+
+    let model_sha256 = res.model.canonical_sha256().map_err(|e| {
+        SchedulingToolError::new(
+            SchedulingErrorKind::InvalidSchedule,
+            "MAPPED_MODEL_HASH_FAILED",
+            e.to_string(),
+        )
+    })?;
+
+    let recalculated_cpm = res.recalculated_cpm.as_ref().map(|cpm_out| {
+        summarize_cpm_output(
+            &res.model,
+            cpm_out,
+            params.include_cpm_activity_details,
+            limits.max_detail_items,
+        )
+    });
+
+    let diagnostics: Vec<SchedulingDiagnostic> = res
+        .audit
+        .diagnostics
+        .iter()
+        .map(|issue| SchedulingDiagnostic {
+            severity: format!("{:?}", issue.severity).to_lowercase(),
+            code: issue.code.clone(),
+            entity_type: issue.table.clone(),
+            entity_id: issue.entity_id.clone(),
+            field: issue.field.clone(),
+            message: issue.message.clone(),
+        })
+        .collect();
+
+    let warnings: Vec<String> = res
+        .audit
+        .diagnostics
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.severity,
+                cemp_primavera::XerAuditSeverity::Warning | cemp_primavera::XerAuditSeverity::Error
+            )
+        })
+        .map(|i| format!("[{}] {}", i.code, i.message))
+        .collect();
+
+    let provenance = build_provenance_summary(
+        &res.model,
+        Some(model_sha256.clone()),
+        recalculated_cpm
+            .as_ref()
+            .map(|c| c.canonical_result_sha256.clone()),
+        None,
+        source_label,
+        Some(res.provenance.source_sha256.clone()),
+        "Read-only Oracle Primavera P6 PMXML import & audit. Host dates/floats are never placed into calculation_results.",
+    );
+
+    let outcome = if res.audit.is_valid && warnings.is_empty() {
+        SchedulingOutcomeKind::Succeeded
+    } else {
+        SchedulingOutcomeKind::SucceededWithWarnings
+    };
+
+    Ok(SchedulingToolResponse {
+        schema_version: SCHEDULING_MCP_ENVELOPE_SCHEMA_VERSION.to_string(),
+        success: true,
+        operation: "cemp_schedule_pmxml_audit".to_string(),
+        outcome,
+        error_kind: None,
+        error_code: None,
+        error_message: None,
+        result: Some(ReadAndAuditPmxmlData {
+            source_sha256: res.provenance.source_sha256.clone(),
+            byte_len: res.provenance.byte_len,
+            inventory: None,
+            audit_report: Some(res.audit),
+            import_provenance: Some(res.provenance),
+            mapped_model: if params.include_mapped_model {
+                Some(res.model)
+            } else {
+                None
+            },
+            recalculated_cpm,
+        }),
+        diagnostics,
+        provenance: Some(provenance),
+        model_sha256: Some(model_sha256),
+        revision: Some(0),
+        warnings,
+    })
+}
+
+fn map_pmxml_parse_error(err: PmxmlParseError) -> SchedulingToolError {
+    let kind = match &err {
+        PmxmlParseError::FileTooLarge { .. }
+        | PmxmlParseError::DepthLimitExceeded { .. }
+        | PmxmlParseError::ElementLimitExceeded { .. }
+        | PmxmlParseError::StringLimitExceeded { .. } => SchedulingErrorKind::ResourceLimitExceeded,
+        _ => SchedulingErrorKind::InvalidRequest,
+    };
+    SchedulingToolError::new(kind, "PMXML_PARSE_FAILED", err.to_string())
 }

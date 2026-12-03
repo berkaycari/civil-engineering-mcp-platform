@@ -66,6 +66,12 @@ pub enum PmxmlSchemaSource {
         evidence: PmxmlXsdValidationEvidence,
         description: String,
     },
+    /// Local UTF-8 Oracle P6 XSD bundle executed directly against the exact serialized XML bytes.
+    LocalXsdBundle {
+        schema_version: String,
+        xsd_bytes_utf8: String,
+        description: String,
+    },
 }
 
 /// Options controlling deterministic Oracle Primavera P6 PMXML export.
@@ -162,6 +168,7 @@ pub fn export_schedule_model_to_pmxml(
         .map_err(|e| PmxmlExportError::Internal(format!("PMXML bytes not valid UTF-8: {e}")))?;
     let output_sha256 = compute_xer_bytes_sha256(&bytes);
 
+    let mut xsd_validation_errors: Vec<String> = Vec::new();
     let xsd_schema_validated = match &options.schema_source {
         PmxmlSchemaSource::ExecutedXsdValidation { evidence, .. } => {
             evidence.validated_ok
@@ -169,10 +176,38 @@ pub fn export_schedule_model_to_pmxml(
                 && !evidence.xsd_bundle_sha256.trim().is_empty()
                 && evidence.xml_sha256 == output_sha256
         }
+        PmxmlSchemaSource::LocalXsdBundle {
+            xsd_bytes_utf8,
+            description,
+            ..
+        } => {
+            let ev = crate::pmxml_xsd::validate_pmxml_against_local_xsd(
+                &bytes,
+                xsd_bytes_utf8.as_bytes(),
+                description,
+            );
+            xsd_validation_errors = ev.errors.clone();
+            ev.validated_ok
+        }
         PmxmlSchemaSource::NoneAvailable | PmxmlSchemaSource::VerifiedXsdSource { .. } => false,
     };
 
-    if !xsd_schema_validated
+    if !xsd_validation_errors.is_empty() {
+        pkg.diagnostics.push(PrimaveraExportDiagnostic {
+            severity: ExportDiagnosticSeverity::Blocking,
+            code: "PMXML_XSD_VALIDATION_FAILED".to_string(),
+            entity_kind: Some("PmxmlSchema".to_string()),
+            entity_id: None,
+            field: Some("schema_source".to_string()),
+            message: format!(
+                "PMXML output failed local XSD validation: {}",
+                xsd_validation_errors.join("; ")
+            ),
+            remediation: Some(
+                "Resolve schema violations against the local Oracle P6 XSD bundle.".to_string(),
+            ),
+        });
+    } else if !xsd_schema_validated
         && options.mode == PrimaveraExportMode::Strict
         && options.compatibility_policy
             == CompatibilityGatePolicy::RequireVerifiedNativeCompatibility
@@ -323,6 +358,9 @@ pub fn export_schedule_model_to_pmxml(
             PmxmlSchemaSource::ExecutedXsdValidation { evidence, .. } => {
                 Some(evidence.xsd_bundle_sha256.clone())
             }
+            PmxmlSchemaSource::LocalXsdBundle { xsd_bytes_utf8, .. } => {
+                Some(compute_xer_bytes_sha256(xsd_bytes_utf8.as_bytes()))
+            }
             PmxmlSchemaSource::NoneAvailable => None,
         },
         template_origin: Some(match &options.schema_source {
@@ -332,6 +370,7 @@ pub fn export_schedule_model_to_pmxml(
             PmxmlSchemaSource::ExecutedXsdValidation { .. } => {
                 "executed_xsd_validation".to_string()
             }
+            PmxmlSchemaSource::LocalXsdBundle { .. } => "local_xsd_bundle".to_string(),
             PmxmlSchemaSource::NoneAvailable => "synthetic_profile_no_xsd".to_string(),
         }),
         output_sha256,

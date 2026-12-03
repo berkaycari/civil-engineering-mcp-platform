@@ -820,6 +820,53 @@ pub fn map_xer_to_schedule_model(
         json!(selected_p6_proj_id),
     );
     root_p6_ext.insert("source_sha256".to_string(), json!(doc.source_sha256));
+    let ext_rel_count = doc
+        .table("TASKPRED")
+        .map(|t| {
+            t.rows
+                .iter()
+                .filter(|r| {
+                    r.get_non_empty("proj_id") == Some(selected_p6_proj_id.as_str())
+                        && r.get_non_empty("pred_proj_id")
+                            .is_some_and(|pp| pp != selected_p6_proj_id.as_str())
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    if ext_rel_count > 0 {
+        root_p6_ext.insert(
+            "external_relationship_count".to_string(),
+            json!(ext_rel_count),
+        );
+    }
+    let projcost_count = doc
+        .table("PROJCOST")
+        .map(|t| {
+            t.rows
+                .iter()
+                .filter(|r| {
+                    r.get_non_empty("proj_id").is_none()
+                        || r.get_non_empty("proj_id") == Some(selected_p6_proj_id.as_str())
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    if projcost_count > 0 {
+        root_p6_ext.insert("projcost_row_count".to_string(), json!(projcost_count));
+    }
+    if let Some(rate_tbl) = doc.table("RSRCRATE") {
+        let mut band_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for r in &rate_tbl.rows {
+            if let Some(rid) = r.get_non_empty("rsrc_id") {
+                *band_counts.entry(rid.to_string()).or_insert(0) += 1;
+            }
+        }
+        let multi_band: BTreeMap<String, usize> =
+            band_counts.into_iter().filter(|(_, c)| *c > 1).collect();
+        if !multi_band.is_empty() {
+            root_p6_ext.insert("multi_rate_band_resources".to_string(), json!(multi_band));
+        }
+    }
     model
         .adapter_extensions
         .insert("primavera_p6".to_string(), root_p6_ext);
@@ -1259,6 +1306,30 @@ fn map_project_row(
     if let Some(mode) = row.get_non_empty("sched_mode") {
         p6_ext.insert("p6_sched_mode".to_string(), json!(mode));
     }
+    if let Some(sched_tbl) = doc.table("SCHEDOPTIONS") {
+        if let Some(srow) = sched_tbl
+            .rows
+            .iter()
+            .find(|r| r.get_non_empty("proj_id") == Some(selected_p6_proj_id))
+            .or_else(|| {
+                sched_tbl
+                    .rows
+                    .iter()
+                    .find(|r| r.get_non_empty("proj_id").is_none())
+            })
+        {
+            let mut sched_opts: BTreeMap<String, String> = BTreeMap::new();
+            for (col, val) in &srow.fields_by_name {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    sched_opts.insert(col.clone(), trimmed.to_string());
+                }
+            }
+            if !sched_opts.is_empty() {
+                p6_ext.insert("sched_options".to_string(), json!(sched_opts));
+            }
+        }
+    }
     let mut adapter_extensions = ExtensionMap::new();
     adapter_extensions.insert("primavera_p6".to_string(), p6_ext);
 
@@ -1530,6 +1601,11 @@ fn map_task_row(
         if let Some(val) = row.get_non_empty(col) {
             p6_ext.insert(format!("p6_{col}"), json!(val));
             reference_notes.push(format!("{label}: {val}"));
+        }
+    }
+    for col in ["cstr_type", "cstr_date", "cstr_type2", "cstr_date2"] {
+        if let Some(val) = row.get_non_empty(col) {
+            p6_ext.insert(format!("p6_{col}"), json!(val));
         }
     }
 
@@ -1942,7 +2018,7 @@ fn parse_p6_signed_hours_to_duration(
     }
 }
 
-fn exact_hours_decimal_to_seconds(dec: ExactDecimal) -> Result<(i64, bool), ()> {
+pub(crate) fn exact_hours_decimal_to_seconds(dec: ExactDecimal) -> Result<(i64, bool), ()> {
     let mantissa = dec.mantissa();
     let scale = u32::from(dec.scale());
     let denom = 10_i128.checked_pow(scale).ok_or(())?;

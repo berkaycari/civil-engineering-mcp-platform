@@ -220,15 +220,17 @@ pub fn default_primavera_capability_matrix() -> PrimaveraCapabilityMatrix {
                 p6_build: "25.12.0.54843".to_string(),
                 database_mode: PrimaveraDatabaseMode::OfflineFileExchange,
                 operation: PrimaveraCapabilityOperation::PmxmlReadAudit,
-                entity_scope: "APIBusinessObjects read/audit".to_string(),
-                evidence_level: PrimaveraEvidenceLevel::Unverified,
-                internal_validation_passed: false,
+                entity_scope: "APIBusinessObjects read/audit/inventory and shared-field XER/PMXML parity".to_string(),
+                evidence_level: PrimaveraEvidenceLevel::InternalValidation,
+                internal_validation_passed: true,
                 xsd_validated: false,
                 host_import_verified: false,
                 host_reexport_verified: false,
-                evidence_refs: vec![],
+                evidence_refs: vec![
+                    "crates/cemp-primavera/tests/p6_h2_read_fidelity_and_pmxml_tests.rs".to_string(),
+                ],
                 limitations: vec![
-                    "PMXML ingestion scheduled for P6-H2.".to_string(),
+                    "Bounded offline PMXML ingestion and local XSD execution verified; official copyrighted Oracle p6apibo.xsd not shipped.".to_string(),
                 ],
             },
             PrimaveraCapabilityCell {

@@ -91,6 +91,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
     assert!(tool_names.contains(&"cemp_schedule_validate"));
     assert!(tool_names.contains(&"cemp_schedule_primavera_export"));
     assert!(tool_names.contains(&"cemp_schedule_xer_audit"));
+    assert!(tool_names.contains(&"cemp_schedule_pmxml_audit"));
     assert!(tool_names.contains(&"cemp_schedule_what_if"));
     assert!(tool_names.contains(&"cemp_schedule_compare"));
     assert!(tool_names.contains(&"cemp_schedule_pdf_extract"));
@@ -145,7 +146,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         !tool_names.contains(&"cemp_model_apply"),
         "Removed alias cemp_model_apply must not appear in tools/list"
     );
-    assert_eq!(tools.len(), 88);
+    assert_eq!(tools.len(), 89);
     assert!(tool_names.contains(&"cemp_sap2000_reset"));
     assert!(tool_names.contains(&"cemp_m11_workflow_preview"));
     assert!(tool_names.contains(&"cemp_m11_workflow_apply"));

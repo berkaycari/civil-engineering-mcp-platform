@@ -1637,3 +1637,113 @@ async fn p6_h0_preview_export_label_and_desktop_capability_status_are_truthful()
 
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn p6_h2_xer_inventory_and_pmxml_audit_with_local_xsd_over_mcp() {
+    let h = McpHarness::start().await;
+
+    // 1. Multi-project XER inventory_only=true succeeds without selected_project_id
+    let multi_xer = "ERMHDR\t25.12\t2026-06-01\tProject\tcemp\tcemp\tdbx\tP6\tUSD\n\
+%T\tCURRTYPE\n\
+%F\tcurr_id\tcurr_short_name\tcurr_type\tbase_exch_rate\n\
+%R\t1\tUSD\tUS Dollar\t1\n\
+%T\tPROJECT\n\
+%F\tproj_id\tproj_short_name\tclndr_id\tcurr_id\tplan_start_date\n\
+%R\t10\tPRJ-ONE\t20\t1\t2026-06-01 08:00\n\
+%R\t11\tPRJ-TWO\t20\t1\t2026-06-01 08:00\n\
+%E\n";
+    let (is_err_inv, inv_res) = h
+        .call_json(
+            "cemp_schedule_xer_audit",
+            json!({
+                "xer_text": multi_xer,
+                "inventory_only": true
+            }),
+        )
+        .await;
+    assert!(!is_err_inv, "XER inventory_only failed: {inv_res}");
+    assert_eq!(inv_res["result"]["inventory"]["selection_required"], true);
+    assert_eq!(
+        inv_res["result"]["inventory"]["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 2. cemp_schedule_pmxml_audit inventory, full map + CPM, and XSD-invalid detection
+    let pmxml_sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+<APIBusinessObjects xmlns="http://xmlns.oracle.com/Primavera/P6/V25.12/API/BusinessObjects">
+  <Currency><ObjectId>1</ObjectId><Id>USD</Id><Name>USD</Name><Symbol>$</Symbol></Currency>
+  <Calendar>
+    <ObjectId>10</ObjectId><Name>Std5d</Name><Type>Global</Type><IsDefault>true</IsDefault>
+    <StandardWorkWeek>
+      <StandardWorkHours><DayOfWeek>Monday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Tuesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Wednesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Thursday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Friday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+    </StandardWorkWeek>
+  </Calendar>
+  <Project>
+    <ObjectId>100</ObjectId><Id>H2-XML</Id><Name>PMXML MCP Audit</Name>
+    <CurrencyObjectId>1</CurrencyObjectId><DefaultCalendarObjectId>10</DefaultCalendarObjectId>
+    <PlannedStartDate>2026-06-01T08:00:00</PlannedStartDate>
+    <WBS><ObjectId>200</ObjectId><Code>ROOT</Code><Name>Root</Name><SequenceNumber>1</SequenceNumber></WBS>
+    <Activity>
+      <ObjectId>300</ObjectId><WBSObjectId>200</WBSObjectId><CalendarObjectId>10</CalendarObjectId>
+      <Id>A10</Id><Name>First Task</Name><Type>Task Dependent</Type><Status>Not Started</Status>
+      <PercentCompleteType>Duration</PercentCompleteType><PlannedDuration>16</PlannedDuration>
+    </Activity>
+  </Project>
+</APIBusinessObjects>"#;
+
+    let (is_err_px, px_res) = h
+        .call_json(
+            "cemp_schedule_pmxml_audit",
+            json!({
+                "pmxml_text": pmxml_sample,
+                "compute_cpm_after_import": true
+            }),
+        )
+        .await;
+    assert!(!is_err_px, "PMXML audit failed: {px_res}");
+    assert_eq!(px_res["result"]["audit_report"]["is_valid"], true);
+    assert!(px_res["result"]["mapped_model"]["calculation_results"].is_null());
+    assert!(px_res["result"]["recalculated_cpm"].is_object());
+
+    // Local XSD requiring missing child element flags is_valid=false
+    let bad_xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://xmlns.oracle.com/Primavera/P6/V25.12/API/BusinessObjects">
+  <xs:element name="APIBusinessObjects">
+    <xs:complexType><xs:sequence>
+      <xs:element name="Currency" minOccurs="0"/>
+      <xs:element name="Calendar" minOccurs="0"/>
+      <xs:element name="Project" minOccurs="1"/>
+      <xs:element name="MissingRequiredNode" minOccurs="1"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    fs::write(h.workspace.join("strict_check.xsd"), bad_xsd).unwrap();
+
+    let (is_err_xsd, xsd_res) = h
+        .call_json(
+            "cemp_schedule_pmxml_audit",
+            json!({
+                "pmxml_text": pmxml_sample,
+                "xsd_file": "strict_check.xsd"
+            }),
+        )
+        .await;
+    assert!(
+        !is_err_xsd,
+        "Tool call should return structured invalid audit report: {xsd_res}"
+    );
+    assert_eq!(xsd_res["result"]["audit_report"]["is_valid"], false);
+    assert_eq!(
+        xsd_res["result"]["audit_report"]["xsd_validation"]["validated_ok"],
+        false
+    );
+
+    h.shutdown().await;
+}

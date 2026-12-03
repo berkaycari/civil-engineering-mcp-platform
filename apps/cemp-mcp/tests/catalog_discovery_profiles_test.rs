@@ -96,8 +96,8 @@ fn catalog_completeness_and_router_parity_61_tools_over_240_operations() {
 
     assert_eq!(
         server.catalog().len(),
-        88,
-        "Consolidated catalog must contain 88 tools"
+        89,
+        "Consolidated catalog must contain 89 tools"
     );
 
     let total_ops: usize = server.catalog().iter().map(|t| t.operations.len()).sum();
@@ -322,7 +322,7 @@ fn selective_profiles_and_token_budget_reduction_exceeds_85_percent() {
         budget.estimated_full_catalog_schema_tokens,
         budget.schema_token_reduction_percent
     );
-    assert_eq!(budget.total_catalog_tool_count, 88);
+    assert_eq!(budget.total_catalog_tool_count, 89);
     assert_eq!(budget.active_tool_count, 5);
     assert!(budget.total_operation_count > 240);
     assert!(
@@ -565,7 +565,7 @@ async fn duplex_client_dynamic_discovery_and_tool_list_changed_notifications() {
     assert_eq!(handler_probe.count(), 2);
 
     let tools_after_schedule = client.list_tools(None).await.unwrap().tools;
-    assert_eq!(tools_after_schedule.len(), 27); // Core (5) + RFEM (15) + Schedule (7)
+    assert_eq!(tools_after_schedule.len(), 28); // Core (5) + RFEM (15) + Schedule (8)
     assert!(tools_after_schedule
         .iter()
         .any(|t| t.name.as_ref() == "cemp_schedule_primavera_export"));
@@ -683,7 +683,7 @@ fn real_subprocess_stdio_profiles_cli_env_and_list_changed_e2e() {
     assert!(report.profiles_changed);
     assert!(report.active_profiles.contains(&McpProfile::Schedule));
 
-    // 4. Subsequent tools/list -> 5 + 7 = 12 tools
+    // 4. Subsequent tools/list -> 5 + 8 = 13 tools
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\",\"params\":{}}\n")
         .unwrap();
@@ -693,7 +693,7 @@ fn real_subprocess_stdio_profiles_cli_env_and_list_changed_e2e() {
         .expect("receive updated tools/list");
     assert_eq!(list_updated["id"], 4);
     let updated_tools = list_updated["result"]["tools"].as_array().unwrap();
-    assert_eq!(updated_tools.len(), 12);
+    assert_eq!(updated_tools.len(), 13);
     assert!(updated_tools
         .iter()
         .any(|t| t["name"] == "cemp_schedule_primavera_export"));
@@ -772,7 +772,7 @@ fn cad_x8_natural_language_discovery_corpus_and_operation_count_verification() {
     let router_tools = server.tool_router.list_all();
     catalog::verify_catalog_against_router(server.catalog(), &router_tools)
         .expect("CAD-X7/CAD-X8 catalog must match ToolRouter 1:1");
-    assert_eq!(server.catalog().len(), 88);
+    assert_eq!(server.catalog().len(), 89);
 
     // Count unique logical AutoCAD operations across all cemp_autocad_* tools
     let mut unique_autocad_ops = std::collections::BTreeSet::new();

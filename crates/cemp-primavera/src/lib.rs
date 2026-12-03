@@ -16,13 +16,17 @@ pub mod encoding;
 pub mod export_canonical;
 pub mod export_fs;
 pub mod export_profile;
+pub mod field_mapping_matrix;
 pub mod fixture_catalog;
 pub mod host_roundtrip;
 pub mod p6_extensions;
 pub mod pmxml_export;
+pub mod pmxml_parser;
+pub mod pmxml_xsd;
 pub mod xer_audit;
 pub mod xer_calendar;
 pub mod xer_export;
+pub mod xer_inventory;
 pub mod xer_mapping;
 pub mod xer_model;
 pub mod xer_parser;
@@ -57,6 +61,10 @@ pub use export_profile::{
     PrimaveraExportVersion, PRIMAVERA_EXPORT_MANIFEST_SCHEMA_VERSION,
     PRIMAVERA_EXPORT_VALIDATION_SCHEMA_VERSION,
 };
+pub use field_mapping_matrix::{
+    primavera_field_mapping_matrix, FieldFidelityLevel, FieldMappingEntry, FieldMappingMatrix,
+    FIELD_MAPPING_MATRIX_SCHEMA_VERSION,
+};
 pub use fixture_catalog::{
     build_sanitized_fixture_corpus, evaluate_host_fixture_gate, FixtureCatalogEntry, FixtureOrigin,
     FixtureVisibility, HostFixtureGateReport,
@@ -79,6 +87,14 @@ pub use pmxml_export::{
     export_schedule_model_to_pmxml, PmxmlExportError, PmxmlExportOptions, PmxmlSchemaSource,
     PmxmlXsdValidationEvidence,
 };
+pub use pmxml_parser::{
+    compare_xer_and_pmxml_shared_fields, inspect_pmxml_inventory, read_and_map_pmxml_bytes,
+    PmxmlAuditReport, PmxmlImportProvenance, PmxmlInventoryReport, PmxmlMappingError,
+    PmxmlParseError, PmxmlProjectInventoryItem, PmxmlReadError, PmxmlReadOptions, PmxmlReadResult,
+    PmxmlSecurityLimits, SharedFieldParityDifference, SharedFieldParityReport,
+    PMXML_IMPORT_PROVENANCE_SCHEMA_VERSION, PMXML_INVENTORY_SCHEMA_VERSION,
+};
+pub use pmxml_xsd::validate_pmxml_against_local_xsd;
 pub use xer_audit::{
     audit_xer_document, convert_domain_validation_issues, XerAuditCounts, XerAuditOverallStatus,
     XerAuditSummary, XerScheduleAuditReport, XER_AUDIT_REPORT_SCHEMA_VERSION,
@@ -86,6 +102,11 @@ pub use xer_audit::{
 pub use xer_calendar::{parse_p6_calendar_row, ParsedXerCalendar};
 pub use xer_export::{
     compare_xer_round_trip, export_schedule_model_to_xer, XerExportError, XerExportOptions,
+};
+pub use xer_inventory::{
+    build_xer_inventory_from_doc, inspect_xer_inventory, XerBaselineLink, XerCalendarInventoryItem,
+    XerInventoryReport, XerProjectInventoryItem, XerUnsupportedTableCount,
+    XER_INVENTORY_SCHEMA_VERSION,
 };
 pub use xer_mapping::{
     inspect_and_audit_xer_bytes, map_xer_to_schedule_model, read_and_map_xer_bytes,

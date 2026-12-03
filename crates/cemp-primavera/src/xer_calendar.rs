@@ -221,6 +221,9 @@ pub fn parse_p6_calendar_row(
     if let Some(pid) = &p6_proj_id {
         p6_ext.insert("p6_proj_id".to_string(), json!(pid));
     }
+    if let Some(base_cid) = row.get_non_empty("base_clndr_id") {
+        p6_ext.insert("base_clndr_id".to_string(), json!(base_cid));
+    }
     if let Some(d) = &day_hours {
         p6_ext.insert("day_hr_cnt".to_string(), json!(d));
     }
