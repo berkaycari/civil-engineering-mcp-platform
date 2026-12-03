@@ -1286,14 +1286,27 @@ fn dfs_critical_paths(
     truncated: &mut bool,
     max_paths: usize,
 ) {
-    if *truncated {
+    if *truncated || stack.is_empty() {
         return;
     }
 
-    let cur = stack.last().expect("DFS stack non-empty").clone();
-    let next_edges = critical_edges.get(&cur).map(Vec::as_slice).unwrap_or(&[]);
+    let collect_next = |node: &ActivityId| -> Vec<ActivityId> {
+        let next_edges = critical_edges.get(node).map(Vec::as_slice).unwrap_or(&[]);
+        let mut visited_next: BTreeSet<&ActivityId> = BTreeSet::new();
+        next_edges
+            .iter()
+            .filter_map(|edge| {
+                if visited_next.insert(&edge.successor_activity_id) {
+                    Some(edge.successor_activity_id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
 
-    if next_edges.is_empty() {
+    let start_next = collect_next(stack.last().expect("DFS stack non-empty"));
+    if start_next.is_empty() {
         if out.len() >= max_paths {
             *truncated = true;
             return;
@@ -1302,18 +1315,32 @@ fn dfs_critical_paths(
         return;
     }
 
-    // Deduplicate parallel critical edges connecting the same pair of activities
-    // so multiple relationships between U and V don't multiply identical activity paths.
-    let mut visited_next: BTreeSet<&ActivityId> = BTreeSet::new();
-    for edge in next_edges {
-        if !visited_next.insert(&edge.successor_activity_id) {
+    // Explicit heap-allocated frame stack prevents call-stack overflow on 10,000+ node chains.
+    let mut frames: Vec<(Vec<ActivityId>, usize)> = vec![(start_next, 0)];
+    while let Some((next_nodes, idx)) = frames.last_mut() {
+        if *truncated {
+            break;
+        }
+        if *idx >= next_nodes.len() {
+            frames.pop();
+            stack.pop();
             continue;
         }
-        stack.push(edge.successor_activity_id.clone());
-        dfs_critical_paths(_dag, critical_edges, stack, out, truncated, max_paths);
-        stack.pop();
-        if *truncated {
-            return;
+        let next_id = next_nodes[*idx].clone();
+        *idx += 1;
+
+        stack.push(next_id.clone());
+        let child_next = collect_next(&next_id);
+        if child_next.is_empty() {
+            if out.len() >= max_paths {
+                *truncated = true;
+                stack.pop();
+                break;
+            }
+            out.push(stack.clone());
+            stack.pop();
+        } else {
+            frames.push((child_next, 0));
         }
     }
 }

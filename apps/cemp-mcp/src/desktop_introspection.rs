@@ -998,6 +998,69 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
     }
 }
 
+/// Structured Desktop inventory summary for Primavera P6 exchange and connected adapters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimaveraDesktopStatusSummary {
+    pub p6_professional_installed: bool,
+    pub p6_professional_build: Option<String>,
+    pub local_file_exchange_lane: String,
+    pub connected_adapter_lane: String,
+    pub offline_capabilities: Vec<String>,
+    pub last_trusted_xsd_status: String,
+    pub live_host_verification_status: String,
+    pub operator_workflow_steps: Vec<String>,
+}
+
+/// Builds a Desktop-facing Primavera status summary separating offline file exchange
+/// from optional connected adapters and reporting only verified host/XSD evidence.
+pub fn build_primavera_desktop_status_summary(
+    p6_professional_installed: bool,
+    p6_professional_build: Option<&str>,
+    matrix: &cemp_primavera::PrimaveraCapabilityMatrix,
+) -> PrimaveraDesktopStatusSummary {
+    let last_trusted_xsd_status = if matrix.has_verified_xsd() {
+        "Executed local Oracle XSD validation verified".to_string()
+    } else {
+        "Unverified offline: no executed authoritative Oracle p6apibo.xsd validation on record"
+            .to_string()
+    };
+    let live_host_verification_status =
+        if matrix.has_verified_host_import() && matrix.has_verified_host_reexport() {
+            "Verified: live P6 host import and re-export evidence present".to_string()
+        } else {
+            "Unverified: live P6 host import/re-export not executed for release".to_string()
+        };
+
+    PrimaveraDesktopStatusSummary {
+        p6_professional_installed,
+        p6_professional_build: p6_professional_build.map(str::to_string),
+        local_file_exchange_lane: "Primavera P6 Professional Local File Exchange (XER / PMXML)"
+            .to_string(),
+        connected_adapter_lane:
+            "Primavera P6 EPPM REST Adapter (disabled by default; unverified offline)".to_string(),
+        offline_capabilities: vec![
+            "XER read & relational audit (CP1254 Turkish / CP1252 / UTF-8)".to_string(),
+            "PMXML bounded read & inventory".to_string(),
+            "Deterministic CEMP CPM & progressed modes (P6-H4)".to_string(),
+            "Preservation-first XER patch preview & atomic publishing (P6-H3)".to_string(),
+            "ScheduleModel -> XER / PMXML & 6-sheet Cost/S-curve XLSX export".to_string(),
+        ],
+        last_trusted_xsd_status,
+        live_host_verification_status,
+        operator_workflow_steps: vec![
+            "1. Open source .xer or .xml (PMXML) schedule artifact in workspace".to_string(),
+            "2. Select target project_id and explicit text encoding (CP1254 / CP1252 / UTF-8)"
+                .to_string(),
+            "3. Review relational integrity audit, duplicates, and out-of-sequence warnings"
+                .to_string(),
+            "4. Preview preservation patch or what-if change and inspect CPM/cost delta"
+                .to_string(),
+            "5. Export approved evidence bundle (.xer/.xml/.xlsx + manifest.json) safely"
+                .to_string(),
+        ],
+    }
+}
+
 /// Derives Desktop capability status and honest notes strictly from the
 /// repository's [`cemp_primavera::PrimaveraCapabilityMatrix`]. Never promotes
 /// `"FULL"` from file presence alone without executed XSD and P6 host evidence.
@@ -1023,6 +1086,10 @@ pub fn classify_primavera_desktop_capability(
     };
 
     let notes = vec![
+        "Local lane: Primavera P6 Professional Local File Exchange (XER / PMXML) operational."
+            .to_string(),
+        "Connected lane: Primavera P6 EPPM REST Adapter (disabled by default; unverified offline)."
+            .to_string(),
         "Offline capabilities: CEMP deterministic CPM, XER read/audit, and XER/PMXML export operational.".to_string(),
         install_note.to_string(),
         format!("Verification boundaries: {xsd_status}; {host_status}."),
