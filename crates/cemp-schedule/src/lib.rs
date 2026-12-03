@@ -34,9 +34,11 @@ pub mod cost_aggregation;
 pub mod cost_analysis;
 pub mod cpm;
 pub mod dependency;
+pub mod earned_value;
 pub mod extraction;
 pub mod extraction_provenance;
 pub mod extraction_validation;
+pub mod financial_periods;
 pub mod fx;
 pub mod graph;
 pub mod human_review;
@@ -45,6 +47,7 @@ pub mod import_draft;
 pub mod p6_parity;
 pub mod project;
 pub mod resource;
+pub mod resource_controls;
 pub mod resource_cost;
 pub mod result;
 pub mod schema;
@@ -101,6 +104,11 @@ pub use cpm::{
     CpmError, CriticalPathMethod, MultipleFloatPath, OutOfSequenceMode, DEFAULT_MAX_CRITICAL_PATHS,
 };
 pub use dependency::{Dependency, LagCalendarBasis, RelationshipType};
+pub use earned_value::{
+    compute_earned_value, EacFormula, EarnedValueActivityInput, EarnedValueError,
+    EarnedValueMethod, EarnedValueMetricsRow, EarnedValuePolicy, EvMetricValue,
+    ProjectEarnedValueReport,
+};
 pub use extraction::{
     enforce_json_nesting_depth, proposed_money_to_cost_amount, ExternalCpmReferenceNote,
     ExtractedActivityDraft, ExtractedCalendarDraft, ExtractedConstraintDraft,
@@ -118,6 +126,11 @@ pub use extraction_provenance::{
 };
 pub use extraction_validation::{
     validate_extraction_batch, ExtractionIssue, ExtractionIssueSeverity, ExtractionValidationReport,
+};
+pub use financial_periods::{
+    FinancialPeriod, FinancialPeriodAuditAction, FinancialPeriodAuditEvent, FinancialPeriodError,
+    FinancialPeriodLedger, FinancialPeriodPostingBatch, FinancialPeriodPostingEntry,
+    FinancialPeriodStatus, PeriodVsLifetimeReconciliation,
 };
 pub use fx::{FxConfig, FxConversionRecord, FxConverter, FxError};
 pub use graph::{DagEdge, GraphError, ScheduleDag};
@@ -144,6 +157,18 @@ pub use p6_parity::{
 };
 pub use project::{Project, ScheduleMode};
 pub use resource::{Resource, ResourceAssignment, ResourceType, ResourceUnit};
+pub use resource_controls::{
+    compute_resource_usage_by_period, evaluate_effective_dated_assignment_cost,
+    level_resources_local, reconcile_spread_sources, resolve_effective_rate_band,
+    spread_activity_expense, ActivityExpense, ActivityExpenseSpreadLine, AssignmentPeriodWindow,
+    AssignmentSpreadEvaluationInput, CostOrigin, EvaluatedRateBandAssignment, ExpenseAccrualRule,
+    HostLeveledReadbackSnapshot, LevelingActivityInput, LevelingResourceCapacity,
+    LocalLeveledActivityOutcome, LocalLevelingResult, ManualFutureBucket, PeriodCapacitySlot,
+    PeriodSpreadCostLine, PeriodUsageDemandEntry, RateType, ResourceControlsError, ResourceCurve,
+    ResourceHierarchyNode, ResourceRateBand, ResourceUsagePeriodReport, RoleDefinition,
+    RoleSubstitutionRule, SpreadSourceOrigin, SpreadSourceReconciliation,
+    LOCAL_LEVELING_METHOD_LABEL,
+};
 pub use resource_cost::{
     evaluate_resource_assignments, traceable_unit_conversion_factor, ActualRateAssumptionPolicy,
     CostComponentSource, EvaluatedAssignmentCost, ResourceCostDiagnostic, ResourceCostError,

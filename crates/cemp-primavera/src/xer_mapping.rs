@@ -1163,7 +1163,17 @@ fn build_resource_rate_lookup(
     let Some(tbl) = doc.table("RSRCRATE") else {
         return (cost_map, max_qty_map);
     };
-    for row in &tbl.rows {
+    let mut sorted_rows: Vec<_> = tbl.rows.iter().collect();
+    sorted_rows.sort_by(|a, b| {
+        let sa = a.get_non_empty("start_date").unwrap_or("");
+        let sb = b.get_non_empty("start_date").unwrap_or("");
+        let ra = a.get_non_empty("rsrc_rate_id").unwrap_or("");
+        let rb = b.get_non_empty("rsrc_rate_id").unwrap_or("");
+        sa.cmp(sb)
+            .then_with(|| ra.cmp(rb))
+            .then_with(|| a.row_index.cmp(&b.row_index))
+    });
+    for row in sorted_rows {
         let Some(rid) = row.get_non_empty("rsrc_id") else {
             continue;
         };
