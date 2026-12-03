@@ -106,6 +106,7 @@ pub struct DesktopPaths {
     pub log_dir: PathBuf,
     pub settings_file: PathBuf,
     pub token_file: PathBuf,
+    pub approval_key_file: PathBuf,
     pub backups_dir: PathBuf,
     pub resource_dir: Option<PathBuf>,
 }
@@ -122,6 +123,7 @@ impl DesktopPaths {
         let backups_dir = base_data.join("agent-backups");
         let settings_file = base_cfg.join("settings.json");
         let token_file = base_cfg.join("mcp-http-token.secret");
+        let approval_key_file = base_cfg.join("approval-signing-key.secret");
 
         let _ = fs::create_dir_all(&base_cfg);
         let _ = fs::create_dir_all(&base_data);
@@ -134,6 +136,7 @@ impl DesktopPaths {
             log_dir,
             settings_file,
             token_file,
+            approval_key_file,
             backups_dir,
             resource_dir,
         }
@@ -310,6 +313,8 @@ pub fn redact_secrets(input: &str, active_secrets: &[&str]) -> String {
         "Authorization: Bearer ",
         "authorization: Bearer ",
         "CEMP_MCP_HTTP_TOKEN=",
+        "CEMP_APPROVAL_KEY=",
+        "CEMP_RFEM_APPROVAL_KEY=",
         "CEMP_RFEM_API_KEY=",
         "DLUBAL_API_KEY=",
     ] {

@@ -28,6 +28,7 @@ fn test_paths(root: &TempDir) -> DesktopPaths {
         log_dir: logs,
         settings_file: cfg.join("settings.json"),
         token_file: cfg.join("mcp-http-token.secret"),
+        approval_key_file: cfg.join("approval-signing-key.secret"),
         backups_dir: backups,
         resource_dir: None,
     }
@@ -67,10 +68,13 @@ fn build_cemp_mcp_for_tests() -> PathBuf {
 #[test]
 fn secret_redaction_strips_tokens_and_keys() {
     let token = "0123456789abcdef0123456789abcdef";
-    let input = format!("Authorization: Bearer {token} failed on CEMP_RFEM_API_KEY=supersecret99");
+    let input = format!(
+        "Authorization: Bearer {token} failed on CEMP_RFEM_API_KEY=supersecret99 and CEMP_APPROVAL_KEY=approvalsecretkey12345678901234567890"
+    );
     let redacted = redact_secrets(&input, &[token]);
     assert!(!redacted.contains(token));
     assert!(!redacted.contains("supersecret99"));
+    assert!(!redacted.contains("approvalsecretkey12345678901234567890"));
     assert!(redacted.contains("[REDACTED]"));
 }
 
@@ -125,6 +129,17 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
     // 1. Start server -> verifies /health + MCP initialize + tools/list before RUNNING
     let running = supervisor.start(&settings).await.expect("start server");
     assert_eq!(running.state, ServerLifecycleState::Running);
+    let has_env_approval_key = ["CEMP_APPROVAL_KEY", "CEMP_RFEM_APPROVAL_KEY"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| v.trim().len() >= 32));
+    if !has_env_approval_key {
+        let approval_key = fs::read_to_string(&paths.approval_key_file)
+            .expect("approval_signing_key file created on server start");
+        assert!(
+            approval_key.trim().len() >= 32,
+            "approval signing key must be >= 32 bytes"
+        );
+    }
     let endpoint = running.endpoint.clone().expect("endpoint");
     assert!(endpoint.starts_with("http://127.0.0.1:"));
     assert!(endpoint.ends_with("/mcp"));

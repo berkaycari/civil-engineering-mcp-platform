@@ -224,6 +224,20 @@ fn resolve_packaged_worker_env(paths: &DesktopPaths) -> Vec<(String, String)> {
     envs
 }
 
+/// Resolves the HMAC approval signing key from the environment (`CEMP_APPROVAL_KEY` /
+/// `CEMP_RFEM_APPROVAL_KEY`, >= 32 bytes) or loads/creates a persistent installation secret.
+fn resolve_or_create_approval_signing_key(approval_key_file: &Path) -> Result<String, String> {
+    for var_name in ["CEMP_APPROVAL_KEY", "CEMP_RFEM_APPROVAL_KEY"] {
+        if let Ok(val) = std::env::var(var_name) {
+            let trimmed = val.trim();
+            if trimmed.len() >= 32 {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    load_or_create_installation_token(approval_key_file)
+}
+
 struct ManagedChildHandle {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -422,6 +436,9 @@ impl ServerSupervisor {
         let token = load_or_create_installation_token(&self.paths.token_file)?;
         self.logs.register_secret(&token);
 
+        let approval_key = resolve_or_create_approval_signing_key(&self.paths.approval_key_file)?;
+        self.logs.register_secret(&approval_key);
+
         let port = if settings.auto_port {
             0
         } else {
@@ -489,6 +506,7 @@ impl ServerSupervisor {
         cmd.args(&args)
             .current_dir(&workspace)
             .env(cemp_mcp::http_transport::ENV_HTTP_TOKEN, &token)
+            .env("CEMP_APPROVAL_KEY", &approval_key)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
