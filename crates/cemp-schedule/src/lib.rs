@@ -42,6 +42,7 @@ pub mod graph;
 pub mod human_review;
 pub mod ids;
 pub mod import_draft;
+pub mod p6_parity;
 pub mod project;
 pub mod resource;
 pub mod resource_cost;
@@ -96,8 +97,8 @@ pub use cost_analysis::{
     COST_CALCULATION_RESULT_SCHEMA_VERSION, COST_ENGINE_NAME, COST_ENGINE_VERSION,
 };
 pub use cpm::{
-    compute_input_model_sha256, run_cpm, CpmComputation, CpmConfig, CpmError,
-    DEFAULT_MAX_CRITICAL_PATHS,
+    compute_input_model_sha256, compute_multiple_float_paths, run_cpm, CpmComputation, CpmConfig,
+    CpmError, CriticalPathMethod, MultipleFloatPath, OutOfSequenceMode, DEFAULT_MAX_CRITICAL_PATHS,
 };
 pub use dependency::{Dependency, LagCalendarBasis, RelationshipType};
 pub use extraction::{
@@ -135,6 +136,11 @@ pub use import_draft::{
     check_schedule_export_eligibility, materialize_extraction_draft, ExportEligibilityReport,
     ExportEligibilityStatus, MaterializationConfig, MaterializationReport, MaterializationStatus,
     MaterializedIdMap,
+};
+pub use p6_parity::{
+    evaluate_cpm_parity, inspect_unsupported_scheduling_boundaries, CpmParityReport,
+    ExpectedActivityReference, P6ParityMismatch, P6ScheduleSettingsProfile,
+    UnsupportedSchedulingBoundaryDiagnostic, P6_PARITY_ENGINE_VERSION,
 };
 pub use project::{Project, ScheduleMode};
 pub use resource::{Resource, ResourceAssignment, ResourceType, ResourceUnit};

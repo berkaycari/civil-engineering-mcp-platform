@@ -5,7 +5,7 @@
 //! critical edge identification, and bounded deterministic critical path
 //! enumeration using integer-second epoch ticks ([`ScheduleTickInstant`]).
 
-use crate::activity::Activity;
+use crate::activity::{Activity, ActivityStatus};
 use crate::calendar_engine::{
     resolve_project_datetime, CalendarEngineError, CalendarRegistry, CompiledCalendar,
     DateResolutionRole,
@@ -17,6 +17,7 @@ use crate::constraints_engine::{
 use crate::dependency::RelationshipType;
 use crate::graph::{DagEdge, GraphError, ScheduleDag};
 use crate::ids::{ActivityId, CriticalPathId, DependencyId};
+use crate::project::ScheduleMode;
 use crate::result::{
     CpmActivityResult, CpmCalculationMetadata, CriticalPathSummary, ScheduleCalculationResult,
 };
@@ -24,16 +25,81 @@ use crate::schema::{
     ScheduleModel, ScheduleSchemaError, SCHEDULE_CALCULATION_RESULT_SCHEMA_VERSION,
 };
 use crate::time::{
-    ScheduleDuration, ScheduleTickInstant, ScheduleTimeError, SignedDuration, TimestampUtc,
-    CANONICAL_TICK_SECONDS,
+    ScheduleDuration, ScheduleTickInstant, ScheduleTimeError, SignedDuration, TimeZoneId,
+    TimestampUtc, CANONICAL_TICK_SECONDS,
 };
 use chrono::Utc;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use thiserror::Error;
 
 /// Default upper limit for enumerated distinct critical paths before truncation.
 pub const DEFAULT_MAX_CRITICAL_PATHS: usize = 128;
+
+/// Strategy for handling out-of-sequence progressed activities during CPM.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OutOfSequenceMode {
+    /// Preserve incoming predecessor logic on remaining work (P6 Retained Logic).
+    #[default]
+    RetainedLogic,
+    /// Ignore incomplete predecessor constraints on activities already started/completed (P6 Progress Override).
+    ProgressOverride,
+    /// Anchor started activities to recorded actual start dates while scheduling remaining work from data date.
+    ActualDates,
+}
+
+/// Criterion used to classify activities as critical.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CriticalPathMethod {
+    /// Any activity with `total_float <= critical_float_threshold` is critical.
+    #[default]
+    TotalFloatThreshold,
+    /// Only activities along zero-driving-slack chains reaching calculated project finish are critical.
+    LongestPath,
+}
+
+/// A deterministic ranked float path terminating at a selected target activity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MultipleFloatPath {
+    /// 1-based rank (`1` = smallest float / most driving path to the target activity).
+    pub path_rank: usize,
+    /// Terminal target activity for which multiple float paths were evaluated.
+    pub target_activity_id: ActivityId,
+    /// Accumulated float along this path (`total_float(target) + sum(edge_slack)`).
+    pub float_ticks: SignedDuration,
+    /// Ordered sequence of activity IDs from chain start to `target_activity_id`.
+    pub activity_ids: Vec<ActivityId>,
+}
 
 /// Configuration options controlling CPM execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +110,10 @@ pub struct CpmConfig {
     pub max_critical_paths: usize,
     /// Optional fixed calculation timestamp for byte-for-byte reproducible metadata.
     pub calculation_timestamp: Option<TimestampUtc>,
+    /// Out-of-sequence scheduling mode (`RetainedLogic`, `ProgressOverride`, or `ActualDates`).
+    pub out_of_sequence_mode: OutOfSequenceMode,
+    /// Critical path selection criterion (`TotalFloatThreshold` or `LongestPath`).
+    pub critical_path_method: CriticalPathMethod,
 }
 
 impl Default for CpmConfig {
@@ -52,6 +122,8 @@ impl Default for CpmConfig {
             critical_float_threshold: SignedDuration::ZERO,
             max_critical_paths: DEFAULT_MAX_CRITICAL_PATHS,
             calculation_timestamp: None,
+            out_of_sequence_mode: OutOfSequenceMode::RetainedLogic,
+            critical_path_method: CriticalPathMethod::TotalFloatThreshold,
         }
     }
 }
@@ -75,6 +147,8 @@ pub enum CpmError {
     InvalidCriticalPathId(String),
     #[error("Invalid CPM configuration: {reason}")]
     InvalidConfig { reason: String },
+    #[error("Target activity '{0}' was not found in schedule model")]
+    UnknownTargetActivity(ActivityId),
 }
 
 impl From<ScheduleSchemaError> for CpmError {
@@ -115,6 +189,8 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
         .collect::<Result<_, CalendarEngineError>>()?;
 
     let resolved_constraints = resolve_constraints(model, &registry, &activity_map)?;
+    let effective_oos = resolve_effective_oos(model, config);
+    let is_progressed = is_progressed_schedule(model, effective_oos);
 
     let default_cal = registry.default_calendar();
     let project_tz = model.project.time_zone.as_ref();
@@ -135,6 +211,22 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
         project_start = project_start.max(min_start);
     }
 
+    let data_date = if is_progressed {
+        if let Some(ref dd) = model.project.data_date {
+            Some(resolve_project_datetime(
+                dd,
+                default_cal,
+                project_tz,
+                DateResolutionRole::StartBoundary,
+                "project.data_date",
+            )?)
+        } else {
+            Some(project_start)
+        }
+    } else {
+        None
+    };
+
     // 1. Forward Pass (ES, EF)
     let mut early_dates: BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)> =
         BTreeMap::new();
@@ -150,6 +242,11 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
             env,
             dag.incoming(act_id),
             project_start,
+            data_date,
+            effective_oos,
+            is_progressed,
+            project_tz,
+            &activity_map,
             &early_dates,
             &act_cals,
             &registry,
@@ -218,6 +315,10 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
 
     for act_id in dag.reverse_topological_order() {
         let activity = activity_map[act_id];
+        if is_progressed && activity.status == ActivityStatus::Completed {
+            late_dates.insert(act_id.clone(), early_dates[act_id]);
+            continue;
+        }
         let cal = act_cals[act_id];
         let env = &resolved_constraints.activities[act_id];
         let (ls, lf) = compute_backward_activity(
@@ -226,6 +327,9 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
             env,
             dag.outgoing(act_id),
             backward_anchor,
+            effective_oos,
+            is_progressed,
+            &activity_map,
             &late_dates,
             &act_cals,
             &registry,
@@ -235,11 +339,14 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
 
     // 3. Post-backward AsLateAsPossible (ALAP) adjustment
     for act_id in dag.reverse_topological_order() {
+        let activity = activity_map[act_id];
+        if is_progressed && activity.status == ActivityStatus::Completed {
+            continue;
+        }
         let env = &resolved_constraints.activities[act_id];
         if !env.as_late_as_possible {
             continue;
         }
-        let activity = activity_map[act_id];
         let cal = act_cals[act_id];
         let (_, lf) = late_dates[act_id];
         let pushed = compute_alap_early_dates(
@@ -263,34 +370,70 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
     let mut critical_activity_ids = BTreeSet::new();
 
     for act_id in dag.topological_order() {
+        let activity = activity_map[act_id];
         let cal = act_cals[act_id];
         let (es, ef) = early_dates[act_id];
-        let (ls, _lf) = late_dates[act_id];
+        let (ls, lf) = late_dates[act_id];
 
-        let tf = cal.working_duration_between(es, ls)?;
-        let ff = compute_free_float(
-            act_id,
-            cal,
-            es,
-            ef,
-            dag.outgoing(act_id),
-            backward_anchor,
-            &early_dates,
-            &act_cals,
-            &registry,
-        )?;
+        let (tf, ff) = if is_progressed && activity.status == ActivityStatus::Completed {
+            (SignedDuration::ZERO, SignedDuration::ZERO)
+        } else {
+            let tf = if is_progressed
+                && matches!(
+                    activity.status,
+                    ActivityStatus::InProgress | ActivityStatus::Suspended
+                ) {
+                cal.working_duration_between(ef, lf)?
+            } else {
+                cal.working_duration_between(es, ls)?
+            };
+            let ff = compute_free_float(
+                act_id,
+                cal,
+                es,
+                ef,
+                dag.outgoing(act_id),
+                backward_anchor,
+                effective_oos,
+                is_progressed,
+                &activity_map,
+                &early_dates,
+                &act_cals,
+                &registry,
+            )?;
+            (tf, ff)
+        };
 
-        if tf <= config.critical_float_threshold {
+        if config.critical_path_method == CriticalPathMethod::TotalFloatThreshold
+            && !(is_progressed && activity.status == ActivityStatus::Completed)
+            && tf <= config.critical_float_threshold
+        {
             critical_activity_ids.insert(act_id.clone());
         }
         total_floats.insert(act_id.clone(), tf);
         free_floats.insert(act_id.clone(), ff);
     }
 
+    if config.critical_path_method == CriticalPathMethod::LongestPath {
+        critical_activity_ids = compute_longest_path_activities(
+            &dag,
+            &activity_map,
+            &early_dates,
+            &act_cals,
+            &registry,
+            calculated_project_finish,
+            effective_oos,
+            is_progressed,
+        )?;
+    }
+
     // 5. Driving critical edges & bounded multi-critical-path enumeration
     let (critical_edges, critical_dependency_ids) = identify_critical_edges(
         &dag,
         &critical_activity_ids,
+        effective_oos,
+        is_progressed,
+        &activity_map,
         &early_dates,
         &act_cals,
         &registry,
@@ -402,6 +545,66 @@ pub fn run_cpm(model: &ScheduleModel, config: &CpmConfig) -> Result<CpmComputati
     })
 }
 
+fn resolve_effective_oos(model: &ScheduleModel, config: &CpmConfig) -> OutOfSequenceMode {
+    if config.out_of_sequence_mode != OutOfSequenceMode::RetainedLogic {
+        config.out_of_sequence_mode
+    } else if model.project.schedule_mode == ScheduleMode::ProgressOverride {
+        OutOfSequenceMode::ProgressOverride
+    } else {
+        OutOfSequenceMode::RetainedLogic
+    }
+}
+
+fn is_progressed_schedule(model: &ScheduleModel, effective_oos: OutOfSequenceMode) -> bool {
+    model.project.data_date.is_some()
+        || matches!(
+            model.project.schedule_mode,
+            ScheduleMode::RetainedLogic | ScheduleMode::ProgressOverride
+        )
+        || model
+            .activities
+            .iter()
+            .any(|a| a.status != ActivityStatus::NotStarted)
+        || effective_oos != OutOfSequenceMode::RetainedLogic
+}
+
+fn remaining_or_original_duration(activity: &Activity, is_progressed: bool) -> ScheduleDuration {
+    if is_progressed
+        && matches!(
+            activity.status,
+            ActivityStatus::InProgress | ActivityStatus::Suspended
+        )
+    {
+        activity
+            .remaining_duration
+            .unwrap_or(activity.original_duration)
+    } else {
+        activity.original_duration
+    }
+}
+
+fn edge_active_for_oos(
+    pred: &Activity,
+    succ: &Activity,
+    effective_oos: OutOfSequenceMode,
+    is_progressed: bool,
+) -> bool {
+    if is_progressed
+        && matches!(
+            effective_oos,
+            OutOfSequenceMode::ProgressOverride | OutOfSequenceMode::ActualDates
+        )
+        && matches!(
+            succ.status,
+            ActivityStatus::InProgress | ActivityStatus::Completed
+        )
+        && pred.status != ActivityStatus::Completed
+    {
+        return false;
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_forward_activity(
     act_id: &ActivityId,
@@ -410,18 +613,62 @@ fn compute_forward_activity(
     env: &ActivityConstraintEnvelope,
     incoming: &[DagEdge],
     project_start: ScheduleTickInstant,
+    data_date: Option<ScheduleTickInstant>,
+    effective_oos: OutOfSequenceMode,
+    is_progressed: bool,
+    project_tz: Option<&TimeZoneId>,
+    activity_map: &BTreeMap<ActivityId, &Activity>,
     early_dates: &BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)>,
     act_cals: &BTreeMap<ActivityId, &CompiledCalendar>,
     registry: &CalendarRegistry,
 ) -> Result<(ScheduleTickInstant, ScheduleTickInstant), CpmError> {
-    let dur = activity.original_duration;
+    if is_progressed && activity.status == ActivityStatus::Completed {
+        let es = match activity
+            .actual_start
+            .as_ref()
+            .or(activity.planned_start.as_ref())
+        {
+            Some(dt) => resolve_project_datetime(
+                dt,
+                Some(cal),
+                project_tz,
+                DateResolutionRole::StartBoundary,
+                "activity.actual_start",
+            )?,
+            None => project_start,
+        };
+        let ef = match activity
+            .actual_finish
+            .as_ref()
+            .or(activity.planned_finish.as_ref())
+        {
+            Some(dt) => resolve_project_datetime(
+                dt,
+                Some(cal),
+                project_tz,
+                DateResolutionRole::FinishBoundary,
+                "activity.actual_finish",
+            )?,
+            None => es,
+        };
+        return Ok((es, ef.max(es)));
+    }
+
+    let dur = remaining_or_original_duration(activity, is_progressed);
     let mut es_cand = project_start;
+    if let Some(dd) = data_date {
+        es_cand = es_cand.max(dd);
+    }
     if let Some(es_min) = env.hard_es_min {
         es_cand = es_cand.max(es_min);
     }
 
     let mut ef_floor = env.hard_ef_min;
     for edge in incoming {
+        let pred = activity_map[&edge.predecessor_activity_id];
+        if !edge_active_for_oos(pred, activity, effective_oos, is_progressed) {
+            continue;
+        }
         let (es_p, ef_p) = early_dates[&edge.predecessor_activity_id];
         let pred_cal = act_cals[&edge.predecessor_activity_id];
         let lag_cal = registry.resolve_lag_basis(&edge.lag_calendar_basis, pred_cal, cal)?;
@@ -462,7 +709,7 @@ fn compute_forward_activity(
         es_cand = ms_t;
     }
 
-    let (es, ef) = if dur.is_zero() {
+    let (mut es, mut ef) = if dur.is_zero() {
         let milestone_t = ef_floor.map_or(es_cand, |req_ef| es_cand.max(req_ef));
         (milestone_t, milestone_t)
     } else {
@@ -479,6 +726,26 @@ fn compute_forward_activity(
         }
         (es, ef)
     };
+
+    if is_progressed
+        && effective_oos == OutOfSequenceMode::ActualDates
+        && matches!(
+            activity.status,
+            ActivityStatus::InProgress | ActivityStatus::Suspended
+        )
+    {
+        if let Some(ref actual_start_dt) = activity.actual_start {
+            let actual_start = resolve_project_datetime(
+                actual_start_dt,
+                Some(cal),
+                project_tz,
+                DateResolutionRole::StartBoundary,
+                "activity.actual_start",
+            )?;
+            es = actual_start;
+            ef = ef.max(es);
+        }
+    }
 
     if let Some((ref mf_id, mf_t)) = env.mandatory_finish {
         if ef != mf_t {
@@ -506,11 +773,14 @@ fn compute_backward_activity(
     env: &ActivityConstraintEnvelope,
     outgoing: &[DagEdge],
     backward_anchor: ScheduleTickInstant,
+    effective_oos: OutOfSequenceMode,
+    is_progressed: bool,
+    activity_map: &BTreeMap<ActivityId, &Activity>,
     late_dates: &BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)>,
     act_cals: &BTreeMap<ActivityId, &CompiledCalendar>,
     registry: &CalendarRegistry,
 ) -> Result<(ScheduleTickInstant, ScheduleTickInstant), CpmError> {
-    let dur = activity.original_duration;
+    let dur = remaining_or_original_duration(activity, is_progressed);
     let mut lf_cand = backward_anchor;
     if let Some(lf_max) = env.hard_lf_max {
         lf_cand = lf_cand.min(lf_max);
@@ -518,6 +788,10 @@ fn compute_backward_activity(
 
     let mut ls_cap = env.hard_ls_max;
     for edge in outgoing {
+        let succ = activity_map[&edge.successor_activity_id];
+        if !edge_active_for_oos(activity, succ, effective_oos, is_progressed) {
+            continue;
+        }
         let (ls_s, lf_s) = late_dates[&edge.successor_activity_id];
         let succ_cal = act_cals[&edge.successor_activity_id];
         let lag_cal = registry.resolve_lag_basis(&edge.lag_calendar_basis, cal, succ_cal)?;
@@ -630,26 +904,33 @@ fn compute_alap_early_dates(
 
 #[allow(clippy::too_many_arguments)]
 fn compute_free_float(
-    _act_id: &ActivityId,
+    act_id: &ActivityId,
     cal: &CompiledCalendar,
     es: ScheduleTickInstant,
     ef: ScheduleTickInstant,
     outgoing: &[DagEdge],
     backward_anchor: ScheduleTickInstant,
+    effective_oos: OutOfSequenceMode,
+    is_progressed: bool,
+    activity_map: &BTreeMap<ActivityId, &Activity>,
     early_dates: &BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)>,
     act_cals: &BTreeMap<ActivityId, &CompiledCalendar>,
     registry: &CalendarRegistry,
 ) -> Result<SignedDuration, CpmError> {
-    if outgoing.is_empty() {
-        return Ok(cal.working_duration_between(ef, backward_anchor)?);
-    }
-
+    let pred = activity_map[act_id];
     let mut min_ff: Option<SignedDuration> = None;
     for edge in outgoing {
+        let succ = activity_map[&edge.successor_activity_id];
+        if !edge_active_for_oos(pred, succ, effective_oos, is_progressed) {
+            continue;
+        }
         let slack = compute_edge_early_slack(edge, cal, es, ef, early_dates, act_cals, registry)?;
         min_ff = Some(min_ff.map_or(slack, |cur| cur.min(slack)));
     }
-    Ok(min_ff.unwrap_or(SignedDuration::ZERO))
+    match min_ff {
+        Some(ff) => Ok(ff),
+        None => Ok(cal.working_duration_between(ef, backward_anchor)?),
+    }
 }
 
 fn compute_edge_early_slack(
@@ -691,9 +972,69 @@ type CriticalAdjacency<'a> = (
     BTreeSet<DependencyId>,
 );
 
+#[allow(clippy::too_many_arguments)]
+fn compute_longest_path_activities(
+    dag: &ScheduleDag,
+    activity_map: &BTreeMap<ActivityId, &Activity>,
+    early_dates: &BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)>,
+    act_cals: &BTreeMap<ActivityId, &CompiledCalendar>,
+    registry: &CalendarRegistry,
+    calculated_project_finish: ScheduleTickInstant,
+    effective_oos: OutOfSequenceMode,
+    is_progressed: bool,
+) -> Result<BTreeSet<ActivityId>, CpmError> {
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+
+    for act_id in dag.reverse_topological_order() {
+        let act = activity_map[act_id];
+        if is_progressed && act.status == ActivityStatus::Completed {
+            continue;
+        }
+        let (_, ef) = early_dates[act_id];
+        if ef == calculated_project_finish && visited.insert(act_id.clone()) {
+            queue.push_back(act_id.clone());
+        }
+    }
+
+    while let Some(succ_id) = queue.pop_front() {
+        let succ = activity_map[&succ_id];
+        for edge in dag.incoming(&succ_id) {
+            let pred_id = &edge.predecessor_activity_id;
+            let pred = activity_map[pred_id];
+            if is_progressed && pred.status == ActivityStatus::Completed {
+                continue;
+            }
+            if !edge_active_for_oos(pred, succ, effective_oos, is_progressed) {
+                continue;
+            }
+            let pred_cal = act_cals[pred_id];
+            let (es_p, ef_p) = early_dates[pred_id];
+            let slack = compute_edge_early_slack(
+                edge,
+                pred_cal,
+                es_p,
+                ef_p,
+                early_dates,
+                act_cals,
+                registry,
+            )?;
+            if slack <= SignedDuration::ZERO && visited.insert(pred_id.clone()) {
+                queue.push_back(pred_id.clone());
+            }
+        }
+    }
+
+    Ok(visited)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn identify_critical_edges<'a>(
     dag: &'a ScheduleDag,
     critical_activity_ids: &BTreeSet<ActivityId>,
+    effective_oos: OutOfSequenceMode,
+    is_progressed: bool,
+    activity_map: &BTreeMap<ActivityId, &Activity>,
     early_dates: &BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)>,
     act_cals: &BTreeMap<ActivityId, &CompiledCalendar>,
     registry: &CalendarRegistry,
@@ -702,12 +1043,17 @@ fn identify_critical_edges<'a>(
     let mut crit_deps = BTreeSet::new();
 
     for pred_id in critical_activity_ids {
+        let pred = activity_map[pred_id];
         let pred_cal = act_cals[pred_id];
         let (es_p, ef_p) = early_dates[pred_id];
         let mut crit_out = Vec::new();
 
         for edge in dag.outgoing(pred_id) {
             if !critical_activity_ids.contains(&edge.successor_activity_id) {
+                continue;
+            }
+            let succ = activity_map[&edge.successor_activity_id];
+            if !edge_active_for_oos(pred, succ, effective_oos, is_progressed) {
                 continue;
             }
             let slack = compute_edge_early_slack(
@@ -728,6 +1074,127 @@ fn identify_critical_edges<'a>(
     }
 
     Ok((adj, crit_deps))
+}
+
+/// Computes deterministic ranked float paths terminating at `target_activity_id`.
+///
+/// Paths are ordered deterministically by `(float_ticks, forward_activity_ids)`
+/// where `float_ticks` equals `target_total_float + sum(edge_early_slack_ticks)`
+/// over active relationships reaching `target_activity_id`.
+pub fn compute_multiple_float_paths(
+    model: &ScheduleModel,
+    config: &CpmConfig,
+    target_activity_id: &ActivityId,
+    max_paths: usize,
+) -> Result<Vec<MultipleFloatPath>, CpmError> {
+    let activity_map: BTreeMap<ActivityId, &Activity> = model
+        .activities
+        .iter()
+        .map(|a| (a.activity_id.clone(), a))
+        .collect();
+    if !activity_map.contains_key(target_activity_id) {
+        return Err(CpmError::UnknownTargetActivity(target_activity_id.clone()));
+    }
+    if max_paths == 0 {
+        return Ok(Vec::new());
+    }
+
+    let computation = run_cpm(model, config)?;
+    let registry = CalendarRegistry::from_model(model)?;
+    let dag = ScheduleDag::build(model)?;
+    let act_cals: BTreeMap<ActivityId, &CompiledCalendar> = activity_map
+        .iter()
+        .map(|(id, act)| Ok((id.clone(), registry.resolve_for_activity(act)?)))
+        .collect::<Result<_, CalendarEngineError>>()?;
+
+    let effective_oos = resolve_effective_oos(model, config);
+    let is_progressed = is_progressed_schedule(model, effective_oos);
+
+    let early_dates: BTreeMap<ActivityId, (ScheduleTickInstant, ScheduleTickInstant)> = computation
+        .result
+        .activity_results
+        .iter()
+        .map(|(id, r)| (id.clone(), (r.early_start, r.early_finish)))
+        .collect();
+
+    let target_tf = computation.result.activity_results[target_activity_id].total_float;
+
+    // Deterministic best-first expansion from `target_activity_id` backward to chain starts.
+    // Keyed by `(accumulated_float_ticks, reversed_activity_ids)` so every rank order is
+    // canonical regardless of input activity/dependency slice ordering.
+    let mut frontier: BTreeSet<(i64, Vec<ActivityId>)> = BTreeSet::new();
+    frontier.insert((target_tf.ticks(), vec![target_activity_id.clone()]));
+
+    let mut ranked: Vec<MultipleFloatPath> = Vec::with_capacity(max_paths.min(64));
+    let max_pops = max_paths.saturating_mul(1024).max(4096);
+    let mut pops = 0usize;
+
+    while let Some((cost_ticks, rev_path)) = frontier.pop_first() {
+        pops += 1;
+        if pops > max_pops {
+            break;
+        }
+
+        let tail = rev_path
+            .last()
+            .expect("multiple float path frontier entry is non-empty");
+        let tail_act = activity_map[tail];
+
+        // Deduplicate multiple parallel dependencies between the same `(pred_id, tail)` pair
+        // by taking the tightest (minimum slack) active edge.
+        let mut active_preds: BTreeMap<ActivityId, i64> = BTreeMap::new();
+        for edge in dag.incoming(tail) {
+            let pred_id = &edge.predecessor_activity_id;
+            let pred_act = activity_map[pred_id];
+            if !edge_active_for_oos(pred_act, tail_act, effective_oos, is_progressed) {
+                continue;
+            }
+            let pred_cal = act_cals[pred_id];
+            let (es_p, ef_p) = early_dates[pred_id];
+            let slack = compute_edge_early_slack(
+                edge,
+                pred_cal,
+                es_p,
+                ef_p,
+                &early_dates,
+                &act_cals,
+                &registry,
+            )?
+            .ticks()
+            .max(0);
+            active_preds
+                .entry(pred_id.clone())
+                .and_modify(|cur| *cur = (*cur).min(slack))
+                .or_insert(slack);
+        }
+
+        if active_preds.is_empty() {
+            let mut forward_path = rev_path;
+            forward_path.reverse();
+            ranked.push(MultipleFloatPath {
+                path_rank: ranked.len() + 1,
+                target_activity_id: target_activity_id.clone(),
+                float_ticks: SignedDuration::from_seconds(cost_ticks),
+                activity_ids: forward_path,
+            });
+            if ranked.len() >= max_paths {
+                break;
+            }
+            continue;
+        }
+
+        for (pred_id, edge_slack_ticks) in active_preds {
+            if rev_path.contains(&pred_id) {
+                continue;
+            }
+            let next_cost = cost_ticks.saturating_add(edge_slack_ticks);
+            let mut next_rev = rev_path.clone();
+            next_rev.push(pred_id);
+            frontier.insert((next_cost, next_rev));
+        }
+    }
+
+    Ok(ranked)
 }
 
 fn enumerate_critical_paths(
