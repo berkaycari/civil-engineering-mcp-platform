@@ -290,6 +290,7 @@ dependencies = [
 name = "cemp-primavera"
 version = "0.1.1"
 dependencies = [
+ "cemp-project",
  "cemp-schedule",
  "chrono",
  "hex",

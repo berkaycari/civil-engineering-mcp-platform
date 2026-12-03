@@ -7,6 +7,7 @@ license.workspace = true
 description = "Primavera P6 XER read/audit and deterministic XER/PMXML export adapters for CEMP"
 
 [dependencies]
+cemp-project = { path = "../cemp-project" }
 cemp-schedule = { path = "../cemp-schedule" }
 chrono = { workspace = true }
 hex = { workspace = true }

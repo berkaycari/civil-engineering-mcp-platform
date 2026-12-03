@@ -30,6 +30,7 @@ pub mod xer_inventory;
 pub mod xer_mapping;
 pub mod xer_model;
 pub mod xer_parser;
+pub mod xer_patch;
 pub mod xer_provenance;
 pub mod xer_template;
 
@@ -117,6 +118,14 @@ pub use xer_model::{
     XerReadOptions, XerRow, XerTable, XER_DOCUMENT_SCHEMA_VERSION,
 };
 pub use xer_parser::{parse_xer_bytes, XerParseError};
+pub use xer_patch::{
+    apply_xer_patch_transactional, preview_xer_patch, reconcile_publication_journal,
+    PublicationJournal, PublicationJournalEntry, PublicationJournalState, PublicationRecoveryKind,
+    XerPatchApplyResult, XerPatchError, XerPatchErrorDetails, XerPatchFieldChange,
+    XerPatchOperation, XerPatchPlan, XerPatchPreviewReport, XER_PATCH_APPROVAL_DOMAIN,
+    XER_PUBLICATION_JOURNAL_SCHEMA_VERSION, XER_PUBLISH_JOURNAL_REL_PATH,
+    XER_PUBLISH_LOCK_REL_PATH,
+};
 pub use xer_provenance::{XerImportProvenance, XER_IMPORT_PROVENANCE_SCHEMA_VERSION};
 pub use xer_template::{
     build_synthetic_test_xer_template, load_and_verify_xer_template, ParsedXerTemplate,
