@@ -637,7 +637,7 @@ pub fn detect_system_info(env: &dyn EnvironmentDetector, workspace: &Path) -> Sy
         sap2000_details,
         dotnet_runtime_installed,
         dotnet_sdk_installed,
-        cemp_version: "0.1.0".to_string(),
+        cemp_version: env!("CARGO_PKG_VERSION").to_string(),
         active_profiles: vec!["core".into(), "project".into(), "units".into()],
     }
 }
