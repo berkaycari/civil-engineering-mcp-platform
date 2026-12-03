@@ -66,3 +66,14 @@ Desktop.ini
 /apps/cemp-desktop/src-tauri/staged/bin/
 /apps/cemp-desktop/src-tauri/staged/workers/
 *.key
+
+# Internal planning, roadmaps, milestones, and architecture docs (kept locally, excluded from public repo HEAD)
+/ROADMAP.md
+/PROJECT_PLAN.md
+/CEMP_*_ROADMAP.md
+/docs/milestones/
+/docs/architecture/
+/docs/adr/
+/docs/research/
+/docs/engineering/
+/docs/*.md
