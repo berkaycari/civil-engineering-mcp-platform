@@ -146,7 +146,7 @@ fn test_real_subprocess_mcp_handshake_and_tools_list() {
         !tool_names.contains(&"cemp_model_apply"),
         "Removed alias cemp_model_apply must not appear in tools/list"
     );
-    assert_eq!(tools.len(), 99);
+    assert_eq!(tools.len(), 109);
     assert!(tool_names.contains(&"cemp_sap2000_reset"));
     assert!(tool_names.contains(&"cemp_m11_workflow_preview"));
     assert!(tool_names.contains(&"cemp_m11_workflow_apply"));

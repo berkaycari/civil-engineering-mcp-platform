@@ -2284,6 +2284,164 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_sap2000_capability_matrix",
+        description = "Inspect SAP-H0/H10/H11 SAP2000 capability matrix, bilingual Turkish/English discovery index, specialist workflows, scale budgets, and destructive deletion guard."
+    )]
+    pub async fn cemp_sap2000_capability_matrix(
+        &self,
+        params: Parameters<workflows::Sap2000CapabilityMatrixParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_capability_matrix(&params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_session_policy",
+        description = "Enforce SAP-H1 instance disambiguation, AttachedReadOnly vs OwnedIsolated session rules, transient state restoration, and solve reconciliation gate."
+    )]
+    pub async fn cemp_sap2000_session_policy(
+        &self,
+        params: Parameters<workflows::Sap2000SessionPolicyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let val = workflows::handle_sap2000_session_policy(&params.0);
+        Ok(CallToolResult::success(vec![Content::text(
+            serde_json::to_string_pretty(&val).unwrap_or_default(),
+        )]))
+    }
+
+    #[tool(
+        name = "cemp_sap2000_revision_diff",
+        description = "Validate SAP-H2 retained-clone model records, semantic snapshot diffs, result invalidation, interchange boundaries, and staged publication."
+    )]
+    pub async fn cemp_sap2000_revision_diff(
+        &self,
+        params: Parameters<workflows::Sap2000RevisionDiffParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_revision_diff(&params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_table_query",
+        description = "Discover SAP-H3 native table schemas, run bounded paged queries with CSV SHA-256 offload, and execute key-matched Joint Coordinates cross-checks."
+    )]
+    pub async fn cemp_sap2000_table_query(
+        &self,
+        params: Parameters<workflows::Sap2000TableQueryParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_table_query(&params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_edit_preview",
+        description = "Read-only SAP-H4 preservation-first edit preview returning before/after diffs, dependency impact, invalidated cases, preserved unmanaged attributes, and HMAC approval token."
+    )]
+    pub async fn cemp_sap2000_edit_preview(
+        &self,
+        params: Parameters<workflows::Sap2000EditPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_edit_preview(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_edit_apply",
+        description = "Apply SAP-H4 preservation-first edits in an isolated clone under HMAC approval binding, import-log gating, and untouched unmanaged-attribute verification."
+    )]
+    pub async fn cemp_sap2000_edit_apply(
+        &self,
+        params: Parameters<workflows::Sap2000EditApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_edit_apply(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_mesh_and_loads",
+        description = "Verify SAP-H5 frame/area load static resultants, audit mesh & topology without implicit mutation, and build 3-level Coarse/Medium/Fine shell refinement plans."
+    )]
+    pub async fn cemp_sap2000_mesh_and_loads(
+        &self,
+        params: Parameters<workflows::Sap2000MeshAndLoadsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_mesh_and_loads(&params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_case_and_convergence",
+        description = "Order SAP-H6 case DAGs and license entitlements, classify solver outcomes, evaluate SAP-H7 3-level mesh convergence, and render row-linked SVG/JSON visual review artifacts."
+    )]
+    pub async fn cemp_sap2000_case_and_convergence(
+        &self,
+        params: Parameters<workflows::Sap2000CaseAndConvergenceParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_case_and_convergence(&self.workspace, &params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_native_design",
+        description = "Discover SAP-H8 native steel/concrete design codes, enforce analysis-vs-design section freshness gate, and inspect CSI steel/concrete design summaries."
+    )]
+    pub async fn cemp_sap2000_native_design(
+        &self,
+        params: Parameters<workflows::Sap2000NativeDesignParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_native_design(&params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_sap2000_parametric_compare",
+        description = "Run SAP-H9 M11 two-revision lineage reconciliation, cross-solver alignment checks, recipe quality gates, and bounded read-only-baseline parametric comparisons."
+    )]
+    pub async fn cemp_sap2000_parametric_compare(
+        &self,
+        params: Parameters<workflows::Sap2000ParametricCompareParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::handle_sap2000_parametric_compare(&params.0) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err)])),
+        }
+    }
+
+    #[tool(
         name = "cemp_capabilities_search",
         description = "Search all CEMP MCP tools and >240 indexed sub-operations across domain profiles (core, cad, excel, rfem, sap2000, schedule, python, dask), inspect schema token-budget metrics, and optionally enable/disable profiles in the active MCP session (emitting notifications/tools/list_changed)."
     )]

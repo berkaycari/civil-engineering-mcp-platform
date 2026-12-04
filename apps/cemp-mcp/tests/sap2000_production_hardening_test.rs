@@ -340,12 +340,22 @@ async fn sap8_profile_10_tool_parity_and_failure_recovery_ledger() {
         "cemp_sap2000_results_preview",
         "cemp_sap2000_results_extract",
         "cemp_sap2000_analysis_provenance",
+        "cemp_sap2000_capability_matrix",
+        "cemp_sap2000_session_policy",
+        "cemp_sap2000_revision_diff",
+        "cemp_sap2000_table_query",
+        "cemp_sap2000_edit_preview",
+        "cemp_sap2000_edit_apply",
+        "cemp_sap2000_mesh_and_loads",
+        "cemp_sap2000_case_and_convergence",
+        "cemp_sap2000_native_design",
+        "cemp_sap2000_parametric_compare",
     ]
     .into_iter()
     .collect();
     assert_eq!(
         sap_tools, expected,
-        "McpProfile::Sap2000 must expose all 11 tools"
+        "McpProfile::Sap2000 must expose all 21 tools"
     );
 
     // 2. Verify Response Spectrum spec serialization roundtrip

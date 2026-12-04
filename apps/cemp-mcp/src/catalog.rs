@@ -3243,7 +3243,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
     }));
 
     // -------------------------------------------------------------------------
-    // Profile: Sap2000 (10 tools)
+    // Profile: Sap2000 (21 tools)
     // -------------------------------------------------------------------------
     catalog.push(make_tool_meta(ToolSpecSeed {
         tool_name: "cemp_sap2000_health",
@@ -3478,6 +3478,206 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         tags: &["sap2000", "model", "apply", "mutation", "readback"],
         operations: op_list("cemp_sap2000_model_apply", ToolRiskClass::ApprovedMutation, &[
             ("sap2000.model.apply.build_and_verify", "approval_token", "Backup existing .sdb, populate via STA OAPI in SI N_m_C, and readback-verify geometry within 1e-6 m", &["sap2000", "build"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_capability_matrix",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_session_policy"),
+        summary: "Inspect SAP-H0/H10/H11 capability matrix, bilingual Turkish/English OAPI signature discovery, specialist entitlement routes, scale budgets, and destructive deletion guard.",
+        preconditions: &["Read-only discovery; registry flags alone never inflate live host evidence."],
+        tags: &["sap2000", "capability", "discovery", "bilingual", "fixtures", "specialist"],
+        operations: op_list("cemp_sap2000_capability_matrix", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.capability_matrix", "query", "Query pinned SAP2000 capability matrix, bilingual discovery, and specialist boundaries", &["sap2000", "discovery"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_session_policy",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_health"),
+        summary: "Enforce SAP-H1 instance disambiguation, AttachedReadOnly vs OwnedIsolated ownership rules, transient state restoration verification, and solve reconciliation gate.",
+        preconditions: &["Blocks mutations/solves on AttachedReadOnly sessions and retries until reconciled."],
+        tags: &["sap2000", "session", "ownership", "isolation", "reconciliation"],
+        operations: op_list("cemp_sap2000_session_policy", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.session_policy", "sessions", "Disambiguate instances, verify transient state restoration, and check retry reconciliation gate", &["sap2000", "session"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_revision_diff",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_edit_preview"),
+        summary: "Validate SAP-H2 retained-clone file records, compute semantic snapshot diffs with result invalidation, assess SDB/S2K/CSV/DXF/IFC boundaries, and verify staged publication.",
+        preconditions: &["Rejects unknown file versions, missing dependencies, and stale input hashes."],
+        tags: &["sap2000", "revision", "snapshot", "diff", "interchange", "staging"],
+        operations: op_list("cemp_sap2000_revision_diff", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.revision_diff", "before_snapshot", "Compute semantic snapshot diff, result invalidation, and staged publication state", &["sap2000", "revision"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_table_query",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_edit_preview"),
+        summary: "Discover SAP-H3 native table schemas, execute bounded paged queries with CSV SHA-256 offload, and run key-matched unit-aware Joint Coordinates cross-checks.",
+        preconditions: &["Distinguishes Ok, EmptyQuery, MissingResults, UnsupportedTable, and Unauthorized."],
+        tags: &["sap2000", "tables", "paging", "csv", "crosscheck"],
+        operations: op_list("cemp_sap2000_table_query", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.table_query", "table_key", "Discover native table catalog, page rows with revision cursor, and cross-check joint coordinates", &["sap2000", "tables"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_edit_preview",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_edit_apply"),
+        summary: "Read-only SAP-H4 preservation-first edit preview computing before/after diffs, dependency impact, invalidated results, preserved unmanaged entries, and single-use HMAC approval token.",
+        preconditions: &["Rejects non-allowlisted editable tables, missing objects, and in-place source overwrites."],
+        tags: &["sap2000", "edit", "preview", "preserving", "hmac"],
+        operations: op_list("cemp_sap2000_edit_preview", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.edit_preview", "plan", "Preview preservation-first object and allowlisted table edits without NewBlank", &["sap2000", "edit"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_edit_apply",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_edit_preview"),
+        summary: "Apply SAP-H4 preservation-first edits in an isolated clone under HMAC approval binding, non-replayed nonce consumption, native import-log gating, and untouched-attribute verification.",
+        preconditions: &["Requires `approved=true` and single-use `approval_token` from `cemp_sap2000_edit_preview`."],
+        tags: &["sap2000", "edit", "apply", "preserving", "import_log"],
+        operations: op_list("cemp_sap2000_edit_apply", ToolRiskClass::ApprovedMutation, &[
+            ("sap2000.hardening.edit_apply", "approval_token", "Apply approved preserving edits in clone and verify untouched unmanaged attributes", &["sap2000", "edit"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_mesh_and_loads",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_case_and_convergence"),
+        summary: "Compute SAP-H5 frame/area load static resultants, audit mesh & topology for duplicates/near-misses/disconnected DOFs, and generate 3-level Coarse/Medium/Fine mesh plans.",
+        preconditions: &["Never mutates topology implicitly; emits reviewable findings and observation maps."],
+        tags: &["sap2000", "loads", "resultants", "mesh", "topology", "dask"],
+        operations: op_list("cemp_sap2000_mesh_and_loads", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.mesh_and_loads", "build_spec", "Verify load resultants, audit topology, and build 3-level shell mesh refinement plan", &["sap2000", "mesh"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_case_and_convergence",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_native_design"),
+        summary: "Resolve SAP-H6 case DAGs and license tier entitlements, classify solver outcomes, evaluate SAP-H7 3-level mesh convergence, and emit row-linked SVG/JSON visual review artifacts.",
+        preconditions: &["Flags incomplete/singular convergence quantities as Inconclusive and checks row lineage."],
+        tags: &["sap2000", "cases", "convergence", "visual", "svg", "results"],
+        operations: op_list("cemp_sap2000_case_and_convergence", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.case_and_convergence", "cases", "Order case DAG, evaluate 3-level mesh convergence, and render row-linked visual review artifacts", &["sap2000", "convergence"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_native_design",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_parametric_compare"),
+        summary: "Discover SAP-H8 native steel/concrete design codes, enforce analysis-vs-design section freshness gate, and inspect CSI steel/concrete design benchmark summaries.",
+        preconditions: &["Blocks stale design checks on mismatched sections and requires independent engineering review."],
+        tags: &["sap2000", "design", "steel", "concrete", "aisc", "aci"],
+        operations: op_list("cemp_sap2000_native_design", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.native_design", "execution_request", "Verify design code entitlement, section freshness gate, and governing member ratios", &["sap2000", "design"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_sap2000_parametric_compare",
+        profile: McpProfile::Sap2000,
+        domain: "sap2000",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_sap2000_capability_matrix"),
+        summary: "Run SAP-H9 M11 two-revision lineage reconciliation, cross-solver alignment checks, DASK/general recipe quality gates, and bounded read-only-baseline parametric comparisons.",
+        preconditions: &["Verifies baseline hash remains unchanged and leaves failed/incomplete variants unranked."],
+        tags: &["sap2000", "parametric", "m11", "lineage", "sensitivity", "dask"],
+        operations: op_list("cemp_sap2000_parametric_compare", ToolRiskClass::ReadOnly, &[
+            ("sap2000.hardening.parametric_compare", "parametric_study", "Reconcile M11 revisions and compare bounded SAP2000 parametric variants", &["sap2000", "parametric"]),
         ]),
     }));
 
@@ -4349,7 +4549,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 99);
+        assert_eq!(catalog.len(), 109);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

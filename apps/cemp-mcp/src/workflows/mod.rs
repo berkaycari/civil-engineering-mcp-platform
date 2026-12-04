@@ -9,6 +9,7 @@ pub mod p6_h7_release;
 pub mod python_runtime;
 pub mod rfem;
 pub mod sap2000;
+pub mod sap2000_hardening;
 pub mod scheduling;
 pub mod verification;
 
@@ -23,5 +24,6 @@ pub use p6_h7_release::*;
 pub use python_runtime::*;
 pub use rfem::*;
 pub use sap2000::*;
+pub use sap2000_hardening::*;
 pub use scheduling::*;
 pub use verification::*;
