@@ -7,6 +7,7 @@
 
 pub mod h0_inventory;
 pub mod h10_scale_discovery;
+pub mod h11_specialist;
 pub mod h1_session;
 pub mod h2_files_revisions;
 pub mod h3_table_queries;
@@ -19,6 +20,7 @@ pub mod h9_provenance_parametric;
 
 pub use h0_inventory::*;
 pub use h10_scale_discovery::*;
+pub use h11_specialist::*;
 pub use h1_session::*;
 pub use h2_files_revisions::*;
 pub use h3_table_queries::*;
