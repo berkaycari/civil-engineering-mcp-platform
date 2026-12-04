@@ -2,7 +2,10 @@
 //! under `McpProfile::Sap2000`.
 
 use crate::workers::runtime::PersistentWorkerSlot;
-use crate::workers::sap2000::{CAP_SAP2000_PRESERVING_EDIT_APPLY, CAP_SAP2000_TABLE_QUERY};
+use crate::workers::sap2000::{
+    CAP_SAP2000_DESIGN_RUN, CAP_SAP2000_PRESERVING_EDIT_APPLY, CAP_SAP2000_TABLE_QUERY,
+    CAP_SAP2000_VARIANT_RUN,
+};
 use crate::workflows::sap2000::run_sap2000_capability_ext;
 use cemp_adapter_api::PermissionScope;
 use cemp_project::manifest::resolve_safe_workspace_path;
@@ -808,6 +811,18 @@ pub struct Sap2000NativeDesignParams {
     pub benchmark_kind: Option<String>,
     #[serde(default)]
     pub model_sha256: Option<String>,
+    #[serde(default)]
+    pub model_file: Option<String>,
+    #[serde(default)]
+    pub design_kind: Option<String>,
+    #[serde(default)]
+    pub code_name: Option<String>,
+    #[serde(default)]
+    pub combo_names: Vec<String>,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default)]
+    pub allow_mock_host: bool,
 }
 
 pub fn handle_sap2000_native_design(params: &Sap2000NativeDesignParams) -> Result<Value, String> {
@@ -844,12 +859,92 @@ pub fn handle_sap2000_native_design(params: &Sap2000NativeDesignParams) -> Resul
         "design_code_catalog": catalog,
         "design_freshness_preview": preview,
         "benchmark_summary": benchmark_summary,
+        "evidence_source": if benchmark_summary.is_some() { "fixture_benchmark" } else { "eligibility_check_only" },
     }))
+}
+
+/// Worker-backed native steel/concrete design execution (`WF-05`).
+pub async fn handle_sap2000_native_design_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000NativeDesignParams,
+) -> Result<Value, String> {
+    let mut base = handle_sap2000_native_design(params)?;
+    if let (Some(model_rel), Some(design_kind), Some(code_name)) = (
+        params.model_file.as_deref(),
+        params.design_kind.as_deref(),
+        params.code_name.as_deref(),
+    ) {
+        if !params.approved {
+            return Err(
+                "Refusing worker native design run: approved=true is required.".to_string(),
+            );
+        }
+        let safe_model = resolve_safe_workspace_path(workspace, model_rel)
+            .map_err(|e| format!("Invalid SAP2000 model_file '{model_rel}': {e}"))?;
+        let worker_res = run_sap2000_capability_ext(
+            workspace,
+            slot,
+            params.allow_mock_host,
+            CAP_SAP2000_DESIGN_RUN,
+            PermissionScope::AnalysisRun,
+            true,
+            Some("wf05-native-design".to_string()),
+            120_000,
+            json!({
+                "model_file": safe_model.to_string_lossy(),
+                "design_kind": design_kind,
+                "code_name": code_name,
+                "combo_names": params.combo_names,
+                "unit_preset": Sap2000UnitPreset::KnMeterC,
+                "expected_analysis_sha256": params.model_sha256,
+            }),
+        )
+        .await?;
+        if let Some(obj) = base.as_object_mut() {
+            let src = worker_res
+                .get("evidence_source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("worker_native")
+                .to_string();
+            obj.insert("worker_design_result".to_string(), worker_res);
+            obj.insert("evidence_source".to_string(), json!(src));
+        }
+    }
+    Ok(base)
 }
 
 // ---------------------------------------------------------------------------
 // 10. M11 Lineage & Bounded Parametric Comparison (H9)
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000WorkerVariantEditInput {
+    pub table_key: String,
+    pub object_name: String,
+    pub field_key: String,
+    pub new_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000WorkerVariantItemInput {
+    pub variant_id: String,
+    pub target_model_file: String,
+    pub edits: Vec<Sap2000WorkerVariantEditInput>,
+    #[serde(default)]
+    pub cases_to_run: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sap2000WorkerVariantRunInput {
+    pub baseline_model_file: String,
+    #[serde(default)]
+    pub unit_preset: Option<Sap2000UnitPreset>,
+    pub variants: Vec<Sap2000WorkerVariantItemInput>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -876,6 +971,12 @@ pub struct Sap2000ParametricCompareParams {
     pub workflow_recipe: Option<Sap2000WorkflowRecipe>,
     #[serde(default)]
     pub parametric_study: Option<Sap2000ParametricStudyInput>,
+    #[serde(default)]
+    pub worker_variant_run: Option<Sap2000WorkerVariantRunInput>,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default)]
+    pub allow_mock_host: bool,
 }
 
 pub fn handle_sap2000_parametric_compare(
@@ -925,5 +1026,87 @@ pub fn handle_sap2000_parametric_compare(
         "cross_solver_alignment": alignment_result,
         "recipe_quality_gate_passed": recipe_verified,
         "parametric_comparison": parametric_report,
+        "evidence_source": if parametric_report.is_some() { "caller_supplied_fixture" } else { "lineage_or_alignment" },
     }))
+}
+
+/// Worker-backed isolated baseline + parametric variant solve/compare (`WF-05`).
+pub async fn handle_sap2000_parametric_compare_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000ParametricCompareParams,
+) -> Result<Value, String> {
+    let mut base = handle_sap2000_parametric_compare(params)?;
+    if let Some(wvr) = &params.worker_variant_run {
+        if !params.approved {
+            return Err(
+                "Refusing worker parametric variant run: approved=true is required.".to_string(),
+            );
+        }
+        if wvr.variants.len() < 2 {
+            return Err(
+                "WF-05 parametric variant run requires at least 2 isolated variants.".to_string(),
+            );
+        }
+        let base_path =
+            resolve_safe_workspace_path(workspace, &wvr.baseline_model_file).map_err(|e| {
+                format!(
+                    "Invalid baseline_model_file '{}': {e}",
+                    wvr.baseline_model_file
+                )
+            })?;
+        let base_bytes = std::fs::read(&base_path).map_err(|e| {
+            format!(
+                "Failed to read baseline .sdb '{}': {e}",
+                base_path.display()
+            )
+        })?;
+        let base_sha = format!("{:x}", Sha256::digest(&base_bytes));
+
+        let mut variant_payloads = Vec::with_capacity(wvr.variants.len());
+        for v in &wvr.variants {
+            let dst_path =
+                resolve_safe_workspace_path(workspace, &v.target_model_file).map_err(|e| {
+                    format!(
+                        "Invalid variant target_model_file '{}': {e}",
+                        v.target_model_file
+                    )
+                })?;
+            variant_payloads.push(json!({
+                "variant_id": v.variant_id,
+                "target_model_file": dst_path.to_string_lossy(),
+                "edits": v.edits,
+                "cases_to_run": v.cases_to_run,
+            }));
+        }
+
+        let worker_res = run_sap2000_capability_ext(
+            workspace,
+            slot,
+            params.allow_mock_host,
+            CAP_SAP2000_VARIANT_RUN,
+            PermissionScope::AnalysisRun,
+            true,
+            Some("wf05-variant-run".to_string()),
+            180_000,
+            json!({
+                "baseline_model_file": base_path.to_string_lossy(),
+                "expected_baseline_sha256": base_sha,
+                "unit_preset": wvr.unit_preset.unwrap_or(Sap2000UnitPreset::KnMeterC),
+                "variants": variant_payloads,
+            }),
+        )
+        .await?;
+
+        if let Some(obj) = base.as_object_mut() {
+            let src = worker_res
+                .get("evidence_source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("worker_native")
+                .to_string();
+            obj.insert("worker_variant_result".to_string(), worker_res);
+            obj.insert("evidence_source".to_string(), json!(src));
+        }
+    }
+    Ok(base)
 }

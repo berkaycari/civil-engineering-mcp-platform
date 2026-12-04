@@ -2429,7 +2429,13 @@ impl CempServer {
         &self,
         params: Parameters<workflows::Sap2000NativeDesignParams>,
     ) -> Result<CallToolResult, McpError> {
-        match workflows::handle_sap2000_native_design(&params.0) {
+        match workflows::handle_sap2000_native_design_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(val) => Ok(CallToolResult::success(vec![Content::text(
                 serde_json::to_string_pretty(&val).unwrap_or_default(),
             )])),
@@ -2445,7 +2451,13 @@ impl CempServer {
         &self,
         params: Parameters<workflows::Sap2000ParametricCompareParams>,
     ) -> Result<CallToolResult, McpError> {
-        match workflows::handle_sap2000_parametric_compare(&params.0) {
+        match workflows::handle_sap2000_parametric_compare_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(val) => Ok(CallToolResult::success(vec![Content::text(
                 serde_json::to_string_pretty(&val).unwrap_or_default(),
             )])),

@@ -26,6 +26,8 @@ pub const CAP_SAP2000_RESULTS_EXTRACT: &str = "cemp.sap2000.results.extract.v1";
 pub const CAP_SAP2000_MODEL_APPLY: &str = "cemp.sap2000.model.apply.v1";
 pub const CAP_SAP2000_TABLE_QUERY: &str = "cemp.sap2000.table.query.v1";
 pub const CAP_SAP2000_PRESERVING_EDIT_APPLY: &str = "cemp.sap2000.preserving_edit.apply.v1";
+pub const CAP_SAP2000_DESIGN_RUN: &str = "cemp.sap2000.design.run.v1";
+pub const CAP_SAP2000_VARIANT_RUN: &str = "cemp.sap2000.variant.run.v1";
 
 pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
     vec![
@@ -158,6 +160,32 @@ pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
             output_schema_id: "cemp.sap2000.preserving_edit.apply.out.v1".to_string(),
             idempotency: IdempotencyClassification::NonIdempotentMutation,
             retry_policy: RetryClassification::NeverRetryAutomatically,
+            platform_constraints: Vec::new(),
+        },
+        CapabilityContract {
+            id: CAP_SAP2000_DESIGN_RUN.to_string(),
+            description: "Execute SAP2000 steel/concrete frame design checks via worker IPC."
+                .to_string(),
+            required_permission: PermissionScope::AnalysisRun,
+            requires_approval: true,
+            supports_preview: false,
+            input_schema_id: "cemp.sap2000.design.run.in.v1".to_string(),
+            output_schema_id: "cemp.sap2000.design.run.out.v1".to_string(),
+            idempotency: IdempotencyClassification::NonIdempotentAnalysis,
+            retry_policy: RetryClassification::ReconciliationRequiredBeforeRetry,
+            platform_constraints: Vec::new(),
+        },
+        CapabilityContract {
+            id: CAP_SAP2000_VARIANT_RUN.to_string(),
+            description: "Run isolated SAP2000 baseline + parametric variants via worker IPC."
+                .to_string(),
+            required_permission: PermissionScope::AnalysisRun,
+            requires_approval: true,
+            supports_preview: true,
+            input_schema_id: "cemp.sap2000.variant.run.in.v1".to_string(),
+            output_schema_id: "cemp.sap2000.variant.run.out.v1".to_string(),
+            idempotency: IdempotencyClassification::NonIdempotentAnalysis,
+            retry_policy: RetryClassification::ReconciliationRequiredBeforeRetry,
             platform_constraints: Vec::new(),
         },
     ]

@@ -28,7 +28,8 @@ public static class Program
         TestIssue2CompactSummaryAndRawDiskOffload();
         TestRectangular6x6mmSectionContractAndLiveRoundtrip();
         TestWf04WorkerTableQueryAndPreservingEdit();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 17 tests passed.");
+        TestWf05DesignAndVariantRuns();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 18 tests passed.");
         return 0;
     }
 
@@ -763,6 +764,66 @@ public static class Program
             }
             catch (Sap2000BlockedException ex) { staleThrew = ex.ErrorCode == "SAP2000_STALE_SOURCE"; }
             Assert(staleThrew, "Expected SAP2000_STALE_SOURCE rejection.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestWf05DesignAndVariantRuns()
+    {
+        var mock = new MockSap2000Session();
+        var tempDir = Path.Combine(Path.GetTempPath(), $"cemp_wf05_cs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var baseSdb = Path.Combine(tempDir, "base.sdb");
+            File.WriteAllText(baseSdb, "; SAP2000 WF-05 baseline\n");
+            var baseSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(baseSdb))).ToLowerInvariant();
+
+            var steel = mock.RunDesign(new Sap2000DesignRunIpcRequest
+            {
+                ModelFile = baseSdb,
+                DesignKind = "steel",
+                CodeName = "AISC 360-16",
+                ExpectedAnalysisSha256 = baseSha,
+            });
+            Assert(steel.EvidenceSource == "worker_mock" && steel.GoverningMember == "B1" && steel.GoverningRatio > 0.8, "Steel design check failed.");
+
+            var conc = mock.RunDesign(new Sap2000DesignRunIpcRequest
+            {
+                ModelFile = baseSdb,
+                DesignKind = "concrete",
+                CodeName = "ACI 318-19",
+                ExpectedAnalysisSha256 = baseSha,
+            });
+            Assert(conc.EvidenceSource == "worker_mock" && conc.GoverningMember == "B1", "Concrete design check failed.");
+
+            var variants = mock.RunVariants(new Sap2000VariantRunIpcRequest
+            {
+                BaselineModelFile = baseSdb,
+                ExpectedBaselineSha256 = baseSha,
+                Variants =
+                [
+                    new Sap2000VariantSpecDto
+                    {
+                        VariantId = "V1",
+                        TargetModelFile = Path.Combine(tempDir, "v1.sdb"),
+                        Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C50X50" }],
+                        CasesToRun = ["DEAD", "MODAL"],
+                    },
+                    new Sap2000VariantSpecDto
+                    {
+                        VariantId = "V2",
+                        TargetModelFile = Path.Combine(tempDir, "v2.sdb"),
+                        Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C60X60" }],
+                        CasesToRun = ["DEAD", "MODAL"],
+                    },
+                ],
+            });
+            Assert(variants.BaselinePreservedUnchanged && variants.Outcomes.Count == 2, "Variant run failed.");
+            Assert(variants.Outcomes[0].MaxDisplacementM > variants.Outcomes[1].MaxDisplacementM, "Expected V2 stiffer displacement reduction.");
         }
         finally
         {

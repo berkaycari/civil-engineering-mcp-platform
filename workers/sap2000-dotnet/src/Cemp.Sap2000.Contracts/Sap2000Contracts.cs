@@ -25,6 +25,8 @@ public static class Sap2000ProtocolConstants
     public const string CapModelApply = "cemp.sap2000.model.apply.v1";
     public const string CapTableQuery = "cemp.sap2000.table.query.v1";
     public const string CapPreservingEditApply = "cemp.sap2000.preserving_edit.apply.v1";
+    public const string CapDesignRun = "cemp.sap2000.design.run.v1";
+    public const string CapVariantRun = "cemp.sap2000.variant.run.v1";
 
     public static readonly JsonSerializerOptions StrictJsonOptions = new()
     {
@@ -2330,6 +2332,165 @@ public sealed record Sap2000PreservingEditIpcResponse
 
     [JsonPropertyName("is_mock_data")]
     public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("verification_level")]
+    public required string VerificationLevel { get; init; }
+}
+
+public sealed record Sap2000DesignRunIpcRequest
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("design_kind")]
+    public required string DesignKind { get; init; }
+
+    [JsonPropertyName("code_name")]
+    public required string CodeName { get; init; }
+
+    [JsonPropertyName("combo_names")]
+    public List<string> ComboNames { get; init; } = [];
+
+    [JsonPropertyName("unit_preset")]
+    public string UnitPreset { get; init; } = "kn_meter_c";
+
+    [JsonPropertyName("expected_analysis_sha256")]
+    public string? ExpectedAnalysisSha256 { get; init; }
+}
+
+public sealed record Sap2000DesignSummaryRowDto
+{
+    [JsonPropertyName("frame_name")]
+    public required string FrameName { get; init; }
+
+    [JsonPropertyName("ratio")]
+    public required double Ratio { get; init; }
+
+    [JsonPropertyName("governing_combo")]
+    public required string GoverningCombo { get; init; }
+
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+
+    [JsonPropertyName("location")]
+    public required string Location { get; init; }
+}
+
+public sealed record Sap2000DesignRunIpcResponse
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("design_kind")]
+    public required string DesignKind { get; init; }
+
+    [JsonPropertyName("code_name")]
+    public required string CodeName { get; init; }
+
+    [JsonPropertyName("sdb_sha256")]
+    public required string SdbSha256 { get; init; }
+
+    [JsonPropertyName("governing_member")]
+    public string? GoverningMember { get; init; }
+
+    [JsonPropertyName("governing_ratio")]
+    public double? GoverningRatio { get; init; }
+
+    [JsonPropertyName("governing_combo")]
+    public string? GoverningCombo { get; init; }
+
+    [JsonPropertyName("summary_rows")]
+    public required List<Sap2000DesignSummaryRowDto> SummaryRows { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("evidence_source")]
+    public required string EvidenceSource { get; init; }
+
+    [JsonPropertyName("verification_level")]
+    public required string VerificationLevel { get; init; }
+}
+
+public sealed record Sap2000VariantSpecDto
+{
+    [JsonPropertyName("variant_id")]
+    public required string VariantId { get; init; }
+
+    [JsonPropertyName("target_model_file")]
+    public required string TargetModelFile { get; init; }
+
+    [JsonPropertyName("edits")]
+    public required List<Sap2000PreservingEditOpDto> Edits { get; init; }
+
+    [JsonPropertyName("cases_to_run")]
+    public List<string> CasesToRun { get; init; } = [];
+}
+
+public sealed record Sap2000VariantRunIpcRequest
+{
+    [JsonPropertyName("baseline_model_file")]
+    public required string BaselineModelFile { get; init; }
+
+    [JsonPropertyName("expected_baseline_sha256")]
+    public required string ExpectedBaselineSha256 { get; init; }
+
+    [JsonPropertyName("unit_preset")]
+    public string UnitPreset { get; init; } = "kn_meter_c";
+
+    [JsonPropertyName("variants")]
+    public required List<Sap2000VariantSpecDto> Variants { get; init; }
+}
+
+public sealed record Sap2000VariantOutcomeDto
+{
+    [JsonPropertyName("variant_id")]
+    public required string VariantId { get; init; }
+
+    [JsonPropertyName("target_model_file")]
+    public required string TargetModelFile { get; init; }
+
+    [JsonPropertyName("target_sha256")]
+    public required string TargetSha256 { get; init; }
+
+    [JsonPropertyName("solve_status")]
+    public required string SolveStatus { get; init; }
+
+    [JsonPropertyName("completed_cases")]
+    public required List<string> CompletedCases { get; init; }
+
+    [JsonPropertyName("max_displacement_m")]
+    public required double MaxDisplacementM { get; init; }
+
+    [JsonPropertyName("fundamental_period_s")]
+    public required double FundamentalPeriodS { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+}
+
+public sealed record Sap2000VariantRunIpcResponse
+{
+    [JsonPropertyName("baseline_model_file")]
+    public required string BaselineModelFile { get; init; }
+
+    [JsonPropertyName("baseline_sha256_before")]
+    public required string BaselineSha256Before { get; init; }
+
+    [JsonPropertyName("baseline_sha256_after")]
+    public required string BaselineSha256After { get; init; }
+
+    [JsonPropertyName("baseline_preserved_unchanged")]
+    public required bool BaselinePreservedUnchanged { get; init; }
+
+    [JsonPropertyName("outcomes")]
+    public required List<Sap2000VariantOutcomeDto> Outcomes { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("evidence_source")]
+    public required string EvidenceSource { get; init; }
 
     [JsonPropertyName("verification_level")]
     public required string VerificationLevel { get; init; }
