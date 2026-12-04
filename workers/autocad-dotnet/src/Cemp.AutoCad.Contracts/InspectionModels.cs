@@ -433,9 +433,104 @@ public sealed class DwgCoverageReportDto
     [JsonPropertyName("missing_dependencies_and_proxies")]
     public List<MissingAssetDiagnosticDto> MissingDependenciesAndProxies { get; set; } = [];
 
+    [JsonPropertyName("dynamic_block_properties")]
+    public List<DynamicBlockPropertyDto> DynamicBlockProperties { get; set; } = [];
+
+    [JsonPropertyName("geometry_3d_summaries")]
+    public List<Geometry3dSummaryDto> Geometry3dSummaries { get; set; } = [];
+
+    [JsonPropertyName("custom_object_capabilities")]
+    public List<Civil3dCustomObjectCapabilityDto> CustomObjectCapabilities { get; set; } = [];
+
     [JsonPropertyName("answer_completeness")]
     public string AnswerCompleteness { get; set; } = "Exact";
 
     public bool Reconciles() => TotalDiscovered == ReconciledTotal && ReconciledTotal == CountsByTypeAndReason.Sum(b => b.Count);
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class DynamicBlockPropertyDto
+{
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("block_name")]
+    public string BlockName { get; set; } = string.Empty;
+
+    [JsonPropertyName("property_name")]
+    public string PropertyName { get; set; } = string.Empty;
+
+    [JsonPropertyName("value")]
+    public string Value { get; set; } = string.Empty;
+
+    [JsonPropertyName("unit_type")]
+    public string UnitType { get; set; } = "NoUnits";
+
+    [JsonPropertyName("read_only")]
+    public bool ReadOnly { get; set; }
+
+    [JsonPropertyName("allowed_values")]
+    public List<string> AllowedValues { get; set; } = [];
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class Geometry3dSummaryDto
+{
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("entity_type")]
+    public string EntityType { get; set; } = string.Empty;
+
+    [JsonPropertyName("dimensionality")]
+    public string Dimensionality { get; set; } = "3D";
+
+    [JsonPropertyName("coordinate_system")]
+    public string CoordinateSystem { get; set; } = "WCS";
+
+    [JsonPropertyName("bbox_min_xyz")]
+    public double[] BboxMinXyz { get; set; } = [0.0, 0.0, 0.0];
+
+    [JsonPropertyName("bbox_max_xyz")]
+    public double[] BboxMaxXyz { get; set; } = [0.0, 0.0, 0.0];
+
+    [JsonPropertyName("volume")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Volume { get; set; }
+
+    [JsonPropertyName("surface_area")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? SurfaceArea { get; set; }
+
+    [JsonPropertyName("tessellation_policy")]
+    public string TessellationPolicy { get; set; } = "analytic_preserved";
+
+    [JsonPropertyName("error_bound")]
+    public double ErrorBound { get; set; }
+
+    [JsonPropertyName("analytical_model_distinct")]
+    public bool AnalyticalModelDistinct { get; set; } = true;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class Civil3dCustomObjectCapabilityDto
+{
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("dxf_class_name")]
+    public string DxfClassName { get; set; } = string.Empty;
+
+    [JsonPropertyName("product_required")]
+    public string ProductRequired { get; set; } = "Autodesk Civil 3D";
+
+    [JsonPropertyName("enabler_available")]
+    public bool EnablerAvailable { get; set; }
+
+    [JsonPropertyName("representation_mode")]
+    public string RepresentationMode { get; set; } = "UnavailableProxy";
+
+    [JsonPropertyName("actionable_alternative")]
+    public string ActionableAlternative { get; set; } = string.Empty;
 }
 

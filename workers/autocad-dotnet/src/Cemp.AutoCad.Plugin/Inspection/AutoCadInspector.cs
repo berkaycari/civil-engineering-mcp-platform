@@ -526,6 +526,9 @@ public static class AutoCadInspector
             var blockGraph = new Dictionary<string, List<CoverageBlockInsertNode>>(StringComparer.OrdinalIgnoreCase);
             var topInserts = new List<(string LayoutName, CoverageBlockInsertNode Insert)>();
             var xrefs = new List<XrefDependencyStatusDto>();
+            var dynProps = new List<DynamicBlockPropertyDto>();
+            var geom3d = new List<Geometry3dSummaryDto>();
+            var customObjs = new List<Civil3dCustomObjectCapabilityDto>();
 
             using XrefGraph xg = db.GetHostDwgXrefGraph(true);
             for (int i = 0; i < xg.NumNodes; i++)
@@ -584,7 +587,7 @@ public static class AutoCadInspector
                             string handleStr = ent.Handle.ToString();
                             DwgCoverageStatus status = ent switch
                             {
-                                Line or Circle or Arc or Polyline or Polyline2d or Polyline3d or DBText or MText or Dimension or Hatch or BlockReference => DwgCoverageStatus.NativeDecoded,
+                                Line or Circle or Arc or Polyline or Polyline2d or Polyline3d or DBText or MText or Dimension or Hatch or BlockReference or Solid3d or SubDMesh => DwgCoverageStatus.NativeDecoded,
                                 ProxyEntity => DwgCoverageStatus.Unavailable,
                                 _ => DwgCoverageStatus.DisplayGeometryOnly
                             };
@@ -597,6 +600,77 @@ public static class AutoCadInspector
                                 topInserts.Add((layoutName, new CoverageBlockInsertNode(
                                     handleStr, blkName, br.Position.X, br.Position.Y, br.Position.Z,
                                     br.ScaleFactors.X, br.ScaleFactors.Y, br.ScaleFactors.Z, br.Rotation)));
+                                if (br.IsDynamicBlock)
+                                {
+                                    foreach (DynamicBlockReferenceProperty prop in br.DynamicBlockReferencePropertyCollection)
+                                    {
+                                        dynProps.Add(new DynamicBlockPropertyDto
+                                        {
+                                            Handle = handleStr,
+                                            BlockName = blkName,
+                                            PropertyName = prop.PropertyName ?? string.Empty,
+                                            Value = prop.Value?.ToString() ?? string.Empty,
+                                            UnitType = prop.UnitsType.ToString(),
+                                            ReadOnly = prop.ReadOnly,
+                                            AllowedValues = prop.GetAllowedValues()?.Select(v => v?.ToString() ?? "").ToList() ?? []
+                                        });
+                                    }
+                                }
+                            }
+                            else if (ent is Solid3d s3d)
+                            {
+                                try
+                                {
+                                    var ext = s3d.GeometricExtents;
+                                    var mp = s3d.MassProperties;
+                                    geom3d.Add(new Geometry3dSummaryDto
+                                    {
+                                        Handle = handleStr,
+                                        EntityType = "3DSOLID",
+                                        Dimensionality = "3D",
+                                        CoordinateSystem = "WCS",
+                                        BboxMinXyz = [ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z],
+                                        BboxMaxXyz = [ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z],
+                                        Volume = mp.Volume,
+                                        TessellationPolicy = "analytic_acis_preserved",
+                                        ErrorBound = 1e-6,
+                                        AnalyticalModelDistinct = true
+                                    });
+                                }
+                                catch
+                                {
+                                    // Non-solid / degenerate ACIS bounds skipped safely.
+                                }
+                            }
+                            else if (ent is SubDMesh mesh)
+                            {
+                                try
+                                {
+                                    var ext = mesh.GeometricExtents;
+                                    geom3d.Add(new Geometry3dSummaryDto
+                                    {
+                                        Handle = handleStr,
+                                        EntityType = "MESH",
+                                        Dimensionality = "3D",
+                                        CoordinateSystem = "WCS",
+                                        BboxMinXyz = [ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z],
+                                        BboxMaxXyz = [ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z],
+                                        TessellationPolicy = "mesh_faces_preserved",
+                                        ErrorBound = 1e-4,
+                                        AnalyticalModelDistinct = true
+                                    });
+                                }
+                                catch
+                                {
+                                }
+                            }
+                            else if (ent is ProxyEntity proxy)
+                            {
+                                customObjs.Add(CoverageReportBuilder.EvaluateCustomObjectCapability(
+                                    handleStr,
+                                    proxy.OriginalDxfName ?? "ACAD_PROXY_ENTITY",
+                                    civil3dHostActive: false,
+                                    enablerInstalled: false));
                             }
                         }
                     }
@@ -636,7 +710,10 @@ public static class AutoCadInspector
                 topInserts,
                 xrefs,
                 maxDepth,
-                maxOccurrences);
+                maxOccurrences,
+                dynProps,
+                geom3d,
+                customObjs);
         }
         finally
         {

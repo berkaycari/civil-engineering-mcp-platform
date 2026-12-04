@@ -77,6 +77,36 @@ public sealed class CoverageReportBuilder
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    public static Civil3dCustomObjectCapabilityDto EvaluateCustomObjectCapability(
+        string handle,
+        string dxfClassName,
+        bool civil3dHostActive,
+        bool enablerInstalled)
+    {
+        bool isCivil3d = dxfClassName.StartsWith("AeccDb", StringComparison.OrdinalIgnoreCase)
+            || dxfClassName.Contains("Civil", StringComparison.OrdinalIgnoreCase);
+        string product = isCivil3d ? "Autodesk Civil 3D" : "Authoring Object Enabler";
+        string mode = civil3dHostActive
+            ? "NativeAuthoring"
+            : enablerInstalled
+                ? "MetadataExtracted"
+                : "UnavailableProxy";
+        string alt = civil3dHostActive
+            ? "Full Civil 3D host active."
+            : enablerInstalled
+                ? "Read-only metadata/proxy geometry extracted via Object Enabler; Civil 3D host required for native edits."
+                : $"Open in {product} or install its Object Enabler, or export standard LandXML/DXF representation.";
+        return new Civil3dCustomObjectCapabilityDto
+        {
+            Handle = handle,
+            DxfClassName = dxfClassName,
+            ProductRequired = product,
+            EnablerAvailable = enablerInstalled || civil3dHostActive,
+            RepresentationMode = mode,
+            ActionableAlternative = alt
+        };
+    }
+
     public static DwgCoverageReportDto Build(
         string sourceSha256,
         int insunitsCode,
@@ -87,7 +117,10 @@ public sealed class CoverageReportBuilder
         IEnumerable<(string LayoutName, CoverageBlockInsertNode Insert)> topLevelInserts,
         IEnumerable<XrefDependencyStatusDto> xrefs,
         int maxDepth = 8,
-        int maxOccurrences = 5000)
+        int maxOccurrences = 5000,
+        IEnumerable<DynamicBlockPropertyDto>? dynamicProperties = null,
+        IEnumerable<Geometry3dSummaryDto>? geometry3d = null,
+        IEnumerable<Civil3dCustomObjectCapabilityDto>? customObjects = null)
     {
         var entityList = entities.ToList();
         var xrefList = xrefs.ToList();
@@ -219,6 +252,9 @@ public sealed class CoverageReportBuilder
             NestedOccurrences = nestedOut,
             XrefDependencies = xrefList,
             MissingDependenciesAndProxies = missingOut,
+            DynamicBlockProperties = dynamicProperties?.ToList() ?? [],
+            Geometry3dSummaries = geometry3d?.ToList() ?? [],
+            CustomObjectCapabilities = customObjects?.ToList() ?? [],
             AnswerCompleteness = hasGaps ? "PartialWithOmissions" : "Exact"
         };
     }

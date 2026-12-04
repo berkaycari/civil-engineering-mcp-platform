@@ -81,6 +81,29 @@ internal static class DwgCoverageReportTests
             throw new Exception("Expected circular block reference diagnostic.");
         }
 
+        // WF-07: Dynamic block props, 3D solid summary non-collapse, and Civil 3D proxy gating
+        var civilCap = CoverageReportBuilder.EvaluateCustomObjectCapability("401", "AeccDbAlignment", civil3dHostActive: false, enablerInstalled: false);
+        if (civilCap.RepresentationMode != "UnavailableProxy" || civilCap.ProductRequired != "Autodesk Civil 3D")
+        {
+            throw new Exception("Expected Civil 3D proxy capability gate to require Autodesk Civil 3D.");
+        }
+        var wf07Report = CoverageReportBuilder.Build(
+            new string('d', 64),
+            6,
+            "Meters",
+            ["Model"],
+            [new CoverageEntityRecord("3DSOLID", "Model", "501", DwgCoverageStatus.NativeDecoded)],
+            new Dictionary<string, List<CoverageBlockInsertNode>>(),
+            [],
+            [],
+            dynamicProperties: [new DynamicBlockPropertyDto { Handle = "500", BlockName = "DYN_DOOR", PropertyName = "Width", Value = "0.9", UnitType = "Distance" }],
+            geometry3d: [new Geometry3dSummaryDto { Handle = "501", EntityType = "3DSOLID", BboxMinXyz = [0, 0, 0], BboxMaxXyz = [2, 3, 4], Volume = 24.0 }],
+            customObjects: [civilCap]);
+        if (wf07Report.DynamicBlockProperties.Count != 1 || wf07Report.Geometry3dSummaries[0].BboxMaxXyz[2] != 4.0 || wf07Report.CustomObjectCapabilities.Count != 1)
+        {
+            throw new Exception("WF-07 dynamic/3D/Civil3D report preservation failed.");
+        }
+
         return Task.CompletedTask;
     }
 }

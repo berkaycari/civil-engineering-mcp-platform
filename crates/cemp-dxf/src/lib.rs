@@ -76,7 +76,8 @@ pub use civil2d::{
     StructuralSheetComposeRequest, ALLOWED_REBAR_DIAMETERS_MM, DEFAULT_STEEL_DENSITY_KG_M3,
 };
 pub use coverage::{
-    analyze_dxf_read_coverage, DxfCoverageBucket, DxfCoverageStatus, DxfMissingAssetDiagnostic,
+    analyze_dxf_read_coverage, evaluate_custom_object_capability, DxfCoverageBucket,
+    DxfCoverageStatus, DxfCustomObjectCapability, DxfGeometry3dSummary, DxfMissingAssetDiagnostic,
     DxfNestedOccurrence, DxfReadCoverageReport, DxfXrefDependencyStatus,
 };
 pub use drawing_intent::{

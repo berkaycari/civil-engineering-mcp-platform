@@ -73,6 +73,27 @@ pub struct DxfMissingAssetDiagnostic {
     pub recovery_route: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DxfGeometry3dSummary {
+    pub handle: String,
+    pub entity_type: String,
+    pub layer: String,
+    pub min_z: f64,
+    pub max_z: f64,
+    pub bounds_min: [f64; 3],
+    pub bounds_max: [f64; 3],
+    pub representation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DxfCustomObjectCapability {
+    pub object_class: String,
+    pub host_runtime: String,
+    pub status: DxfCoverageStatus,
+    pub reason: String,
+    pub recovery_route: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DxfReadCoverageReport {
     pub schema_version: String,
@@ -89,6 +110,10 @@ pub struct DxfReadCoverageReport {
     pub nested_occurrences: Vec<DxfNestedOccurrence>,
     pub xref_dependencies: Vec<DxfXrefDependencyStatus>,
     pub missing_dependencies_and_proxies: Vec<DxfMissingAssetDiagnostic>,
+    #[serde(default)]
+    pub geometry_3d_summaries: Vec<DxfGeometry3dSummary>,
+    #[serde(default)]
+    pub custom_object_capabilities: Vec<DxfCustomObjectCapability>,
     pub answer_completeness: String,
 }
 
@@ -170,6 +195,140 @@ struct InsertEdge {
     rot_deg: f64,
 }
 
+/// Evaluates runtime capability for Civil 3D or custom Autodesk proxy classes.
+pub fn evaluate_custom_object_capability(
+    object_class: &str,
+    host_runtime: &str,
+) -> DxfCustomObjectCapability {
+    let class_lower = object_class.to_ascii_lowercase();
+    let runtime_lower = host_runtime.to_ascii_lowercase();
+    let is_civil3d = class_lower.starts_with("aecc")
+        || class_lower.contains("civil3d")
+        || class_lower.contains("corridor")
+        || class_lower.contains("alignment")
+        || class_lower.contains("pipenetwork")
+        || class_lower.contains("tin");
+
+    if is_civil3d && runtime_lower == "civil_3d" {
+        return DxfCustomObjectCapability {
+            object_class: object_class.to_string(),
+            host_runtime: host_runtime.to_string(),
+            status: DxfCoverageStatus::NativeDecoded,
+            reason: "Civil 3D host runtime provides native API access for this custom object."
+                .to_string(),
+            recovery_route: "none_required".to_string(),
+        };
+    }
+
+    if is_civil3d {
+        return DxfCustomObjectCapability {
+            object_class: object_class.to_string(),
+            host_runtime: host_runtime.to_string(),
+            status: DxfCoverageStatus::KnownMetadataOnly,
+            reason: format!(
+                "Civil 3D object '{}' is recognized only as metadata/proxy on host runtime '{}'.",
+                object_class, host_runtime
+            ),
+            recovery_route:
+                "Open in Autodesk Civil 3D runtime, install the Civil 3D Object Enabler, or export LandXML / exploded 3D geometry."
+                    .to_string(),
+        };
+    }
+
+    DxfCustomObjectCapability {
+        object_class: object_class.to_string(),
+        host_runtime: host_runtime.to_string(),
+        status: DxfCoverageStatus::Unavailable,
+        reason: format!(
+            "Custom proxy object '{}' cannot be semantically decoded on host runtime '{}'.",
+            object_class, host_runtime
+        ),
+        recovery_route:
+            "Install the authoring Autodesk Object Enabler or export standard DXF geometry."
+                .to_string(),
+    }
+}
+
+fn collect_3d_summary(ent: &dxf::entities::Entity, handle: &str) -> Option<DxfGeometry3dSummary> {
+    let layer = ent.common.layer.clone();
+    match &ent.specific {
+        EntityType::Face3D(face) => {
+            let pts = [
+                &face.first_corner,
+                &face.second_corner,
+                &face.third_corner,
+                &face.fourth_corner,
+            ];
+            let mut min = [f64::INFINITY; 3];
+            let mut max = [f64::NEG_INFINITY; 3];
+            for p in pts {
+                min[0] = min[0].min(p.x);
+                min[1] = min[1].min(p.y);
+                min[2] = min[2].min(p.z);
+                max[0] = max[0].max(p.x);
+                max[1] = max[1].max(p.y);
+                max[2] = max[2].max(p.z);
+            }
+            Some(DxfGeometry3dSummary {
+                handle: handle.to_string(),
+                entity_type: "3DFACE".to_string(),
+                layer,
+                min_z: min[2],
+                max_z: max[2],
+                bounds_min: min,
+                bounds_max: max,
+                representation: "face3d_corners".to_string(),
+            })
+        }
+        EntityType::Polyline(poly) => {
+            let is_3d_flag =
+                (poly.flags & 8) != 0 || (poly.flags & 16) != 0 || (poly.flags & 64) != 0;
+            let mut min = [f64::INFINITY; 3];
+            let mut max = [f64::NEG_INFINITY; 3];
+            let mut count = 0usize;
+            for v in poly.vertices() {
+                min[0] = min[0].min(v.location.x);
+                min[1] = min[1].min(v.location.y);
+                min[2] = min[2].min(v.location.z);
+                max[0] = max[0].max(v.location.x);
+                max[1] = max[1].max(v.location.y);
+                max[2] = max[2].max(v.location.z);
+                count += 1;
+            }
+            let has_nonzero_z = count > 0 && (min[2].abs() > 1e-9 || max[2].abs() > 1e-9);
+            if count > 0 && (is_3d_flag || has_nonzero_z) {
+                Some(DxfGeometry3dSummary {
+                    handle: handle.to_string(),
+                    entity_type: "POLYLINE".to_string(),
+                    layer,
+                    min_z: min[2],
+                    max_z: max[2],
+                    bounds_min: min,
+                    bounds_max: max,
+                    representation: if (poly.flags & 64) != 0 || (poly.flags & 16) != 0 {
+                        "polyface_or_polygon_mesh".to_string()
+                    } else {
+                        "3d_polyline_vertices".to_string()
+                    },
+                })
+            } else {
+                None
+            }
+        }
+        EntityType::Solid3D(_) => Some(DxfGeometry3dSummary {
+            handle: handle.to_string(),
+            entity_type: "3DSOLID".to_string(),
+            layer,
+            min_z: 0.0,
+            max_z: 0.0,
+            bounds_min: [0.0, 0.0, 0.0],
+            bounds_max: [0.0, 0.0, 0.0],
+            representation: "acis_display_proxy_only".to_string(),
+        }),
+        _ => None,
+    }
+}
+
 fn classify_entity_coverage(
     ent: &dxf::entities::Entity,
     filter_layers: Option<&BTreeSet<String>>,
@@ -236,7 +395,7 @@ pub fn analyze_dxf_read_coverage(
     filter_layers: Option<&[String]>,
 ) -> Result<DxfReadCoverageReport, DxfError> {
     let source_sha256 = compute_bytes_sha256(bytes);
-    let _raw_scan = scan_raw_dxf_bytes(bytes);
+    let raw_scan = scan_raw_dxf_bytes(bytes);
     let drawing = Drawing::load(&mut Cursor::new(bytes))
         .map_err(|e| DxfError::ParseError(format!("Failed to parse DXF for coverage: {e}")))?;
 
@@ -249,9 +408,12 @@ pub fn analyze_dxf_read_coverage(
 
     let mut buckets: BTreeMap<(String, DxfCoverageStatus), usize> = BTreeMap::new();
     let mut missing_assets = Vec::new();
+    let mut geometry_3d_summaries = Vec::new();
+    let mut custom_object_capabilities = Vec::new();
     let mut spaces_walked = BTreeSet::new();
     let mut total_discovered = 0usize;
     let mut top_inserts: Vec<(String, InsertEdge)> = Vec::new();
+    let mut seen_handles = BTreeSet::new();
 
     // 1. Walk top-level entities (Model Space and Paper Space)
     for ent in drawing.entities() {
@@ -267,6 +429,18 @@ pub fn analyze_dxf_read_coverage(
         *buckets.entry((type_name.clone(), status)).or_insert(0) += 1;
 
         let handle_str = format!("{:X}", ent.common.handle.0);
+        seen_handles.insert(handle_str.clone());
+        if status != DxfCoverageStatus::ExcludedByFilter {
+            if let Some(summary_3d) = collect_3d_summary(ent, &handle_str) {
+                geometry_3d_summaries.push(summary_3d);
+            }
+            if matches!(ent.specific, EntityType::ProxyEntity(_)) {
+                custom_object_capabilities.push(evaluate_custom_object_capability(
+                    "ACAD_PROXY_ENTITY",
+                    "rust_dxf",
+                ));
+            }
+        }
         if let Some((reason, recovery)) = diag {
             missing_assets.push(DxfMissingAssetDiagnostic {
                 location: format!("{layout_name}:{handle_str}"),
@@ -294,6 +468,46 @@ pub fn analyze_dxf_read_coverage(
                 ));
             }
         }
+    }
+
+    // 1b. Surface raw-scanned custom proxies / Civil 3D entities omitted by dxf::Drawing::load
+    for raw_ent in &raw_scan.model_unsupported {
+        let upper = raw_ent.entity_type.to_ascii_uppercase();
+        if upper != "ACAD_PROXY_ENTITY" && !upper.starts_with("AECC") {
+            continue;
+        }
+        if let Some(h) = raw_ent.handle.as_ref() {
+            if seen_handles.contains(&h.to_ascii_uppercase()) {
+                continue;
+            }
+        }
+        total_discovered += 1;
+        if let Some(layers) = layer_filter_set.as_ref() {
+            if !layers.contains(&raw_ent.layer.to_ascii_lowercase()) {
+                *buckets
+                    .entry((
+                        raw_ent.entity_type.clone(),
+                        DxfCoverageStatus::ExcludedByFilter,
+                    ))
+                    .or_insert(0) += 1;
+                continue;
+            }
+        }
+        let cap = evaluate_custom_object_capability(&raw_ent.entity_type, "rust_dxf");
+        *buckets
+            .entry((raw_ent.entity_type.clone(), cap.status))
+            .or_insert(0) += 1;
+        let loc_handle = raw_ent
+            .handle
+            .clone()
+            .unwrap_or_else(|| format!("raw#{}", raw_ent.sequence_index));
+        missing_assets.push(DxfMissingAssetDiagnostic {
+            location: format!("Model:{loc_handle}"),
+            asset_kind: raw_ent.entity_type.clone(),
+            reason: cap.reason.clone(),
+            recovery_route: cap.recovery_route.clone(),
+        });
+        custom_object_capabilities.push(cap);
     }
     if spaces_walked.is_empty() {
         spaces_walked.insert("Model".to_string());
@@ -509,6 +723,8 @@ pub fn analyze_dxf_read_coverage(
         nested_occurrences,
         xref_dependencies,
         missing_dependencies_and_proxies: missing_assets,
+        geometry_3d_summaries,
+        custom_object_capabilities,
         answer_completeness: if has_gaps {
             "partial_with_omissions".to_string()
         } else {
