@@ -708,6 +708,21 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
         } else {
             "UNAVAILABLE"
         };
+        let sap_matrix_summary =
+            cemp_structural::build_baseline_sap2000_capability_matrix().summary();
+        let sap_discovery_count = cemp_structural::build_sap2000_bilingual_discovery_index().len();
+        let cap_notes = vec![
+            explanation.clone(),
+            format!(
+                "SAP2000 capability matrix: {} cells ({} live-validated, {} independently checked, {} contract-only, {} unverified); {} bilingual discovery signatures.",
+                sap_matrix_summary.total_cells,
+                sap_matrix_summary.live_host_validated_cells,
+                sap_matrix_summary.independently_checked_cells,
+                sap_matrix_summary.contract_only_cells,
+                sap_matrix_summary.unverified_cells,
+                sap_discovery_count
+            ),
+        ];
 
         integrations.push(IntegrationInventoryItem {
             id: "sap2000".to_string(),
@@ -734,7 +749,7 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
             installation_status: install_st.to_string(),
             connectivity_status: connect_st.to_string(),
             capability_status: cap_st.to_string(),
-            capability_notes: vec![explanation.clone()],
+            capability_notes: cap_notes,
             configuration_required: config_req,
             configuration_requirements: vec![
                 "Licensed CSI SAP2000 on Windows with SAP2000v1.dll OAPI".to_string(),

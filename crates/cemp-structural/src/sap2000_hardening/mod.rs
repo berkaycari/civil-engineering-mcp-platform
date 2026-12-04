@@ -6,6 +6,7 @@
 //! worker dispatch.
 
 pub mod h0_inventory;
+pub mod h10_scale_discovery;
 pub mod h1_session;
 pub mod h2_files_revisions;
 pub mod h3_table_queries;
@@ -17,6 +18,7 @@ pub mod h8_native_design;
 pub mod h9_provenance_parametric;
 
 pub use h0_inventory::*;
+pub use h10_scale_discovery::*;
 pub use h1_session::*;
 pub use h2_files_revisions::*;
 pub use h3_table_queries::*;
