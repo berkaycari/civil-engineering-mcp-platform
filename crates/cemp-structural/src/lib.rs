@@ -23,6 +23,7 @@ pub mod engineering_readiness;
 pub mod extended_loads;
 pub mod results;
 pub mod sap2000_extensions;
+pub mod sap2000_hardening;
 pub mod sap2000_summary;
 pub mod solver;
 pub mod surfaces_and_connections;
@@ -89,6 +90,7 @@ pub use sap2000_extensions::{
     Sap2000RawUnsupportedNotice, Sap2000SiBaseReaction, Sap2000SiFactors, Sap2000UnitPreset,
     Sap2000UnusedDefaultNotice, SAP2000_EXTENSIONS_SCHEMA_VERSION, SAP2000_NAME_MAP_SCHEMA_VERSION,
 };
+pub use sap2000_hardening::*;
 pub use sap2000_summary::{
     build_sap2000_compact_analysis_summary, parse_sap2000_solver_log,
     parse_sap2000_solver_log_file, Sap2000CompactAnalysisSummary, Sap2000CriticalElementEnvelopes,
