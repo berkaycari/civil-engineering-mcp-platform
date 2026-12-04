@@ -1188,6 +1188,90 @@ internal static class Sap2000ModelInspector
         }
     }
 
+    public static Sap2000TableQueryResponse QueryDisplayTablePaged(
+        Sap2000ApiBinding binding,
+        object? dbTables,
+        string tableKey,
+        string groupName,
+        int offset,
+        int pageSize)
+    {
+        if (dbTables is null)
+        {
+            return new Sap2000TableQueryResponse
+            {
+                TableKey = tableKey,
+                FieldKeys = [],
+                Rows = [],
+                TotalRows = 0,
+                ReturnedRows = 0,
+                Status = "unavailable",
+            };
+        }
+
+        var safeOffset = Math.Max(0, offset);
+        var safePageSize = Math.Clamp(pageSize, 1, 250);
+        var args = new object?[]
+        {
+            tableKey,
+            Array.Empty<string>(),
+            string.IsNullOrWhiteSpace(groupName) ? "All" : groupName,
+            0,
+            Array.Empty<string>(),
+            0,
+            Array.Empty<string>(),
+        };
+
+        var ret = Sap2000AssemblyLoader.InvokeMethod(
+            binding.DatabaseTablesInterface,
+            dbTables,
+            "GetTableForDisplayArray",
+            args);
+        if (ret is not int rc || rc != 0)
+        {
+            return new Sap2000TableQueryResponse
+            {
+                TableKey = tableKey,
+                FieldKeys = [],
+                Rows = [],
+                TotalRows = 0,
+                ReturnedRows = 0,
+                Status = "query_failed",
+            };
+        }
+
+        var fields = (args[4] as string[] ?? []).ToList();
+        var numRecords = args[5] is int nr ? nr : 0;
+        var flat = args[6] as string[] ?? [];
+        var colCount = fields.Count;
+        var rows = new List<List<string>>();
+
+        if (colCount > 0 && numRecords > 0 && safeOffset < numRecords)
+        {
+            var endRow = Math.Min(numRecords, safeOffset + safePageSize);
+            for (var r = safeOffset; r < endRow; r++)
+            {
+                var row = new List<string>(colCount);
+                for (var c = 0; c < colCount; c++)
+                {
+                    var idx = (r * colCount) + c;
+                    row.Add(idx < flat.Length ? flat[idx] ?? string.Empty : string.Empty);
+                }
+                rows.Add(row);
+            }
+        }
+
+        return new Sap2000TableQueryResponse
+        {
+            TableKey = tableKey,
+            FieldKeys = fields,
+            Rows = rows,
+            TotalRows = numRecords,
+            ReturnedRows = rows.Count,
+            Status = numRecords == 0 ? "empty" : "ok",
+        };
+    }
+
     private static double Finite(double value, string label)
     {
         if (!double.IsFinite(value))

@@ -2053,3 +2053,42 @@ public sealed record Sap2000ModelApplyResponse
     [JsonPropertyName("merge_tol_m")]
     public double MergeTolM { get; init; }
 }
+
+public sealed record Sap2000TableQueryRequest
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("table_key")]
+    public required string TableKey { get; init; }
+
+    [JsonPropertyName("group_name")]
+    public string GroupName { get; init; } = "All";
+
+    [JsonPropertyName("offset")]
+    public int Offset { get; init; } = 0;
+
+    [JsonPropertyName("page_size")]
+    public int PageSize { get; init; } = 100;
+}
+
+public sealed record Sap2000TableQueryResponse
+{
+    [JsonPropertyName("table_key")]
+    public required string TableKey { get; init; }
+
+    [JsonPropertyName("field_keys")]
+    public required List<string> FieldKeys { get; init; }
+
+    [JsonPropertyName("rows")]
+    public required List<List<string>> Rows { get; init; }
+
+    [JsonPropertyName("total_rows")]
+    public int TotalRows { get; init; }
+
+    [JsonPropertyName("returned_rows")]
+    public int ReturnedRows { get; init; }
+
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+}
