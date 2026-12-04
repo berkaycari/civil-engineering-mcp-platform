@@ -126,6 +126,15 @@ public sealed record Sap2000HealthResponse
 
     [JsonPropertyName("active_model_file")]
     public string? ActiveModelFile { get; init; }
+
+    [JsonPropertyName("process_start_utc")]
+    public string? ProcessStartUtc { get; init; }
+
+    [JsonPropertyName("session_quarantined")]
+    public bool? SessionQuarantined { get; init; }
+
+    [JsonPropertyName("state_restored")]
+    public bool? StateRestored { get; init; }
 }
 
 public sealed record Sap2000ModelInspectRequest
@@ -222,6 +231,15 @@ public sealed record Sap2000ModelInspectResponse
 
     [JsonPropertyName("model_snapshot")]
     public Sap2000ExtractedSnapshot? ModelSnapshot { get; init; }
+
+    [JsonPropertyName("process_start_utc")]
+    public string? ProcessStartUtc { get; init; }
+
+    [JsonPropertyName("session_quarantined")]
+    public bool? SessionQuarantined { get; init; }
+
+    [JsonPropertyName("state_restored")]
+    public bool? StateRestored { get; init; }
 }
 
 public sealed record Sap2000JointDto

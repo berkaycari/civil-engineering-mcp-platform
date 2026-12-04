@@ -224,6 +224,7 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         var (exePath, exeVersion, dllPath) = Sap2000AssemblyLoader.DiscoverInstallation();
         var runningProcesses = Process.GetProcessesByName("SAP2000");
         var runningCount = runningProcesses.Length;
+        string? processStartUtc = TryGetProcessStartUtc(runningProcesses, request.ProcessId);
         foreach (var p in runningProcesses)
         {
             p.Dispose();
@@ -355,7 +356,30 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             CompatibilityStatus = compat.Status.ToString(),
             RunningProcessCount = runningCount,
             ActiveModelFile = activeModelFile,
+            ProcessStartUtc = processStartUtc,
+            SessionQuarantined = false,
+            StateRestored = true,
         };
+    }
+
+    private static string? TryGetProcessStartUtc(Process[] processes, int? targetPid)
+    {
+        foreach (var p in processes)
+        {
+            if (targetPid is int pid && p.Id != pid)
+            {
+                continue;
+            }
+            try
+            {
+                return p.StartTime.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                // Access denied or exited process; return null cleanly.
+            }
+        }
+        return null;
     }
 
     [SupportedOSPlatform("windows")]
@@ -512,6 +536,8 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
             }
 
             var sdbShaAfter = Sap2000ModelInspector.TryComputeFileSha256(fullModelPathForHash);
+            var verifiedUnitsAfter = Convert.ToInt32(Sap2000AssemblyLoader.InvokeMethod(binding.SapModelInterface, sapModel, "GetPresentUnits"));
+            var stateRestored = ownership != Sap2000SessionOwnership.AttachedUserOwned || verifiedUnitsAfter == presentUnits;
 
             return new Sap2000ModelInspectResponse
             {
@@ -540,6 +566,8 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 SdbSha256Before = sdbShaBefore,
                 SdbSha256After = sdbShaAfter,
                 ModelSnapshot = snapshot,
+                SessionQuarantined = !stateRestored,
+                StateRestored = stateRestored,
             };
         }
         finally

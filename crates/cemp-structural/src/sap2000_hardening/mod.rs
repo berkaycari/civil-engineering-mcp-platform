@@ -6,5 +6,7 @@
 //! worker dispatch.
 
 pub mod h0_inventory;
+pub mod h1_session;
 
 pub use h0_inventory::*;
+pub use h1_session::*;
