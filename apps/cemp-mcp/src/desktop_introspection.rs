@@ -1147,6 +1147,80 @@ fn extract_primavera_version(details: Option<&str>, path: Option<&str>) -> Optio
     extract_detected_version(details, "Primavera P6")
 }
 
+/// Host/worker artifact & environment probe report for WF-01 repeatable release gates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Wf01HostTransportProbeReport {
+    pub schema_version: String,
+    pub cemp_version: String,
+    pub os: String,
+    pub arch: String,
+    pub process_username: String,
+    pub autocad_worker_path: Option<String>,
+    pub autocad_worker_sha256: Option<String>,
+    pub sap2000_worker_path: Option<String>,
+    pub sap2000_worker_sha256: Option<String>,
+    pub autocad_host_installed: bool,
+    pub autocad_detected_path: Option<String>,
+    pub sap2000_host_installed: bool,
+    pub sap2000_detected_path: Option<String>,
+    pub autocad_gate_status: String,
+    pub sap2000_gate_status: String,
+    pub hkcu_isolation_note: String,
+}
+
+fn sha256_file_if_exists(path: Option<&String>) -> Option<String> {
+    let p = path?;
+    let bytes = std::fs::read(p).ok()?;
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(&bytes);
+    Some(hex::encode(digest))
+}
+
+/// Captures a read-only WF-01 Windows host, worker artifact hash, and environment probe report.
+pub async fn build_wf01_host_probe_report(workspace: &Path) -> Wf01HostTransportProbeReport {
+    let report = build_integrations_report(workspace).await;
+    let acad_item = report.integrations.iter().find(|i| i.id == "autocad");
+    let sap_item = report.integrations.iter().find(|i| i.id == "sap2000");
+
+    let autocad_worker_path = acad_item.and_then(|i| i.worker_path.clone());
+    let sap2000_worker_path = sap_item.and_then(|i| i.worker_path.clone());
+    let autocad_host_installed = acad_item.is_some_and(|i| i.installed_on_machine);
+    let sap2000_host_installed = sap_item.is_some_and(|i| i.installed_on_machine);
+
+    let process_username = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    Wf01HostTransportProbeReport {
+        schema_version: "cemp.wf01.host_probe.v1".to_string(),
+        cemp_version: report.cemp_version,
+        os: report.os,
+        arch: report.arch,
+        process_username,
+        autocad_worker_sha256: sha256_file_if_exists(autocad_worker_path.as_ref()),
+        autocad_worker_path,
+        sap2000_worker_sha256: sha256_file_if_exists(sap2000_worker_path.as_ref()),
+        sap2000_worker_path,
+        autocad_host_installed,
+        autocad_detected_path: acad_item.and_then(|i| i.detected_path.clone()),
+        sap2000_host_installed,
+        sap2000_detected_path: sap_item.and_then(|i| i.detected_path.clone()),
+        autocad_gate_status: if autocad_host_installed {
+            "ready_for_live_gate".to_string()
+        } else {
+            "host_blocked".to_string()
+        },
+        sap2000_gate_status: if sap2000_host_installed {
+            "ready_for_live_gate".to_string()
+        } else {
+            "host_blocked".to_string()
+        },
+        hkcu_isolation_note:
+            "Controlled read-only probe: user HKCU AutoCAD profile is never mutated by CEMP gate probes."
+                .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

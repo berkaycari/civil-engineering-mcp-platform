@@ -109,9 +109,11 @@ pub fn handle_sap2000_capability_matrix(
         Some(q) => workflow_matrix.search(q).into_iter().cloned().collect(),
         None => workflow_matrix.entries.clone(),
     };
-    let sap_host_installed =
-        std::path::Path::new(r"C:\Program Files\Computers and Structures\SAP2000 26\SAP2000.exe")
-            .exists();
+    let sys_info = crate::tools::detect_system_info(
+        &crate::tools::SystemEnvironment,
+        std::path::Path::new("."),
+    );
+    let sap_host_installed = sys_info.sap2000_installed;
 
     Ok(json!({
         "matrix_summary": matrix.summary(),

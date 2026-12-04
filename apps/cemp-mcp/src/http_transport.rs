@@ -550,7 +550,15 @@ async fn enrich_http_post_response(
         .unwrap_or("")
         .to_ascii_lowercase();
     let (mut parts, body) = resp.into_parts();
+    // We buffer the upstream streaming/chunked body into an exact-length byte buffer, so
+    // hop-by-hop `Transfer-Encoding` (e.g. `chunked` from rmcp SSE responses) MUST be stripped
+    // or Hyper HTTP/1.1 clients fail with `invalid chunk size`.
+    parts.headers.remove(header::TRANSFER_ENCODING);
+    parts.headers.remove(header::CONTENT_LENGTH);
     let Ok(bytes) = to_bytes(body, 32 * 1024 * 1024).await else {
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
         return Response::from_parts(parts, Body::empty());
     };
 
@@ -592,6 +600,8 @@ async fn enrich_http_post_response(
         bytes.to_vec()
     };
 
-    parts.headers.remove(header::CONTENT_LENGTH);
+    if let Ok(len_header) = HeaderValue::from_str(&enriched_bytes.len().to_string()) {
+        parts.headers.insert(header::CONTENT_LENGTH, len_header);
+    }
     Response::from_parts(parts, Body::from(enriched_bytes))
 }
