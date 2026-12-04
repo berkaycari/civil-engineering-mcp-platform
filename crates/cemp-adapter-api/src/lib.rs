@@ -17,6 +17,7 @@
 
 pub mod catalog;
 pub mod containment;
+pub mod preflight;
 pub mod protocol;
 pub mod supervision;
 pub mod transport;
@@ -27,6 +28,11 @@ pub use catalog::{
     ProfileTokenBudgetMetrics, ToolCatalogMetadata, ToolRiskClass,
 };
 pub use containment::{prepare_std_command, ProcessContainmentGuard};
+pub use preflight::{
+    evaluate_task_preflight, resume_workflow_with_decisions, ActionableNextStep,
+    BatchedDecisionRequest, BlockerReasonCode, PartialProgressSummary, ResumableWorkflowToken,
+    TaskPreflightReport, TaskPreflightRequest,
+};
 pub use protocol::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
