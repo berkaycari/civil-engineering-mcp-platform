@@ -292,3 +292,150 @@ public sealed class DrawingInspectResponse
     public string? ContinuationToken { get; set; }
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum DwgCoverageStatus
+{
+    NativeDecoded,
+    DisplayGeometryOnly,
+    KnownMetadataOnly,
+    Unavailable,
+    Unreadable,
+    ExcludedByFilter
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class NestedOccurrenceDto
+{
+    [JsonPropertyName("document_hash")]
+    public string DocumentHash { get; set; } = string.Empty;
+
+    [JsonPropertyName("layout_name")]
+    public string LayoutName { get; set; } = "Model";
+
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("block_name")]
+    public string BlockName { get; set; } = string.Empty;
+
+    [JsonPropertyName("insert_path")]
+    public string InsertPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("world_transform_4x4")]
+    public double[] WorldTransform4x4 { get; set; } = new double[16];
+
+    [JsonPropertyName("scale_xyz")]
+    public double[] ScaleXyz { get; set; } = [1.0, 1.0, 1.0];
+
+    [JsonPropertyName("rotation_rad")]
+    public double RotationRad { get; set; }
+
+    [JsonPropertyName("is_nonuniform_scale")]
+    public bool IsNonuniformScale { get; set; }
+
+    [JsonPropertyName("is_mirrored")]
+    public bool IsMirrored { get; set; }
+
+    [JsonPropertyName("coverage_status")]
+    public DwgCoverageStatus CoverageStatus { get; set; } = DwgCoverageStatus.NativeDecoded;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class XrefDependencyStatusDto
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Path { get; set; }
+
+    [JsonPropertyName("dependency_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DependencySha256 { get; set; }
+
+    [JsonPropertyName("resolution_state")]
+    public string ResolutionState { get; set; } = "Unresolved";
+
+    [JsonPropertyName("recovery_route")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryRoute { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class CoverageBucketDto
+{
+    [JsonPropertyName("entity_type")]
+    public string EntityType { get; set; } = string.Empty;
+
+    [JsonPropertyName("reason")]
+    public DwgCoverageStatus Reason { get; set; }
+
+    [JsonPropertyName("count")]
+    public int Count { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class MissingAssetDiagnosticDto
+{
+    [JsonPropertyName("location")]
+    public string Location { get; set; } = string.Empty;
+
+    [JsonPropertyName("asset_kind")]
+    public string AssetKind { get; set; } = string.Empty;
+
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = string.Empty;
+
+    [JsonPropertyName("recovery_route")]
+    public string RecoveryRoute { get; set; } = string.Empty;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class DwgCoverageReportDto
+{
+    [JsonPropertyName("schema_version")]
+    public string SchemaVersion { get; set; } = "cemp.dwg.coverage_report.v1";
+
+    [JsonPropertyName("source_sha256")]
+    public string SourceSha256 { get; set; } = string.Empty;
+
+    [JsonPropertyName("insunits_code")]
+    public int InsunitsCode { get; set; }
+
+    [JsonPropertyName("insunits_name")]
+    public string InsunitsName { get; set; } = "Undefined";
+
+    [JsonPropertyName("spaces_walked")]
+    public List<string> SpacesWalked { get; set; } = [];
+
+    [JsonPropertyName("max_traversal_depth")]
+    public int MaxTraversalDepth { get; set; } = 8;
+
+    [JsonPropertyName("truncated_by_depth_or_budget")]
+    public bool TruncatedByDepthOrBudget { get; set; }
+
+    [JsonPropertyName("total_discovered")]
+    public int TotalDiscovered { get; set; }
+
+    [JsonPropertyName("reconciled_total")]
+    public int ReconciledTotal { get; set; }
+
+    [JsonPropertyName("counts_by_type_and_reason")]
+    public List<CoverageBucketDto> CountsByTypeAndReason { get; set; } = [];
+
+    [JsonPropertyName("nested_occurrences")]
+    public List<NestedOccurrenceDto> NestedOccurrences { get; set; } = [];
+
+    [JsonPropertyName("xref_dependencies")]
+    public List<XrefDependencyStatusDto> XrefDependencies { get; set; } = [];
+
+    [JsonPropertyName("missing_dependencies_and_proxies")]
+    public List<MissingAssetDiagnosticDto> MissingDependenciesAndProxies { get; set; } = [];
+
+    [JsonPropertyName("answer_completeness")]
+    public string AnswerCompleteness { get; set; } = "Exact";
+
+    public bool Reconciles() => TotalDiscovered == ReconciledTotal && ReconciledTotal == CountsByTypeAndReason.Sum(b => b.Count);
+}
+

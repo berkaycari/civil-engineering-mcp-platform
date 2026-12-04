@@ -19,6 +19,7 @@
 pub mod analysis;
 pub mod cad_model;
 pub mod civil2d;
+pub mod coverage;
 pub mod error;
 pub mod mutation;
 pub mod query;
@@ -72,6 +73,10 @@ pub use civil2d::{
     SectionElevationAndDetailCalloutsRequest, SheetRevisionEntry, StripFootingSpec,
     StructuralGridGenerateRequest, StructuralPlanElementsDraftRequest,
     StructuralSheetComposeRequest, ALLOWED_REBAR_DIAMETERS_MM, DEFAULT_STEEL_DENSITY_KG_M3,
+};
+pub use coverage::{
+    analyze_dxf_read_coverage, DxfCoverageBucket, DxfCoverageStatus, DxfMissingAssetDiagnostic,
+    DxfNestedOccurrence, DxfReadCoverageReport, DxfXrefDependencyStatus,
 };
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use mutation::{

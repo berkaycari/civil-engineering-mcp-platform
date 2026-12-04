@@ -470,5 +470,194 @@ public static class AutoCadInspector
         };
 #endif
     }
+
+    public static DwgCoverageReportDto InspectReadOnlyCoverage(
+        string? dwgPath,
+        string? documentId,
+        int maxDepth = 8,
+        int maxOccurrences = 5000)
+    {
+#if AUTOCAD_SDK_AVAILABLE
+        Database? sideDb = null;
+        Database db;
+        string sourceHash;
+
+        if (!string.IsNullOrWhiteSpace(dwgPath))
+        {
+            if (!File.Exists(dwgPath))
+            {
+                throw new HostExecutionException("DWG_NOT_FOUND", $"DWG file '{dwgPath}' does not exist.");
+            }
+            sourceHash = CoverageReportBuilder.ComputeFileSha256(dwgPath);
+            sideDb = new Database(false, true);
+            try
+            {
+                sideDb.ReadDwgFile(dwgPath, FileOpenMode.OpenForReadAndAllShare, true, null);
+            }
+            catch (Autodesk.AutoCAD.Runtime.Exception ex)
+            {
+                sideDb.Dispose();
+                string msg = ex.Message ?? string.Empty;
+                string code = msg.Contains("password", StringComparison.OrdinalIgnoreCase)
+                    ? "DWG_PASSWORD_PROTECTED"
+                    : "DWG_UNREADABLE";
+                throw new HostExecutionException(code, $"Failed to open DWG read-only: {msg}");
+            }
+            db = sideDb;
+        }
+        else
+        {
+            DocumentCollection? docMgr = Application.DocumentManager;
+            Document? targetDoc = docMgr?.MdiActiveDocument;
+            if (targetDoc is null)
+            {
+                throw new HostExecutionException("NO_ACTIVE_DOCUMENT", "No active document and no dwg_path supplied.");
+            }
+            db = targetDoc.Database;
+            sourceHash = !string.IsNullOrWhiteSpace(db.Filename) && File.Exists(db.Filename)
+                ? CoverageReportBuilder.ComputeFileSha256(db.Filename)
+                : AutoCadDrawingSession.ComputeDocumentId(targetDoc, db);
+        }
+
+        try
+        {
+            var spacesWalked = new List<string>();
+            var entities = new List<CoverageEntityRecord>();
+            var blockGraph = new Dictionary<string, List<CoverageBlockInsertNode>>(StringComparer.OrdinalIgnoreCase);
+            var topInserts = new List<(string LayoutName, CoverageBlockInsertNode Insert)>();
+            var xrefs = new List<XrefDependencyStatusDto>();
+
+            using XrefGraph xg = db.GetHostDwgXrefGraph(true);
+            for (int i = 0; i < xg.NumNodes; i++)
+            {
+                XrefGraphNode node = xg.GetXrefNode(i);
+                if (node.IsNested && node.Database == db) continue;
+                if (string.Equals(node.Name, "*Model_Space", StringComparison.OrdinalIgnoreCase)) continue;
+                string resState = node.XrefStatus switch
+                {
+                    XrefStatus.Resolved => "Resolved",
+                    XrefStatus.Unloaded => "Unloaded",
+                    XrefStatus.FileNotFound or XrefStatus.Unresolved => "Unresolved",
+                    XrefStatus.Unreferenced => "Unreferenced",
+                    _ => node.XrefStatus.ToString()
+                };
+                string? depPath = node.Database?.Filename;
+                string? depSha = (!string.IsNullOrWhiteSpace(depPath) && File.Exists(depPath))
+                    ? CoverageReportBuilder.ComputeFileSha256(depPath)
+                    : null;
+                if (!string.IsNullOrWhiteSpace(node.Name) && node.BlockTableRecordId != db.CurrentSpaceId)
+                {
+                    xrefs.Add(new XrefDependencyStatusDto
+                    {
+                        Name = node.Name,
+                        Path = depPath,
+                        DependencySha256 = depSha,
+                        ResolutionState = resState,
+                        RecoveryRoute = resState == "Resolved"
+                            ? null
+                            : "Locate and repath or reload the external reference DWG."
+                    });
+                }
+            }
+
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                foreach (ObjectId btrId in bt)
+                {
+                    if (tr.GetObject(btrId, OpenMode.ForRead) is not BlockTableRecord btr) continue;
+                    if (btr.IsFromExternalReference || btr.IsFromOverlayReference) continue;
+
+                    if (btr.IsLayout)
+                    {
+                        string layoutName = btr.Name;
+                        if (tr.GetObject(btr.LayoutId, OpenMode.ForRead) is Layout layout)
+                        {
+                            layoutName = layout.LayoutName;
+                        }
+                        spacesWalked.Add(layoutName);
+                        foreach (ObjectId entId in btr)
+                        {
+                            if (entId.IsNull || entId.IsErased) continue;
+                            if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent) continue;
+                            string typeName = ent.GetType().Name.ToUpperInvariant();
+                            string handleStr = ent.Handle.ToString();
+                            DwgCoverageStatus status = ent switch
+                            {
+                                Line or Circle or Arc or Polyline or Polyline2d or Polyline3d or DBText or MText or Dimension or Hatch or BlockReference => DwgCoverageStatus.NativeDecoded,
+                                ProxyEntity => DwgCoverageStatus.Unavailable,
+                                _ => DwgCoverageStatus.DisplayGeometryOnly
+                            };
+                            entities.Add(new CoverageEntityRecord(typeName, layoutName, handleStr, status));
+                            if (ent is BlockReference br)
+                            {
+                                string blkName = br.IsDynamicBlock && br.DynamicBlockTableRecord.IsValid
+                                    ? ((BlockTableRecord)tr.GetObject(br.DynamicBlockTableRecord, OpenMode.ForRead)).Name
+                                    : br.Name;
+                                topInserts.Add((layoutName, new CoverageBlockInsertNode(
+                                    handleStr, blkName, br.Position.X, br.Position.Y, br.Position.Z,
+                                    br.ScaleFactors.X, br.ScaleFactors.Y, br.ScaleFactors.Z, br.Rotation)));
+                            }
+                        }
+                    }
+                    else if (!btr.IsAnonymous)
+                    {
+                        var children = new List<CoverageBlockInsertNode>();
+                        foreach (ObjectId entId in btr)
+                        {
+                            if (entId.IsNull || entId.IsErased) continue;
+                            if (tr.GetObject(entId, OpenMode.ForRead) is BlockReference nestedBr)
+                            {
+                                children.Add(new CoverageBlockInsertNode(
+                                    nestedBr.Handle.ToString(),
+                                    nestedBr.Name,
+                                    nestedBr.Position.X,
+                                    nestedBr.Position.Y,
+                                    nestedBr.Position.Z,
+                                    nestedBr.ScaleFactors.X,
+                                    nestedBr.ScaleFactors.Y,
+                                    nestedBr.ScaleFactors.Z,
+                                    nestedBr.Rotation));
+                            }
+                        }
+                        blockGraph[btr.Name] = children;
+                    }
+                }
+                tr.Commit();
+            }
+
+            return CoverageReportBuilder.Build(
+                sourceHash,
+                (int)db.Insunits,
+                db.Insunits.ToString(),
+                spacesWalked,
+                entities,
+                blockGraph,
+                topInserts,
+                xrefs,
+                maxDepth,
+                maxOccurrences);
+        }
+        finally
+        {
+            sideDb?.Dispose();
+        }
+#else
+        string fallbackSha = (!string.IsNullOrWhiteSpace(dwgPath) && File.Exists(dwgPath))
+            ? CoverageReportBuilder.ComputeFileSha256(dwgPath)
+            : new string('0', 64);
+        return CoverageReportBuilder.Build(
+            fallbackSha,
+            4,
+            "Millimeters",
+            ["Model"],
+            [],
+            new Dictionary<string, List<CoverageBlockInsertNode>>(),
+            [],
+            [],
+            maxDepth,
+            maxOccurrences);
+#endif
+    }
 }
 

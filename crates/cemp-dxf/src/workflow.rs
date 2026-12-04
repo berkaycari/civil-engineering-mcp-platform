@@ -1,6 +1,7 @@
 use crate::{
-    import_dxf_file, DxfDrawingUnits, DxfError, DxfExportOptions, DxfImportOptions,
-    DxfPolylineEncoding, DxfWriter, ImportPolicy, UnsupportedEntityWarning,
+    analyze_dxf_read_coverage, import_dxf_file, DxfDrawingUnits, DxfError, DxfExportOptions,
+    DxfImportOptions, DxfPolylineEncoding, DxfReadCoverageReport, DxfWriter, ImportPolicy,
+    UnsupportedEntityWarning,
 };
 use cemp_geometry::{validate_model, GeometricTolerance, GeometryModel, ValidationReport};
 use serde::Serialize;
@@ -157,6 +158,27 @@ impl DxfWorkflow {
             entity_types,
             warnings,
         })
+    }
+
+    /// Runs scope-aware WF-02 read coverage inspection on a DXF file without flattening
+    /// nested blocks, missing XREFs, or unsupported/3D entities.
+    pub fn inspect_coverage(
+        input_path: impl AsRef<Path>,
+        max_depth: usize,
+        max_occurrences: usize,
+        filter_layers: Option<&[String]>,
+    ) -> Result<DxfReadCoverageReport, DxfError> {
+        let path = input_path.as_ref();
+        let bytes = fs::read(path).map_err(|e| {
+            DxfError::ParseError(format!("Failed to read DXF '{}': {e}", path.display()))
+        })?;
+        analyze_dxf_read_coverage(
+            &bytes,
+            path.parent(),
+            max_depth,
+            max_occurrences,
+            filter_layers,
+        )
     }
 
     pub fn execute(
