@@ -11,6 +11,7 @@ pub mod h2_files_revisions;
 pub mod h3_table_queries;
 pub mod h4_preserving_edit;
 pub mod h5_authoring_mesh;
+pub mod h6_cases_solve;
 
 pub use h0_inventory::*;
 pub use h1_session::*;
@@ -18,3 +19,4 @@ pub use h2_files_revisions::*;
 pub use h3_table_queries::*;
 pub use h4_preserving_edit::*;
 pub use h5_authoring_mesh::*;
+pub use h6_cases_solve::*;
