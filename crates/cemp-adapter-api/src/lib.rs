@@ -20,6 +20,7 @@ pub mod containment;
 pub mod protocol;
 pub mod supervision;
 pub mod transport;
+pub mod workflow_matrix;
 
 pub use catalog::{
     parse_permission_scope, McpProfile, OperationDescriptor, ProfileSummary,
@@ -32,6 +33,11 @@ use serde::{Deserialize, Serialize};
 pub use supervision::*;
 use thiserror::Error;
 pub use transport::*;
+pub use workflow_matrix::{
+    deterministic_fixture_sha256, fold_turkish_ascii, WorkflowCapabilityMatrix,
+    WorkflowCapabilityMatrixSummary, WorkflowEvidenceLevel, WorkflowExecutionMode,
+    WorkflowFixtureRecord, WorkflowOutcomeEntry,
+};
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum AdapterError {

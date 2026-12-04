@@ -254,31 +254,44 @@ pub fn build_profile_summaries(
 }
 
 fn normalize_search_token(raw: &str) -> String {
-    let clean = raw
+    let folded = cemp_adapter_api::fold_turkish_ascii(raw);
+    let clean = folded
         .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .to_ascii_lowercase();
+        .to_string();
     match clean.as_str() {
-        "layers" => "layer".into(),
-        "lines" => "line".into(),
-        "columns" => "column".into(),
-        "revisions" => "revision".into(),
-        "layouts" => "layout".into(),
+        "layers" | "katman" | "katmanlar" => "layer".into(),
+        "lines" | "cizgi" | "aks" | "akslar" => "line".into(),
+        "columns" | "kolon" | "kolonlar" | "kolonlari" => "column".into(),
+        "beams" | "kiris" | "kirisler" | "kirisleri" => "beam".into(),
+        "perde" | "perdeler" => "shear_wall".into(),
+        "temel" | "temeller" | "radye" => "foundation".into(),
+        "revisions" | "revizyon" => "revision".into(),
+        "layouts" | "pafta" | "paftada" => "layout".into(),
         "polylines" => "polyline".into(),
-        "dimensions" => "dimension".into(),
-        "blocks" => "block".into(),
-        "entities" => "entity".into(),
-        "drawings" => "drawing".into(),
-        "areas" => "area".into(),
+        "dimensions" | "olcu" | "olculer" | "olculerle" => "dimension".into(),
+        "blocks" | "blok" | "bloklar" => "block".into(),
+        "entities" | "nesne" | "nesneler" => "entity".into(),
+        "drawings" | "cizim" | "cizimler" => "drawing".into(),
+        "areas" | "alan" | "doseme" => "area".into(),
         "grids" => "grid".into(),
         "duplicates" => "duplicate".into(),
         "clouds" => "cloud".into(),
-        "exports" => "export".into(),
+        "exports" | "disa" => "export".into(),
         "renames" => "rename".into(),
         "merges" => "merge".into(),
         "trims" => "trim".into(),
-        "compares" => "compare".into(),
-        "generates" => "generate".into(),
-        "measures" => "measure".into(),
+        "compares" | "karsilastir" => "compare".into(),
+        "generates" | "olustur" | "ciz" => "generate".into(),
+        "measures" | "olc" | "metraj" | "say" => "measure".into(),
+        "kesit" | "kesitler" | "kesitini" => "section".into(),
+        "tablo" | "tablosu" | "tablosunu" => "table".into(),
+        "celik" => "steel".into(),
+        "betonarme" => "concrete".into(),
+        "tasarim" => "design".into(),
+        "analiz" => "analysis".into(),
+        "referans" | "referanslar" | "referanslari" => "xref".into(),
+        "duzenle" | "degistir" => "edit".into(),
+        "oku" | "incele" => "inspect".into(),
         _ => clean,
     }
 }

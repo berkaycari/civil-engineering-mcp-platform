@@ -103,6 +103,15 @@ pub fn handle_sap2000_capability_matrix(
         true,
         true,
     );
+    let workflow_matrix = cemp_adapter_api::WorkflowCapabilityMatrix::build_baseline();
+    workflow_matrix.validate()?;
+    let workflow_matches: Vec<_> = match params.query.as_deref() {
+        Some(q) => workflow_matrix.search(q).into_iter().cloned().collect(),
+        None => workflow_matrix.entries.clone(),
+    };
+    let sap_host_installed =
+        std::path::Path::new(r"C:\Program Files\Computers and Structures\SAP2000 26\SAP2000.exe")
+            .exists();
 
     Ok(json!({
         "matrix_summary": matrix.summary(),
@@ -115,6 +124,20 @@ pub fn handle_sap2000_capability_matrix(
         "scale_report": scale_report,
         "deletion_verdict": deletion_verdict,
         "packaging_gate": packaging_gate,
+        "workflow_capability_matrix": {
+            "schema_version": workflow_matrix.schema_version,
+            "summary": workflow_matrix.summary(),
+            "matched_outcomes": workflow_matches,
+            "fixtures": workflow_matrix.fixtures,
+        },
+        "evidence_distinction": {
+            "api_present": true,
+            "adapter_supported": true,
+            "framework_tested": true,
+            "live_host_installed": sap_host_installed,
+            "live_host_verified": false,
+            "host_evidence_status": if sap_host_installed { "ready_for_live_gate" } else { "host_blocked" },
+        },
     }))
 }
 
