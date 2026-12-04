@@ -2644,6 +2644,44 @@ pub struct Sap2000BuildNodalForce {
     pub fz_n: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildFrameDistributedLoad {
+    pub frame_name: String,
+    pub load_pattern: String,
+    pub load_type_code: i32,
+    pub dir_code: i32,
+    pub dist1: f64,
+    pub dist2: f64,
+    pub val1_n_per_m: f64,
+    pub val2_n_per_m: f64,
+    pub coord_sys: String,
+    pub is_rel_dist: bool,
+    pub replace: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildFramePointLoad {
+    pub frame_name: String,
+    pub load_pattern: String,
+    pub load_type_code: i32,
+    pub dir_code: i32,
+    pub dist: f64,
+    pub val_n: f64,
+    pub coord_sys: String,
+    pub is_rel_dist: bool,
+    pub replace: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sap2000BuildAreaUniformLoad {
+    pub area_name: String,
+    pub load_pattern: String,
+    pub value_n_per_m2: f64,
+    pub dir_code: i32,
+    pub coord_sys: String,
+    pub replace: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Sap2000BuildGroupAssign {
     pub group_name: String,
@@ -2691,6 +2729,12 @@ pub struct Sap2000ModelBuildSpec {
     pub links: Vec<Sap2000RawLink>,
     pub load_patterns: Vec<Sap2000RawLoadPattern>,
     pub nodal_forces: Vec<Sap2000BuildNodalForce>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_distributed_loads: Vec<Sap2000BuildFrameDistributedLoad>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_point_loads: Vec<Sap2000BuildFramePointLoad>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub area_uniform_loads: Vec<Sap2000BuildAreaUniformLoad>,
     pub mass_sources: Vec<Sap2000RawMassSource>,
     pub load_combos: Vec<Sap2000RawLoadCombo>,
     pub modal_cases: Vec<Sap2000BuildModalCase>,
@@ -3259,6 +3303,65 @@ pub fn build_sap2000_model_build_spec(
         });
     }
 
+    let mut frame_distributed_loads = Vec::new();
+    for ml in &ext.base.member_loads {
+        let lp_name = lc_names.get(&ml.load_case_id).cloned().ok_or_else(|| {
+            format!(
+                "Missing load_case {} for member_load {}",
+                ml.load_case_id, ml.id
+            )
+        })?;
+        let (coord_sys, dir_code) = match ml.direction {
+            crate::LoadDirection::LocalX => ("Local".to_string(), 1),
+            crate::LoadDirection::LocalY => ("Local".to_string(), 2),
+            crate::LoadDirection::LocalZ => ("Local".to_string(), 3),
+            crate::LoadDirection::GlobalX => ("Global".to_string(), 4),
+            crate::LoadDirection::GlobalY => ("Global".to_string(), 5),
+            crate::LoadDirection::GlobalZ => ("Global".to_string(), 6),
+        };
+        frame_distributed_loads.push(Sap2000BuildFrameDistributedLoad {
+            frame_name: ml.member_id.to_string(),
+            load_pattern: lp_name,
+            load_type_code: 1,
+            dir_code,
+            dist1: 0.0,
+            dist2: 1.0,
+            val1_n_per_m: ml.magnitude.value(),
+            val2_n_per_m: ml.magnitude.value(),
+            coord_sys,
+            is_rel_dist: true,
+            replace: false,
+        });
+    }
+
+    let mut area_uniform_loads = Vec::new();
+    for sl in &ext.surface_loads {
+        let lp_name = lc_names.get(&sl.load_case_id).cloned().ok_or_else(|| {
+            format!(
+                "Missing load_case {} for surface_load {}",
+                sl.load_case_id, sl.id
+            )
+        })?;
+        let (coord_sys, dir_code) = match sl.direction {
+            crate::LoadDirection::LocalX => ("Local".to_string(), 1),
+            crate::LoadDirection::LocalY => ("Local".to_string(), 2),
+            crate::LoadDirection::LocalZ => ("Local".to_string(), 3),
+            crate::LoadDirection::GlobalX => ("Global".to_string(), 4),
+            crate::LoadDirection::GlobalY => ("Global".to_string(), 5),
+            crate::LoadDirection::GlobalZ => ("Global".to_string(), 6),
+        };
+        for sid in &sl.surface_ids {
+            area_uniform_loads.push(Sap2000BuildAreaUniformLoad {
+                area_name: sid.to_string(),
+                load_pattern: lp_name.clone(),
+                value_n_per_m2: sl.magnitude.value(),
+                dir_code,
+                coord_sys: coord_sys.clone(),
+                replace: false,
+            });
+        }
+    }
+
     let mut mass_sources = Vec::new();
     if !ext.load_to_mass_conversions.is_empty() || !ext.nodal_masses.is_empty() {
         let mut loads = Vec::new();
@@ -3608,6 +3711,9 @@ pub fn build_sap2000_model_build_spec(
         links,
         load_patterns,
         nodal_forces,
+        frame_distributed_loads,
+        frame_point_loads: Vec::new(),
+        area_uniform_loads,
         mass_sources,
         load_combos,
         modal_cases,

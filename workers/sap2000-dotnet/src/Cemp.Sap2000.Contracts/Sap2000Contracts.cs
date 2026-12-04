@@ -1963,6 +1963,15 @@ public sealed record Sap2000ModelBuildSpecDto
     [JsonPropertyName("nodal_forces")]
     public List<Sap2000BuildNodalForceDto> NodalForces { get; init; } = [];
 
+    [JsonPropertyName("frame_distributed_loads")]
+    public List<Sap2000BuildFrameDistributedLoadDto> FrameDistributedLoads { get; init; } = [];
+
+    [JsonPropertyName("frame_point_loads")]
+    public List<Sap2000BuildFramePointLoadDto> FramePointLoads { get; init; } = [];
+
+    [JsonPropertyName("area_uniform_loads")]
+    public List<Sap2000BuildAreaUniformLoadDto> AreaUniformLoads { get; init; } = [];
+
     [JsonPropertyName("mass_sources")]
     public List<Sap2000MassSourceDto> MassSources { get; init; } = [];
 
@@ -2091,4 +2100,91 @@ public sealed record Sap2000TableQueryResponse
 
     [JsonPropertyName("status")]
     public required string Status { get; init; }
+}
+
+public sealed record Sap2000BuildFrameDistributedLoadDto
+{
+    [JsonPropertyName("frame_name")]
+    public required string FrameName { get; init; }
+
+    [JsonPropertyName("load_pattern")]
+    public required string LoadPattern { get; init; }
+
+    [JsonPropertyName("load_type_code")]
+    public int LoadTypeCode { get; init; } = 1;
+
+    [JsonPropertyName("dir_code")]
+    public int DirCode { get; init; } = 6;
+
+    [JsonPropertyName("dist1")]
+    public double Dist1 { get; init; } = 0.0;
+
+    [JsonPropertyName("dist2")]
+    public double Dist2 { get; init; } = 1.0;
+
+    [JsonPropertyName("val1_n_per_m")]
+    public double Val1NPerM { get; init; }
+
+    [JsonPropertyName("val2_n_per_m")]
+    public double Val2NPerM { get; init; }
+
+    [JsonPropertyName("coord_sys")]
+    public string CoordSys { get; init; } = "Global";
+
+    [JsonPropertyName("is_rel_dist")]
+    public bool IsRelDist { get; init; } = true;
+
+    [JsonPropertyName("replace")]
+    public bool Replace { get; init; } = false;
+}
+
+public sealed record Sap2000BuildFramePointLoadDto
+{
+    [JsonPropertyName("frame_name")]
+    public required string FrameName { get; init; }
+
+    [JsonPropertyName("load_pattern")]
+    public required string LoadPattern { get; init; }
+
+    [JsonPropertyName("load_type_code")]
+    public int LoadTypeCode { get; init; } = 1;
+
+    [JsonPropertyName("dir_code")]
+    public int DirCode { get; init; } = 6;
+
+    [JsonPropertyName("dist")]
+    public double Dist { get; init; } = 0.5;
+
+    [JsonPropertyName("val_n")]
+    public double ValN { get; init; }
+
+    [JsonPropertyName("coord_sys")]
+    public string CoordSys { get; init; } = "Global";
+
+    [JsonPropertyName("is_rel_dist")]
+    public bool IsRelDist { get; init; } = true;
+
+    [JsonPropertyName("replace")]
+    public bool Replace { get; init; } = false;
+}
+
+public sealed record Sap2000BuildAreaUniformLoadDto
+{
+    [JsonPropertyName("area_name")]
+    public required string AreaName { get; init; }
+
+    [JsonPropertyName("load_pattern")]
+    public required string LoadPattern { get; init; }
+
+    [JsonPropertyName("value_n_per_m2")]
+    public double ValueNPerM2 { get; init; }
+
+    [JsonPropertyName("dir_code")]
+    public int DirCode { get; init; } = 6;
+
+    [JsonPropertyName("coord_sys")]
+    public string CoordSys { get; init; } = "Global";
+
+    [JsonPropertyName("replace")]
+    public bool Replace { get; init; } = false;
 }

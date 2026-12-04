@@ -556,6 +556,7 @@ public static class Sap2000ModelBuilder
         var frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel)
             ?? throw new InvalidOperationException("cSapModel.FrameObj returned null.");
         var frameType = binding.FrameObjInterface;
+        var frameNameMap = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var fr in spec.Frames)
         {
             var p1 = jointNameMap.TryGetValue(fr.Point1, out var mp1) ? mp1 : fr.Point1;
@@ -572,6 +573,7 @@ public static class Sap2000ModelBuilder
                     $"FrameObj.AddByPoint failed for frame '{fr.Name}' (p1='{p1}', p2='{p2}', sec='{fr.SectionName}'): {ex.Message}");
             }
             var actualName = args[2] as string ?? fr.Name;
+            frameNameMap[fr.Name] = actualName;
             if (spec.SuppressAutomaticElementMass)
                 RemoveElementInertia(frameType, frameObj, actualName, 8);
             if (fr.ReleaseI.Any(r => r) || fr.ReleaseJ.Any(r => r))
@@ -591,12 +593,14 @@ public static class Sap2000ModelBuilder
         var areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel)
             ?? throw new InvalidOperationException("cSapModel.AreaObj returned null.");
         var areaType = binding.AreaObjInterface;
+        var areaNameMap = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var ar in spec.Areas)
         {
             var pts = ar.PointNames.Select(pn => jointNameMap.TryGetValue(pn, out var mpn) ? mpn : pn).ToArray();
             var args = new object?[] { pts.Length, pts, ar.Name, ar.PropertyName, ar.Name };
             Sap2000AssemblyLoader.InvokeIntReturn(areaType, areaObj, "AddByPoint", args);
             var actualName = args[2] as string ?? ar.Name;
+            areaNameMap[ar.Name] = actualName;
             if (spec.SuppressAutomaticElementMass)
                 RemoveElementInertia(areaType, areaObj, actualName, 10);
             if (ar.LocalAxisAngleDeg != 0.0)
@@ -778,6 +782,62 @@ public static class Sap2000ModelBuilder
             var mappedJn = jointNameMap.TryGetValue(nf.JointName, out var mjn) ? mjn : nf.JointName;
             var fvec = new double[] { nf.FxN, nf.FyN, nf.FzN, 0.0, 0.0, 0.0 };
             Sap2000AssemblyLoader.InvokeIntReturn(pointType, pointObj, "SetLoadForce", mappedJn, nf.LoadPattern, fvec, false, "Global", itemTypeObject);
+        }
+
+        foreach (var fl in spec.FrameDistributedLoads)
+        {
+            var mappedFn = frameNameMap.TryGetValue(fl.FrameName, out var mfn) ? mfn : fl.FrameName;
+            Sap2000AssemblyLoader.InvokeIntReturn(
+                frameType,
+                frameObj,
+                "SetLoadDistributed",
+                mappedFn,
+                fl.LoadPattern,
+                fl.LoadTypeCode,
+                fl.DirCode,
+                fl.Dist1,
+                fl.Dist2,
+                fl.Val1NPerM,
+                fl.Val2NPerM,
+                fl.CoordSys,
+                fl.IsRelDist,
+                fl.Replace,
+                itemTypeObject);
+        }
+
+        foreach (var fp in spec.FramePointLoads)
+        {
+            var mappedFn = frameNameMap.TryGetValue(fp.FrameName, out var mfn) ? mfn : fp.FrameName;
+            Sap2000AssemblyLoader.InvokeIntReturn(
+                frameType,
+                frameObj,
+                "SetLoadPoint",
+                mappedFn,
+                fp.LoadPattern,
+                fp.LoadTypeCode,
+                fp.DirCode,
+                fp.Dist,
+                fp.ValN,
+                fp.CoordSys,
+                fp.IsRelDist,
+                fp.Replace,
+                itemTypeObject);
+        }
+
+        foreach (var al in spec.AreaUniformLoads)
+        {
+            var mappedAn = areaNameMap.TryGetValue(al.AreaName, out var man) ? man : al.AreaName;
+            Sap2000AssemblyLoader.InvokeIntReturn(
+                areaType,
+                areaObj,
+                "SetLoadUniform",
+                mappedAn,
+                al.LoadPattern,
+                al.ValueNPerM2,
+                al.DirCode,
+                al.Replace,
+                al.CoordSys,
+                itemTypeObject);
         }
 
         // Mass Source
