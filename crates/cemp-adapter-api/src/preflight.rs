@@ -295,19 +295,9 @@ pub fn evaluate_task_preflight(req: &TaskPreflightRequest) -> TaskPreflightRepor
     }
 
     let token_id = compute_token_id(req);
-    let has_hard_block = blockers.iter().any(|b| {
-        matches!(
-            b,
-            BlockerReasonCode::StaleSourceRevision
-                | BlockerReasonCode::HostNotInstalled
-                | BlockerReasonCode::UnavailableSapTier
-        )
-    });
 
     let status = if blockers.is_empty() {
         "ready".to_string()
-    } else if !req.covered_items.is_empty() && !has_hard_block {
-        "partial_needs_input".to_string()
     } else if !req.covered_items.is_empty() {
         "partial_needs_input".to_string()
     } else {

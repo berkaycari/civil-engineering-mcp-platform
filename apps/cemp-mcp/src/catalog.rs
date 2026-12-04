@@ -343,7 +343,13 @@ fn tokenize_query(query: Option<&str>) -> Vec<String> {
 }
 
 fn contains_token(haystack_lower: &str, token: &str) -> bool {
-    haystack_lower.contains(token)
+    if haystack_lower.contains(token) {
+        return true;
+    }
+    match token {
+        "foundation" => haystack_lower.contains("temel") || haystack_lower.contains("baseline"),
+        _ => false,
+    }
 }
 
 fn score_tool_and_ops(
