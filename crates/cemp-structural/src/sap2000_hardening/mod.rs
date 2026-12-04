@@ -9,8 +9,10 @@ pub mod h0_inventory;
 pub mod h1_session;
 pub mod h2_files_revisions;
 pub mod h3_table_queries;
+pub mod h4_preserving_edit;
 
 pub use h0_inventory::*;
 pub use h1_session::*;
 pub use h2_files_revisions::*;
 pub use h3_table_queries::*;
+pub use h4_preserving_edit::*;
