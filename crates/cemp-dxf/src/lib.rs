@@ -20,6 +20,7 @@ pub mod analysis;
 pub mod cad_model;
 pub mod civil2d;
 pub mod coverage;
+pub mod drawing_intent;
 pub mod error;
 pub mod mutation;
 pub mod query;
@@ -77,6 +78,12 @@ pub use civil2d::{
 pub use coverage::{
     analyze_dxf_read_coverage, DxfCoverageBucket, DxfCoverageStatus, DxfMissingAssetDiagnostic,
     DxfNestedOccurrence, DxfReadCoverageReport, DxfXrefDependencyStatus,
+};
+pub use drawing_intent::{
+    apply_isolated_drawing_revision, execute_checked_drawing_deliverable,
+    preview_isolated_drawing_revision, validate_drawing_intent_inputs,
+    CheckedDrawingDeliverableReport, DrawingDeliverableIntent, DrawingIntentPreflight,
+    IsolatedRevisionApplyReport, IsolatedRevisionPreview, MissingDrawingInputItem,
 };
 pub use error::{DxfError, UnsupportedEntityWarning};
 pub use mutation::{
