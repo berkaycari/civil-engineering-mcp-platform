@@ -24,6 +24,8 @@ pub const CAP_SAP2000_ANALYSIS_RECONCILE: &str = "cemp.sap2000.analysis.reconcil
 pub const CAP_SAP2000_RESULTS_PREVIEW: &str = "cemp.sap2000.results.preview.v1";
 pub const CAP_SAP2000_RESULTS_EXTRACT: &str = "cemp.sap2000.results.extract.v1";
 pub const CAP_SAP2000_MODEL_APPLY: &str = "cemp.sap2000.model.apply.v1";
+pub const CAP_SAP2000_TABLE_QUERY: &str = "cemp.sap2000.table.query.v1";
+pub const CAP_SAP2000_PRESERVING_EDIT_APPLY: &str = "cemp.sap2000.preserving_edit.apply.v1";
 
 pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
     vec![
@@ -127,6 +129,33 @@ pub fn sap2000_capabilities() -> Vec<CapabilityContract> {
             supports_preview: true,
             input_schema_id: "cemp.sap2000.model.apply.in.v1".to_string(),
             output_schema_id: "cemp.sap2000.model.apply.out.v1".to_string(),
+            idempotency: IdempotencyClassification::NonIdempotentMutation,
+            retry_policy: RetryClassification::NeverRetryAutomatically,
+            platform_constraints: Vec::new(),
+        },
+        CapabilityContract {
+            id: CAP_SAP2000_TABLE_QUERY.to_string(),
+            description: "Query SAP2000 model DatabaseTables through supervised worker IPC."
+                .to_string(),
+            required_permission: PermissionScope::ReadOnly,
+            requires_approval: false,
+            supports_preview: false,
+            input_schema_id: "cemp.sap2000.table.query.in.v1".to_string(),
+            output_schema_id: "cemp.sap2000.table.query.out.v1".to_string(),
+            idempotency: IdempotencyClassification::IdempotentReadOnly,
+            retry_policy: RetryClassification::SafeReadOnlyRetry,
+            platform_constraints: Vec::new(),
+        },
+        CapabilityContract {
+            id: CAP_SAP2000_PRESERVING_EDIT_APPLY.to_string(),
+            description:
+                "Apply preserving edits to an isolated SAP2000 .sdb clone with reopen readback."
+                    .to_string(),
+            required_permission: PermissionScope::MutationApply,
+            requires_approval: true,
+            supports_preview: true,
+            input_schema_id: "cemp.sap2000.preserving_edit.apply.in.v1".to_string(),
+            output_schema_id: "cemp.sap2000.preserving_edit.apply.out.v1".to_string(),
             idempotency: IdempotencyClassification::NonIdempotentMutation,
             retry_policy: RetryClassification::NeverRetryAutomatically,
             platform_constraints: Vec::new(),

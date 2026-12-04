@@ -23,6 +23,8 @@ public static class Sap2000ProtocolConstants
     public const string CapResultsExtract = "cemp.sap2000.results.extract.v1";
     public const string CapModelPreview = "cemp.sap2000.model.preview.v1";
     public const string CapModelApply = "cemp.sap2000.model.apply.v1";
+    public const string CapTableQuery = "cemp.sap2000.table.query.v1";
+    public const string CapPreservingEditApply = "cemp.sap2000.preserving_edit.apply.v1";
 
     public static readonly JsonSerializerOptions StrictJsonOptions = new()
     {
@@ -2187,4 +2189,148 @@ public sealed record Sap2000BuildAreaUniformLoadDto
 
     [JsonPropertyName("replace")]
     public bool Replace { get; init; } = false;
+}
+
+public sealed record Sap2000TableQueryIpcRequest
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("table_key")]
+    public required string TableKey { get; init; }
+
+    [JsonPropertyName("field_keys")]
+    public List<string> FieldKeys { get; init; } = [];
+
+    [JsonPropertyName("group_name")]
+    public string GroupName { get; init; } = "All";
+
+    [JsonPropertyName("unit_preset")]
+    public string UnitPreset { get; init; } = "kn_meter_c";
+
+    [JsonPropertyName("offset")]
+    public int Offset { get; init; } = 0;
+
+    [JsonPropertyName("limit")]
+    public int Limit { get; init; } = 100;
+
+    [JsonPropertyName("csv_output_path")]
+    public string? CsvOutputPath { get; init; }
+}
+
+public sealed record Sap2000TableQueryIpcResponse
+{
+    [JsonPropertyName("model_file")]
+    public required string ModelFile { get; init; }
+
+    [JsonPropertyName("sdb_sha256")]
+    public required string SdbSha256 { get; init; }
+
+    [JsonPropertyName("table_key")]
+    public required string TableKey { get; init; }
+
+    [JsonPropertyName("unit_preset")]
+    public required string UnitPreset { get; init; }
+
+    [JsonPropertyName("field_keys")]
+    public required List<string> FieldKeys { get; init; }
+
+    [JsonPropertyName("total_rows")]
+    public required int TotalRows { get; init; }
+
+    [JsonPropertyName("offset")]
+    public required int Offset { get; init; }
+
+    [JsonPropertyName("has_more")]
+    public required bool HasMore { get; init; }
+
+    [JsonPropertyName("rows")]
+    public required List<Dictionary<string, string>> Rows { get; init; }
+
+    [JsonPropertyName("csv_output_path")]
+    public string? CsvOutputPath { get; init; }
+
+    [JsonPropertyName("csv_sha256")]
+    public string? CsvSha256 { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("row_source")]
+    public required string RowSource { get; init; }
+
+    [JsonPropertyName("verification_level")]
+    public required string VerificationLevel { get; init; }
+}
+
+public sealed record Sap2000PreservingEditOpDto
+{
+    [JsonPropertyName("table_key")]
+    public required string TableKey { get; init; }
+
+    [JsonPropertyName("object_name")]
+    public required string ObjectName { get; init; }
+
+    [JsonPropertyName("field_key")]
+    public required string FieldKey { get; init; }
+
+    [JsonPropertyName("new_value")]
+    public required string NewValue { get; init; }
+}
+
+public sealed record Sap2000PreservingEditIpcRequest
+{
+    [JsonPropertyName("source_model_file")]
+    public required string SourceModelFile { get; init; }
+
+    [JsonPropertyName("target_model_file")]
+    public required string TargetModelFile { get; init; }
+
+    [JsonPropertyName("expected_source_sha256")]
+    public required string ExpectedSourceSha256 { get; init; }
+
+    [JsonPropertyName("unit_preset")]
+    public string UnitPreset { get; init; } = "kn_meter_c";
+
+    [JsonPropertyName("edits")]
+    public required List<Sap2000PreservingEditOpDto> Edits { get; init; }
+}
+
+public sealed record Sap2000PreservingEditIpcResponse
+{
+    [JsonPropertyName("source_model_file")]
+    public required string SourceModelFile { get; init; }
+
+    [JsonPropertyName("target_model_file")]
+    public required string TargetModelFile { get; init; }
+
+    [JsonPropertyName("source_sha256_before")]
+    public required string SourceSha256Before { get; init; }
+
+    [JsonPropertyName("source_sha256_after")]
+    public required string SourceSha256After { get; init; }
+
+    [JsonPropertyName("target_sha256_after")]
+    public required string TargetSha256After { get; init; }
+
+    [JsonPropertyName("source_preserved_unchanged")]
+    public required bool SourcePreservedUnchanged { get; init; }
+
+    [JsonPropertyName("applied_count")]
+    public required int AppliedCount { get; init; }
+
+    [JsonPropertyName("results_invalidated")]
+    public required bool ResultsInvalidated { get; init; }
+
+    [JsonPropertyName("readback_rows")]
+    public required List<Dictionary<string, string>> ReadbackRows { get; init; }
+
+    [JsonPropertyName("import_warnings")]
+    public required List<string> ImportWarnings { get; init; }
+
+    [JsonPropertyName("is_mock_data")]
+    public required bool IsMockData { get; init; }
+
+    [JsonPropertyName("verification_level")]
+    public required string VerificationLevel { get; init; }
 }

@@ -2337,7 +2337,13 @@ impl CempServer {
         &self,
         params: Parameters<workflows::Sap2000TableQueryParams>,
     ) -> Result<CallToolResult, McpError> {
-        match workflows::handle_sap2000_table_query(&params.0) {
+        match workflows::handle_sap2000_table_query_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(val) => Ok(CallToolResult::success(vec![Content::text(
                 serde_json::to_string_pretty(&val).unwrap_or_default(),
             )])),
@@ -2369,7 +2375,13 @@ impl CempServer {
         &self,
         params: Parameters<workflows::Sap2000EditApplyParams>,
     ) -> Result<CallToolResult, McpError> {
-        match workflows::handle_sap2000_edit_apply(&self.workspace, &params.0) {
+        match workflows::handle_sap2000_edit_apply_with_slot(
+            &self.workspace,
+            &self.sap2000_runtime,
+            &params.0,
+        )
+        .await
+        {
             Ok(val) => Ok(CallToolResult::success(vec![Content::text(
                 serde_json::to_string_pretty(&val).unwrap_or_default(),
             )])),

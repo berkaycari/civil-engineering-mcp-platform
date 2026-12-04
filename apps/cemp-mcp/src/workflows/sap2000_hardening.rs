@@ -1,6 +1,10 @@
 //! MCP workflow handlers exposing CSI SAP2000 hardening capabilities (`SAP-H0` .. `SAP-H12`)
 //! under `McpProfile::Sap2000`.
 
+use crate::workers::runtime::PersistentWorkerSlot;
+use crate::workers::sap2000::{CAP_SAP2000_PRESERVING_EDIT_APPLY, CAP_SAP2000_TABLE_QUERY};
+use crate::workflows::sap2000::run_sap2000_capability_ext;
+use cemp_adapter_api::PermissionScope;
 use cemp_project::manifest::resolve_safe_workspace_path;
 use cemp_project::security::SignedApprovalToken;
 use cemp_project::write_file_atomically;
@@ -33,6 +37,7 @@ use cemp_structural::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -314,6 +319,10 @@ pub struct Sap2000TableQueryParams {
     pub unit_preset: Option<Sap2000UnitPreset>,
     #[serde(default)]
     pub tolerance_length: Option<f64>,
+    #[serde(default)]
+    pub model_file: Option<String>,
+    #[serde(default)]
+    pub allow_mock_host: bool,
 }
 
 fn default_true() -> bool {
@@ -350,7 +359,53 @@ pub fn handle_sap2000_table_query(params: &Sap2000TableQueryParams) -> Result<Va
         },
         "query_response": query_result,
         "joint_coordinates_crosscheck": crosscheck,
+        "row_source": if params.raw_rows.is_empty() { "catalog_only" } else { "caller_supplied_fixture" },
     }))
+}
+
+/// Worker-backed SAP2000 table query entrypoint (`WF-04`).
+pub async fn handle_sap2000_table_query_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000TableQueryParams,
+) -> Result<Value, String> {
+    if let (Some(model_rel), Some(req)) =
+        (params.model_file.as_deref(), params.query_request.as_ref())
+    {
+        if params.raw_rows.is_empty() {
+            let safe_model = resolve_safe_workspace_path(workspace, model_rel)
+                .map_err(|e| format!("Invalid SAP2000 model_file '{model_rel}': {e}"))?;
+            let worker_res = run_sap2000_capability_ext(
+                workspace,
+                slot,
+                params.allow_mock_host,
+                CAP_SAP2000_TABLE_QUERY,
+                PermissionScope::ReadOnly,
+                false,
+                None,
+                60_000,
+                json!({
+                    "model_file": safe_model.to_string_lossy(),
+                    "table_key": req.table_key,
+                    "field_keys": req.selected_fields.clone().unwrap_or_default(),
+                    "group_name": req.group_name.clone().unwrap_or_else(|| "All".to_string()),
+                    "unit_preset": req.unit_preset,
+                    "offset": req.offset,
+                    "limit": req.page_size,
+                }),
+            )
+            .await?;
+
+            let catalog = build_sap2000_table_catalog();
+            return Ok(json!({
+                "catalog_count": catalog.len(),
+                "catalog": if params.list_catalog_only { Some(catalog) } else { None },
+                "worker_query_response": worker_res,
+                "row_source": worker_res.get("row_source").and_then(|v| v.as_str()).unwrap_or("worker_native"),
+            }));
+        }
+    }
+    handle_sap2000_table_query(params)
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +455,12 @@ pub struct Sap2000EditApplyParams {
     pub now_epoch_s: u64,
     #[serde(default)]
     pub import_logs: Vec<Sap2000TableImportLog>,
+    #[serde(default)]
+    pub source_sdb_file: Option<String>,
+    #[serde(default)]
+    pub target_sdb_file: Option<String>,
+    #[serde(default)]
+    pub allow_mock_host: bool,
 }
 
 pub fn handle_sap2000_edit_apply(
@@ -448,7 +509,92 @@ pub fn handle_sap2000_edit_apply(
     Ok(json!({
         "apply_result": apply_result,
         "edited_snapshot": edited_snapshot,
+        "evidence_source": "semantic_snapshot_fixture",
     }))
+}
+
+/// Worker-backed SAP2000 preserving clone edit + reopen readback (`WF-04`).
+pub async fn handle_sap2000_edit_apply_with_slot(
+    workspace: &Path,
+    slot: &PersistentWorkerSlot,
+    params: &Sap2000EditApplyParams,
+) -> Result<Value, String> {
+    let mut base = handle_sap2000_edit_apply(workspace, params)?;
+    if let (Some(src_rel), Some(dst_rel)) = (
+        params.source_sdb_file.as_deref(),
+        params.target_sdb_file.as_deref(),
+    ) {
+        let src_path = resolve_safe_workspace_path(workspace, src_rel)
+            .map_err(|e| format!("Invalid source_sdb_file '{src_rel}': {e}"))?;
+        let dst_path = resolve_safe_workspace_path(workspace, dst_rel)
+            .map_err(|e| format!("Invalid target_sdb_file '{dst_rel}': {e}"))?;
+        let src_bytes = std::fs::read(&src_path)
+            .map_err(|e| format!("Failed to read source .sdb '{}': {e}", src_path.display()))?;
+        let actual_src_sha = format!("{:x}", Sha256::digest(&src_bytes));
+        if !actual_src_sha.eq_ignore_ascii_case(&params.observed_source_sha256) {
+            return Err(format!(
+                "Stale source .sdb on disk: observed_source_sha256 '{}' != actual '{}'",
+                params.observed_source_sha256, actual_src_sha
+            ));
+        }
+
+        let mut worker_edits = Vec::new();
+        for op in &params.plan.operations {
+            match op {
+                cemp_structural::Sap2000PreservingEditOp::ReassignFrameSection {
+                    frame_name,
+                    new_section,
+                } => {
+                    worker_edits.push(json!({
+                        "table_key": "Frame Section Assignments",
+                        "object_name": frame_name,
+                        "field_key": "AnalSect",
+                        "new_value": new_section,
+                    }));
+                }
+                cemp_structural::Sap2000PreservingEditOp::TableRowEdit {
+                    table_key,
+                    primary_key,
+                    updated_fields,
+                } => {
+                    for (k, v) in updated_fields {
+                        worker_edits.push(json!({
+                            "table_key": table_key,
+                            "object_name": primary_key,
+                            "field_key": k,
+                            "new_value": v,
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let worker_res = run_sap2000_capability_ext(
+            workspace,
+            slot,
+            params.allow_mock_host,
+            CAP_SAP2000_PRESERVING_EDIT_APPLY,
+            PermissionScope::MutationApply,
+            true,
+            Some(params.approval_token.clone()),
+            120_000,
+            json!({
+                "source_model_file": src_path.to_string_lossy(),
+                "target_model_file": dst_path.to_string_lossy(),
+                "expected_source_sha256": actual_src_sha,
+                "unit_preset": Sap2000UnitPreset::KnMeterC,
+                "edits": worker_edits,
+            }),
+        )
+        .await?;
+
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert("worker_edit_result".to_string(), worker_res);
+            obj.insert("evidence_source".to_string(), json!("worker_clone_reopen"));
+        }
+    }
+    Ok(base)
 }
 
 // ---------------------------------------------------------------------------

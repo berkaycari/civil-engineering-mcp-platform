@@ -27,7 +27,8 @@ public static class Program
         TestIssue1And5InspectParityAndLogParser();
         TestIssue2CompactSummaryAndRawDiskOffload();
         TestRectangular6x6mmSectionContractAndLiveRoundtrip();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 16 tests passed.");
+        TestWf04WorkerTableQueryAndPreservingEdit();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 17 tests passed.");
         return 0;
     }
 
@@ -709,6 +710,59 @@ public static class Program
             var genRead = inspectResp.ModelSnapshot!.FrameSections.First(s => s.Name == "S4x8_GEN");
             Assert(genRead.PropType == "General", $"Expected PropType=General, got {genRead.PropType}");
             Assert(Math.Abs(genRead.Area - 3.2e-5) < 1e-9, $"Expected General Area=3.2e-5 m^2, got {genRead.Area}");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestWf04WorkerTableQueryAndPreservingEdit()
+    {
+        var mock = new MockSap2000Session();
+        var tempDir = Path.Combine(Path.GetTempPath(), $"cemp_wf04_cs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var srcSdb = Path.Combine(tempDir, "baseline.sdb");
+            var dstSdb = Path.Combine(tempDir, "edited_clone.sdb");
+            var csvPath = Path.Combine(tempDir, "frames.csv");
+            File.WriteAllText(srcSdb, "; SAP2000 baseline fixture\n");
+            var srcSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(srcSdb))).ToLowerInvariant();
+
+            var q = mock.QueryTable(new Sap2000TableQueryIpcRequest
+            {
+                ModelFile = srcSdb,
+                TableKey = "Frame Section Assignments",
+                CsvOutputPath = csvPath,
+            });
+            Assert(q.TotalRows == 3 && q.RowSource == "worker_mock" && q.CsvSha256 is not null, "Table query failed.");
+
+            var editResp = mock.ApplyPreservingEdit(new Sap2000PreservingEditIpcRequest
+            {
+                SourceModelFile = srcSdb,
+                TargetModelFile = dstSdb,
+                ExpectedSourceSha256 = srcSha,
+                Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C50X50" }],
+            });
+            Assert(editResp.SourcePreservedUnchanged && editResp.AppliedCount == 1 && editResp.ResultsInvalidated, "Preserving edit failed.");
+
+            var readback = mock.QueryTable(new Sap2000TableQueryIpcRequest { ModelFile = dstSdb, TableKey = "Frame Section Assignments" });
+            Assert(readback.Rows.First(r => r["Frame"] == "C1")["AnalSect"] == "C50X50", "Second readback did not persist C50X50.");
+
+            var staleThrew = false;
+            try
+            {
+                mock.ApplyPreservingEdit(new Sap2000PreservingEditIpcRequest
+                {
+                    SourceModelFile = srcSdb,
+                    TargetModelFile = Path.Combine(tempDir, "stale.sdb"),
+                    ExpectedSourceSha256 = new string('f', 64),
+                    Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C60X60" }],
+                });
+            }
+            catch (Sap2000BlockedException ex) { staleThrew = ex.ErrorCode == "SAP2000_STALE_SOURCE"; }
+            Assert(staleThrew, "Expected SAP2000_STALE_SOURCE rejection.");
         }
         finally
         {

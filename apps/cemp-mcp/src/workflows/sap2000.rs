@@ -290,7 +290,7 @@ async fn run_sap2000_capability(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_sap2000_capability_ext(
+pub(crate) async fn run_sap2000_capability_ext(
     workspace: &Path,
     slot: &PersistentWorkerSlot,
     allow_mock_host: bool,
