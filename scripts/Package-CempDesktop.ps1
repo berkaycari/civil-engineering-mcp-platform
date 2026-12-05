@@ -6,7 +6,9 @@ param(
     [switch]$IncludeReleaseTest,
     [string]$SignThumbprint = $env:CEMP_CODESIGN_THUMBPRINT,
     [string]$SignPfxPath = $env:CEMP_CODESIGN_PFX_PATH,
-    [string]$SignPfxPassword = $env:CEMP_CODESIGN_PFX_PASSWORD,
+    [SecureString]$SignPfxPassword = $(if (-not [string]::IsNullOrEmpty($env:CEMP_CODESIGN_PFX_PASSWORD)) {
+        ConvertTo-SecureString -String $env:CEMP_CODESIGN_PFX_PASSWORD -AsPlainText -Force
+    }),
     [string]$TimestampUrl = $(if ($env:CEMP_CODESIGN_TIMESTAMP_URL) { $env:CEMP_CODESIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
     [switch]$RequireAuthenticode
 )
@@ -32,23 +34,28 @@ function Invoke-AuthenticodeSign {
         [string[]]$Files,
         [string]$Thumbprint,
         [string]$PfxPath,
-        [string]$PfxPassword,
+        [SecureString]$PfxPassword,
         [string]$TsaUrl
     )
     foreach ($f in $Files) {
         if (-not (Test-Path $f)) { continue }
-        $args = @("sign", "/fd", "SHA256", "/tr", $TsaUrl, "/td", "SHA256")
+        $signArgs = @("sign", "/fd", "SHA256", "/tr", $TsaUrl, "/td", "SHA256")
         if (-not [string]::IsNullOrWhiteSpace($Thumbprint)) {
-            $args += @("/sha1", $Thumbprint)
+            $signArgs += @("/sha1", $Thumbprint)
         } elseif (-not [string]::IsNullOrWhiteSpace($PfxPath)) {
-            $args += @("/f", $PfxPath)
-            if (-not [string]::IsNullOrWhiteSpace($PfxPassword)) {
-                $args += @("/p", $PfxPassword)
+            $signArgs += @("/f", $PfxPath)
+            if ($null -ne $PfxPassword -and $PfxPassword.Length -gt 0) {
+                # SignTool's /p option requires a plaintext process argument.
+                $signArgs += @("/p", [PSCredential]::new("signing", $PfxPassword).GetNetworkCredential().Password)
             }
         }
-        $args += $f
-        & $SignToolExe @args
-        if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
+        $signArgs += $f
+        try {
+            & $SignToolExe @signArgs
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
+        } finally {
+            $signArgs = $null
+        }
         $sig = Get-AuthenticodeSignature -FilePath $f
         if ($sig.Status -ne "Valid") {
             throw "Authenticode signature verification failed for ${f}: $($sig.Status) ($($sig.StatusMessage))"
