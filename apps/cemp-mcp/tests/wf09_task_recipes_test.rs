@@ -302,7 +302,18 @@ async fn wf09_all_five_recipes_execute_explain_repeat_and_reharvest_on_new_revis
     .expect("dwg_to_sap_building_frame completed");
     assert_eq!(built_frame.status, "completed");
     assert_eq!(built_frame.payload["sap2000_build"]["status"], "APPLIED");
+    assert!(
+        !built_frame.handover.artifacts_produced[0].verified_on_reopen,
+        "Mock DWG-to-SAP run must NOT report verified_on_reopen=true"
+    );
     assert!(ws.join("m11/extended_model.json").exists());
+    assert!(
+        cmp.handover
+            .broken_links
+            .iter()
+            .any(|l| l == "sap2000_analysis_results"),
+        "Revision 2 geometry change must invalidate downstream SAP2000 analysis results"
+    );
 
     // 5. Recipe: existing_sdb_table_update against baseline.sdb
     let src_rel = "models/baseline.sdb";

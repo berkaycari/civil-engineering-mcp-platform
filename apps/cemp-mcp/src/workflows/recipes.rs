@@ -312,6 +312,19 @@ pub fn execute_new_2d_structural_sheet_recipe(
     })
 }
 
+fn probe_sap2000_preflight_ready(
+    workspace: &Path,
+    allow_mock_host: bool,
+) -> (bool, bool, &'static str) {
+    if allow_mock_host {
+        return (true, true, "sap2000_mock_worker");
+    }
+    let sys = crate::tools::detect_system_info(&crate::tools::SystemEnvironment, workspace);
+    let worker_ok = crate::workers::sap2000::locate_sap2000_worker_exe().is_some();
+    let ready = sys.sap2000_installed && worker_ok;
+    (ready, ready, "sap2000_worker")
+}
+
 /// Recipe 3: Existing SAP2000 Model Table Query & Preserving Edit (`existing_sdb_table_update`).
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_existing_sdb_table_update_recipe(
@@ -330,6 +343,9 @@ pub async fn execute_existing_sdb_table_update_recipe(
         .map_err(|e| format!("Invalid source_sdb_rel '{source_sdb_rel}': {e}"))?;
     let source_sha = file_sha256(&abs_src)?;
 
+    let (host_installed, sap_tier_available, host_runtime) =
+        probe_sap2000_preflight_ready(workspace, allow_mock_host);
+
     let preflight = evaluate_task_preflight(&TaskPreflightRequest {
         workflow_kind: "existing_sdb_table_update".to_string(),
         source_path: source_sdb_rel.to_string(),
@@ -339,10 +355,10 @@ pub async fn execute_existing_sdb_table_update_recipe(
             "Query '{table_key}' and apply preserving edit to '{target_sdb_rel}'"
         ),
         write_scope: true,
-        host_runtime: "sap2000_worker".to_string(),
-        host_installed: true,
+        host_runtime: host_runtime.to_string(),
+        host_installed,
         sap_tier: Some("Ultimate".to_string()),
-        sap_tier_available: true,
+        sap_tier_available,
         declared_units: Some(format!("{:?}", snapshot_before.unit_preset)),
         missing_xrefs: vec![],
         unsupported_objects: vec![],
@@ -452,12 +468,25 @@ pub async fn execute_existing_sdb_table_update_recipe(
     };
     let (reharvested_from_stale, repeat_execution_effect) =
         evaluate_repeat_status(prior, &source_sha, None);
+    let worker_res = edit_apply.get("worker_edit_result");
     let edit_verified = !allow_mock_host
-        && edit_apply
-            .get("worker_edit_result")
+        && worker_res
             .and_then(|r| r.get("source_preserved_unchanged"))
             .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+            .unwrap_or(false)
+        && worker_res
+            .and_then(|r| r.get("is_mock_data"))
+            .and_then(|v| v.as_bool())
+            == Some(false)
+        && worker_res
+            .and_then(|r| r.get("applied_count"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            > 0
+        && worker_res
+            .and_then(|r| r.get("readback_rows"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|rows| !rows.is_empty());
 
     Ok(RecipeExecutionReport {
         schema_version: "cemp.wf09.recipe_report.v1".to_string(),
@@ -513,6 +542,9 @@ pub async fn execute_dwg_to_sap_building_frame_recipe(
         .map(|q| q.field.clone())
         .collect();
 
+    let (host_installed, sap_tier_available, host_runtime) =
+        probe_sap2000_preflight_ready(workspace, allow_mock_host);
+
     let preflight = evaluate_task_preflight(&TaskPreflightRequest {
         workflow_kind: "dwg_to_sap_building_frame".to_string(),
         source_path: source_dxf_rel.to_string(),
@@ -520,10 +552,10 @@ pub async fn execute_dwg_to_sap_building_frame_recipe(
         model_revision: None,
         intended_outcome: format!("Build checked SAP2000 building frame at '{output_sdb_rel}'"),
         write_scope: true,
-        host_runtime: "sap2000_worker".to_string(),
-        host_installed: true,
+        host_runtime: host_runtime.to_string(),
+        host_installed,
         sap_tier: Some("Ultimate".to_string()),
-        sap_tier_available: true,
+        sap_tier_available,
         declared_units: inputs
             .unit_override
             .clone()
@@ -583,8 +615,21 @@ pub async fn execute_dwg_to_sap_building_frame_recipe(
 
     let abs_sdb = resolve_safe_workspace_path(workspace, output_sdb_rel)
         .map_err(|e| format!("Invalid output_sdb_rel '{output_sdb_rel}': {e}"))?;
+    let build_readback_ok = result
+        .get("sap2000_build")
+        .and_then(|b| b.get("readback_status"))
+        .and_then(|v| v.as_str())
+        == Some("VERIFIED_MATCH");
+    let build_is_mock = result
+        .get("sap2000_build")
+        .and_then(|b| b.get("is_mock_data"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(allow_mock_host);
     let (sdb_sha, verified_on_reopen) = if abs_sdb.exists() {
-        (file_sha256(&abs_sdb)?, !allow_mock_host)
+        (
+            file_sha256(&abs_sdb)?,
+            !allow_mock_host && !build_is_mock && build_readback_ok,
+        )
     } else if allow_mock_host {
         let fallback = resolve_safe_workspace_path(workspace, "m11/extended_model.json")
             .ok()
