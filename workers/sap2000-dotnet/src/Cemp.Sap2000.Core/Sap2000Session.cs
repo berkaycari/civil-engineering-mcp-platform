@@ -1173,27 +1173,137 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetPresentUnits", unitsVal);
                     Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetModelIsLocked", false);
 
+                    var pointObj = binding.SapModelInterface.GetProperty("PointObj")?.GetValue(sapModel);
                     var frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
                     var areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
+                    var dbTables = binding.SapModelInterface.GetProperty("DatabaseTables")?.GetValue(sapModel);
+                    var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
                     int count = 0;
+
+                    var tableBatches = new Dictionary<string, List<Sap2000PreservingEditOpDto>>(StringComparer.Ordinal);
                     foreach (var edit in request.Edits)
                     {
                         if (edit.TableKey == "Frame Section Assignments" && edit.FieldKey == "AnalSect" && frameObj is not null)
                         {
-                            var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
                             Sap2000AssemblyLoader.InvokeIntReturn(binding.FrameObjInterface, frameObj, "SetSection", edit.ObjectName, edit.NewValue, itemType);
                             count++;
                         }
                         else if (edit.TableKey == "Area Section Assignments" && edit.FieldKey == "Section" && areaObj is not null)
                         {
-                            var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
                             Sap2000AssemblyLoader.InvokeIntReturn(binding.AreaObjInterface, areaObj, "SetProperty", edit.ObjectName, edit.NewValue, itemType);
                             count++;
+                        }
+                        else if (edit.TableKey == "Group Assignments" && (edit.FieldKey == "GroupName" || edit.FieldKey == "ReplaceGroup"))
+                        {
+                            var parts = edit.ObjectName.Split(':', 2);
+                            var kind = parts.Length == 2 ? parts[0].Trim() : "Frame";
+                            var name = parts.Length == 2 ? parts[1].Trim() : edit.ObjectName;
+                            var remove = false;
+                            if (kind.Equals("Joint", StringComparison.OrdinalIgnoreCase) && pointObj is not null)
+                            {
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.PointObjInterface, pointObj, "SetGroupAssign", name, edit.NewValue, remove, itemType);
+                            }
+                            else if (kind.Equals("Area", StringComparison.OrdinalIgnoreCase) && areaObj is not null)
+                            {
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.AreaObjInterface, areaObj, "SetGroupAssign", name, edit.NewValue, remove, itemType);
+                            }
+                            else if (frameObj is not null)
+                            {
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.FrameObjInterface, frameObj, "SetGroupAssign", name, edit.NewValue, remove, itemType);
+                            }
+                            else
+                            {
+                                throw new Sap2000BlockedException("SAP2000_EDIT_UNSUPPORTED", $"Unsupported group target '{edit.ObjectName}'.");
+                            }
+                            count++;
+                        }
+                        else if (edit.TableKey == "Object Rename" && edit.FieldKey == "NewName")
+                        {
+                            var parts = edit.ObjectName.Split(':', 2);
+                            var kind = parts.Length == 2 ? parts[0].Trim() : "Frame";
+                            var oldName = parts.Length == 2 ? parts[1].Trim() : edit.ObjectName;
+                            if (kind.Equals("Joint", StringComparison.OrdinalIgnoreCase) && pointObj is not null)
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.PointObjInterface, pointObj, "ChangeName", oldName, edit.NewValue);
+                            else if (kind.Equals("Area", StringComparison.OrdinalIgnoreCase) && areaObj is not null)
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.AreaObjInterface, areaObj, "ChangeName", oldName, edit.NewValue);
+                            else if (frameObj is not null)
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.FrameObjInterface, frameObj, "ChangeName", oldName, edit.NewValue);
+                            else
+                                throw new Sap2000BlockedException("SAP2000_EDIT_UNSUPPORTED", $"Unsupported rename target '{edit.ObjectName}'.");
+                            count++;
+                        }
+                        else if (edit.TableKey == "Object Delete" && edit.FieldKey == "Delete")
+                        {
+                            var parts = edit.ObjectName.Split(':', 2);
+                            var kind = parts.Length == 2 ? parts[0].Trim() : "Frame";
+                            var objName = parts.Length == 2 ? parts[1].Trim() : edit.ObjectName;
+                            if (kind.Equals("Joint", StringComparison.OrdinalIgnoreCase) && pointObj is not null)
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.PointObjInterface, pointObj, "DeleteSpecialPoint", objName, itemType);
+                            else if (kind.Equals("Area", StringComparison.OrdinalIgnoreCase) && areaObj is not null)
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.AreaObjInterface, areaObj, "Delete", objName, itemType);
+                            else if (frameObj is not null)
+                                Sap2000AssemblyLoader.InvokeIntReturn(binding.FrameObjInterface, frameObj, "Delete", objName, itemType);
+                            else
+                                throw new Sap2000BlockedException("SAP2000_EDIT_UNSUPPORTED", $"Unsupported delete target '{edit.ObjectName}'.");
+                            count++;
+                        }
+                        else if (dbTables is not null && IsPreservingTableSupported(edit.TableKey))
+                        {
+                            if (!tableBatches.TryGetValue(edit.TableKey, out var list))
+                            {
+                                list = new List<Sap2000PreservingEditOpDto>();
+                                tableBatches[edit.TableKey] = list;
+                            }
+                            list.Add(edit);
                         }
                         else
                         {
                             throw new Sap2000BlockedException("SAP2000_EDIT_UNSUPPORTED", $"Unsupported preserving edit target '{edit.TableKey}.{edit.FieldKey}'.");
                         }
+                    }
+
+                    foreach (var batch in tableBatches)
+                    {
+                        var editTableArgs = new object?[]
+                        {
+                            batch.Key,
+                            0,
+                            Array.Empty<string>(),
+                            0,
+                            Array.Empty<string>(),
+                        };
+                        var getRc = Sap2000AssemblyLoader.InvokeMethod(binding.DatabaseTablesInterface, dbTables!, "GetTableForEditingArray", editTableArgs);
+                        if (getRc is not int rcGet || rcGet != 0)
+                        {
+                            throw new Sap2000BlockedException("SAP2000_TABLE_UNAVAILABLE", $"GetTableForEditingArray('{batch.Key}') returned {getRc}.");
+                        }
+                        var fields = editTableArgs[2] as string[] ?? [];
+                        var numRecords = editTableArgs[3] is int nRec ? nRec : 0;
+                        var tableData = editTableArgs[4] as string[] ?? [];
+                        if (fields.Length == 0 || numRecords == 0)
+                        {
+                            throw new Sap2000BlockedException("SAP2000_TABLE_EMPTY", $"Table '{batch.Key}' has no editable rows.");
+                        }
+                        foreach (var edit in batch.Value)
+                        {
+                            var colIdx = Array.FindIndex(fields, f => string.Equals(f, edit.FieldKey, StringComparison.OrdinalIgnoreCase));
+                            if (colIdx < 0)
+                                throw new Sap2000BlockedException("SAP2000_FIELD_NOT_FOUND", $"Field '{edit.FieldKey}' not found in '{batch.Key}'.");
+                            var targetRow = FindTableRowIndex(fields, numRecords, tableData, edit.ObjectName);
+                            if (targetRow < 0)
+                                throw new Sap2000BlockedException("SAP2000_OBJECT_NOT_FOUND", $"Object '{edit.ObjectName}' not found in '{batch.Key}'.");
+                            tableData[targetRow * fields.Length + colIdx] = edit.NewValue;
+                            count++;
+                        }
+                        var setArgs = new object?[] { batch.Key, 0, fields, numRecords, tableData };
+                        Sap2000AssemblyLoader.InvokeIntReturn(binding.DatabaseTablesInterface, dbTables!, "SetTableForEditingArray", setArgs);
+                    }
+                    if (tableBatches.Count > 0)
+                    {
+                        var applyArgs = new object?[] { true, 0, 0, 0, 0, "" };
+                        var applyRet = Sap2000AssemblyLoader.InvokeMethod(binding.DatabaseTablesInterface, dbTables!, "ApplyEditedTables", applyArgs);
+                        if (applyRet is not int rcApply || rcApply != 0)
+                            throw new Sap2000BlockedException("SAP2000_APPLY_TABLES_FAILED", $"ApplyEditedTables returned {applyRet}.");
                     }
 
                     var nonNullFile = fileObj ?? throw new InvalidOperationException("cSapModel.File returned null.");
@@ -1202,16 +1312,23 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 })
                 : throw new PlatformNotSupportedException());
 
-            // Reopen staged working copy in a fresh pass BEFORE promoting to destination.
-            var firstTable = request.Edits.FirstOrDefault()?.TableKey ?? "Frame Section Assignments";
-            var readback = QueryTable(new Sap2000TableQueryIpcRequest
+            // Reopen staged working copy in a fresh pass for all touched readable tables BEFORE promoting to destination.
+            var readbackTables = CollectQueryableReadbackTables(request.Edits);
+            var mergedReadbackRows = new List<Dictionary<string, string>>();
+            var verifiedTables = new List<string>();
+            foreach (var tbl in readbackTables)
             {
-                ModelFile = stagePath,
-                TableKey = firstTable,
-                UnitPreset = request.UnitPreset,
-                Offset = 0,
-                Limit = 500,
-            });
+                var readback = QueryTable(new Sap2000TableQueryIpcRequest
+                {
+                    ModelFile = stagePath,
+                    TableKey = tbl,
+                    UnitPreset = request.UnitPreset,
+                    Offset = 0,
+                    Limit = 500,
+                });
+                mergedReadbackRows.AddRange(readback.Rows);
+                verifiedTables.Add(tbl);
+            }
             if (applied != request.Edits.Count)
             {
                 throw new Sap2000BlockedException("SAP2000_EDIT_INCOMPLETE", $"Applied {applied} of {request.Edits.Count} requested edits.");
@@ -1232,8 +1349,11 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 SourcePreservedUnchanged = string.Equals(shaBefore, shaAfterSource, StringComparison.OrdinalIgnoreCase),
                 StagedWorkingCopyUsed = true,
                 AppliedCount = applied,
+                RequestedCount = request.Edits.Count,
+                RejectedCount = 0,
+                ReopenedTablesVerified = verifiedTables,
                 ResultsInvalidated = true,
-                ReadbackRows = readback.Rows,
+                ReadbackRows = mergedReadbackRows,
                 ImportWarnings = [],
                 IsMockData = false,
                 VerificationLevel = "WorkflowVerified",
@@ -1246,6 +1366,71 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 try { File.Delete(stagePath); } catch { /* best-effort stage cleanup */ }
             }
         }
+    }
+
+    internal static bool IsPreservingTableSupported(string tableKey) => tableKey is
+        "Joint Coordinates"
+        or "Joint Restraint Assignments"
+        or "Frame Section Assignments"
+        or "Frame Releases And Partial Fixity"
+        or "Area Section Assignments"
+        or "Joint Loads - Force"
+        or "Frame Loads - Distributed"
+        or "Area Loads - Uniform"
+        or "Group Assignments"
+        or "Load Pattern Definitions"
+        or "Load Case Definitions"
+        or "Combination Definitions";
+
+    internal static List<string> CollectQueryableReadbackTables(IReadOnlyList<Sap2000PreservingEditOpDto> edits)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<string>();
+        foreach (var edit in edits)
+        {
+            var mapped = edit.TableKey switch
+            {
+                "Object Rename" or "Object Delete" => edit.ObjectName.StartsWith("Joint:", StringComparison.OrdinalIgnoreCase)
+                    ? "Joint Coordinates"
+                    : edit.ObjectName.StartsWith("Area:", StringComparison.OrdinalIgnoreCase)
+                        ? "Area Section Assignments"
+                        : "Frame Section Assignments",
+                _ => edit.TableKey
+            };
+            if (seen.Add(mapped))
+            {
+                list.Add(mapped);
+            }
+        }
+        if (list.Count == 0)
+        {
+            list.Add("Frame Section Assignments");
+        }
+        return list;
+    }
+
+    private static int FindTableRowIndex(string[] fields, int numRecords, string[] tableData, string objectKey)
+    {
+        var baseKey = objectKey.Contains('|', StringComparison.Ordinal)
+            ? objectKey.Split('|', 2)[0]
+            : objectKey;
+        var patKey = objectKey.Contains('|', StringComparison.Ordinal)
+            ? objectKey.Split('|', 2)[1]
+            : null;
+        for (int r = 0; r < numRecords; r++)
+        {
+            bool matchObj = false;
+            bool matchPat = patKey is null;
+            for (int c = 0; c < fields.Length; c++)
+            {
+                int idx = r * fields.Length + c;
+                string cell = idx < tableData.Length ? tableData[idx] ?? "" : "";
+                if (string.Equals(cell, baseKey, StringComparison.OrdinalIgnoreCase)) matchObj = true;
+                if (patKey is not null && string.Equals(cell, patKey, StringComparison.OrdinalIgnoreCase)) matchPat = true;
+            }
+            if (matchObj && matchPat) return r;
+        }
+        return -1;
     }
 
     internal static byte[] BuildCsvBytes(IReadOnlyList<string> headers, IReadOnlyList<Dictionary<string, string>> rows)
@@ -1935,10 +2120,20 @@ public sealed class MockSap2000Session : ISap2000Session
 
     private static readonly HashSet<string> AllowlistedEditableTables = new(StringComparer.Ordinal)
     {
-        "Frame Section Assignments",
-        "Area Section Assignments",
+        "Joint Coordinates",
         "Joint Restraint Assignments",
+        "Frame Section Assignments",
+        "Frame Releases And Partial Fixity",
+        "Area Section Assignments",
+        "Joint Loads - Force",
         "Frame Loads - Distributed",
+        "Area Loads - Uniform",
+        "Group Assignments",
+        "Load Pattern Definitions",
+        "Load Case Definitions",
+        "Combination Definitions",
+        "Object Rename",
+        "Object Delete",
     };
 
     private static string MockSidecarPath(string modelPath) => $"{modelPath}.cemp-mock-tables.json";
@@ -1968,6 +2163,45 @@ public sealed class MockSap2000Session : ISap2000Session
             [
                 new() { ["Joint"] = "J1", ["XorR"] = "0.0", ["Y"] = "0.0", ["Z"] = "0.0" },
                 new() { ["Joint"] = "J2", ["XorR"] = "0.0", ["Y"] = "0.0", ["Z"] = "3.0" },
+            ],
+            ["Joint Restraint Assignments"] =
+            [
+                new() { ["Joint"] = "J1", ["U1"] = "Yes", ["U2"] = "Yes", ["U3"] = "Yes", ["R1"] = "Yes", ["R2"] = "Yes", ["R3"] = "Yes" },
+            ],
+            ["Frame Releases And Partial Fixity"] =
+            [
+                new() { ["Frame"] = "B1", ["PI"] = "No", ["V2I"] = "No", ["V3I"] = "No", ["TI"] = "No", ["M2I"] = "No", ["M3I"] = "No", ["M3J"] = "No" },
+            ],
+            ["Joint Loads - Force"] =
+            [
+                new() { ["Joint"] = "J2", ["LoadPat"] = "DEAD", ["F1"] = "0.0", ["F2"] = "0.0", ["F3"] = "-25.0", ["LoadValue"] = "-25.0" },
+            ],
+            ["Frame Loads - Distributed"] =
+            [
+                new() { ["Frame"] = "B1", ["LoadPat"] = "LIVE", ["LoadValue"] = "-12.0" },
+            ],
+            ["Area Loads - Uniform"] =
+            [
+                new() { ["Area"] = "S1", ["LoadPat"] = "DEAD", ["LoadValue"] = "-4.5" },
+            ],
+            ["Group Assignments"] =
+            [
+                new() { ["GroupName"] = "COLUMNS", ["ObjectType"] = "Frame", ["ObjectName"] = "C1" },
+                new() { ["GroupName"] = "BEAMS", ["ObjectType"] = "Frame", ["ObjectName"] = "B1" },
+            ],
+            ["Load Pattern Definitions"] =
+            [
+                new() { ["LoadPat"] = "DEAD", ["DesignType"] = "Dead", ["SelfWtMult"] = "1.0" },
+                new() { ["LoadPat"] = "LIVE", ["DesignType"] = "Live", ["SelfWtMult"] = "0.0" },
+            ],
+            ["Load Case Definitions"] =
+            [
+                new() { ["Case"] = "DEAD", ["Type"] = "LinStatic", ["ScaleFactor"] = "1.0" },
+                new() { ["Case"] = "MODAL", ["Type"] = "Modal", ["MaxModes"] = "12" },
+            ],
+            ["Combination Definitions"] =
+            [
+                new() { ["ComboName"] = "1.2D+1.6L", ["ComboType"] = "Linear Add", ["CaseName"] = "DEAD", ["ScaleFactor"] = "1.2" },
             ],
         };
     }
@@ -2073,12 +2307,95 @@ public sealed class MockSap2000Session : ISap2000Session
             {
                 throw new Sap2000BlockedException("SAP2000_DISALLOWED_TABLE", $"Table '{edit.TableKey}' is not allowlisted for preserving edits.");
             }
+            if (edit.TableKey == "Object Rename" && edit.FieldKey == "NewName")
+            {
+                var parts = edit.ObjectName.Split(':', 2);
+                var kind = parts.Length == 2 ? parts[0].Trim() : "Frame";
+                var oldName = parts.Length == 2 ? parts[1].Trim() : edit.ObjectName;
+                var primaryTable = kind.Equals("Joint", StringComparison.OrdinalIgnoreCase)
+                    ? "Joint Coordinates"
+                    : kind.Equals("Area", StringComparison.OrdinalIgnoreCase)
+                        ? "Area Section Assignments"
+                        : "Frame Section Assignments";
+                if (!tables.TryGetValue(primaryTable, out var pRows))
+                    throw new Sap2000BlockedException("SAP2000_TABLE_NOT_FOUND", $"Table '{primaryTable}' not found.");
+                var col = kind.Equals("Joint", StringComparison.OrdinalIgnoreCase)
+                    ? "Joint"
+                    : kind.Equals("Area", StringComparison.OrdinalIgnoreCase) ? "Area" : "Frame";
+                var target = pRows.FirstOrDefault(r => r.TryGetValue(col, out var v) && string.Equals(v, oldName, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new Sap2000BlockedException("SAP2000_OBJECT_NOT_FOUND", $"Object '{oldName}' not found in '{primaryTable}'.");
+                target[col] = edit.NewValue;
+                applied++;
+                continue;
+            }
+            if (edit.TableKey == "Object Delete" && edit.FieldKey == "Delete")
+            {
+                var parts = edit.ObjectName.Split(':', 2);
+                var kind = parts.Length == 2 ? parts[0].Trim() : "Frame";
+                var objName = parts.Length == 2 ? parts[1].Trim() : edit.ObjectName;
+                var primaryTable = kind.Equals("Joint", StringComparison.OrdinalIgnoreCase)
+                    ? "Joint Coordinates"
+                    : kind.Equals("Area", StringComparison.OrdinalIgnoreCase)
+                        ? "Area Section Assignments"
+                        : "Frame Section Assignments";
+                if (!tables.TryGetValue(primaryTable, out var pRows))
+                    throw new Sap2000BlockedException("SAP2000_TABLE_NOT_FOUND", $"Table '{primaryTable}' not found.");
+                var col = kind.Equals("Joint", StringComparison.OrdinalIgnoreCase)
+                    ? "Joint"
+                    : kind.Equals("Area", StringComparison.OrdinalIgnoreCase) ? "Area" : "Frame";
+                int removed = pRows.RemoveAll(r => r.TryGetValue(col, out var v) && string.Equals(v, objName, StringComparison.OrdinalIgnoreCase));
+                if (removed == 0)
+                    throw new Sap2000BlockedException("SAP2000_OBJECT_NOT_FOUND", $"Object '{objName}' not found in '{primaryTable}'.");
+                applied++;
+                continue;
+            }
             if (!tables.TryGetValue(edit.TableKey, out var rows))
             {
                 throw new Sap2000BlockedException("SAP2000_TABLE_NOT_FOUND", $"Table '{edit.TableKey}' not found.");
             }
-            var row = rows.FirstOrDefault(r => r.Values.Any(v => string.Equals(v, edit.ObjectName, StringComparison.OrdinalIgnoreCase)))
-                ?? throw new Sap2000BlockedException("SAP2000_OBJECT_NOT_FOUND", $"Object '{edit.ObjectName}' not found in '{edit.TableKey}'.");
+            if (edit.TableKey == "Group Assignments" && edit.ObjectName.Contains(':', StringComparison.Ordinal))
+            {
+                var parts = edit.ObjectName.Split(':', 2);
+                var objKind = parts[0].Trim();
+                var objName = parts[1].Trim();
+                if (edit.FieldKey == "ReplaceGroup")
+                {
+                    rows.RemoveAll(r =>
+                        r.TryGetValue("ObjectType", out var t) && t.Equals(objKind, StringComparison.OrdinalIgnoreCase)
+                        && r.TryGetValue("ObjectName", out var n) && n.Equals(objName, StringComparison.OrdinalIgnoreCase));
+                }
+                if (!rows.Any(r =>
+                    r.TryGetValue("GroupName", out var g) && g.Equals(edit.NewValue, StringComparison.OrdinalIgnoreCase)
+                    && r.TryGetValue("ObjectType", out var t) && t.Equals(objKind, StringComparison.OrdinalIgnoreCase)
+                    && r.TryGetValue("ObjectName", out var n) && n.Equals(objName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    rows.Add(new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["GroupName"] = edit.NewValue,
+                        ["ObjectType"] = objKind,
+                        ["ObjectName"] = objName,
+                    });
+                }
+                applied++;
+                continue;
+            }
+
+            Dictionary<string, string>? row;
+            if (edit.ObjectName.Contains('|', StringComparison.Ordinal))
+            {
+                var parts = edit.ObjectName.Split('|', 2);
+                var obj = parts[0].Trim();
+                var pat = parts[1].Trim();
+                row = rows.FirstOrDefault(r =>
+                    r.Values.Any(v => string.Equals(v, obj, StringComparison.OrdinalIgnoreCase))
+                    && r.Values.Any(v => string.Equals(v, pat, StringComparison.OrdinalIgnoreCase)))
+                    ?? throw new Sap2000BlockedException("SAP2000_OBJECT_NOT_FOUND", $"Object '{edit.ObjectName}' not found in '{edit.TableKey}'.");
+            }
+            else
+            {
+                row = rows.FirstOrDefault(r => r.Values.Any(v => string.Equals(v, edit.ObjectName, StringComparison.OrdinalIgnoreCase)))
+                    ?? throw new Sap2000BlockedException("SAP2000_OBJECT_NOT_FOUND", $"Object '{edit.ObjectName}' not found in '{edit.TableKey}'.");
+            }
             if (!row.ContainsKey(edit.FieldKey))
             {
                 throw new Sap2000BlockedException("SAP2000_FIELD_NOT_FOUND", $"Field '{edit.FieldKey}' not found in '{edit.TableKey}'.");
@@ -2105,15 +2422,22 @@ public sealed class MockSap2000Session : ISap2000Session
             File.AppendAllText(stagePath, $"\n; CEMP_EDIT_APPLIED={applied}\n");
             File.WriteAllText(stageSidecar, JsonSerializer.Serialize(tables));
 
-            var readbackTable = request.Edits.FirstOrDefault()?.TableKey ?? "Frame Section Assignments";
-            var readback = QueryTable(new Sap2000TableQueryIpcRequest
+            var readbackTables = StaComSap2000Session.CollectQueryableReadbackTables(request.Edits);
+            var mergedReadbackRows = new List<Dictionary<string, string>>();
+            var verifiedTables = new List<string>();
+            foreach (var tbl in readbackTables)
             {
-                ModelFile = stagePath,
-                TableKey = readbackTable,
-                UnitPreset = request.UnitPreset,
-                Offset = 0,
-                Limit = 500,
-            });
+                var readback = QueryTable(new Sap2000TableQueryIpcRequest
+                {
+                    ModelFile = stagePath,
+                    TableKey = tbl,
+                    UnitPreset = request.UnitPreset,
+                    Offset = 0,
+                    Limit = 500,
+                });
+                mergedReadbackRows.AddRange(readback.Rows);
+                verifiedTables.Add(tbl);
+            }
             File.Move(stagePath, dstFull, overwrite: request.AllowOverwriteTarget);
             File.Move(stageSidecar, MockSidecarPath(dstFull), overwrite: true);
 
@@ -2130,8 +2454,11 @@ public sealed class MockSap2000Session : ISap2000Session
                 SourcePreservedUnchanged = string.Equals(shaBefore, shaAfterSource, StringComparison.OrdinalIgnoreCase),
                 StagedWorkingCopyUsed = true,
                 AppliedCount = applied,
+                RequestedCount = request.Edits.Count,
+                RejectedCount = 0,
+                ReopenedTablesVerified = verifiedTables,
                 ResultsInvalidated = true,
-                ReadbackRows = readback.Rows,
+                ReadbackRows = mergedReadbackRows,
                 ImportWarnings = [],
                 IsMockData = true,
                 VerificationLevel = "ContractVerified",

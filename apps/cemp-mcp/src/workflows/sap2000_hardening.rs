@@ -429,6 +429,7 @@ pub fn handle_sap2000_edit_preview(
     let preview =
         preview_preserving_edit(&params.snapshot, &params.plan, ALLOWLISTED_EDITABLE_TABLES)
             .map_err(|e| e.to_string())?;
+    let worker_edits = map_preserving_ops_to_worker_edits(&params.plan.operations)?;
     let token = SignedApprovalToken::issue(
         SAP2000_EDIT_APPROVAL_DOMAIN,
         &preview.plan_hash,
@@ -441,7 +442,179 @@ pub fn handle_sap2000_edit_preview(
     Ok(json!({
         "preview": preview,
         "approval_token": token,
+        "requested_op_count": params.plan.operations.len(),
+        "mapped_worker_edit_count": worker_edits.len(),
+        "unsupported_op_count": 0,
     }))
+}
+
+fn map_preserving_ops_to_worker_edits(
+    operations: &[cemp_structural::Sap2000PreservingEditOp],
+) -> Result<Vec<Value>, String> {
+    use cemp_structural::Sap2000PreservingEditOp;
+    let mut worker_edits = Vec::new();
+    for op in operations {
+        match op {
+            Sap2000PreservingEditOp::ReassignFrameSection {
+                frame_name,
+                new_section,
+            } => {
+                if frame_name.trim().is_empty() || new_section.trim().is_empty() {
+                    return Err(
+                        "ReassignFrameSection requires non-empty frame_name and new_section."
+                            .to_string(),
+                    );
+                }
+                worker_edits.push(json!({
+                    "table_key": "Frame Section Assignments",
+                    "object_name": frame_name,
+                    "field_key": "AnalSect",
+                    "new_value": new_section,
+                }));
+            }
+            Sap2000PreservingEditOp::UpdateJointCoordinates { joint_name, xyz } => {
+                if joint_name.trim().is_empty() || xyz.iter().any(|v| !v.is_finite()) {
+                    return Err(format!(
+                        "UpdateJointCoordinates for '{joint_name}' requires finite xyz."
+                    ));
+                }
+                for (field, val) in [("XorR", xyz[0]), ("Y", xyz[1]), ("Z", xyz[2])] {
+                    worker_edits.push(json!({
+                        "table_key": "Joint Coordinates",
+                        "object_name": joint_name,
+                        "field_key": field,
+                        "new_value": format!("{val:.6}"),
+                    }));
+                }
+            }
+            Sap2000PreservingEditOp::SetGroupMembership {
+                group_name,
+                object_kind,
+                object_names,
+                replace,
+            } => {
+                if group_name.trim().is_empty()
+                    || object_kind.trim().is_empty()
+                    || object_names.is_empty()
+                {
+                    return Err(
+                        "SetGroupMembership requires group_name, object_kind, and object_names."
+                            .to_string(),
+                    );
+                }
+                let field_key = if *replace {
+                    "ReplaceGroup"
+                } else {
+                    "GroupName"
+                };
+                for obj in object_names {
+                    if obj.trim().is_empty() {
+                        return Err(
+                            "SetGroupMembership object_names cannot contain empty entries."
+                                .to_string(),
+                        );
+                    }
+                    worker_edits.push(json!({
+                        "table_key": "Group Assignments",
+                        "object_name": format!("{}:{}", object_kind.trim(), obj.trim()),
+                        "field_key": field_key,
+                        "new_value": group_name.trim(),
+                    }));
+                }
+            }
+            Sap2000PreservingEditOp::ReplaceLoadAssignment {
+                target_key,
+                load_pattern,
+                new_value,
+            } => {
+                if target_key.trim().is_empty()
+                    || load_pattern.trim().is_empty()
+                    || new_value.trim().is_empty()
+                {
+                    return Err(
+                        "ReplaceLoadAssignment requires target_key, load_pattern, and new_value."
+                            .to_string(),
+                    );
+                }
+                let (table_key, obj) = if let Some(rest) = target_key.strip_prefix("Joint:") {
+                    ("Joint Loads - Force", rest.trim())
+                } else if let Some(rest) = target_key.strip_prefix("Area:") {
+                    ("Area Loads - Uniform", rest.trim())
+                } else if let Some(rest) = target_key.strip_prefix("Frame:") {
+                    ("Frame Loads - Distributed", rest.trim())
+                } else {
+                    ("Frame Loads - Distributed", target_key.trim())
+                };
+                worker_edits.push(json!({
+                    "table_key": table_key,
+                    "object_name": format!("{obj}|{}", load_pattern.trim()),
+                    "field_key": "LoadValue",
+                    "new_value": new_value,
+                }));
+            }
+            Sap2000PreservingEditOp::RenameObject {
+                kind,
+                old_name,
+                new_name,
+            } => {
+                if kind.trim().is_empty()
+                    || old_name.trim().is_empty()
+                    || new_name.trim().is_empty()
+                    || old_name == new_name
+                {
+                    return Err(
+                        "RenameObject requires non-empty kind and distinct old_name/new_name."
+                            .to_string(),
+                    );
+                }
+                worker_edits.push(json!({
+                    "table_key": "Object Rename",
+                    "object_name": format!("{}:{}", kind.trim(), old_name.trim()),
+                    "field_key": "NewName",
+                    "new_value": new_name.trim(),
+                }));
+            }
+            Sap2000PreservingEditOp::DeleteObject { kind, name } => {
+                if kind.trim().is_empty() || name.trim().is_empty() {
+                    return Err("DeleteObject requires non-empty kind and name.".to_string());
+                }
+                worker_edits.push(json!({
+                    "table_key": "Object Delete",
+                    "object_name": format!("{}:{}", kind.trim(), name.trim()),
+                    "field_key": "Delete",
+                    "new_value": "true",
+                }));
+            }
+            Sap2000PreservingEditOp::TableRowEdit {
+                table_key,
+                primary_key,
+                updated_fields,
+            } => {
+                if !ALLOWLISTED_EDITABLE_TABLES.contains(&table_key.as_str()) {
+                    return Err(format!(
+                        "TableRowEdit target table '{table_key}' is not allowlisted."
+                    ));
+                }
+                if primary_key.trim().is_empty() || updated_fields.is_empty() {
+                    return Err(format!(
+                        "TableRowEdit on '{table_key}' requires primary_key and updated_fields."
+                    ));
+                }
+                for (k, v) in updated_fields {
+                    worker_edits.push(json!({
+                        "table_key": table_key,
+                        "object_name": primary_key,
+                        "field_key": k,
+                        "new_value": v,
+                    }));
+                }
+            }
+        }
+    }
+    if worker_edits.is_empty() {
+        return Err("Preserving edit plan produced zero executable worker edits.".to_string());
+    }
+    Ok(worker_edits)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -543,37 +716,8 @@ pub async fn handle_sap2000_edit_apply_with_slot(
             ));
         }
 
-        let mut worker_edits = Vec::new();
-        for op in &params.plan.operations {
-            match op {
-                cemp_structural::Sap2000PreservingEditOp::ReassignFrameSection {
-                    frame_name,
-                    new_section,
-                } => {
-                    worker_edits.push(json!({
-                        "table_key": "Frame Section Assignments",
-                        "object_name": frame_name,
-                        "field_key": "AnalSect",
-                        "new_value": new_section,
-                    }));
-                }
-                cemp_structural::Sap2000PreservingEditOp::TableRowEdit {
-                    table_key,
-                    primary_key,
-                    updated_fields,
-                } => {
-                    for (k, v) in updated_fields {
-                        worker_edits.push(json!({
-                            "table_key": table_key,
-                            "object_name": primary_key,
-                            "field_key": k,
-                            "new_value": v,
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
+        let worker_edits = map_preserving_ops_to_worker_edits(&params.plan.operations)?;
+        let expected_worker_edits = worker_edits.len();
 
         let worker_res = run_sap2000_capability_ext(
             workspace,
@@ -596,9 +740,32 @@ pub async fn handle_sap2000_edit_apply_with_slot(
         )
         .await?;
 
+        let applied_worker_edits = worker_res
+            .get("applied_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        if applied_worker_edits != expected_worker_edits {
+            return Err(format!(
+                "SAP2000 preserving edit reconciliation mismatch: requested {expected_worker_edits} worker edit(s), applied {applied_worker_edits}."
+            ));
+        }
+
         if let Some(obj) = base.as_object_mut() {
             obj.insert("worker_edit_result".to_string(), worker_res);
             obj.insert("evidence_source".to_string(), json!("worker_clone_reopen"));
+            obj.insert(
+                "requested_op_count".to_string(),
+                json!(params.plan.operations.len()),
+            );
+            obj.insert(
+                "mapped_worker_edit_count".to_string(),
+                json!(expected_worker_edits),
+            );
+            obj.insert(
+                "applied_worker_edit_count".to_string(),
+                json!(applied_worker_edits),
+            );
+            obj.insert("rejected_op_count".to_string(), json!(0));
         }
     }
     Ok(base)
@@ -676,6 +843,10 @@ pub fn handle_sap2000_mesh_and_loads(params: &Sap2000MeshAndLoadsParams) -> Resu
     };
 
     Ok(json!({
+        "execution_mode": "plan_only",
+        "applied_to_sdb": false,
+        "workflow_scope": "topology_audit_and_refinement_planning_only",
+        "apply_guidance": "Build or run mesh variants explicitly via cemp_sap2000_build_model or cemp_sap2000_run_variant.",
         "load_resultants": load_resultants,
         "topology_audit": topology_audit,
         "mesh_refinement_plan": mesh_plan,

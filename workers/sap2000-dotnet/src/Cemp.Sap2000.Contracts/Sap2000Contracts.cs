@@ -2342,6 +2342,16 @@ public sealed record Sap2000PreservingEditIpcResponse
     [JsonPropertyName("applied_count")]
     public required int AppliedCount { get; init; }
 
+    [JsonPropertyName("requested_count")]
+    public int RequestedCount { get; init; }
+
+    [JsonPropertyName("rejected_count")]
+    public int RejectedCount { get; init; }
+
+    [JsonPropertyName("reopened_tables_verified")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ReopenedTablesVerified { get; init; }
+
     [JsonPropertyName("results_invalidated")]
     public required bool ResultsInvalidated { get; init; }
 

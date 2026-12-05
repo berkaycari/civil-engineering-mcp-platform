@@ -11,12 +11,17 @@ use thiserror::Error;
 /// Default allowlist of native SAP2000 database tables eligible for staged row edits (`SAP-H4`).
 pub const ALLOWLISTED_EDITABLE_TABLES: &[&str] = &[
     "Joint Coordinates",
+    "Joint Restraint Assignments",
     "Frame Section Assignments",
+    "Frame Releases And Partial Fixity",
     "Area Section Assignments",
     "Joint Loads - Force",
     "Frame Loads - Distributed",
     "Area Loads - Uniform",
     "Group Assignments",
+    "Load Pattern Definitions",
+    "Load Case Definitions",
+    "Combination Definitions",
 ];
 
 /// Typed preserving edit operation targeting an existing SAP2000 model without `NewBlank`.

@@ -30,7 +30,8 @@ public static class Program
         TestWf04WorkerTableQueryAndPreservingEdit();
         TestWf05DesignAndVariantRuns();
         TestPr01DesignReadbackStagingAndBudgetRegressions();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 19 tests passed.");
+        TestPr11MixedBatchAndExpandedPreservingEdits();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 20 tests passed.");
         return 0;
     }
 
@@ -961,6 +962,48 @@ public static class Program
             });
             Assert(budgetQuery.Truncated && !budgetQuery.HasMore && budgetQuery.Rows.Count == 2,
                 "Expected Truncated=true when 3-row table is queried under MaxRowsBudget=2.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestPr11MixedBatchAndExpandedPreservingEdits()
+    {
+        var mock = new MockSap2000Session();
+        var tempDir = Path.Combine(Path.GetTempPath(), $"cemp_pr11_cs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var srcSdb = Path.Combine(tempDir, "src_pr11.sdb");
+            var dstSdb = Path.Combine(tempDir, "dst_pr11.sdb");
+            File.WriteAllText(srcSdb, "PR11_SRC_SDB");
+            var srcSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(srcSdb))).ToLowerInvariant();
+
+            var mixedRes = mock.ApplyPreservingEdit(new Sap2000PreservingEditIpcRequest
+            {
+                SourceModelFile = srcSdb,
+                TargetModelFile = dstSdb,
+                ExpectedSourceSha256 = srcSha,
+                Edits =
+                [
+                    new() { TableKey = "Joint Coordinates", ObjectName = "J2", FieldKey = "Z", NewValue = "3.5" },
+                    new() { TableKey = "Joint Restraint Assignments", ObjectName = "J1", FieldKey = "R3", NewValue = "No" },
+                    new() { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C55X55" },
+                    new() { TableKey = "Frame Releases And Partial Fixity", ObjectName = "B1", FieldKey = "M3J", NewValue = "Yes" },
+                    new() { TableKey = "Area Section Assignments", ObjectName = "S1", FieldKey = "Section", NewValue = "SLAB20" },
+                    new() { TableKey = "Group Assignments", ObjectName = "Frame:C2", FieldKey = "GroupName", NewValue = "SHEAR_FRAME" },
+                    new() { TableKey = "Frame Loads - Distributed", ObjectName = "B1|LIVE", FieldKey = "LoadValue", NewValue = "-18.0" },
+                    new() { TableKey = "Load Pattern Definitions", ObjectName = "LIVE", FieldKey = "SelfWtMult", NewValue = "0.0" },
+                    new() { TableKey = "Combination Definitions", ObjectName = "1.2D+1.6L", FieldKey = "ScaleFactor", NewValue = "1.4" },
+                ],
+            });
+            Assert(mixedRes.AppliedCount == 9 && mixedRes.RequestedCount == 9 && mixedRes.RejectedCount == 0,
+                $"Expected 9/9 applied with 0 rejected, got {mixedRes.AppliedCount}/{mixedRes.RequestedCount}");
+            Assert(mixedRes.SourcePreservedUnchanged, "Source SDB must remain unchanged.");
+            Assert(mixedRes.ReopenedTablesVerified is not null && mixedRes.ReopenedTablesVerified.Count == 9,
+                "All 9 touched tables must be verified on reopen.");
         }
         finally
         {
