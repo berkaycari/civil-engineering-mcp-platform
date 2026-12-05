@@ -4886,6 +4886,46 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         ]),
     }));
 
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_m11_project_controls_preview",
+        profile: McpProfile::Dask,
+        domain: "cross_app",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_m11_project_controls_apply"),
+        summary: "Preview M11 project-controls deliverable bundle (reconciled 6-sheet Excel workbook, strict XER/PMXML export, CAD/BOQ lineage check, revision impact) with HMAC approval token.",
+        preconditions: &["Requires valid ScheduleModel and fresh ProjectControlsSourceContext revision/hashes."],
+        tags: &["m11", "project_controls", "cost", "scurve", "excel", "primavera", "xer", "pmxml", "lineage"],
+        operations: op_list("cemp_m11_project_controls_preview", ToolRiskClass::PreviewCompute, &[
+            ("m11.project_controls.preview", "bundle", "Validate lineage, build cost/S-curve reconciliation preview, and issue HMAC approval token", &["project_controls", "preview"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_m11_project_controls_apply",
+        profile: McpProfile::Dask,
+        domain: "cross_app",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::DeliverableExport),
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_m11_workflow_verify"),
+        summary: "Apply approved M11 project-controls deliverable bundle atomically under manifest lock, writing workbook, XER, PMXML, model JSON, and verifying SHA-256 digests.",
+        preconditions: &["Requires approved=true and single-use HMAC approval_token from cemp_m11_project_controls_preview."],
+        tags: &["m11", "project_controls", "apply", "excel", "primavera", "manifest", "bundle"],
+        operations: op_list("cemp_m11_project_controls_apply", ToolRiskClass::ApprovedMutation, &[
+            ("m11.project_controls.apply", "approved=true", "Write project controls XLSX, XER, PMXML, JSON, register in manifest, and verify digests", &["project_controls", "apply"]),
+        ]),
+    }));
+
     catalog
 }
 
@@ -4944,7 +4984,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 114);
+        assert_eq!(catalog.len(), 116);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

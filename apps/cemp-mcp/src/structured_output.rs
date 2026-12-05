@@ -92,6 +92,8 @@ pub fn is_critical_workflow_tool(tool_name: &str) -> bool {
             | "cemp_m11_workflow_preview"
             | "cemp_m11_workflow_apply"
             | "cemp_m11_workflow_verify"
+            | "cemp_m11_project_controls_preview"
+            | "cemp_m11_project_controls_apply"
     ) || tool_name.starts_with("cemp_autocad_")
         || tool_name.starts_with("cemp_rfem_")
 }

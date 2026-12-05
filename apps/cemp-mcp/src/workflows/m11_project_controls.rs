@@ -17,7 +17,9 @@ use cemp_project::manifest::{
     normalize_rel_path_str, resolve_safe_workspace_path, ArtifactManifest, ArtifactType,
     ManifestError, ManifestVerificationReport,
 };
-use cemp_project::security::write_file_atomically;
+use cemp_project::security::{
+    write_file_atomically, SignedApprovalToken, DEFAULT_APPROVAL_TTL_SECONDS,
+};
 use cemp_schedule::{
     calculate_project_costs_with_config, calculate_schedule_with_config, CashFlowConfig,
     CashFlowGranularity, CashFlowScenario, CostAmount, CostCalculationOutput,
@@ -1625,4 +1627,223 @@ fn compute_monthly_cash_flow_deltas(
         }
     }
     Ok(deltas)
+}
+
+pub const M11_PROJECT_CONTROLS_TOKEN_DOMAIN: &str = "cemp.m11.project_controls.apply.v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct M11ProjectControlsPreviewParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_model: Option<ScheduleModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_model_file: Option<String>,
+    #[serde(default)]
+    pub links: Vec<ProjectControlsLinkRecord>,
+    pub source_context: ProjectControlsSourceContext,
+    #[serde(default)]
+    pub rate_metadata: Vec<ResourceRateMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_schedule_model: Option<ScheduleModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_links: Option<Vec<ProjectControlsLinkRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_source_context: Option<ProjectControlsSourceContext>,
+    pub paths: ProjectControlsBundlePaths,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_cemp_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_cemp_project_revision: Option<u64>,
+    #[serde(default)]
+    pub use_synthetic_test_template: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct M11ProjectControlsApplyParams {
+    pub plan: M11ProjectControlsPreviewParams,
+    pub approved: bool,
+    pub approval_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct M11ProjectControlsPreviewReport {
+    pub plan_sha256: String,
+    pub approval_token: String,
+    pub worksheet_names: Vec<String>,
+    pub lineage_report: LineageValidationReport,
+    pub reconciliation: ProjectControlsReconciliationCheck,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_impact: Option<ProjectControlsRevisionImpactReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct M11ProjectControlsApplyReport {
+    pub status: String,
+    pub schedule_model_rel_path: String,
+    pub workbook_xlsx_rel_path: String,
+    pub export_xer_rel_path: String,
+    pub export_pmxml_rel_path: String,
+    pub verification: ProjectControlsBundleVerification,
+}
+
+fn load_controls_model(
+    workspace: &Path,
+    inline: Option<&ScheduleModel>,
+    rel_file: Option<&str>,
+) -> Result<ScheduleModel, ProjectControlsError> {
+    match (inline, rel_file) {
+        (Some(_), Some(_)) => Err(ProjectControlsError::Primavera(
+            "Provide either 'schedule_model' OR 'schedule_model_file', not both.".to_string(),
+        )),
+        (None, None) => Err(ProjectControlsError::Primavera(
+            "Either 'schedule_model' or 'schedule_model_file' is required.".to_string(),
+        )),
+        (Some(m), None) => Ok(m.clone()),
+        (None, Some(rel)) => {
+            let abs = resolve_safe_workspace_path(workspace, rel)?;
+            let raw = std::fs::read(&abs)?;
+            let model: ScheduleModel = serde_json::from_slice(&raw)?;
+            Ok(model)
+        }
+    }
+}
+
+fn compute_controls_plan_hash(
+    model: &ScheduleModel,
+    params: &M11ProjectControlsPreviewParams,
+) -> Result<String, ProjectControlsError> {
+    let payload = serde_json::json!({
+        "domain": M11_PROJECT_CONTROLS_TOKEN_DOMAIN,
+        "schedule_model": model,
+        "links": params.links,
+        "source_context": params.source_context,
+        "rate_metadata": params.rate_metadata,
+        "paths": params.paths,
+        "expected_cemp_project_id": params.expected_cemp_project_id,
+        "expected_cemp_project_revision": params.expected_cemp_project_revision,
+        "use_synthetic_test_template": params.use_synthetic_test_template,
+    });
+    let bytes = serde_json::to_vec(&payload)?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+pub fn handle_m11_project_controls_preview(
+    workspace: &Path,
+    params: &M11ProjectControlsPreviewParams,
+) -> Result<M11ProjectControlsPreviewReport, ProjectControlsError> {
+    let model = load_controls_model(
+        workspace,
+        params.schedule_model.as_ref(),
+        params.schedule_model_file.as_deref(),
+    )?;
+    let _ = resolve_safe_workspace_path(workspace, &params.paths.schedule_model_rel_path)?;
+    let _ = resolve_safe_workspace_path(workspace, &params.paths.workbook_xlsx_rel_path)?;
+    let _ = resolve_safe_workspace_path(workspace, &params.paths.export_xer_rel_path)?;
+    let _ = resolve_safe_workspace_path(workspace, &params.paths.export_pmxml_rel_path)?;
+
+    let built = build_project_controls_workbook(
+        &model,
+        &params.links,
+        &params.source_context,
+        &params.rate_metadata,
+        &CpmConfig::default(),
+    )?;
+    let revision_impact = match (
+        params.previous_schedule_model.as_ref(),
+        params.previous_links.as_ref(),
+        params.previous_source_context.as_ref(),
+    ) {
+        (Some(pm), Some(pl), Some(pc)) => Some(preview_project_controls_revision_impact(
+            pm,
+            pl,
+            pc,
+            &model,
+            &params.links,
+            &params.source_context,
+            &CpmConfig::default(),
+        )?),
+        _ => None,
+    };
+
+    let plan_sha256 = compute_controls_plan_hash(&model, params)?;
+    let approval_token = SignedApprovalToken::issue(
+        M11_PROJECT_CONTROLS_TOKEN_DOMAIN,
+        &plan_sha256,
+        params.expected_cemp_project_id.as_deref(),
+        params.expected_cemp_project_revision,
+        DEFAULT_APPROVAL_TTL_SECONDS,
+    )
+    .map_err(ProjectControlsError::Primavera)?;
+
+    let worksheet_names = built
+        .workbook_spec
+        .worksheets
+        .iter()
+        .map(|w| w.name.clone())
+        .collect();
+
+    Ok(M11ProjectControlsPreviewReport {
+        plan_sha256,
+        approval_token,
+        worksheet_names,
+        lineage_report: built.lineage_report,
+        reconciliation: built.reconciliation,
+        revision_impact,
+    })
+}
+
+pub fn handle_m11_project_controls_apply(
+    workspace: &Path,
+    params: &M11ProjectControlsApplyParams,
+) -> Result<M11ProjectControlsApplyReport, ProjectControlsError> {
+    if !params.approved {
+        return Err(ProjectControlsError::Primavera(
+            "Explicit approved=true is required before executing M11 project-controls bundle apply."
+                .to_string(),
+        ));
+    }
+    let model = load_controls_model(
+        workspace,
+        params.plan.schedule_model.as_ref(),
+        params.plan.schedule_model_file.as_deref(),
+    )?;
+    let plan_sha256 = compute_controls_plan_hash(&model, &params.plan)?;
+    SignedApprovalToken::verify_and_consume(
+        Some(workspace),
+        &params.approval_token,
+        M11_PROJECT_CONTROLS_TOKEN_DOMAIN,
+        &plan_sha256,
+        params.plan.expected_cemp_project_id.as_deref(),
+        params.plan.expected_cemp_project_revision,
+    )
+    .map_err(ProjectControlsError::Primavera)?;
+
+    let xer_tpl = if params.plan.use_synthetic_test_template {
+        Some(cemp_primavera::build_synthetic_test_xer_template(
+            &PrimaveraExportVersion::P6R23_12,
+        ))
+    } else {
+        None
+    };
+
+    let bundle = execute_project_controls_bundle(
+        workspace,
+        &model,
+        &params.plan.links,
+        &params.plan.source_context,
+        &params.plan.rate_metadata,
+        &CpmConfig::default(),
+        xer_tpl,
+        &params.plan.paths,
+    )?;
+
+    Ok(M11ProjectControlsApplyReport {
+        status: "Committed".to_string(),
+        schedule_model_rel_path: params.plan.paths.schedule_model_rel_path.clone(),
+        workbook_xlsx_rel_path: params.plan.paths.workbook_xlsx_rel_path.clone(),
+        export_xer_rel_path: params.plan.paths.export_xer_rel_path.clone(),
+        export_pmxml_rel_path: params.plan.paths.export_pmxml_rel_path.clone(),
+        verification: bundle.verification,
+    })
 }

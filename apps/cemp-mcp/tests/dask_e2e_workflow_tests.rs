@@ -229,8 +229,8 @@ async fn h8_isolated_scratch_dask_e2e_workflows_a_through_e(
         .await?;
     let search_report: CapabilitiesSearchReport =
         serde_json::from_str(&search_res.content[0].as_text().unwrap().text)?;
-    assert_eq!(search_report.matched_tool_count, 9);
-    assert_eq!(search_report.total_catalog_tools, 114);
+    assert_eq!(search_report.matched_tool_count, 11);
+    assert_eq!(search_report.total_catalog_tools, 116);
 
     // Workflow A.1: Inspect & validate DASK model
     let inspect_res = client
@@ -495,7 +495,7 @@ async fn h8_dask_strict_schema_and_calibration_fail_closed_gates() {
 
     let client = H8TestClient.serve(client_transport).await.unwrap();
     let tools = client.list_tools(None).await.unwrap().tools;
-    assert_eq!(tools.len(), 12); // 3 always-loaded + 6 Dask + 3 M11 cross-app tools
+    assert_eq!(tools.len(), 14); // 3 always-loaded + 6 Dask + 5 M11 cross-app tools
 
     // Unknown field rejected (-32602) on Dask tool
     let bad = client

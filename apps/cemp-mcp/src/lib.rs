@@ -2741,6 +2741,44 @@ impl CempServer {
             Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
         }
     }
+
+    #[tool(
+        name = "cemp_m11_project_controls_preview",
+        description = "Preview P6-H6/M11 project-controls deliverable bundle (6-sheet cost/S-curve workbook, XER/PMXML export readiness, CAD/BOQ lineage check, revision impact) and issue HMAC approval token."
+    )]
+    pub async fn cemp_m11_project_controls_preview(
+        &self,
+        params: Parameters<workflows::m11_project_controls::M11ProjectControlsPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::m11_project_controls::handle_m11_project_controls_preview(
+            &self.workspace,
+            &params.0,
+        ) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_m11_project_controls_apply",
+        description = "Execute approved P6-H6/M11 project-controls bundle atomically under manifest lock: writes ScheduleModel JSON, reconciled 6-sheet Excel workbook, strict XER, structural PMXML, and verifies SHA-256 digests."
+    )]
+    pub async fn cemp_m11_project_controls_apply(
+        &self,
+        params: Parameters<workflows::m11_project_controls::M11ProjectControlsApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match workflows::m11_project_controls::handle_m11_project_controls_apply(
+            &self.workspace,
+            &params.0,
+        ) {
+            Ok(val) => Ok(CallToolResult::success(vec![Content::text(
+                serde_json::to_string_pretty(&val).unwrap_or_default(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![Content::text(err.to_string())])),
+        }
+    }
 }
 
 impl ServerHandler for CempServer {
