@@ -903,3 +903,84 @@ fn cad_x8_natural_language_discovery_corpus_and_operation_count_verification() {
     assert!(budget.schema_token_reduction_percent >= 85);
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn pr09_operation_availability_execution_modes_and_profile_guidance() {
+    let ws = new_temp_workspace("cemp_pr09_availability");
+    let server = CempServer::with_profiles(ws.clone(), BTreeSet::from([McpProfile::Core]));
+
+    // 1. From core profile, searching for Excel reports DisabledProfile + clear activation next_step
+    let excel_search = catalog::handle_capabilities_search(
+        &server,
+        &catalog::CapabilitiesSearchParams {
+            query: Some("excel patch".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let excel_item = excel_search
+        .tools
+        .iter()
+        .find(|t| t.tool_name == "cemp_excel_patch_apply")
+        .expect("excel patch apply in search results");
+    let av = excel_item
+        .availability
+        .as_ref()
+        .expect("availability populated");
+    assert_eq!(
+        av.status,
+        catalog::OperationAvailabilityStatus::DisabledProfile
+    );
+    assert_eq!(
+        av.execution_mode,
+        catalog::ExecutionMode::HybridFileOrNative
+    );
+    assert!(av.next_step.contains("enable_profiles"));
+    assert!(av
+        .missing_prerequisites
+        .contains(&"profile:excel".to_string()));
+
+    // 2. Describe cemp_sap2000_mesh_and_loads with enable_profile=true -> PlanOnly mode
+    let mesh_desc = catalog::handle_capability_describe(
+        &server,
+        &catalog::CapabilityDescribeParams {
+            tool_name: Some("cemp_sap2000_mesh_and_loads".to_string()),
+            enable_profile: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(mesh_desc.active);
+    let mesh_av = mesh_desc.availability.as_ref().unwrap();
+    assert_eq!(mesh_av.execution_mode, catalog::ExecutionMode::PlanOnly);
+
+    // 3. Turkish query "is programi" finds schedule tools and FileEngine export reports Ready
+    let sched_search = catalog::handle_capabilities_search(
+        &server,
+        &catalog::CapabilitiesSearchParams {
+            query: Some("is programi".to_string()),
+            activate_matched_profiles: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!sched_search.tools.is_empty());
+
+    let export_desc = catalog::handle_capability_describe(
+        &server,
+        &catalog::CapabilityDescribeParams {
+            tool_name: Some("cemp_schedule_primavera_export".to_string()),
+            enable_profile: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let export_av = export_desc.availability.as_ref().unwrap();
+    assert_eq!(export_av.execution_mode, catalog::ExecutionMode::FileEngine);
+    assert_eq!(
+        export_av.status,
+        catalog::OperationAvailabilityStatus::Ready
+    );
+
+    let _ = fs::remove_dir_all(&ws);
+}

@@ -106,6 +106,46 @@ pub struct CapabilitiesSearchParams {
     pub activate_matched_profiles: bool,
 }
 
+/// Primary execution backend mode for an indexed MCP tool or operation (`PR-09`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    FileEngine,
+    NativeHost,
+    PlanOnly,
+    OperatorHandoff,
+    HybridFileOrNative,
+}
+
+/// Actionable runtime availability state surfaced to the agent (`PR-09`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationAvailabilityStatus {
+    Ready,
+    DisabledProfile,
+    UnavailableWorker,
+    UnsupportedOperation,
+    MissingVendorHost,
+    StaleApproval,
+    OperatorStep,
+}
+
+/// Runtime operation availability, prerequisite, and smallest next-step summary (`PR-09`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OperationAvailabilitySummary {
+    pub execution_mode: ExecutionMode,
+    pub status: OperationAvailabilityStatus,
+    pub host_inventory_detected: bool,
+    pub worker_binary_available: bool,
+    pub profile_active: bool,
+    pub supported_formats: Vec<String>,
+    pub backend_requirement: String,
+    #[serde(default)]
+    pub missing_prerequisites: Vec<String>,
+    pub next_step: String,
+}
+
 /// Matched tool entry returned by `cemp_capabilities_search`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -129,6 +169,8 @@ pub struct ToolSearchResultItem {
     pub tags: Vec<String>,
     pub total_operation_count: usize,
     pub matched_operations: Vec<OperationDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<OperationAvailabilitySummary>,
 }
 
 /// Response returned by `cemp_capabilities_search`.
@@ -187,6 +229,8 @@ pub struct CapabilityDescribeReport {
     pub input_schema: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<OperationAvailabilitySummary>,
 }
 
 fn parse_profile_vec(items: &[String], field_name: &str) -> Result<BTreeSet<McpProfile>, String> {
@@ -292,6 +336,13 @@ fn normalize_search_token(raw: &str) -> String {
         "referans" | "referanslar" | "referanslari" => "xref".into(),
         "duzenle" | "degistir" => "edit".into(),
         "oku" | "incele" => "inspect".into(),
+        "cizelge" | "program" | "takvim" | "is_programi" => "schedule".into(),
+        "dinamik" => "dynamic".into(),
+        "grafik" | "chart" => "chart".into(),
+        "workbook" | "calisma" => "workbook".into(),
+        "dogrula" | "kontrol" => "verify".into(),
+        "donati" => "rebar".into(),
+        "miktar" | "kesif" => "quantity".into(),
         _ => clean,
     }
 }
@@ -467,6 +518,212 @@ fn score_tool_and_ops(
     Some((total_score, ops_out))
 }
 
+struct HostRuntimeInventorySnapshot {
+    autocad_installed: bool,
+    autocad_worker_available: bool,
+    sap2000_installed: bool,
+    sap2000_worker_available: bool,
+    excel_installed: bool,
+    p6_installed: bool,
+    rfem_installed: bool,
+    python_available: bool,
+}
+
+impl HostRuntimeInventorySnapshot {
+    fn collect(workspace: &std::path::Path) -> Self {
+        let sys = crate::tools::detect_system_info(&crate::tools::SystemEnvironment, workspace);
+        let python_cfg = crate::workflows::python_runtime::resolve_default_python_config(workspace);
+        Self {
+            autocad_installed: sys.autocad_installed,
+            autocad_worker_available: crate::workers::autocad::locate_autocad_worker_exe()
+                .is_some(),
+            sap2000_installed: sys.sap2000_installed,
+            sap2000_worker_available: crate::workers::sap2000::locate_sap2000_worker_exe()
+                .is_some(),
+            excel_installed: sys.excel_installed,
+            p6_installed: sys.primavera_installed,
+            rfem_installed: sys.rfem_installed,
+            python_available: python_cfg.allow_execution
+                && python_cfg.worker_root.join("run_worker.py").is_file(),
+        }
+    }
+}
+
+fn evaluate_tool_availability(
+    meta: &ToolCatalogMetadata,
+    active_profiles: &BTreeSet<McpProfile>,
+    inv: &HostRuntimeInventorySnapshot,
+) -> OperationAvailabilitySummary {
+    let profile_active =
+        is_tool_active_for_profiles(&meta.tool_name, active_profiles, std::slice::from_ref(meta));
+    let tool = meta.tool_name.as_str();
+
+    let (execution_mode, host_detected, worker_ok, formats, backend_req): (
+        ExecutionMode,
+        bool,
+        bool,
+        Vec<&str>,
+        &str,
+    ) = if tool.starts_with("cemp_autocad_") {
+        (
+            ExecutionMode::NativeHost,
+            inv.autocad_installed,
+            inv.autocad_worker_available,
+            vec!["DWG", "PDF", "DXF"],
+            "Windows AutoCAD 2027 (R26.0) + Cemp.AutoCad.Worker.exe",
+        )
+    } else if tool.starts_with("cemp_dxf_") {
+        (
+            ExecutionMode::FileEngine,
+            true,
+            true,
+            vec!["DXF", "XLSX", "JSON"],
+            "Headless Rust cemp-dxf engine (no CAD host required)",
+        )
+    } else if tool == "cemp_sap2000_mesh_and_loads" {
+        (
+            ExecutionMode::PlanOnly,
+            inv.sap2000_installed,
+            inv.sap2000_worker_available,
+            vec!["JSON", "SDB"],
+            "Typed topology audit & mesh refinement plan (apply via variant/model tools)",
+        )
+    } else if tool.starts_with("cemp_sap2000_") {
+        (
+            ExecutionMode::NativeHost,
+            inv.sap2000_installed,
+            inv.sap2000_worker_available,
+            vec!["SDB", "CSV", "JSON"],
+            "Windows CSI SAP2000 v26 OAPI + Cemp.Sap2000.Worker.exe",
+        )
+    } else if tool == "cemp_excel_com_recalculate" {
+        (
+            ExecutionMode::NativeHost,
+            inv.excel_installed,
+            inv.python_available,
+            vec!["XLSX", "PDF"],
+            "Windows Microsoft Excel COM + Python worker",
+        )
+    } else if tool.starts_with("cemp_excel_") {
+        (
+            ExecutionMode::HybridFileOrNative,
+            inv.excel_installed,
+            true,
+            vec!["XLSX", "JSON"],
+            "Headless Rust cemp-excel / openpyxl (Excel COM optional for recalc/PDF)",
+        )
+    } else if tool.starts_with("cemp_schedule_") {
+        if tool == "cemp_schedule_roundtrip_verify" {
+            (
+                ExecutionMode::OperatorHandoff,
+                inv.p6_installed,
+                true,
+                vec!["XER", "PMXML"],
+                "Primavera P6 Professional GUI operator import/schedule/re-export + CEMP comparator",
+            )
+        } else {
+            (
+                ExecutionMode::FileEngine,
+                inv.p6_installed,
+                true,
+                vec!["XER", "PMXML", "XLSX", "PDF"],
+                "Headless Rust cemp-primavera & cemp-schedule CPM engine",
+            )
+        }
+    } else if tool.starts_with("cemp_rfem_") {
+        (
+            ExecutionMode::NativeHost,
+            inv.rfem_installed,
+            inv.python_available,
+            vec!["RF6", "JSON"],
+            "Dlubal RFEM 6 gRPC + Python RFEM worker",
+        )
+    } else if tool.starts_with("cemp_python_") {
+        (
+            ExecutionMode::NativeHost,
+            inv.python_available,
+            inv.python_available,
+            vec!["JSON"],
+            "Isolated Python 3.12/3.13 runtime",
+        )
+    } else {
+        (
+            ExecutionMode::FileEngine,
+            true,
+            true,
+            vec!["JSON"],
+            "Built-in CEMP Rust runtime",
+        )
+    };
+
+    let mut missing = Vec::new();
+    if !profile_active {
+        missing.push(format!("profile:{}", meta.profile.as_str()));
+    }
+    if !worker_ok {
+        missing.push("worker_executable".to_string());
+    }
+    if execution_mode == ExecutionMode::NativeHost && !host_detected {
+        missing.push(format!("vendor_host:{}", meta.domain));
+    }
+
+    let (status, next_step) = if !profile_active {
+        (
+            OperationAvailabilityStatus::DisabledProfile,
+            format!(
+                "Call cemp_capabilities_search with enable_profiles=[\"{}\"] to activate this tool.",
+                meta.profile.as_str()
+            ),
+        )
+    } else if !worker_ok {
+        (
+            OperationAvailabilityStatus::UnavailableWorker,
+            "Verify packaged worker binaries or build the required CEMP worker runtime."
+                .to_string(),
+        )
+    } else if execution_mode == ExecutionMode::NativeHost && !host_detected {
+        (
+            OperationAvailabilityStatus::MissingVendorHost,
+            format!(
+                "Install or launch the target host application ({backend_req}); file-based alternatives may be available."
+            ),
+        )
+    } else if execution_mode == ExecutionMode::OperatorHandoff {
+        (
+            OperationAvailabilityStatus::OperatorStep,
+            "Generate the reviewed XER/PMXML handoff artifact, then run P6 Professional import/schedule/re-export and verify.".to_string(),
+        )
+    } else if meta.requires_preview_token {
+        let preview_hint = meta
+            .paired_tool
+            .as_deref()
+            .unwrap_or("the matching *_preview tool");
+        (
+            OperationAvailabilityStatus::Ready,
+            format!(
+                "Call {preview_hint} first to obtain a source-bound preview_token and user approval before apply."
+            ),
+        )
+    } else {
+        (
+            OperationAvailabilityStatus::Ready,
+            format!("Ready to invoke {} directly.", meta.tool_name),
+        )
+    };
+
+    OperationAvailabilitySummary {
+        execution_mode,
+        status,
+        host_inventory_detected: host_detected,
+        worker_binary_available: worker_ok,
+        profile_active,
+        supported_formats: formats.into_iter().map(str::to_string).collect(),
+        backend_requirement: backend_req.to_string(),
+        missing_prerequisites: missing,
+        next_step,
+    }
+}
+
 /// Searches the platform capability catalog, optionally mutating active session profiles.
 pub fn handle_capabilities_search(
     server: &CempServer,
@@ -589,33 +846,38 @@ pub fn handle_capabilities_search(
     let token_budget = compute_token_budget(&all_router_tools, &final_profiles, catalog);
     let profile_summaries = build_profile_summaries(catalog, &final_profiles);
     let total_catalog_operations: usize = catalog.iter().map(|m| m.operations.len()).sum();
+    let inv = HostRuntimeInventorySnapshot::collect(&server.workspace);
 
     let tools = scored_matches
         .into_iter()
         .take(limit)
-        .map(|(_, meta, matched_ops)| ToolSearchResultItem {
-            tool_name: meta.tool_name.clone(),
-            profile: meta.profile,
-            domain: meta.domain.clone(),
-            active: is_tool_active_for_profiles(&meta.tool_name, &final_profiles, catalog),
-            always_loaded: meta.always_loaded,
-            risk_code: meta.risk_code.clone(),
-            risk_class: meta.risk_class,
-            permission_scope: meta.permission_scope,
-            requires_approval: meta.requires_approval,
-            requires_preview_token: meta.requires_preview_token,
-            registers_manifest_artifact: meta.registers_manifest_artifact,
-            max_verification_level: meta.max_verification_level,
-            paired_tool: meta.paired_tool.clone(),
-            summary: meta.summary.clone(),
-            preconditions: meta.preconditions.clone(),
-            tags: meta.tags.clone(),
-            total_operation_count: meta.operations.len(),
-            matched_operations: if params.include_operations {
-                matched_ops
-            } else {
-                Vec::new()
-            },
+        .map(|(_, meta, matched_ops)| {
+            let availability = evaluate_tool_availability(meta, &final_profiles, &inv);
+            ToolSearchResultItem {
+                tool_name: meta.tool_name.clone(),
+                profile: meta.profile,
+                domain: meta.domain.clone(),
+                active: is_tool_active_for_profiles(&meta.tool_name, &final_profiles, catalog),
+                always_loaded: meta.always_loaded,
+                risk_code: meta.risk_code.clone(),
+                risk_class: meta.risk_class,
+                permission_scope: meta.permission_scope,
+                requires_approval: meta.requires_approval,
+                requires_preview_token: meta.requires_preview_token,
+                registers_manifest_artifact: meta.registers_manifest_artifact,
+                max_verification_level: meta.max_verification_level,
+                paired_tool: meta.paired_tool.clone(),
+                summary: meta.summary.clone(),
+                preconditions: meta.preconditions.clone(),
+                tags: meta.tags.clone(),
+                total_operation_count: meta.operations.len(),
+                matched_operations: if params.include_operations {
+                    matched_ops
+                } else {
+                    Vec::new()
+                },
+                availability: Some(availability),
+            }
         })
         .collect::<Vec<_>>();
 
@@ -718,6 +980,9 @@ pub fn handle_capability_describe(
         .unwrap_or(0);
     let estimated_schema_tokens = schema_json_bytes.div_ceil(4);
 
+    let inv = HostRuntimeInventorySnapshot::collect(&server.workspace);
+    let availability = evaluate_tool_availability(meta, &active_profiles, &inv);
+
     Ok(CapabilityDescribeReport {
         schema_version: "cemp.mcp.capability_describe.v1".to_string(),
         tool: meta.clone(),
@@ -734,6 +999,7 @@ pub fn handle_capability_describe(
             None
         },
         output_schema: crate::structured_output::output_schema_for_tool(&meta.tool_name),
+        availability: Some(availability),
     })
 }
 
@@ -4593,5 +4859,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn operator_handoff_availability_maps_to_operator_step() {
+        let synthetic_meta = make_tool_meta(ToolSpecSeed {
+            tool_name: "cemp_schedule_roundtrip_verify",
+            profile: McpProfile::Schedule,
+            domain: "schedule",
+            always_loaded: false,
+            risk_class: ToolRiskClass::ReadOnly,
+            permission_scope: None,
+            requires_approval: false,
+            requires_preview_token: false,
+            registers_manifest_artifact: false,
+            max_verification_level: VerificationLevel::WorkflowVerified,
+            paired_tool: None,
+            summary: "Verify exported schedule against host re-export.",
+            preconditions: &[],
+            tags: &["primavera", "roundtrip"],
+            operations: vec![],
+        });
+        let active = BTreeSet::from([McpProfile::Core, McpProfile::Schedule]);
+        let inv = HostRuntimeInventorySnapshot {
+            autocad_installed: false,
+            autocad_worker_available: false,
+            sap2000_installed: false,
+            sap2000_worker_available: false,
+            excel_installed: false,
+            p6_installed: true,
+            rfem_installed: false,
+            python_available: true,
+        };
+
+        let summary = evaluate_tool_availability(&synthetic_meta, &active, &inv);
+        assert_eq!(summary.execution_mode, ExecutionMode::OperatorHandoff);
+        assert_eq!(summary.status, OperationAvailabilityStatus::OperatorStep);
+        assert!(summary.next_step.contains("P6 Professional"));
     }
 }
