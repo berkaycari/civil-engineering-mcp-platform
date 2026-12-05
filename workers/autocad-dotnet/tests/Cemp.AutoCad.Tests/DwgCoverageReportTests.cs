@@ -81,8 +81,38 @@ internal static class DwgCoverageReportTests
             throw new Exception("Expected circular block reference diagnostic.");
         }
 
-        // WF-07: Dynamic block props, 3D solid summary non-collapse, and Civil 3D proxy gating
-        var civilCap = CoverageReportBuilder.EvaluateCustomObjectCapability("401", "AeccDbAlignment", civil3dHostActive: false, enablerInstalled: false);
+        // WF-07 / PR-05: Dynamic block props, 3D solid summary non-collapse, and Civil 3D runtime probe
+        var vanillaProbe = CoverageReportBuilder.ProbeCivil3dAndEnablerRuntime(
+            "AeccDbAlignment",
+            ["accoremgd", "acdbmgd", "Cemp.AutoCad.Plugin"],
+            "AutoCAD 2027",
+            runtimeClassRegistered: false);
+        if (vanillaProbe.Civil3dHostActive || vanillaProbe.EnablerInstalled)
+        {
+            throw new Exception("Vanilla AutoCAD without AeccDbMgd must report Civil3dHostActive=false and EnablerInstalled=false.");
+        }
+
+        var enablerProbe = CoverageReportBuilder.ProbeCivil3dAndEnablerRuntime(
+            "AeccDbAlignment",
+            ["accoremgd", "acdbmgd", "AeccDbMgd"],
+            "AutoCAD 2027",
+            runtimeClassRegistered: true);
+        if (enablerProbe.Civil3dHostActive || !enablerProbe.EnablerInstalled)
+        {
+            throw new Exception("AutoCAD with AeccDbMgd Object Enabler must report EnablerInstalled=true, Civil3dHostActive=false.");
+        }
+
+        var c3dProbe = CoverageReportBuilder.ProbeCivil3dAndEnablerRuntime(
+            "AeccDbAlignment",
+            ["accoremgd", "acdbmgd", "AeccDbMgd"],
+            "Autodesk Civil 3D 2027",
+            runtimeClassRegistered: true);
+        if (!c3dProbe.Civil3dHostActive || !c3dProbe.EnablerInstalled)
+        {
+            throw new Exception("Civil 3D host with AeccDbMgd must report Civil3dHostActive=true.");
+        }
+
+        var civilCap = CoverageReportBuilder.EvaluateCustomObjectCapability("401", "AeccDbAlignment", vanillaProbe.Civil3dHostActive, vanillaProbe.EnablerInstalled);
         if (civilCap.RepresentationMode != "UnavailableProxy" || civilCap.ProductRequired != "Autodesk Civil 3D")
         {
             throw new Exception("Expected Civil 3D proxy capability gate to require Autodesk Civil 3D.");

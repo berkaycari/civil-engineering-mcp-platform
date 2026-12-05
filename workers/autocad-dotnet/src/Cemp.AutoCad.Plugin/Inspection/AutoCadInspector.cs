@@ -666,11 +666,36 @@ public static class AutoCadInspector
                             }
                             else if (ent is ProxyEntity proxy)
                             {
+                                var proxyDxfName = proxy.OriginalDxfName ?? "ACAD_PROXY_ENTITY";
+                                var loadedAsmNames = AppDomain.CurrentDomain.GetAssemblies()
+                                    .Select(a => a.GetName().Name ?? string.Empty)
+                                    .ToArray();
+                                string? hostProduct = null;
+                                try
+                                {
+                                    hostProduct = Autodesk.AutoCAD.DatabaseServices.HostApplicationServices.Current?.Product;
+                                }
+                                catch
+                                {
+                                }
+                                bool rxClassPresent = false;
+                                try
+                                {
+                                    rxClassPresent = Autodesk.AutoCAD.Runtime.SystemObjects.ClassDictionary.Contains(proxyDxfName);
+                                }
+                                catch
+                                {
+                                }
+                                var (c3dHostActive, enablerActive) = CoverageReportBuilder.ProbeCivil3dAndEnablerRuntime(
+                                    proxyDxfName,
+                                    loadedAsmNames,
+                                    hostProduct,
+                                    rxClassPresent);
                                 customObjs.Add(CoverageReportBuilder.EvaluateCustomObjectCapability(
                                     handleStr,
-                                    proxy.OriginalDxfName ?? "ACAD_PROXY_ENTITY",
-                                    civil3dHostActive: false,
-                                    enablerInstalled: false));
+                                    proxyDxfName,
+                                    civil3dHostActive: c3dHostActive,
+                                    enablerInstalled: enablerActive));
                             }
                         }
                     }

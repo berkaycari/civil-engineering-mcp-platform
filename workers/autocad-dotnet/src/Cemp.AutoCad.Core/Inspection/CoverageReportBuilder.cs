@@ -77,6 +77,32 @@ public sealed class CoverageReportBuilder
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    public static (bool Civil3dHostActive, bool EnablerInstalled) ProbeCivil3dAndEnablerRuntime(
+        string dxfClassName,
+        IEnumerable<string> loadedAssemblyNames,
+        string? hostProductName,
+        bool runtimeClassRegistered)
+    {
+        var names = loadedAssemblyNames
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        bool isCivil3dProduct = !string.IsNullOrWhiteSpace(hostProductName)
+            && hostProductName.Contains("Civil 3D", StringComparison.OrdinalIgnoreCase);
+        bool hasCivil3dManaged = names.Any(n =>
+            n.Equals("AeccDbMgd", StringComparison.OrdinalIgnoreCase)
+            || n.Equals("AeccLand", StringComparison.OrdinalIgnoreCase));
+        bool civil3dHostActive = isCivil3dProduct && hasCivil3dManaged;
+
+        bool isCivil3dEntity = dxfClassName.StartsWith("AeccDb", StringComparison.OrdinalIgnoreCase)
+            || dxfClassName.Contains("Civil", StringComparison.OrdinalIgnoreCase);
+        bool enablerInstalled = civil3dHostActive
+            || (isCivil3dEntity && hasCivil3dManaged)
+            || (!isCivil3dEntity && runtimeClassRegistered);
+
+        return (civil3dHostActive, enablerInstalled);
+    }
+
     public static Civil3dCustomObjectCapabilityDto EvaluateCustomObjectCapability(
         string handle,
         string dxfClassName,

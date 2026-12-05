@@ -346,6 +346,10 @@ pub struct AutocadPreflightDiagnostics {
     pub discovery_directory_exists: bool,
     pub discovery_directory_path: Option<String>,
     pub ipc_protocol_version: u32,
+    #[serde(default)]
+    pub supported_autocad_releases: Vec<String>,
+    #[serde(default)]
+    pub plugin_bundle_version: String,
     pub checks: Vec<PreflightDiagnosticEntry>,
     pub all_checks_passed: bool,
 }
@@ -551,6 +555,8 @@ pub fn run_autocad_preflight_diagnostics() -> AutocadPreflightDiagnostics {
         discovery_directory_exists: disc_exists,
         discovery_directory_path: disc_path,
         ipc_protocol_version: 1,
+        supported_autocad_releases: vec!["AutoCAD 2027 (R26.0)".to_string()],
+        plugin_bundle_version: env!("CARGO_PKG_VERSION").to_string(),
         checks,
         all_checks_passed,
     }
@@ -565,6 +571,10 @@ pub struct AutocadStatusReport {
     pub preflight: AutocadPreflightDiagnostics,
     pub instances: Vec<DiscoveredInstanceSummary>,
     pub active_instance_id: Option<String>,
+    #[serde(default)]
+    pub detected_host_release: Option<String>,
+    #[serde(default)]
+    pub attach_authorization_state: String,
     pub documents: Vec<AutoCadDocumentSummary>,
     pub skipped_records: Vec<String>,
 }
@@ -745,6 +755,8 @@ async fn get_autocad_status_workflow_inner(
             preflight,
             instances: Vec::new(),
             active_instance_id: None,
+            detected_host_release: None,
+            attach_authorization_state: "unsupported_platform".to_string(),
             documents: Vec::new(),
             skipped_records: Vec::new(),
         });
@@ -849,6 +861,19 @@ async fn get_autocad_status_workflow_inner(
         .finish_ephemeral(AUTOCAD_WORKER_ID, "normal workflow completion")
         .await;
 
+    let detected_host_release = instances
+        .iter()
+        .find(|i| Some(&i.instance_id) == target_instance_id.as_ref())
+        .map(|i| format!("{} ({})", i.product_name, i.product_version))
+        .or_else(|| preflight.autocad_version_hint.clone());
+    let attach_authorization_state = if target_instance_id.is_some() {
+        "attached_read_ready_mutation_requires_approval".to_string()
+    } else if preflight.autocad_installed {
+        "host_installed_awaiting_running_instance".to_string()
+    } else {
+        "host_not_detected".to_string()
+    };
+
     Ok(AutocadStatusReport {
         worker_id: AUTOCAD_WORKER_ID.to_string(),
         worker_health: health_str.to_string(),
@@ -856,6 +881,8 @@ async fn get_autocad_status_workflow_inner(
         preflight,
         instances,
         active_instance_id: target_instance_id,
+        detected_host_release,
+        attach_authorization_state,
         documents,
         skipped_records: skipped,
     })
