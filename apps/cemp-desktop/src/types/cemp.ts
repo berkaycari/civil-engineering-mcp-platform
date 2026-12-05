@@ -294,6 +294,8 @@ export interface AgentConfigValidationReport {
 export interface UpdateCheckResult {
   available: boolean;
   offline: boolean;
+  feed_status?: string;
+  feed_detail?: string | null;
   current_version: string;
   latest_version: string | null;
   notes: string | null;

@@ -19,7 +19,7 @@ CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520
 ## 2. Updates (Startup-Only Optional Prompt, Offline-Safe)
 
 - **Startup check:** On launch, `updater::check` queries `https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest/download/latest.json`. The automatic check runs again on the next launch. Settings also provides a manual check.
-- **Private releases:** The current client requests this endpoint without GitHub credentials. Installers from a private release can be downloaded manually by repository readers. Automatic updates require a feed and signed assets accessible to the installed client and a release version higher than that client's version.
+- **Private releases:** The current client requests this endpoint without GitHub credentials. When the release feed returns HTTP 401/403/404 (`auth_required` / `feed_inaccessible`), CEMP reports that the update feed is inaccessible rather than claiming the app is up to date. Installers from a private release can be distributed manually by the project owner (verified via `SHA256SUMS.txt` and Authenticode signature), or automatic updates can use an owner-approved accessible release feed.
 - **Optional prompt:** When the feed returns a newer version, `Update available` offers **Later** or **Update now**. A startup check reads release metadata. Only **Update now** downloads and installs the update. **Later** keeps the current version and the prompt can appear again at the next launch.
 - **Unavailable feed:** Network, DNS, and HTTP errors are logged as `INFO updater "Update check unavailable: ..."`. The desktop and local MCP server continue to work.
 - **Safe Windows upgrade:** Before `download_and_install` runs, `updater::install` stops the supervised `cemp-mcp` process (`supervisor.stop()`) to avoid Windows file locks on `staged/bin/cemp-mcp.exe`, verifies the minisign signature, emits download progress, and restarts the app.
@@ -28,9 +28,9 @@ CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520
 
 ## 3. Release Signing & Publishing
 
-Updates are verified against an embedded **minisign** public key in `apps/cemp-desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
-
-Windows publisher verification uses Authenticode. Configure [Tauri Windows code signing](https://v2.tauri.app/distribute/sign/windows/) with a trusted publisher identity to sign future Windows installers. Microsoft Defender SmartScreen also evaluates download reputation and may warn on a newly signed installer.
+CEMP enforces **two separate signing gates** on Windows:
+1. **Tauri updater signing (minisign):** Verified against the embedded public key in `apps/cemp-desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+2. **Windows Authenticode signing:** Uses `scripts/Package-CempDesktop.ps1` (`-SignThumbprint` / `-SignPfxPath` / `CEMP_CODESIGN_THUMBPRINT` + RFC-3161 timestamp) to sign staged first-party `.exe`/`.dll` payloads before bundling, sign the final NSIS/MSI installer, verify `Get-AuthenticodeSignature ... Status == Valid`, and emit `SHA256SUMS.txt`. Unsigned local builds are explicitly flagged as `BLOCKED_SIGNING_IDENTITY_MISSING` internal candidates. Microsoft Defender SmartScreen and third-party antivirus suites (such as Avast) evaluate publisher reputation independently and must never be bypassed via installer-side exclusions.
 
 ### Generate signing keys (one-time)
 ```powershell

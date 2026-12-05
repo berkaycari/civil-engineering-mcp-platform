@@ -95,6 +95,7 @@ export interface TranslationDict {
     checkingUpdates: string;
     upToDate: string;
     offlineUpdates: string;
+    feedInaccessibleUpdates: string;
     logsBtn: string;
     configBtn: string;
   };
@@ -225,6 +226,7 @@ const TR: TranslationDict = {
     checkingUpdates: "Kontrol ediliyor…",
     upToDate: "Sürüm güncel",
     offlineUpdates: "Güncelleme kaynağına erişilemedi",
+    feedInaccessibleUpdates: "Yayın akışına erişilemedi (özel depo/yetki gerekli); yetkili kurulumu proje sahibinden edinin.",
     logsBtn: "Günlükler",
     configBtn: "Yapılandırma",
   },
@@ -357,6 +359,7 @@ const EN: TranslationDict = {
     checkingUpdates: "Checking…",
     upToDate: "Up to date",
     offlineUpdates: "Update source unavailable",
+    feedInaccessibleUpdates: "Update feed inaccessible (private release); obtain the verified installer from the project owner.",
     logsBtn: "Logs",
     configBtn: "Config",
   },

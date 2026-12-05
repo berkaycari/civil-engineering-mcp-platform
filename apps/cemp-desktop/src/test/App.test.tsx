@@ -699,4 +699,24 @@ describe("CEMP Desktop Stitch UI", () => {
       expect(screen.getByText("Refreshed")).toBeInTheDocument();
     });
   });
+
+  it("distinguishes inaccessible private update feed from up-to-date in Settings", async () => {
+    const api = createMockApi({
+      available: false,
+      offline: true,
+      feed_status: "auth_required",
+      feed_detail: "HTTP 401 Unauthorized",
+    });
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Update feed inaccessible/i)
+      ).toBeInTheDocument();
+    });
+  });
 });

@@ -138,6 +138,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       const res = await onCheckForUpdate();
       if (res.available) {
         onOpenUpdateDialog(res);
+      } else if (
+        res.feed_status === "auth_required" ||
+        res.feed_status === "feed_inaccessible"
+      ) {
+        setUpdateNote(t.settings.feedInaccessibleUpdates);
       } else if (res.offline) {
         setUpdateNote(t.settings.offlineUpdates);
       } else {
