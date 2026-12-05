@@ -109,6 +109,7 @@ async fn wf04_worker_table_query_preserving_clone_edit_and_second_readback() {
             import_logs: Vec::new(),
             source_sdb_file: Some(src_rel.to_string()),
             target_sdb_file: Some(dst_rel.to_string()),
+            allow_overwrite_target: false,
             allow_mock_host: true,
         },
     )
@@ -143,6 +144,7 @@ async fn wf04_worker_table_query_preserving_clone_edit_and_second_readback() {
             import_logs: Vec::new(),
             source_sdb_file: Some(src_rel.to_string()),
             target_sdb_file: Some(dst_rel.to_string()),
+            allow_overwrite_target: false,
             allow_mock_host: true,
         },
     )

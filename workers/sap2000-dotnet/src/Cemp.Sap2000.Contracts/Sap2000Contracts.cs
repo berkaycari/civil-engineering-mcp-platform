@@ -2216,6 +2216,9 @@ public sealed record Sap2000TableQueryIpcRequest
     [JsonPropertyName("limit")]
     public int Limit { get; init; } = 100;
 
+    [JsonPropertyName("max_rows_budget")]
+    public int? MaxRowsBudget { get; init; }
+
     [JsonPropertyName("csv_output_path")]
     public string? CsvOutputPath { get; init; }
 }
@@ -2245,6 +2248,15 @@ public sealed record Sap2000TableQueryIpcResponse
 
     [JsonPropertyName("has_more")]
     public required bool HasMore { get; init; }
+
+    [JsonPropertyName("truncated")]
+    public bool Truncated { get; init; }
+
+    [JsonPropertyName("next_offset")]
+    public int? NextOffset { get; init; }
+
+    [JsonPropertyName("native_allocation_ceiling_rows")]
+    public int NativeAllocationCeilingRows { get; init; } = 50_000;
 
     [JsonPropertyName("rows")]
     public required List<Dictionary<string, string>> Rows { get; init; }
@@ -2294,6 +2306,12 @@ public sealed record Sap2000PreservingEditIpcRequest
     [JsonPropertyName("unit_preset")]
     public string UnitPreset { get; init; } = "kn_meter_c";
 
+    [JsonPropertyName("allow_overwrite_target")]
+    public bool AllowOverwriteTarget { get; init; } = false;
+
+    [JsonPropertyName("approval_token")]
+    public string? ApprovalToken { get; init; }
+
     [JsonPropertyName("edits")]
     public required List<Sap2000PreservingEditOpDto> Edits { get; init; }
 }
@@ -2317,6 +2335,9 @@ public sealed record Sap2000PreservingEditIpcResponse
 
     [JsonPropertyName("source_preserved_unchanged")]
     public required bool SourcePreservedUnchanged { get; init; }
+
+    [JsonPropertyName("staged_working_copy_used")]
+    public bool StagedWorkingCopyUsed { get; init; } = true;
 
     [JsonPropertyName("applied_count")]
     public required int AppliedCount { get; init; }
@@ -2356,6 +2377,12 @@ public sealed record Sap2000DesignRunIpcRequest
 
     [JsonPropertyName("expected_analysis_sha256")]
     public string? ExpectedAnalysisSha256 { get; init; }
+
+    [JsonPropertyName("expected_model_sha256")]
+    public string? ExpectedModelSha256 { get; init; }
+
+    [JsonPropertyName("completed_cases")]
+    public List<string> CompletedCases { get; init; } = [];
 }
 
 public sealed record Sap2000DesignSummaryRowDto
@@ -2387,8 +2414,29 @@ public sealed record Sap2000DesignRunIpcResponse
     [JsonPropertyName("code_name")]
     public required string CodeName { get; init; }
 
+    [JsonPropertyName("unit_preset")]
+    public string UnitPreset { get; init; } = "kn_meter_c";
+
     [JsonPropertyName("sdb_sha256")]
     public required string SdbSha256 { get; init; }
+
+    [JsonPropertyName("execution_status")]
+    public string ExecutionStatus { get; init; } = "executed";
+
+    [JsonPropertyName("readback_status")]
+    public string ReadbackStatus { get; init; } = "verified";
+
+    [JsonPropertyName("applied_combos")]
+    public List<string> AppliedCombos { get; init; } = [];
+
+    [JsonPropertyName("total_summary_rows")]
+    public int TotalSummaryRows { get; init; }
+
+    [JsonPropertyName("truncated")]
+    public bool Truncated { get; init; }
+
+    [JsonPropertyName("diagnostics")]
+    public List<string> Diagnostics { get; init; } = [];
 
     [JsonPropertyName("governing_member")]
     public string? GoverningMember { get; init; }

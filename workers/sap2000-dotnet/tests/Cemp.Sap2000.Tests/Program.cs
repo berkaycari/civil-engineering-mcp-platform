@@ -29,7 +29,8 @@ public static class Program
         TestRectangular6x6mmSectionContractAndLiveRoundtrip();
         TestWf04WorkerTableQueryAndPreservingEdit();
         TestWf05DesignAndVariantRuns();
-        Console.WriteLine("Cemp.Sap2000.Tests: all 18 tests passed.");
+        TestPr01DesignReadbackStagingAndBudgetRegressions();
+        Console.WriteLine("Cemp.Sap2000.Tests: all 19 tests passed.");
         return 0;
     }
 
@@ -824,6 +825,142 @@ public static class Program
             });
             Assert(variants.BaselinePreservedUnchanged && variants.Outcomes.Count == 2, "Variant run failed.");
             Assert(variants.Outcomes[0].MaxDisplacementM > variants.Outcomes[1].MaxDisplacementM, "Expected V2 stiffer displacement reduction.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static void TestPr01DesignReadbackStagingAndBudgetRegressions()
+    {
+        // 1. Empty summary table must fail readback explicitly (never Pass/0.0)
+        var emptyParsed = Sap2000DesignSummaryParser.ParseSummaryRows([], ["1.2D+1.6L"]);
+        Assert(emptyParsed.ReadbackStatus == "failed" && emptyParsed.Rows.Count == 0 && emptyParsed.Diagnostics.Count > 0,
+            "Empty design summary table must produce failed readback.");
+
+        // 2. Malformed / NaN / non-finite ratios must never default to 0.0 / Pass
+        var badRows = new List<Dictionary<string, string>>
+        {
+            new() { ["Frame"] = "C1", ["Ratio"] = "NaN", ["Combo"] = "1.2D+1.6L" },
+            new() { ["Frame"] = "C2", ["Ratio"] = "not-a-number", ["Combo"] = "1.2D+1.6L" },
+        };
+        var badParsed = Sap2000DesignSummaryParser.ParseSummaryRows(badRows, []);
+        Assert(badParsed.ReadbackStatus == "failed" && badParsed.Rows.Count == 0 && badParsed.Diagnostics.Count >= 2,
+            "Malformed/NaN ratios must fail readback instead of defaulting to 0.0 Pass.");
+
+        // 3. Partial malformed row marks incomplete readback
+        var mixedRows = new List<Dictionary<string, string>>
+        {
+            new() { ["Frame"] = "C1", ["Ratio"] = "0.65", ["Combo"] = "1.2D+1.6L", ["Status"] = "Pass" },
+            new() { ["Frame"] = "B1", ["Ratio"] = "Infinity", ["Combo"] = "1.2D+1.6L" },
+        };
+        var mixedParsed = Sap2000DesignSummaryParser.ParseSummaryRows(mixedRows, []);
+        Assert(mixedParsed.ReadbackStatus == "incomplete" && mixedParsed.Rows.Count == 1,
+            "Mixed valid + Infinity row must mark readback incomplete.");
+
+        // 4. Governing row beyond 500 rows (e.g., row 625) must be captured cleanly
+        var largeRows = new List<Dictionary<string, string>>(650);
+        for (int i = 0; i < 650; i++)
+        {
+            var ratio = i == 624 ? "0.987" : "0.450";
+            largeRows.Add(new Dictionary<string, string>
+            {
+                ["Frame"] = $"F{i + 1}",
+                ["Ratio"] = ratio,
+                ["Combo"] = "1.2D+1.6L",
+                ["Status"] = "Pass",
+                ["Location"] = "0.00",
+            });
+        }
+        var largeParsed = Sap2000DesignSummaryParser.ParseSummaryRows(largeRows, ["1.2D+1.6L"]);
+        Assert(largeParsed.ReadbackStatus == "verified" && largeParsed.Rows.Count == 650,
+            "All 650 design rows beyond 500 must be parsed.");
+        var gov = largeParsed.Rows.OrderByDescending(r => r.Ratio).First();
+        Assert(gov.FrameName == "F625" && Math.Abs(gov.Ratio - 0.987) < 1e-9,
+            $"Expected governing member F625 after row 500, got {gov.FrameName} ({gov.Ratio}).");
+
+        // 5. Existing target conflict, approval-bound overwrite, staged working copy, and unsupported combo
+        var mock = new MockSap2000Session();
+        var tempDir = Path.Combine(Path.GetTempPath(), $"cemp_pr01_cs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var srcSdb = Path.Combine(tempDir, "base.sdb");
+            var dstSdb = Path.Combine(tempDir, "existing_target.sdb");
+            File.WriteAllText(srcSdb, "; PR-01 base\n");
+            File.WriteAllText(dstSdb, "; Existing destination file\n");
+            var srcSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(srcSdb))).ToLowerInvariant();
+            var dstShaBefore = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dstSdb))).ToLowerInvariant();
+
+            var targetBlocked = false;
+            try
+            {
+                mock.ApplyPreservingEdit(new Sap2000PreservingEditIpcRequest
+                {
+                    SourceModelFile = srcSdb,
+                    TargetModelFile = dstSdb,
+                    ExpectedSourceSha256 = srcSha,
+                    Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C50X50" }],
+                });
+            }
+            catch (Sap2000BlockedException ex) { targetBlocked = ex.ErrorCode == "SAP2000_TARGET_EXISTS"; }
+            Assert(targetBlocked, "Expected SAP2000_TARGET_EXISTS when destination exists without AllowOverwriteTarget.");
+            Assert(dstShaBefore == Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dstSdb))).ToLowerInvariant(),
+                "Existing target file must remain untouched on rejection.");
+
+            var overwriteWithoutTokenBlocked = false;
+            try
+            {
+                mock.ApplyPreservingEdit(new Sap2000PreservingEditIpcRequest
+                {
+                    SourceModelFile = srcSdb,
+                    TargetModelFile = dstSdb,
+                    ExpectedSourceSha256 = srcSha,
+                    AllowOverwriteTarget = true,
+                    Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C50X50" }],
+                });
+            }
+            catch (Sap2000BlockedException ex) { overwriteWithoutTokenBlocked = ex.ErrorCode == "SAP2000_OVERWRITE_APPROVAL_REQUIRED"; }
+            Assert(overwriteWithoutTokenBlocked, "Expected SAP2000_OVERWRITE_APPROVAL_REQUIRED without ApprovalToken.");
+
+            var authorizedEdit = mock.ApplyPreservingEdit(new Sap2000PreservingEditIpcRequest
+            {
+                SourceModelFile = srcSdb,
+                TargetModelFile = dstSdb,
+                ExpectedSourceSha256 = srcSha,
+                AllowOverwriteTarget = true,
+                ApprovalToken = "tok-pr01-authorized",
+                Edits = [new Sap2000PreservingEditOpDto { TableKey = "Frame Section Assignments", ObjectName = "C1", FieldKey = "AnalSect", NewValue = "C50X50" }],
+            });
+            Assert(authorizedEdit.StagedWorkingCopyUsed && authorizedEdit.AppliedCount == 1, "Authorized staged overwrite failed.");
+            Assert(!Directory.EnumerateFiles(tempDir, "*.cemp-stage-*").Any(), "Stage working copy must be cleaned up after promotion.");
+
+            var comboRejected = false;
+            try
+            {
+                mock.RunDesign(new Sap2000DesignRunIpcRequest
+                {
+                    ModelFile = srcSdb,
+                    DesignKind = "steel",
+                    CodeName = "AISC 360-16",
+                    ComboNames = ["UNSUPPORTED_COMBO_X"],
+                    ExpectedAnalysisSha256 = srcSha,
+                });
+            }
+            catch (Sap2000BlockedException ex) { comboRejected = ex.ErrorCode == "SAP2000_DESIGN_COMBO_UNSUPPORTED"; }
+            Assert(comboRejected, "Expected SAP2000_DESIGN_COMBO_UNSUPPORTED for unsupported combo.");
+
+            var budgetQuery = mock.QueryTable(new Sap2000TableQueryIpcRequest
+            {
+                ModelFile = srcSdb,
+                TableKey = "Frame Section Assignments",
+                Offset = 0,
+                Limit = 2,
+                MaxRowsBudget = 2,
+            });
+            Assert(budgetQuery.Truncated && !budgetQuery.HasMore && budgetQuery.Rows.Count == 2,
+                "Expected Truncated=true when 3-row table is queried under MaxRowsBudget=2.");
         }
         finally
         {

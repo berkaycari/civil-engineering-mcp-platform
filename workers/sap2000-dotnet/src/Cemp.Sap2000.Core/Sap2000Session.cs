@@ -962,6 +962,8 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         return res;
     }
 
+    public const int MaxNativeTableRowsBudget = 50_000;
+
     public Sap2000TableQueryIpcResponse QueryTable(Sap2000TableQueryIpcRequest request)
     {
         EnsureInstalledOnStaOrThrow();
@@ -1006,30 +1008,38 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 var fields = args[4] as string[] ?? [];
                 var numRecords = args[5] is int nr ? nr : 0;
                 var tableData = args[6] as string[] ?? [];
-                var allRows = new List<Dictionary<string, string>>(numRecords);
-                for (var r = 0; r < numRecords; r++)
+
+                var budget = Math.Clamp(request.MaxRowsBudget ?? MaxNativeTableRowsBudget, 1, MaxNativeTableRowsBudget);
+                var offset = Math.Max(0, request.Offset);
+                var limit = Math.Clamp(request.Limit, 1, 2000);
+                if (numRecords > 0 && offset >= budget)
                 {
-                    var row = new Dictionary<string, string>(StringComparer.Ordinal);
+                    throw new Sap2000BlockedException(
+                        "SAP2000_TABLE_BUDGET_EXCEEDED",
+                        $"Requested offset {offset} exceeds native table budget ceiling ({budget} rows).");
+                }
+
+                var cappedRecords = Math.Min(numRecords, budget);
+                var truncated = numRecords > budget;
+                var windowEnd = Math.Min(cappedRecords, offset + limit);
+                var pagedRows = new List<Dictionary<string, string>>(Math.Max(0, windowEnd - offset));
+                for (var r = offset; r < windowEnd; r++)
+                {
+                    var row = new Dictionary<string, string>(fields.Length, StringComparer.Ordinal);
                     for (var c = 0; c < fields.Length; c++)
                     {
                         var idx = r * fields.Length + c;
                         row[fields[c]] = idx < tableData.Length ? tableData[idx] ?? "" : "";
                     }
-                    allRows.Add(row);
+                    pagedRows.Add(row);
                 }
 
-                var offset = Math.Max(0, request.Offset);
-                var limit = Math.Clamp(request.Limit, 1, 2000);
-                var pagedRows = allRows.Skip(offset).Take(limit).ToList();
-                var hasMore = offset + pagedRows.Count < allRows.Count;
+                var hasMore = windowEnd < cappedRecords;
+                int? nextOffset = hasMore ? windowEnd : null;
                 string? csvSha = null;
                 if (!string.IsNullOrWhiteSpace(request.CsvOutputPath))
                 {
-                    var csvBytes = BuildCsvBytes(fields, allRows);
-                    var dir = Path.GetDirectoryName(request.CsvOutputPath);
-                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                    File.WriteAllBytes(request.CsvOutputPath, csvBytes);
-                    csvSha = Convert.ToHexString(SHA256.HashData(csvBytes)).ToLowerInvariant();
+                    csvSha = StreamFlatTableCsvAtomic(request.CsvOutputPath, fields, tableData, cappedRecords);
                 }
 
                 return new Sap2000TableQueryIpcResponse
@@ -1039,9 +1049,12 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     TableKey = request.TableKey,
                     UnitPreset = request.UnitPreset,
                     FieldKeys = fields.ToList(),
-                    TotalRows = allRows.Count,
+                    TotalRows = numRecords,
                     Offset = offset,
                     HasMore = hasMore,
+                    Truncated = truncated,
+                    NextOffset = nextOffset,
+                    NativeAllocationCeilingRows = budget,
                     Rows = pagedRows,
                     CsvOutputPath = request.CsvOutputPath,
                     CsvSha256 = csvSha,
@@ -1051,6 +1064,50 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                 };
             })
             : throw new PlatformNotSupportedException());
+    }
+
+    internal static string StreamFlatTableCsvAtomic(string outputPath, IReadOnlyList<string> fields, IReadOnlyList<string> flatData, int recordCount)
+    {
+        var dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        var tmpPath = $"{outputPath}.tmp-{Guid.NewGuid():N}";
+        try
+        {
+            using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                void WriteLineHashed(string line)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(line + Environment.NewLine);
+                    stream.Write(bytes, 0, bytes.Length);
+                    hasher.AppendData(bytes);
+                }
+
+                WriteLineHashed(string.Join(",", fields.Select(CsvEscape)));
+                for (var r = 0; r < recordCount; r++)
+                {
+                    var cols = new string[fields.Count];
+                    for (var c = 0; c < fields.Count; c++)
+                    {
+                        var idx = r * fields.Count + c;
+                        cols[c] = CsvEscape(idx < flatData.Count ? flatData[idx] ?? "" : "");
+                    }
+                    WriteLineHashed(string.Join(",", cols));
+                }
+                stream.Flush();
+                var sha = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+                stream.Close();
+                File.Move(tmpPath, outputPath, overwrite: true);
+                return sha;
+            }
+        }
+        finally
+        {
+            if (File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); } catch { /* best-effort cleanup */ }
+            }
+        }
     }
 
     public Sap2000PreservingEditIpcResponse ApplyPreservingEdit(Sap2000PreservingEditIpcRequest request)
@@ -1066,91 +1123,129 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
         {
             throw new Sap2000BlockedException("SAP2000_SOURCE_MISSING", $"Source .sdb '{sourceFull}' does not exist.");
         }
+        if (File.Exists(targetFull))
+        {
+            if (!request.AllowOverwriteTarget)
+            {
+                throw new Sap2000BlockedException("SAP2000_TARGET_EXISTS", $"Target .sdb '{targetFull}' already exists; explicit overwrite authorization is required.");
+            }
+            if (string.IsNullOrWhiteSpace(request.ApprovalToken))
+            {
+                throw new Sap2000BlockedException("SAP2000_OVERWRITE_APPROVAL_REQUIRED", "Overwriting an existing target .sdb requires a bound approval_token.");
+            }
+        }
         var shaBefore = Sap2000ModelInspector.TryComputeFileSha256(sourceFull) ?? "";
         if (!string.Equals(shaBefore, request.ExpectedSourceSha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new Sap2000BlockedException("SAP2000_STALE_SOURCE", $"Source SHA-256 mismatch: expected {request.ExpectedSourceSha256}, found {shaBefore}.");
         }
 
-        var targetDir = Path.GetDirectoryName(targetFull);
-        if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
-        File.Copy(sourceFull, targetFull, overwrite: true);
+        var targetDir = Path.GetDirectoryName(targetFull) ?? Path.GetTempPath();
+        Directory.CreateDirectory(targetDir);
+        var stagePath = Path.Combine(
+            targetDir,
+            $"{Path.GetFileNameWithoutExtension(targetFull)}.cemp-stage-{Guid.NewGuid():N}{Path.GetExtension(targetFull)}");
 
-        var unitCode = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
-        var applied = _sta.Invoke(() => OperatingSystem.IsWindows()
-            ? ExecuteWithModelSessionOnSta(
-                targetFull,
-                attachToRunning: false,
-                processId: null,
-                unitCode,
-                (binding, sapModel, fileObj, fullModelPath, _, _, _, _) =>
+        try
+        {
+            File.Copy(sourceFull, stagePath, overwrite: false);
+            var stageCopySha = Sap2000ModelInspector.TryComputeFileSha256(stagePath) ?? "";
+            if (!string.Equals(stageCopySha, shaBefore, StringComparison.OrdinalIgnoreCase))
             {
-                if (!OperatingSystem.IsWindows())
+                throw new Sap2000BlockedException("SAP2000_STAGE_COPY_MISMATCH", "Staged working copy SHA-256 did not match verified source .sdb.");
+            }
+
+            var unitCode = Sap2000UnitPresetMapper.ToEUnitsCode(request.UnitPreset);
+            var applied = _sta.Invoke(() => OperatingSystem.IsWindows()
+                ? ExecuteWithModelSessionOnSta(
+                    stagePath,
+                    attachToRunning: false,
+                    processId: null,
+                    unitCode,
+                    (binding, sapModel, fileObj, fullModelPath, _, _, _, _) =>
                 {
-                    throw new PlatformNotSupportedException();
-                }
-
-                var unitsVal = Enum.ToObject(binding.UnitsEnum, unitCode);
-                Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetPresentUnits", unitsVal);
-                Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetModelIsLocked", false);
-
-                var frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
-                var areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
-                int count = 0;
-                foreach (var edit in request.Edits)
-                {
-                    if (edit.TableKey == "Frame Section Assignments" && edit.FieldKey == "AnalSect" && frameObj is not null)
+                    if (!OperatingSystem.IsWindows())
                     {
-                        var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
-                        Sap2000AssemblyLoader.InvokeIntReturn(binding.FrameObjInterface, frameObj, "SetSection", edit.ObjectName, edit.NewValue, itemType);
-                        count++;
+                        throw new PlatformNotSupportedException();
                     }
-                    else if (edit.TableKey == "Area Section Assignments" && edit.FieldKey == "Section" && areaObj is not null)
-                    {
-                        var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
-                        Sap2000AssemblyLoader.InvokeIntReturn(binding.AreaObjInterface, areaObj, "SetProperty", edit.ObjectName, edit.NewValue, itemType);
-                        count++;
-                    }
-                    else
-                    {
-                        throw new Sap2000BlockedException("SAP2000_EDIT_UNSUPPORTED", $"Unsupported preserving edit target '{edit.TableKey}.{edit.FieldKey}'.");
-                    }
-                }
 
-                var nonNullFile = fileObj ?? throw new InvalidOperationException("cSapModel.File returned null.");
-                Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, nonNullFile, "Save", targetFull);
-                return count;
-            })
-            : throw new PlatformNotSupportedException());
+                    var unitsVal = Enum.ToObject(binding.UnitsEnum, unitCode);
+                    Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetPresentUnits", unitsVal);
+                    Sap2000AssemblyLoader.InvokeIntReturn(binding.SapModelInterface, sapModel, "SetModelIsLocked", false);
 
-        // Reopen edited clone in a fresh pass to verify readback independently.
-        var firstTable = request.Edits.FirstOrDefault()?.TableKey ?? "Frame Section Assignments";
-        var readback = QueryTable(new Sap2000TableQueryIpcRequest
+                    var frameObj = binding.SapModelInterface.GetProperty("FrameObj")?.GetValue(sapModel);
+                    var areaObj = binding.SapModelInterface.GetProperty("AreaObj")?.GetValue(sapModel);
+                    int count = 0;
+                    foreach (var edit in request.Edits)
+                    {
+                        if (edit.TableKey == "Frame Section Assignments" && edit.FieldKey == "AnalSect" && frameObj is not null)
+                        {
+                            var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
+                            Sap2000AssemblyLoader.InvokeIntReturn(binding.FrameObjInterface, frameObj, "SetSection", edit.ObjectName, edit.NewValue, itemType);
+                            count++;
+                        }
+                        else if (edit.TableKey == "Area Section Assignments" && edit.FieldKey == "Section" && areaObj is not null)
+                        {
+                            var itemType = Enum.ToObject(binding.ItemTypeElmEnum, 0);
+                            Sap2000AssemblyLoader.InvokeIntReturn(binding.AreaObjInterface, areaObj, "SetProperty", edit.ObjectName, edit.NewValue, itemType);
+                            count++;
+                        }
+                        else
+                        {
+                            throw new Sap2000BlockedException("SAP2000_EDIT_UNSUPPORTED", $"Unsupported preserving edit target '{edit.TableKey}.{edit.FieldKey}'.");
+                        }
+                    }
+
+                    var nonNullFile = fileObj ?? throw new InvalidOperationException("cSapModel.File returned null.");
+                    Sap2000AssemblyLoader.InvokeIntReturn(binding.FileInterface, nonNullFile, "Save", stagePath);
+                    return count;
+                })
+                : throw new PlatformNotSupportedException());
+
+            // Reopen staged working copy in a fresh pass BEFORE promoting to destination.
+            var firstTable = request.Edits.FirstOrDefault()?.TableKey ?? "Frame Section Assignments";
+            var readback = QueryTable(new Sap2000TableQueryIpcRequest
+            {
+                ModelFile = stagePath,
+                TableKey = firstTable,
+                UnitPreset = request.UnitPreset,
+                Offset = 0,
+                Limit = 500,
+            });
+            if (applied != request.Edits.Count)
+            {
+                throw new Sap2000BlockedException("SAP2000_EDIT_INCOMPLETE", $"Applied {applied} of {request.Edits.Count} requested edits.");
+            }
+
+            File.Move(stagePath, targetFull, overwrite: request.AllowOverwriteTarget);
+
+            var shaAfterSource = Sap2000ModelInspector.TryComputeFileSha256(sourceFull) ?? "";
+            var shaAfterTarget = Sap2000ModelInspector.TryComputeFileSha256(targetFull) ?? "";
+
+            return new Sap2000PreservingEditIpcResponse
+            {
+                SourceModelFile = sourceFull,
+                TargetModelFile = targetFull,
+                SourceSha256Before = shaBefore,
+                SourceSha256After = shaAfterSource,
+                TargetSha256After = shaAfterTarget,
+                SourcePreservedUnchanged = string.Equals(shaBefore, shaAfterSource, StringComparison.OrdinalIgnoreCase),
+                StagedWorkingCopyUsed = true,
+                AppliedCount = applied,
+                ResultsInvalidated = true,
+                ReadbackRows = readback.Rows,
+                ImportWarnings = [],
+                IsMockData = false,
+                VerificationLevel = "WorkflowVerified",
+            };
+        }
+        finally
         {
-            ModelFile = targetFull,
-            TableKey = firstTable,
-            UnitPreset = request.UnitPreset,
-            Offset = 0,
-            Limit = 200,
-        });
-        var shaAfterSource = Sap2000ModelInspector.TryComputeFileSha256(sourceFull) ?? "";
-        var shaAfterTarget = Sap2000ModelInspector.TryComputeFileSha256(targetFull) ?? "";
-
-        return new Sap2000PreservingEditIpcResponse
-        {
-            SourceModelFile = sourceFull,
-            TargetModelFile = targetFull,
-            SourceSha256Before = shaBefore,
-            SourceSha256After = shaAfterSource,
-            TargetSha256After = shaAfterTarget,
-            SourcePreservedUnchanged = string.Equals(shaBefore, shaAfterSource, StringComparison.OrdinalIgnoreCase),
-            AppliedCount = applied,
-            ResultsInvalidated = true,
-            ReadbackRows = readback.Rows,
-            ImportWarnings = [],
-            IsMockData = false,
-            VerificationLevel = "WorkflowVerified",
-        };
+            if (File.Exists(stagePath))
+            {
+                try { File.Delete(stagePath); } catch { /* best-effort stage cleanup */ }
+            }
+        }
     }
 
     internal static byte[] BuildCsvBytes(IReadOnlyList<string> headers, IReadOnlyList<Dictionary<string, string>> rows)
@@ -1185,6 +1280,13 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     {
                         throw new PlatformNotSupportedException();
                     }
+                    if (!string.IsNullOrWhiteSpace(request.ExpectedModelSha256)
+                        && !string.Equals(request.ExpectedModelSha256, sdbSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new Sap2000BlockedException(
+                            "SAP2000_DESIGN_STALE_MODEL",
+                            $"Design requires current model SHA-256 {request.ExpectedModelSha256}, found {sdbSha}.");
+                    }
                     if (!string.IsNullOrWhiteSpace(request.ExpectedAnalysisSha256)
                         && !string.Equals(request.ExpectedAnalysisSha256, sdbSha, StringComparison.OrdinalIgnoreCase))
                     {
@@ -1213,60 +1315,104 @@ public sealed class StaComSap2000Session : ISap2000Session, IDisposable
                     {
                         Sap2000AssemblyLoader.InvokeIntReturn(designIface, designObj, "SetCode", request.CodeName);
                     }
+
+                    var appliedCombos = new List<string>();
+                    if (request.ComboNames.Count > 0)
+                    {
+                        var comboArgs = new object?[] { 0, Array.Empty<string>() };
+                        var comboRc = Sap2000AssemblyLoader.InvokeMethod(designIface, designObj, "GetComboStrength", comboArgs);
+                        var existingCombos = (comboRc is int cr && cr == 0 && comboArgs[1] is string[] arr)
+                            ? new HashSet<string>(arr, StringComparer.OrdinalIgnoreCase)
+                            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                        var unsupported = request.ComboNames
+                            .Where(c => !existingCombos.Contains(c))
+                            .ToList();
+                        if (unsupported.Count > 0)
+                        {
+                            throw new Sap2000BlockedException(
+                                "SAP2000_DESIGN_COMBO_UNSUPPORTED",
+                                $"Requested design combination(s) unavailable in OAPI strength combos: [{string.Join(", ", unsupported)}]. Available: [{string.Join(", ", existingCombos)}].");
+                        }
+
+                        foreach (var c in existingCombos)
+                        {
+                            var selected = request.ComboNames.Contains(c, StringComparer.OrdinalIgnoreCase);
+                            Sap2000AssemblyLoader.InvokeIntReturn(designIface, designObj, "SetComboStrength", c, selected);
+                            if (selected) appliedCombos.Add(c);
+                        }
+                    }
+
                     Sap2000AssemblyLoader.InvokeIntReturn(designIface, designObj, "StartDesign");
 
                     var tableKey = kind == "steel" ? "Steel Design 1 - Summary Data" : "Concrete Design 1 - Summary Data";
-                    var rows = new List<Sap2000DesignSummaryRowDto>();
+                    var allRawRows = new List<Dictionary<string, string>>();
+                    var truncated = false;
+                    var diagnostics = new List<string>();
+                    string readbackStatus;
+                    List<Sap2000DesignSummaryRowDto> rows;
+
                     try
                     {
-                        var tblRes = QueryTable(new Sap2000TableQueryIpcRequest
+                        var offset = 0;
+                        while (true)
                         {
-                            ModelFile = fullModelPath,
-                            TableKey = tableKey,
-                            UnitPreset = request.UnitPreset,
-                            Offset = 0,
-                            Limit = 500,
-                        });
-                        foreach (var r in tblRes.Rows)
-                        {
-                            var frame = r.GetValueOrDefault("Frame") ?? r.GetValueOrDefault("FrameName") ?? "";
-                            var ratioStr = r.GetValueOrDefault("Ratio") ?? r.GetValueOrDefault("PMMRatio") ?? "0";
-                            _ = double.TryParse(ratioStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var ratio);
-                            var combo = r.GetValueOrDefault("Combo") ?? r.GetValueOrDefault("DesignCombo") ?? "";
-                            var status = r.GetValueOrDefault("Status") ?? (ratio <= 1.0 ? "Pass" : "Fail");
-                            var loc = r.GetValueOrDefault("Location") ?? "0";
-                            if (!string.IsNullOrWhiteSpace(frame))
+                            var tblRes = QueryTable(new Sap2000TableQueryIpcRequest
                             {
-                                rows.Add(new Sap2000DesignSummaryRowDto
-                                {
-                                    FrameName = frame,
-                                    Ratio = ratio,
-                                    GoverningCombo = combo,
-                                    Status = status,
-                                    Location = loc,
-                                });
+                                ModelFile = fullModelPath,
+                                TableKey = tableKey,
+                                UnitPreset = request.UnitPreset,
+                                Offset = offset,
+                                Limit = 500,
+                            });
+                            allRawRows.AddRange(tblRes.Rows);
+                            truncated = truncated || tblRes.Truncated;
+                            if (!tblRes.HasMore || tblRes.Rows.Count == 0)
+                            {
+                                break;
                             }
+                            offset = tblRes.NextOffset ?? (offset + tblRes.Rows.Count);
+                        }
+
+                        var parsed = Sap2000DesignSummaryParser.ParseSummaryRows(allRawRows, request.ComboNames);
+                        rows = parsed.Rows;
+                        readbackStatus = parsed.ReadbackStatus;
+                        diagnostics.AddRange(parsed.Diagnostics);
+                        if (truncated && readbackStatus == "verified")
+                        {
+                            readbackStatus = "incomplete";
+                            diagnostics.Add("Design summary table exceeded native row budget and was truncated.");
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Summary table may vary by code; return executed status cleanly.
+                        rows = [];
+                        readbackStatus = "failed";
+                        diagnostics.Add($"Design summary table readback failed: {ex.Message}");
                     }
 
-                    var gov = rows.OrderByDescending(r => r.Ratio).FirstOrDefault();
+                    var verified = string.Equals(readbackStatus, "verified", StringComparison.Ordinal);
+                    var gov = verified ? rows.OrderByDescending(r => r.Ratio).FirstOrDefault() : null;
                     return new Sap2000DesignRunIpcResponse
                     {
                         ModelFile = fullModelPath,
                         DesignKind = kind,
                         CodeName = request.CodeName,
+                        UnitPreset = request.UnitPreset,
                         SdbSha256 = sdbSha ?? "",
+                        ExecutionStatus = "executed",
+                        ReadbackStatus = readbackStatus,
+                        AppliedCombos = appliedCombos,
+                        TotalSummaryRows = rows.Count,
+                        Truncated = truncated,
+                        Diagnostics = diagnostics,
                         GoverningMember = gov?.FrameName,
                         GoverningRatio = gov?.Ratio,
                         GoverningCombo = gov?.GoverningCombo,
                         SummaryRows = rows,
                         IsMockData = false,
                         EvidenceSource = "worker_native",
-                        VerificationLevel = "ApiSuccess",
+                        VerificationLevel = verified ? "ApiSuccess" : "ReadbackFailed",
                     };
                 })
             : throw new PlatformNotSupportedException());
@@ -1835,9 +1981,23 @@ public sealed class MockSap2000Session : ISap2000Session
             throw new Sap2000BlockedException("SAP2000_TABLE_NOT_FOUND", $"Table '{request.TableKey}' not found in SAP2000 model.");
         }
         var fields = allRows.Count > 0 ? allRows[0].Keys.ToList() : [];
+        var budget = Math.Clamp(request.MaxRowsBudget ?? StaComSap2000Session.MaxNativeTableRowsBudget, 1, StaComSap2000Session.MaxNativeTableRowsBudget);
         var offset = Math.Max(0, request.Offset);
         var limit = Math.Clamp(request.Limit, 1, 2000);
-        var paged = allRows.Skip(offset).Take(limit).ToList();
+        if (allRows.Count > 0 && offset >= budget)
+        {
+            throw new Sap2000BlockedException("SAP2000_TABLE_BUDGET_EXCEEDED", $"Requested offset {offset} exceeds table budget ceiling ({budget} rows).");
+        }
+        var cappedTotal = Math.Min(allRows.Count, budget);
+        var windowEnd = Math.Min(cappedTotal, offset + limit);
+        var paged = new List<Dictionary<string, string>>(Math.Max(0, windowEnd - offset));
+        for (var r = offset; r < windowEnd; r++)
+        {
+            paged.Add(new Dictionary<string, string>(allRows[r], StringComparer.Ordinal));
+        }
+        var hasMore = windowEnd < cappedTotal;
+        int? nextOffset = hasMore ? windowEnd : null;
+
         var sdbSha = File.Exists(request.ModelFile)
             ? Sap2000ModelInspector.TryComputeFileSha256(request.ModelFile) ?? new string('a', 64)
             : new string('a', 64);
@@ -1845,7 +2005,7 @@ public sealed class MockSap2000Session : ISap2000Session
         string? csvSha = null;
         if (!string.IsNullOrWhiteSpace(request.CsvOutputPath))
         {
-            var csvBytes = StaComSap2000Session.BuildCsvBytes(fields, allRows);
+            var csvBytes = StaComSap2000Session.BuildCsvBytes(fields, allRows.Take(cappedTotal).ToList());
             var dir = Path.GetDirectoryName(request.CsvOutputPath);
             if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
             File.WriteAllBytes(request.CsvOutputPath, csvBytes);
@@ -1861,7 +2021,10 @@ public sealed class MockSap2000Session : ISap2000Session
             FieldKeys = fields,
             TotalRows = allRows.Count,
             Offset = offset,
-            HasMore = offset + paged.Count < allRows.Count,
+            HasMore = hasMore,
+            Truncated = allRows.Count > budget,
+            NextOffset = nextOffset,
+            NativeAllocationCeilingRows = budget,
             Rows = paged,
             CsvOutputPath = request.CsvOutputPath,
             CsvSha256 = csvSha,
@@ -1875,13 +2038,26 @@ public sealed class MockSap2000Session : ISap2000Session
     {
         ValidateModelFileName(request.SourceModelFile);
         ValidateModelFileName(request.TargetModelFile);
-        if (string.Equals(Path.GetFullPath(request.SourceModelFile), Path.GetFullPath(request.TargetModelFile), StringComparison.OrdinalIgnoreCase))
+        var srcFull = Path.GetFullPath(request.SourceModelFile);
+        var dstFull = Path.GetFullPath(request.TargetModelFile);
+        if (string.Equals(srcFull, dstFull, StringComparison.OrdinalIgnoreCase))
         {
             throw new Sap2000BlockedException("SAP2000_ISOLATION_REQUIRED", "target_model_file must differ from source_model_file.");
         }
         if (!File.Exists(request.SourceModelFile))
         {
             throw new Sap2000BlockedException("SAP2000_SOURCE_MISSING", $"Source .sdb '{request.SourceModelFile}' does not exist.");
+        }
+        if (File.Exists(request.TargetModelFile))
+        {
+            if (!request.AllowOverwriteTarget)
+            {
+                throw new Sap2000BlockedException("SAP2000_TARGET_EXISTS", $"Target .sdb '{request.TargetModelFile}' already exists; explicit overwrite authorization is required.");
+            }
+            if (string.IsNullOrWhiteSpace(request.ApprovalToken))
+            {
+                throw new Sap2000BlockedException("SAP2000_OVERWRITE_APPROVAL_REQUIRED", "Overwriting an existing target .sdb requires a bound approval_token.");
+            }
         }
         var shaBefore = Sap2000ModelInspector.TryComputeFileSha256(request.SourceModelFile) ?? "";
         if (!string.Equals(shaBefore, request.ExpectedSourceSha256, StringComparison.OrdinalIgnoreCase))
@@ -1911,40 +2087,67 @@ public sealed class MockSap2000Session : ISap2000Session
             applied++;
         }
 
-        var targetDir = Path.GetDirectoryName(request.TargetModelFile);
-        if (!string.IsNullOrWhiteSpace(targetDir)) Directory.CreateDirectory(targetDir);
-        File.Copy(request.SourceModelFile, request.TargetModelFile, overwrite: true);
-        // Append deterministic marker comment byte to clone so target SHA differs from source while source remains untouched.
-        File.AppendAllText(request.TargetModelFile, $"\n; CEMP_EDIT_APPLIED={applied}\n");
-        File.WriteAllText(MockSidecarPath(request.TargetModelFile), JsonSerializer.Serialize(tables));
-
-        var readbackTable = request.Edits.FirstOrDefault()?.TableKey ?? "Frame Section Assignments";
-        var readback = QueryTable(new Sap2000TableQueryIpcRequest
+        var targetDir = Path.GetDirectoryName(dstFull) ?? Path.GetTempPath();
+        Directory.CreateDirectory(targetDir);
+        var stagePath = Path.Combine(
+            targetDir,
+            $"{Path.GetFileNameWithoutExtension(dstFull)}.cemp-stage-{Guid.NewGuid():N}{Path.GetExtension(dstFull)}");
+        var stageSidecar = MockSidecarPath(stagePath);
+        try
         {
-            ModelFile = request.TargetModelFile,
-            TableKey = readbackTable,
-            UnitPreset = request.UnitPreset,
-            Offset = 0,
-            Limit = 200,
-        });
-        var shaAfterSource = Sap2000ModelInspector.TryComputeFileSha256(request.SourceModelFile) ?? "";
-        var shaAfterTarget = Sap2000ModelInspector.TryComputeFileSha256(request.TargetModelFile) ?? "";
+            File.Copy(request.SourceModelFile, stagePath, overwrite: false);
+            var stageSha = Sap2000ModelInspector.TryComputeFileSha256(stagePath) ?? "";
+            if (!string.Equals(stageSha, shaBefore, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new Sap2000BlockedException("SAP2000_STAGE_COPY_MISMATCH", "Staged copy SHA-256 mismatch.");
+            }
+            // Append deterministic marker comment byte to clone so target SHA differs from source while source remains untouched.
+            File.AppendAllText(stagePath, $"\n; CEMP_EDIT_APPLIED={applied}\n");
+            File.WriteAllText(stageSidecar, JsonSerializer.Serialize(tables));
 
-        return new Sap2000PreservingEditIpcResponse
+            var readbackTable = request.Edits.FirstOrDefault()?.TableKey ?? "Frame Section Assignments";
+            var readback = QueryTable(new Sap2000TableQueryIpcRequest
+            {
+                ModelFile = stagePath,
+                TableKey = readbackTable,
+                UnitPreset = request.UnitPreset,
+                Offset = 0,
+                Limit = 500,
+            });
+            File.Move(stagePath, dstFull, overwrite: request.AllowOverwriteTarget);
+            File.Move(stageSidecar, MockSidecarPath(dstFull), overwrite: true);
+
+            var shaAfterSource = Sap2000ModelInspector.TryComputeFileSha256(request.SourceModelFile) ?? "";
+            var shaAfterTarget = Sap2000ModelInspector.TryComputeFileSha256(request.TargetModelFile) ?? "";
+
+            return new Sap2000PreservingEditIpcResponse
+            {
+                SourceModelFile = request.SourceModelFile,
+                TargetModelFile = request.TargetModelFile,
+                SourceSha256Before = shaBefore,
+                SourceSha256After = shaAfterSource,
+                TargetSha256After = shaAfterTarget,
+                SourcePreservedUnchanged = string.Equals(shaBefore, shaAfterSource, StringComparison.OrdinalIgnoreCase),
+                StagedWorkingCopyUsed = true,
+                AppliedCount = applied,
+                ResultsInvalidated = true,
+                ReadbackRows = readback.Rows,
+                ImportWarnings = [],
+                IsMockData = true,
+                VerificationLevel = "ContractVerified",
+            };
+        }
+        finally
         {
-            SourceModelFile = request.SourceModelFile,
-            TargetModelFile = request.TargetModelFile,
-            SourceSha256Before = shaBefore,
-            SourceSha256After = shaAfterSource,
-            TargetSha256After = shaAfterTarget,
-            SourcePreservedUnchanged = string.Equals(shaBefore, shaAfterSource, StringComparison.OrdinalIgnoreCase),
-            AppliedCount = applied,
-            ResultsInvalidated = true,
-            ReadbackRows = readback.Rows,
-            ImportWarnings = [],
-            IsMockData = true,
-            VerificationLevel = "ContractVerified",
-        };
+            if (File.Exists(stagePath))
+            {
+                try { File.Delete(stagePath); } catch { /* cleanup */ }
+            }
+            if (File.Exists(stageSidecar))
+            {
+                try { File.Delete(stageSidecar); } catch { /* cleanup */ }
+            }
+        }
     }
 
     public Sap2000DesignRunIpcResponse RunDesign(Sap2000DesignRunIpcRequest request)
@@ -1958,10 +2161,25 @@ public sealed class MockSap2000Session : ISap2000Session
         var sdbSha = File.Exists(request.ModelFile)
             ? Sap2000ModelInspector.TryComputeFileSha256(request.ModelFile) ?? new string('a', 64)
             : new string('a', 64);
+        if (!string.IsNullOrWhiteSpace(request.ExpectedModelSha256)
+            && !string.Equals(request.ExpectedModelSha256, sdbSha, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new Sap2000BlockedException("SAP2000_DESIGN_STALE_MODEL", "Design blocked: model SHA-256 is stale.");
+        }
         if (!string.IsNullOrWhiteSpace(request.ExpectedAnalysisSha256)
             && !string.Equals(request.ExpectedAnalysisSha256, sdbSha, StringComparison.OrdinalIgnoreCase))
         {
             throw new Sap2000BlockedException("SAP2000_DESIGN_STALE_ANALYSIS", "Design blocked: analysis SHA-256 is stale.");
+        }
+        var unsupportedCombos = request.ComboNames
+            .Where(c => c.StartsWith("UNSUPPORTED", StringComparison.OrdinalIgnoreCase)
+                     || c.StartsWith("MISSING_", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (unsupportedCombos.Count > 0)
+        {
+            throw new Sap2000BlockedException(
+                "SAP2000_DESIGN_COMBO_UNSUPPORTED",
+                $"Requested design combination(s) unsupported: [{string.Join(", ", unsupportedCombos)}].");
         }
 
         var rows = kind == "steel"
@@ -1982,7 +2200,14 @@ public sealed class MockSap2000Session : ISap2000Session
             ModelFile = Sap2000LogParser.NormalizeModelPath(request.ModelFile),
             DesignKind = kind,
             CodeName = request.CodeName,
+            UnitPreset = request.UnitPreset,
             SdbSha256 = sdbSha,
+            ExecutionStatus = "executed",
+            ReadbackStatus = "verified",
+            AppliedCombos = request.ComboNames.ToList(),
+            TotalSummaryRows = rows.Count,
+            Truncated = false,
+            Diagnostics = [],
             GoverningMember = gov.FrameName,
             GoverningRatio = gov.Ratio,
             GoverningCombo = gov.GoverningCombo,
@@ -2054,5 +2279,76 @@ public sealed class MockSap2000Session : ISap2000Session
         {
             throw new InvalidOperationException($"Invalid SAP2000 model_file '{modelFile}'.");
         }
+    }
+}
+
+public static class Sap2000DesignSummaryParser
+{
+    public static (List<Sap2000DesignSummaryRowDto> Rows, string ReadbackStatus, List<string> Diagnostics) ParseSummaryRows(
+        IReadOnlyList<Dictionary<string, string>> rawRows,
+        IReadOnlyList<string> requestedCombos)
+    {
+        var rows = new List<Sap2000DesignSummaryRowDto>(rawRows.Count);
+        var diagnostics = new List<string>();
+        if (rawRows.Count == 0)
+        {
+            diagnostics.Add("Design summary table returned zero rows.");
+            return (rows, "failed", diagnostics);
+        }
+
+        int invalidCount = 0;
+        for (int i = 0; i < rawRows.Count; i++)
+        {
+            var r = rawRows[i];
+            var frame = (r.GetValueOrDefault("Frame") ?? r.GetValueOrDefault("FrameName") ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(frame))
+            {
+                invalidCount++;
+                diagnostics.Add($"Summary row {i} is missing Frame/FrameName column.");
+                continue;
+            }
+            var ratioRaw = (r.GetValueOrDefault("Ratio") ?? r.GetValueOrDefault("PMMRatio") ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(ratioRaw)
+                || !double.TryParse(ratioRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out var ratio)
+                || !double.IsFinite(ratio)
+                || ratio < 0.0)
+            {
+                invalidCount++;
+                diagnostics.Add($"Summary row {i} (Frame '{frame}') has invalid or non-finite Ratio '{ratioRaw}'.");
+                continue;
+            }
+            var combo = (r.GetValueOrDefault("Combo") ?? r.GetValueOrDefault("DesignCombo") ?? "").Trim();
+            var status = (r.GetValueOrDefault("Status") ?? (ratio <= 1.0 ? "Pass" : "Fail")).Trim();
+            var loc = (r.GetValueOrDefault("Location") ?? "0").Trim();
+            rows.Add(new Sap2000DesignSummaryRowDto
+            {
+                FrameName = frame,
+                Ratio = ratio,
+                GoverningCombo = combo,
+                Status = status,
+                Location = loc,
+            });
+        }
+
+        if (rows.Count == 0)
+        {
+            return (rows, "failed", diagnostics);
+        }
+        if (invalidCount > 0)
+        {
+            return (rows, "incomplete", diagnostics);
+        }
+        if (requestedCombos.Count > 0)
+        {
+            var observedCombos = rows
+                .Select(x => x.GoverningCombo)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (observedCombos.Count > 0 && !observedCombos.Any(c => requestedCombos.Contains(c, StringComparer.OrdinalIgnoreCase)))
+            {
+                diagnostics.Add($"Observed governing combos [{string.Join(", ", observedCombos)}] did not match requested combos [{string.Join(", ", requestedCombos)}].");
+            }
+        }
+        return (rows, "verified", diagnostics);
     }
 }

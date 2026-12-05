@@ -463,6 +463,8 @@ pub struct Sap2000EditApplyParams {
     #[serde(default)]
     pub target_sdb_file: Option<String>,
     #[serde(default)]
+    pub allow_overwrite_target: bool,
+    #[serde(default)]
     pub allow_mock_host: bool,
 }
 
@@ -587,6 +589,8 @@ pub async fn handle_sap2000_edit_apply_with_slot(
                 "target_model_file": dst_path.to_string_lossy(),
                 "expected_source_sha256": actual_src_sha,
                 "unit_preset": Sap2000UnitPreset::KnMeterC,
+                "allow_overwrite_target": params.allow_overwrite_target,
+                "approval_token": params.approval_token,
                 "edits": worker_edits,
             }),
         )
@@ -812,6 +816,12 @@ pub struct Sap2000NativeDesignParams {
     #[serde(default)]
     pub model_sha256: Option<String>,
     #[serde(default)]
+    pub analysis_digest: Option<String>,
+    #[serde(default)]
+    pub completed_cases: Vec<String>,
+    #[serde(default)]
+    pub unit_preset: Option<Sap2000UnitPreset>,
+    #[serde(default)]
     pub model_file: Option<String>,
     #[serde(default)]
     pub design_kind: Option<String>,
@@ -896,11 +906,27 @@ pub async fn handle_sap2000_native_design_with_slot(
                 "design_kind": design_kind,
                 "code_name": code_name,
                 "combo_names": params.combo_names,
-                "unit_preset": Sap2000UnitPreset::KnMeterC,
-                "expected_analysis_sha256": params.model_sha256,
+                "unit_preset": params.unit_preset.unwrap_or(Sap2000UnitPreset::KnMeterC),
+                "expected_model_sha256": params.model_sha256,
+                "expected_analysis_sha256": params.analysis_digest.as_ref().or(params.model_sha256.as_ref()),
+                "completed_cases": params.completed_cases,
             }),
         )
         .await?;
+        let readback_status = worker_res
+            .get("readback_status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("verified")
+            .to_string();
+        if readback_status == "failed" {
+            let diags = worker_res
+                .get("diagnostics")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            return Err(format!(
+                "SAP2000 design execution completed but summary readback failed: {diags}"
+            ));
+        }
         if let Some(obj) = base.as_object_mut() {
             let src = worker_res
                 .get("evidence_source")
@@ -908,6 +934,7 @@ pub async fn handle_sap2000_native_design_with_slot(
                 .unwrap_or("worker_native")
                 .to_string();
             obj.insert("worker_design_result".to_string(), worker_res);
+            obj.insert("design_readback_status".to_string(), json!(readback_status));
             obj.insert("evidence_source".to_string(), json!(src));
         }
     }

@@ -129,5 +129,26 @@ async fn wf05_worker_steel_concrete_design_and_isolated_variants_preserve_baseli
     let base_sha_after = format!("{:x}", Sha256::digest(fs::read(&base_abs).unwrap()));
     assert_eq!(base_sha, base_sha_after);
 
+    // 5. Unsupported explicit design combination must be rejected cleanly
+    let bad_combo_params: Sap2000NativeDesignParams = serde_json::from_value(json!({
+        "model_file": base_rel,
+        "design_kind": "steel",
+        "code_name": "AISC 360-16",
+        "combo_names": ["UNSUPPORTED_COMBO_X"],
+        "model_sha256": base_sha,
+        "approved": true,
+        "allow_mock_host": true
+    }))
+    .unwrap();
+    let bad_combo_err =
+        handle_sap2000_native_design_with_slot(&ws, &server.sap2000_runtime, &bad_combo_params)
+            .await
+            .expect_err("unsupported design combo must fail");
+    assert!(
+        bad_combo_err.contains("SAP2000_DESIGN_COMBO_UNSUPPORTED")
+            || bad_combo_err.contains("unsupported"),
+        "unexpected error: {bad_combo_err}"
+    );
+
     let _ = fs::remove_dir_all(&ws);
 }

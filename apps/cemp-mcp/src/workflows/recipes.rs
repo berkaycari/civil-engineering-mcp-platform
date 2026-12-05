@@ -427,6 +427,7 @@ pub async fn execute_existing_sdb_table_update_recipe(
             import_logs: vec![],
             source_sdb_file: Some(source_sdb_rel.to_string()),
             target_sdb_file: Some(target_sdb_rel.to_string()),
+            allow_overwrite_target: false,
             allow_mock_host,
         },
     )
