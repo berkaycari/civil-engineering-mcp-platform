@@ -7,9 +7,9 @@
 //!   `{ "serverUrl": "http://127.0.0.1:<port>/mcp", "headers": { "Authorization": "Bearer <token>" } }`
 
 use super::{
-    create_config_backup, find_cli_binary, find_latest_backup, is_server_running_healthy,
-    read_existing_json_object, write_file_atomic, AgentClientId, AgentClientInfo,
-    AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
+    classify_http_client_session_status, create_config_backup, find_cli_binary, find_latest_backup,
+    is_server_running_healthy, read_existing_json_object, write_file_atomic, AgentClientId,
+    AgentClientInfo, AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
 };
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerStatusSnapshot;
@@ -220,6 +220,11 @@ pub fn inspect_antigravity(
                 unrelated_server_count
             ),
         )
+    } else if configured_transport.as_deref() == Some("stdio") {
+        (
+            AgentConnectionStatus::ConfigurationInstalled,
+            "Stdio MCP configuration installed for Antigravity. Refresh MCP Servers in Antigravity to launch a stdio session.".to_string(),
+        )
     } else if !is_server_running_healthy(server_status) {
         (
             AgentConnectionStatus::ConfigurationInstalled,
@@ -236,18 +241,12 @@ pub fn inspect_antigravity(
                 server_status.endpoint.as_deref().unwrap_or("none")
             ),
         )
-    } else if server_status.connected_sessions > 0 {
-        (
-            AgentConnectionStatus::Connected,
-            format!(
-                "CEMP server verified and active ({} live MCP HTTP session(s)).",
-                server_status.connected_sessions
-            ),
-        )
     } else {
-        (
-            AgentConnectionStatus::RestartRequired,
-            "Configuration installed and CEMP server verified. Reload MCP Servers in Antigravity (or restart Antigravity) to establish an active session.".to_string(),
+        classify_http_client_session_status(
+            AgentClientId::Antigravity,
+            AgentClientId::Antigravity.display_name(),
+            "Reload MCP Servers in Antigravity (or restart Antigravity) to establish an active session.",
+            server_status,
         )
     };
 

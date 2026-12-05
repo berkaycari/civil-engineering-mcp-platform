@@ -43,7 +43,9 @@ export interface CempBackendApi {
   checkForUpdate(): Promise<UpdateCheckResult>;
   installUpdate(): Promise<void>;
   detectAgentClients(): Promise<AgentClientInfo[]>;
+  detectAgentClientsForScope(scope: AgentScope): Promise<AgentClientInfo[]>;
   getAgentStatus(clientId: AgentClientId, scope: AgentScope): Promise<AgentClientInfo>;
+  reloadAgentStatus(clientId: AgentClientId, scope: AgentScope): Promise<AgentClientInfo>;
   connectAgent(request: ConnectAgentRequest): Promise<ConnectAgentResult>;
   disconnectAgent(request: DisconnectAgentRequest): Promise<ConnectAgentResult>;
   validateAgentConfiguration(
@@ -103,8 +105,12 @@ export const tauriApi: CempBackendApi = {
   checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update"),
   installUpdate: () => invoke<void>("install_update"),
   detectAgentClients: () => invoke<AgentClientInfo[]>("detect_agent_clients"),
+  detectAgentClientsForScope: (scope: AgentScope) =>
+    invoke<AgentClientInfo[]>("detect_agent_clients_for_scope", { scope }),
   getAgentStatus: (clientId: AgentClientId, scope: AgentScope) =>
     invoke<AgentClientInfo>("get_agent_status", { clientId, scope }),
+  reloadAgentStatus: (clientId: AgentClientId, scope: AgentScope) =>
+    invoke<AgentClientInfo>("reload_agent_status", { clientId, scope }),
   connectAgent: (request: ConnectAgentRequest) =>
     invoke<ConnectAgentResult>("connect_agent", { request }),
   disconnectAgent: (request: DisconnectAgentRequest) =>

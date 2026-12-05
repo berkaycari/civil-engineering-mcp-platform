@@ -2,9 +2,9 @@
 //! Claude Code, OpenAI Codex, Gemini CLI, and OpenCode.
 
 use super::{
-    create_config_backup, find_cli_binary, find_latest_backup, is_server_running_healthy,
-    read_existing_json_object, write_file_atomic, AgentClientId, AgentClientInfo,
-    AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
+    classify_http_client_session_status, create_config_backup, find_cli_binary, find_latest_backup,
+    is_server_running_healthy, read_existing_json_object, write_file_atomic, AgentClientId,
+    AgentClientInfo, AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
 };
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerStatusSnapshot;
@@ -116,21 +116,12 @@ fn inspect_json_mcp_client(
                 server_status.endpoint.as_deref().unwrap_or("none")
             ),
         )
-    } else if server_status.connected_sessions > 0 {
-        (
-            AgentConnectionStatus::Connected,
-            format!(
-                "CEMP server verified and active ({} live MCP HTTP session(s)).",
-                server_status.connected_sessions
-            ),
-        )
     } else {
-        (
-            AgentConnectionStatus::RestartRequired,
-            format!(
-                "Configuration installed and CEMP server verified. {}",
-                spec.reload_guidance
-            ),
+        classify_http_client_session_status(
+            spec.client_id,
+            spec.client_id.display_name(),
+            spec.reload_guidance,
+            server_status,
         )
     };
 
@@ -1140,18 +1131,12 @@ pub fn inspect_openai_codex(
                 server_status.endpoint.as_deref().unwrap_or("none")
             ),
         )
-    } else if server_status.connected_sessions > 0 {
-        (
-            AgentConnectionStatus::Connected,
-            format!(
-                "CEMP server verified and active ({} live MCP HTTP session(s)).",
-                server_status.connected_sessions
-            ),
-        )
     } else {
-        (
-            AgentConnectionStatus::RestartRequired,
-            format!("Configuration installed and CEMP server verified. {reload_guidance}"),
+        classify_http_client_session_status(
+            AgentClientId::OpenaiCodex,
+            AgentClientId::OpenaiCodex.display_name(),
+            reload_guidance,
+            server_status,
         )
     };
 

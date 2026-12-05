@@ -372,6 +372,20 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onDisconnect={(client, scope) =>
               setConfirmState({ kind: "disconnect", client, scope })
             }
+            onReload={async (client, scope) => {
+              const refreshed = await api.reloadAgentStatus(client.id, scope);
+              setAgents((prev) =>
+                prev.map((item) => (item.id === refreshed.id ? refreshed : item))
+              );
+              const status = await api.getServerStatus();
+              setServerStatus(status);
+            }}
+            onScopeChange={(scope) => {
+              void api
+                .detectAgentClientsForScope(scope)
+                .then(setAgents)
+                .catch(() => {});
+            }}
             t={t}
           />
         )}

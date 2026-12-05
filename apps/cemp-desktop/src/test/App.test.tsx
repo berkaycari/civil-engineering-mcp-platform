@@ -287,7 +287,19 @@ function createMockApi(
     checkForUpdate: vi.fn(async () => defaultUpdate),
     installUpdate: vi.fn(async () => {}),
     detectAgentClients: vi.fn(async () => agents),
+    detectAgentClientsForScope: vi.fn(async (scope) =>
+      agents.map((a) => ({ ...a, active_scope: scope }))
+    ),
     getAgentStatus: vi.fn(async () => agents[0]),
+    reloadAgentStatus: vi.fn(async (clientId, scope) => {
+      const target = agents.find((a) => a.id === clientId) ?? agents[0];
+      return {
+        ...target,
+        active_scope: scope,
+        status: "CONNECTED" as const,
+        status_detail: "Verified live MCP HTTP session for Google Antigravity.",
+      };
+    }),
     connectAgent: vi.fn(async () => {
       agents = [
         {
@@ -651,6 +663,40 @@ describe("CEMP Desktop Stitch UI", () => {
           config_path_override: "D:\\CustomAgents\\antigravity\\mcp_config.json",
         })
       );
+    });
+  });
+
+  it("supports scoped agent refresh and per-card Reload action with status reason", async () => {
+    const api = createMockApi();
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+
+    // Toggle to Workspace scope -> triggers scoped detection
+    fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+    await waitFor(() => {
+      expect(api.detectAgentClientsForScope).toHaveBeenCalledWith("workspace");
+    });
+
+    // Connect agent -> Reload button becomes visible on the configured card
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Connect" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Reload Google Antigravity/i })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Reload Google Antigravity/i })
+    );
+    await waitFor(() => {
+      expect(api.reloadAgentStatus).toHaveBeenCalledWith(
+        "antigravity",
+        "workspace"
+      );
+      expect(screen.getByText("Refreshed")).toBeInTheDocument();
     });
   });
 });

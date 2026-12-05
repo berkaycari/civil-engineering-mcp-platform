@@ -1,9 +1,9 @@
 //! Client-specific MCP configuration adapters for Claude Desktop, Cursor, and Visual Studio Code.
 
 use super::{
-    create_config_backup, find_cli_binary, find_latest_backup, is_server_running_healthy,
-    read_existing_json_object, write_file_atomic, AgentClientId, AgentClientInfo,
-    AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
+    classify_http_client_session_status, create_config_backup, find_cli_binary, find_latest_backup,
+    is_server_running_healthy, read_existing_json_object, write_file_atomic, AgentClientId,
+    AgentClientInfo, AgentConfigValidationReport, AgentConnectionStatus, ConnectAgentResult,
 };
 use crate::state::{AgentScope, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerStatusSnapshot;
@@ -124,7 +124,7 @@ pub fn inspect_claude_desktop(
                 validation_error.as_deref().unwrap_or("parse error")
             ),
         )
-    } else if !installed {
+    } else if !installed && !configured {
         (
             AgentConnectionStatus::NotInstalled,
             "Claude Desktop installation was not detected on this machine.".to_string(),
@@ -137,8 +137,8 @@ pub fn inspect_claude_desktop(
         )
     } else {
         (
-            AgentConnectionStatus::RestartRequired,
-            "CEMP stdio configuration installed in Claude Desktop. Restart Claude Desktop to reload MCP tools."
+            AgentConnectionStatus::ConfigurationInstalled,
+            "CEMP stdio configuration installed in Claude Desktop. Relaunch Claude Desktop to load CEMP tools over stdio."
                 .to_string(),
         )
     };
@@ -726,6 +726,7 @@ pub fn inspect_vscode(
     }
 
     let (status, status_detail) = compute_http_client_status(
+        AgentClientId::Vscode,
         installed,
         configured,
         config_valid,
@@ -1042,6 +1043,7 @@ fn inspect_http_mcp_servers_client(
     }
 
     let (status, status_detail) = compute_http_client_status(
+        id,
         installed,
         configured,
         config_valid,
@@ -1089,6 +1091,7 @@ fn inspect_http_mcp_servers_client(
 
 #[allow(clippy::too_many_arguments)]
 fn compute_http_client_status(
+    client_id: AgentClientId,
     installed: bool,
     configured: bool,
     config_valid: bool,
@@ -1107,7 +1110,7 @@ fn compute_http_client_status(
                 validation_error.unwrap_or("invalid JSON")
             ),
         )
-    } else if !installed {
+    } else if !installed && !configured {
         (
             AgentConnectionStatus::NotInstalled,
             format!("{client_name} installation was not detected on this machine."),
@@ -1135,19 +1138,8 @@ fn compute_http_client_status(
                 server_status.endpoint.as_deref().unwrap_or("none")
             ),
         )
-    } else if server_status.connected_sessions > 0 {
-        (
-            AgentConnectionStatus::Connected,
-            format!(
-                "CEMP server verified and active ({} live MCP HTTP session(s)).",
-                server_status.connected_sessions
-            ),
-        )
     } else {
-        (
-            AgentConnectionStatus::RestartRequired,
-            format!("Configuration installed and CEMP server verified. {reload_hint}"),
-        )
+        classify_http_client_session_status(client_id, client_name, reload_hint, server_status)
     }
 }
 

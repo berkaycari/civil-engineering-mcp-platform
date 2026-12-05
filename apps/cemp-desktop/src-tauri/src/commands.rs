@@ -335,6 +335,36 @@ pub async fn detect_agent_clients(
 }
 
 #[tauri::command]
+pub async fn detect_agent_clients_for_scope(
+    state: tauri::State<'_, AppRuntime>,
+    scope: AgentScope,
+) -> Result<Vec<AgentClientInfo>, String> {
+    let settings = state.settings.read().await.clone();
+    let status = state.supervisor.status().await;
+    Ok(agents::detect_all_clients_for_scope(
+        &state.paths,
+        &settings,
+        &status,
+        scope,
+    ))
+}
+
+#[tauri::command]
+pub async fn reload_agent_status(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+    client_id: AgentClientId,
+    scope: AgentScope,
+) -> Result<AgentClientInfo, String> {
+    let settings = state.settings.read().await.clone();
+    let status = state.supervisor.status().await;
+    let info = agents::inspect_single_client(client_id, scope, &state.paths, &settings, &status);
+    use tauri::Emitter;
+    let _ = app.emit("cemp://agent-changed", &info);
+    Ok(info)
+}
+
+#[tauri::command]
 pub async fn get_agent_status(
     state: tauri::State<'_, AppRuntime>,
     client_id: AgentClientId,

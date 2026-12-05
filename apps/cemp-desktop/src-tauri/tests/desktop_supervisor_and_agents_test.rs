@@ -368,6 +368,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
         last_message: None,
         last_error: None,
         connected_sessions: 0,
+        active_sessions: Vec::new(),
         verified_tool_count: Some(88),
         protocol_version: Some("2025-03-26".to_string()),
     };
@@ -574,6 +575,7 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
         last_message: None,
         last_error: None,
         connected_sessions: 0,
+        active_sessions: Vec::new(),
         verified_tool_count: Some(88),
         protocol_version: None,
     };
@@ -675,6 +677,7 @@ fn custom_config_path_override_connects_inspects_and_disconnects() {
         last_message: None,
         last_error: None,
         connected_sessions: 0,
+        active_sessions: Vec::new(),
         verified_tool_count: Some(10),
         protocol_version: None,
     };
@@ -784,4 +787,133 @@ async fn desktop_settings_default_uses_focused_core_and_preserves_saved_profiles
             && !item.capability_status.is_empty()
             && !item.capability_notes.is_empty()
     }));
+}
+
+#[test]
+fn per_agent_session_attribution_and_stdio_isolation_pr02() {
+    let root = TempDir::new().unwrap();
+    let workspace = root.path().join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let mut settings = DesktopSettings {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        default_agent_scope: AgentScope::Workspace,
+        ..Default::default()
+    };
+    settings = validate_settings(&settings).unwrap();
+
+    // Configure Antigravity and Cursor in workspace scope
+    let agy_cfg = workspace.join(".agents").join("mcp_config.json");
+    let cursor_cfg = workspace.join(".cursor").join("mcp.json");
+    fs::create_dir_all(agy_cfg.parent().unwrap()).unwrap();
+    fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+    let endpoint = "http://127.0.0.1:43120/mcp".to_string();
+
+    let server_with_antigravity_only = cemp_desktop_lib::supervisor::ServerStatusSnapshot {
+        state: ServerLifecycleState::Running,
+        transport: "streamable_http".to_string(),
+        endpoint: Some(endpoint.clone()),
+        health_url: Some("http://127.0.0.1:43120/health".to_string()),
+        pid: Some(4242),
+        cemp_version: "0.4.0".to_string(),
+        binary_path: None,
+        binary_source: "test".to_string(),
+        workspace_path: settings.workspace_path.clone(),
+        active_profiles: vec!["core".to_string()],
+        uptime_seconds: Some(12),
+        started_at: None,
+        last_message: None,
+        last_error: None,
+        connected_sessions: 1,
+        active_sessions: vec![cemp_mcp::http_transport::AttributedSessionInfo {
+            session_id: "sess-agy-1".to_string(),
+            client_name: Some("Antigravity".to_string()),
+            client_version: Some("1.0".to_string()),
+            connected_at: "2026-12-05T10:00:00Z".to_string(),
+            last_seen_at: "2026-12-05T10:00:05Z".to_string(),
+        }],
+        verified_tool_count: Some(5),
+        protocol_version: Some("2025-11-25".to_string()),
+    };
+
+    agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Antigravity,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: true,
+            config_path_override: Some(agy_cfg.to_string_lossy().to_string()),
+        },
+        &paths,
+        &settings,
+        &server_with_antigravity_only,
+        "tok-pr02",
+        &logs,
+    )
+    .unwrap();
+    agents::connect_client(
+        &agents::ConnectAgentRequest {
+            client_id: AgentClientId::Cursor,
+            scope: AgentScope::Workspace,
+            workspace_path: settings.workspace_path.clone(),
+            server_name: Some("cemp".to_string()),
+            authorized: true,
+            overwrite_existing: true,
+            config_path_override: Some(cursor_cfg.to_string_lossy().to_string()),
+        },
+        &paths,
+        &settings,
+        &server_with_antigravity_only,
+        "tok-pr02",
+        &logs,
+    )
+    .unwrap();
+
+    let agy_info = agents::inspect_single_client(
+        AgentClientId::Antigravity,
+        AgentScope::Workspace,
+        &paths,
+        &settings,
+        &server_with_antigravity_only,
+    );
+    let cursor_info = agents::inspect_single_client(
+        AgentClientId::Cursor,
+        AgentScope::Workspace,
+        &paths,
+        &settings,
+        &server_with_antigravity_only,
+    );
+
+    assert_eq!(agy_info.status, agents::AgentConnectionStatus::Connected);
+    assert_ne!(
+        cursor_info.status,
+        agents::AgentConnectionStatus::Connected,
+        "Antigravity session must NOT falsely mark Cursor as Connected"
+    );
+    assert_eq!(
+        cursor_info.status,
+        agents::AgentConnectionStatus::ConfigurationInstalled
+    );
+
+    // Claude Desktop stdio config must stay ConfigurationInstalled (not RestartRequired)
+    let claude_cfg = root.path().join("claude_desktop_config.json");
+    fs::write(
+        &claude_cfg,
+        r#"{"mcpServers":{"cemp":{"command":"cemp-mcp.exe","args":["--workspace","."]}}}"#,
+    )
+    .unwrap();
+    let claude_info = agents::other_clients::inspect_claude_desktop(
+        &paths,
+        &workspace,
+        "cemp",
+        &server_with_antigravity_only,
+        Some(&claude_cfg),
+    );
+    assert_eq!(
+        claude_info.status,
+        agents::AgentConnectionStatus::ConfigurationInstalled
+    );
 }

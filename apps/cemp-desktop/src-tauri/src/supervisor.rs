@@ -54,6 +54,8 @@ pub struct ServerStatusSnapshot {
     pub last_message: Option<String>,
     pub last_error: Option<String>,
     pub connected_sessions: usize,
+    #[serde(default)]
+    pub active_sessions: Vec<cemp_mcp::http_transport::AttributedSessionInfo>,
     pub verified_tool_count: Option<usize>,
     pub protocol_version: Option<String>,
 }
@@ -295,6 +297,7 @@ impl ServerSupervisor {
             last_message: Some("Server is stopped".to_string()),
             last_error: None,
             connected_sessions: 0,
+            active_sessions: Vec::new(),
             verified_tool_count: None,
             protocol_version: None,
         };
@@ -325,8 +328,10 @@ impl ServerSupervisor {
                 if let Ok(client) = McpHttpClient::new(Duration::from_millis(1_200)) {
                     if let Ok(h) = client.fetch_health(&endpoint, &token).await {
                         snap.connected_sessions = h.active_sessions;
+                        snap.active_sessions = h.session_attributions.clone();
                         let mut w = self.status.write().await;
                         w.connected_sessions = h.active_sessions;
+                        w.active_sessions = h.session_attributions;
                         w.uptime_seconds = snap.uptime_seconds;
                     }
                 }
@@ -782,6 +787,7 @@ impl ServerSupervisor {
                         st.health_url = None;
                         st.uptime_seconds = None;
                         st.connected_sessions = 0;
+                        st.active_sessions.clear();
                         st.last_error = Some(msg.clone());
                         st.last_message = Some("Unexpected process exit detected".to_string());
                         let snap = st.clone();
@@ -821,6 +827,7 @@ impl ServerSupervisor {
                     s.health_url = None;
                     s.uptime_seconds = None;
                     s.connected_sessions = 0;
+                    s.active_sessions.clear();
                     s.last_message = Some("Server is stopped".to_string());
                 })
                 .await;
@@ -892,6 +899,7 @@ impl ServerSupervisor {
                 s.health_url = None;
                 s.uptime_seconds = None;
                 s.connected_sessions = 0;
+                s.active_sessions.clear();
                 s.last_message = Some(msg.to_string());
                 s.last_error = None;
             })

@@ -25,12 +25,12 @@ use rmcp::transport::streamable_http_server::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, RwLock,
     },
     time::Duration,
 };
@@ -56,6 +56,17 @@ pub struct HttpTransportConfig {
     pub ready_file: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttributedSessionInfo {
+    pub session_id: String,
+    #[serde(default)]
+    pub client_name: Option<String>,
+    #[serde(default)]
+    pub client_version: Option<String>,
+    pub connected_at: String,
+    pub last_seen_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HttpHealthResponse {
     pub status: String,
@@ -68,6 +79,8 @@ pub struct HttpHealthResponse {
     pub total_tool_count: usize,
     pub active_tool_count: usize,
     pub active_sessions: usize,
+    #[serde(default)]
+    pub session_attributions: Vec<AttributedSessionInfo>,
     pub pid: u32,
 }
 
@@ -81,16 +94,31 @@ pub struct HttpReadinessInfo {
     pub auth_required: bool,
 }
 
-/// Session manager wrapper around `LocalSessionManager` that tracks live MCP HTTP sessions.
+/// Session manager wrapper around `LocalSessionManager` that tracks live MCP HTTP sessions
+/// along with self-reported `clientInfo` metadata from `initialize`.
 #[derive(Debug, Default)]
 pub struct TrackingSessionManager {
     inner: LocalSessionManager,
     active_sessions: AtomicUsize,
+    sessions: RwLock<HashMap<String, AttributedSessionInfo>>,
 }
 
 impl TrackingSessionManager {
     pub fn active_count(&self) -> usize {
         self.active_sessions.load(Ordering::Acquire)
+    }
+
+    pub fn active_sessions_snapshot(&self) -> Vec<AttributedSessionInfo> {
+        let Ok(guard) = self.sessions.read() else {
+            return Vec::new();
+        };
+        let mut items: Vec<AttributedSessionInfo> = guard.values().cloned().collect();
+        items.sort_by(|a, b| a.connected_at.cmp(&b.connected_at));
+        items
+    }
+
+    fn now_iso() -> String {
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     }
 }
 
@@ -107,9 +135,32 @@ impl SessionManager for TrackingSessionManager {
         ),
         Self::Error,
     > {
-        let res = self.inner.create_session().await?;
+        let (id, transport) = self.inner.create_session().await?;
         self.active_sessions.fetch_add(1, Ordering::AcqRel);
-        Ok(res)
+        if let Ok(mut guard) = self.sessions.write() {
+            // Bounded capacity guard against unbounded session growth
+            if guard.len() >= 256 {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by(|a, b| a.1.last_seen_at.cmp(&b.1.last_seen_at))
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
+            let now = Self::now_iso();
+            guard.insert(
+                id.to_string(),
+                AttributedSessionInfo {
+                    session_id: id.to_string(),
+                    client_name: None,
+                    client_version: None,
+                    connected_at: now.clone(),
+                    last_seen_at: now,
+                },
+            );
+        }
+        Ok((id, transport))
     }
 
     async fn initialize_session(
@@ -117,7 +168,43 @@ impl SessionManager for TrackingSessionManager {
         id: &rmcp::transport::streamable_http_server::SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<rmcp::model::ServerJsonRpcMessage, Self::Error> {
-        self.inner.initialize_session(id, message).await
+        let msg_val = serde_json::to_value(&message).ok();
+        let client_name = msg_val
+            .as_ref()
+            .and_then(|v| v.pointer("/params/clientInfo/name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect::<String>());
+        let client_version = msg_val
+            .as_ref()
+            .and_then(|v| v.pointer("/params/clientInfo/version"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>());
+
+        let resp = self.inner.initialize_session(id, message).await?;
+        if let Ok(mut guard) = self.sessions.write() {
+            let now = Self::now_iso();
+            let entry = guard
+                .entry(id.to_string())
+                .or_insert_with(|| AttributedSessionInfo {
+                    session_id: id.to_string(),
+                    client_name: None,
+                    client_version: None,
+                    connected_at: now.clone(),
+                    last_seen_at: now.clone(),
+                });
+            if client_name.is_some() {
+                entry.client_name = client_name;
+            }
+            if client_version.is_some() {
+                entry.client_version = client_version;
+            }
+            entry.last_seen_at = now;
+        }
+        Ok(resp)
     }
 
     async fn close_session(
@@ -126,6 +213,9 @@ impl SessionManager for TrackingSessionManager {
     ) -> Result<(), Self::Error> {
         let existed = self.inner.has_session(id).await.unwrap_or(false);
         self.inner.close_session(id).await?;
+        if let Ok(mut guard) = self.sessions.write() {
+            guard.remove(&id.to_string());
+        }
         if existed {
             let mut cur = self.active_sessions.load(Ordering::Acquire);
             while cur > 0 {
@@ -155,6 +245,11 @@ impl SessionManager for TrackingSessionManager {
         id: &rmcp::transport::streamable_http_server::SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        if let Ok(mut guard) = self.sessions.write() {
+            if let Some(entry) = guard.get_mut(&id.to_string()) {
+                entry.last_seen_at = Self::now_iso();
+            }
+        }
         self.inner.create_stream(id, message).await
     }
 
@@ -178,6 +273,11 @@ impl SessionManager for TrackingSessionManager {
         id: &rmcp::transport::streamable_http_server::SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<(), Self::Error> {
+        if let Ok(mut guard) = self.sessions.write() {
+            if let Some(entry) = guard.get_mut(&id.to_string()) {
+                entry.last_seen_at = Self::now_iso();
+            }
+        }
         self.inner.accept_message(id, message).await
     }
 }
@@ -344,6 +444,7 @@ async fn health_handler(State(state): State<HttpAppState>) -> Json<HttpHealthRes
         total_tool_count,
         active_tool_count,
         active_sessions: state.session_manager.active_count(),
+        session_attributions: state.session_manager.active_sessions_snapshot(),
         pid: std::process::id(),
     })
 }

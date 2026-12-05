@@ -65,6 +65,10 @@ export interface TranslationDict {
     statusUnsupported: string;
     connectBtn: string;
     disconnectBtn: string;
+    reloadBtn: string;
+    reloadingBtn: string;
+    reloadSuccess: string;
+    reloadFailed: string;
     workingBtn: string;
     mcpConfigTitle: string;
     copyBtn: string;
@@ -191,6 +195,10 @@ const TR: TranslationDict = {
     statusUnsupported: "Desteklenmiyor",
     connectBtn: "Bağla",
     disconnectBtn: "Bağlantıyı Kes",
+    reloadBtn: "Yenile",
+    reloadingBtn: "Yenileniyor…",
+    reloadSuccess: "Yenilendi",
+    reloadFailed: "Yenileme başarısız",
     workingBtn: "İşleniyor…",
     mcpConfigTitle: "MCP Konfigürasyonu",
     copyBtn: "Kopyala",
@@ -319,6 +327,10 @@ const EN: TranslationDict = {
     statusUnsupported: "Unsupported",
     connectBtn: "Connect",
     disconnectBtn: "Disconnect",
+    reloadBtn: "Reload",
+    reloadingBtn: "Reloading…",
+    reloadSuccess: "Refreshed",
+    reloadFailed: "Reload failed",
     workingBtn: "Working…",
     mcpConfigTitle: "MCP Configuration",
     copyBtn: "Copy",

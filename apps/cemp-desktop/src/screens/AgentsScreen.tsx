@@ -8,6 +8,7 @@ import {
   Link2,
   Link2Off,
   Orbit,
+  RefreshCw,
   Sparkles,
   Terminal,
 } from "lucide-react";
@@ -27,6 +28,8 @@ interface AgentsScreenProps {
   busyAgentId: string | null;
   onConnect: (client: AgentClientInfo, scope: AgentScope) => void;
   onDisconnect: (client: AgentClientInfo, scope: AgentScope) => void;
+  onReload?: (client: AgentClientInfo, scope: AgentScope) => Promise<void> | void;
+  onScopeChange?: (scope: AgentScope) => void;
   t: TranslationDict;
 }
 
@@ -80,12 +83,48 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
   busyAgentId,
   onConnect,
   onDisconnect,
+  onReload,
+  onScopeChange,
   t,
 }) => {
   const [scope, setScope] = useState<AgentScope>(
     settings?.default_agent_scope ?? "global"
   );
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [reloadingId, setReloadingId] = useState<string | null>(null);
+  const [reloadNotice, setReloadNotice] = useState<
+    Record<string, { ok: boolean; msg: string }>
+  >({});
+
+  const handleScopeSelect = (nextScope: AgentScope) => {
+    setScope(nextScope);
+    onScopeChange?.(nextScope);
+  };
+
+  const handleReloadClick = async (
+    client: AgentClientInfo,
+    effectiveScope: AgentScope
+  ) => {
+    if (!onReload) return;
+    setReloadingId(client.id);
+    try {
+      await onReload(client, effectiveScope);
+      setReloadNotice((prev) => ({
+        ...prev,
+        [client.id]: { ok: true, msg: t.agents.reloadSuccess },
+      }));
+    } catch (err) {
+      setReloadNotice((prev) => ({
+        ...prev,
+        [client.id]: {
+          ok: false,
+          msg: err instanceof Error ? err.message : t.agents.reloadFailed,
+        },
+      }));
+    } finally {
+      setReloadingId(null);
+    }
+  };
 
   const activeCount = agents.filter((a) => a.configured).length;
   const endpointUrl = `http://127.0.0.1:${httpPort}/mcp`;
@@ -154,7 +193,7 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
               <button
                 key={opt}
                 type="button"
-                onClick={() => setScope(opt)}
+                onClick={() => handleScopeSelect(opt)}
                 className="px-2.5 py-1 rounded-md font-mono-num text-[11px] font-medium transition-all cursor-pointer"
                 style={{
                   backgroundColor: active ? "var(--primary)" : "transparent",
@@ -185,92 +224,150 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
             client.status === "CONFIGURATION_INSTALLED";
           const isFailed = client.status === "CONNECTION_FAILED";
           const disabled = !client.supported_on_os || isBusy;
+          const showReload =
+            Boolean(onReload) &&
+            (client.configured ||
+              client.status === "RESTART_REQUIRED" ||
+              client.status === "CONFIGURATION_INSTALLED" ||
+              client.status === "CONNECTION_FAILED");
+          const isReloading = reloadingId === client.id;
+          const notice = reloadNotice[client.id];
 
           return (
             <div
               key={client.id}
-              className="p-3 rounded-xl flex items-center justify-between gap-3 transition-all"
+              className="p-3 rounded-xl flex flex-col gap-2 transition-all"
               style={{
                 backgroundColor: "var(--surface-card)",
                 opacity: client.installed || client.configured ? 1 : 0.88,
               }}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                  style={{ backgroundColor: "var(--surface-highest)" }}
-                >
-                  <AgentIcon id={client.id} />
-                </div>
-                <div className="flex flex-col min-w-0">
-                  <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: "var(--surface-highest)" }}
+                  >
+                    <AgentIcon id={client.id} />
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="text-sm font-medium truncate"
+                        style={{ color: "var(--on-surface)" }}
+                      >
+                        {client.name}
+                      </span>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: isFailed
+                            ? "var(--error)"
+                            : isActive
+                            ? "var(--tertiary)"
+                            : "var(--outline)",
+                        }}
+                      />
+                    </div>
                     <span
-                      className="text-sm font-medium truncate"
-                      style={{ color: "var(--on-surface)" }}
-                    >
-                      {client.name}
-                    </span>
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      className="font-mono-num text-[11px] truncate"
                       style={{
-                        backgroundColor: isFailed
+                        color: isFailed
                           ? "var(--error)"
                           : isActive
-                          ? "var(--tertiary)"
+                          ? "var(--on-surface-variant)"
                           : "var(--outline)",
                       }}
-                    />
+                    >
+                      {label}
+                    </span>
                   </div>
-                  <span
-                    className="font-mono-num text-[11px] truncate"
-                    style={{
-                      color: isFailed
-                        ? "var(--error)"
-                        : isActive
-                        ? "var(--on-surface-variant)"
-                        : "var(--outline)",
-                    }}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {showReload && (
+                    <button
+                      type="button"
+                      disabled={isReloading || isBusy}
+                      aria-label={`${t.agents.reloadBtn} ${client.name}`}
+                      onClick={() => void handleReloadClick(client, effectiveScope)}
+                      className="px-2.5 py-1.5 rounded-full font-mono-num text-[11px] font-medium flex items-center gap-1 shrink-0 transition-all active:scale-95 disabled:opacity-45 cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--surface-high)",
+                        color: "var(--on-surface)",
+                      }}
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${isReloading ? "animate-spin" : ""}`}
+                      />
+                      <span>
+                        {isReloading
+                          ? t.agents.reloadingBtn
+                          : t.agents.reloadBtn}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() =>
+                      isDisconnect
+                        ? onDisconnect(client, effectiveScope)
+                        : onConnect(client, effectiveScope)
+                    }
+                    className="px-3 py-1.5 rounded-full font-mono-num text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-all active:scale-95 disabled:opacity-45 cursor-pointer"
+                    style={
+                      isDisconnect
+                        ? {
+                            backgroundColor: "var(--surface-high)",
+                            color: "var(--error)",
+                          }
+                        : {
+                            backgroundColor: "var(--primary)",
+                            color: "var(--on-primary)",
+                            boxShadow: "0 0 12px rgba(195, 192, 255, 0.14)",
+                          }
+                    }
                   >
-                    {label}
-                  </span>
+                    {isDisconnect ? (
+                      <Link2Off className="w-3.5 h-3.5" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isBusy
+                        ? t.agents.workingBtn
+                        : isDisconnect
+                        ? t.agents.disconnectBtn
+                        : t.agents.connectBtn}
+                    </span>
+                  </button>
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() =>
-                  isDisconnect
-                    ? onDisconnect(client, effectiveScope)
-                    : onConnect(client, effectiveScope)
-                }
-                className="px-3 py-1.5 rounded-full font-mono-num text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-all active:scale-95 disabled:opacity-45 cursor-pointer"
-                style={
-                  isDisconnect
-                    ? {
-                        backgroundColor: "var(--surface-high)",
-                        color: "var(--error)",
-                      }
-                    : {
-                        backgroundColor: "var(--primary)",
-                        color: "var(--on-primary)",
-                        boxShadow: "0 0 12px rgba(195, 192, 255, 0.14)",
-                      }
-                }
-              >
-                {isDisconnect ? (
-                  <Link2Off className="w-3.5 h-3.5" />
-                ) : (
-                  <Link2 className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {isBusy
-                    ? t.agents.workingBtn
-                    : isDisconnect
-                    ? t.agents.disconnectBtn
-                    : t.agents.connectBtn}
-                </span>
-              </button>
+              {client.status_detail && (
+                <p
+                  className="text-[11px] leading-snug line-clamp-2 pl-11"
+                  style={{
+                    color: isFailed
+                      ? "var(--error)"
+                      : "var(--on-surface-variant)",
+                  }}
+                  title={client.status_detail}
+                >
+                  {client.status_detail}
+                </p>
+              )}
+              {notice && (
+                <p
+                  className="font-mono-num text-[10px] pl-11"
+                  style={{
+                    color: notice.ok ? "var(--tertiary)" : "var(--error)",
+                  }}
+                >
+                  {notice.msg}
+                </p>
+              )}
             </div>
           );
         })}

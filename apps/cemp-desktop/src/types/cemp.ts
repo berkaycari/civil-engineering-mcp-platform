@@ -7,6 +7,14 @@ export type ServerLifecycleState =
   | "STOPPING"
   | "FAILED";
 
+export interface AttributedSessionInfo {
+  session_id: string;
+  client_name?: string | null;
+  client_version?: string | null;
+  connected_at: string;
+  last_seen_at: string;
+}
+
 export interface ServerStatusSnapshot {
   state: ServerLifecycleState;
   transport: string;
@@ -23,6 +31,7 @@ export interface ServerStatusSnapshot {
   last_message: string | null;
   last_error: string | null;
   connected_sessions: number;
+  active_sessions?: AttributedSessionInfo[];
   verified_tool_count: number | null;
   protocol_version: string | null;
 }

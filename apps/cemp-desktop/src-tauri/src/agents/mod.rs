@@ -496,12 +496,21 @@ pub fn detect_all_clients(
     settings: &DesktopSettings,
     server_status: &ServerStatusSnapshot,
 ) -> Vec<AgentClientInfo> {
+    detect_all_clients_for_scope(paths, settings, server_status, settings.default_agent_scope)
+}
+
+pub fn detect_all_clients_for_scope(
+    paths: &DesktopPaths,
+    settings: &DesktopSettings,
+    server_status: &ServerStatusSnapshot,
+    scope: AgentScope,
+) -> Vec<AgentClientInfo> {
     let ws = Path::new(&settings.workspace_path);
     vec![
         cli_clients::inspect_claude_code(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::ClaudeCode, AgentScope::Global)
@@ -512,7 +521,7 @@ pub fn detect_all_clients(
         other_clients::inspect_vscode(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::Vscode, AgentScope::Global).as_deref(),
@@ -522,7 +531,7 @@ pub fn detect_all_clients(
         cli_clients::inspect_openai_codex(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::OpenaiCodex, AgentScope::Global)
@@ -533,7 +542,7 @@ pub fn detect_all_clients(
         other_clients::inspect_cursor(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::Cursor, AgentScope::Global).as_deref(),
@@ -543,7 +552,7 @@ pub fn detect_all_clients(
         antigravity::inspect_antigravity(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::Antigravity, AgentScope::Global)
@@ -554,7 +563,7 @@ pub fn detect_all_clients(
         cli_clients::inspect_gemini_cli(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::GeminiCli, AgentScope::Global)
@@ -565,7 +574,7 @@ pub fn detect_all_clients(
         cli_clients::inspect_opencode(
             paths,
             ws,
-            settings.default_agent_scope,
+            scope,
             &settings.agent_server_name,
             server_status,
             saved_config_override(settings, AgentClientId::Opencode, AgentScope::Global).as_deref(),
@@ -967,4 +976,92 @@ pub fn validate_client_config(
 
 pub fn is_server_running_healthy(status: &ServerStatusSnapshot) -> bool {
     status.state == ServerLifecycleState::Running && status.endpoint.is_some()
+}
+
+pub fn session_matches_client(client_id: AgentClientId, client_name: &str) -> bool {
+    let norm = client_name.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    match client_id {
+        AgentClientId::Antigravity => norm.contains("antigravity"),
+        AgentClientId::ClaudeCode => {
+            norm.contains("claude-code")
+                || norm.contains("claude code")
+                || norm.contains("claude_code")
+                || norm.contains("claude-cli")
+        }
+        AgentClientId::ClaudeDesktop => {
+            norm.contains("claude-desktop")
+                || norm.contains("claude desktop")
+                || norm.contains("claude_desktop")
+                || norm == "claude-ai"
+        }
+        AgentClientId::Cursor => norm.contains("cursor"),
+        AgentClientId::Vscode => {
+            norm.contains("vscode")
+                || norm.contains("visual studio code")
+                || norm.contains("copilot")
+        }
+        AgentClientId::OpenaiCodex => norm.contains("codex"),
+        AgentClientId::GeminiCli => {
+            !norm.contains("antigravity")
+                && (norm == "gemini"
+                    || norm.contains("gemini-cli")
+                    || norm.contains("gemini cli")
+                    || norm.contains("gemini_cli"))
+        }
+        AgentClientId::Opencode => {
+            norm.contains("opencode") || norm.contains("open-code") || norm.contains("open_code")
+        }
+    }
+}
+
+pub fn matching_client_sessions(
+    client_id: AgentClientId,
+    server_status: &ServerStatusSnapshot,
+) -> Vec<cemp_mcp::http_transport::AttributedSessionInfo> {
+    server_status
+        .active_sessions
+        .iter()
+        .filter(|s| {
+            s.client_name
+                .as_deref()
+                .is_some_and(|name| session_matches_client(client_id, name))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn classify_http_client_session_status(
+    client_id: AgentClientId,
+    client_name: &str,
+    reload_guidance: &str,
+    server_status: &ServerStatusSnapshot,
+) -> (AgentConnectionStatus, String) {
+    let matched = matching_client_sessions(client_id, server_status);
+    if !matched.is_empty() {
+        (
+            AgentConnectionStatus::Connected,
+            format!(
+                "Verified live MCP HTTP session for {client_name} ({} attributed session(s)).",
+                matched.len()
+            ),
+        )
+    } else if server_status.connected_sessions > 0 {
+        (
+            AgentConnectionStatus::ConfigurationInstalled,
+            format!(
+                "CEMP configuration installed for {client_name}; {} HTTP session(s) active from other clients, none attributed to {client_name} yet. {reload_guidance}",
+                server_status.connected_sessions
+            ),
+        )
+    } else {
+        (
+            AgentConnectionStatus::RestartRequired,
+            format!(
+                "Configuration installed and CEMP server verified. No active {client_name} session yet. {reload_guidance}"
+            ),
+        )
+    }
 }

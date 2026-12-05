@@ -265,6 +265,11 @@ async fn streamable_http_security_handshake_tools_list_and_call() {
         .await
         .unwrap();
     assert_eq!(health_mid["active_sessions"], 1);
+    let attrs_mid = health_mid["session_attributions"]
+        .as_array()
+        .expect("session_attributions array");
+    assert_eq!(attrs_mid.len(), 1);
+    assert_eq!(attrs_mid[0]["client_name"], "cemp-desktop-test");
 
     let del_resp = client
         .delete(&endpoint)
@@ -285,6 +290,10 @@ async fn streamable_http_security_handshake_tools_list_and_call() {
         .await
         .unwrap();
     assert_eq!(health_after["active_sessions"], 0);
+    assert!(health_after["session_attributions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     // 11. Integrations report returns structured entries
     let integrations = build_integrations_report(&ws).await;
