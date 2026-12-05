@@ -464,6 +464,14 @@ impl<T: EppmRestTransport> EppmClient<T> {
         if !self.config.enabled {
             return Err(EppmAdapterError::AdapterDisabled);
         }
+        if self
+            .config
+            .base_url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+        {
+            return Err(EppmAdapterError::AdapterDisabled);
+        }
         if !creds.has_secret() {
             return Err(EppmAdapterError::AuthenticationFailed {
                 principal: creds.principal.clone(),

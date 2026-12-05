@@ -4446,6 +4446,26 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
     }));
 
     catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_schedule_roundtrip_verify",
+        profile: McpProfile::Schedule,
+        domain: "schedule",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_schedule_xer_patch_apply"),
+        summary: "Validate P6 exchange readiness for Primavera P6 GUI operator handoff or compare baseline XER/PMXML against a P6-reexported schedule via ID-remap-aware comparator.",
+        preconditions: &["Requires existing workspace-relative .xer or .xml baseline file; provide reexported_file after P6 GUI schedule/export to run comparator."],
+        tags: &["schedule", "primavera", "p6", "roundtrip", "handoff", "verify", "comparator", "kontrol_et"],
+        operations: op_list("cemp_schedule_roundtrip_verify", ToolRiskClass::ReadOnly, &[
+            ("schedule.primavera.roundtrip_verify", "read_only", "Generate P6 GUI operator handoff steps or run P6 round-trip comparator on re-exported file", &["primavera", "roundtrip"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
         tool_name: "cemp_schedule_resource_leveling",
         profile: McpProfile::Schedule,
         domain: "schedule",
@@ -4924,7 +4944,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 113);
+        assert_eq!(catalog.len(), 114);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

@@ -89,6 +89,70 @@ pub enum XerPatchOperation {
         #[serde(default)]
         explicit_delete_authorized: bool,
     },
+    CreateWbs {
+        wbs_short_name: String,
+        wbs_name: String,
+        parent_wbs_short_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq_num: Option<u32>,
+    },
+    PatchWbs {
+        wbs_short_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_wbs_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_parent_wbs_short_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_seq_num: Option<u32>,
+    },
+    AssignActivityWbs {
+        task_code: String,
+        wbs_short_name: String,
+    },
+    AssignActivityCalendar {
+        task_code: String,
+        calendar_id: String,
+    },
+    SetActivityConstraint {
+        task_code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint_date: Option<String>,
+        #[serde(default)]
+        secondary: bool,
+    },
+    PatchActivityActuals {
+        task_code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actual_start_date: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actual_finish_date: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_duration_hours: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        physical_percent_complete: Option<String>,
+    },
+    UpsertResourceAssignment {
+        task_code: String,
+        resource_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_qty: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actual_qty: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_qty: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_cost: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actual_cost: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_cost: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_account_id: Option<String>,
+    },
 }
 
 /// Recovery strategy classification for a publication journal entry.
@@ -524,9 +588,12 @@ fn patch_xer_bytes_in_memory(
         }
     }
 
-    // Index WBS short names for CreateActivity
+    // Index WBS short names & lines for CreateActivity / CreateWbs / PatchWbs / AssignActivityWbs
+    let wbs_span_opt = tables.get("PROJWBS").cloned();
+    let mut max_wbs_id: u64 = 1000;
     let mut wbs_short_to_id: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(wbs_span) = tables.get("PROJWBS") {
+    let mut wbs_short_to_line: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(ref wbs_span) = wbs_span_opt {
         for &line_idx in &wbs_span.row_line_indices {
             let fields: Vec<String> = lines[line_idx]
                 .raw
@@ -535,12 +602,83 @@ fn patch_xer_bytes_in_memory(
                 .split('\t')
                 .map(ToString::to_string)
                 .collect();
+            if let Some(wid) = get_col(&fields, wbs_span, "wbs_id") {
+                if let Ok(n) = wid.parse::<u64>() {
+                    max_wbs_id = max_wbs_id.max(n);
+                }
+            }
             if get_col(&fields, wbs_span, "proj_id") == Some(plan.selected_p6_proj_id.as_str()) {
                 if let (Some(wid), Some(short)) = (
                     get_col(&fields, wbs_span, "wbs_id"),
                     get_col(&fields, wbs_span, "wbs_short_name"),
                 ) {
                     wbs_short_to_id.insert(short.to_string(), wid.to_string());
+                    wbs_short_to_line.insert(short.to_string(), line_idx);
+                }
+            }
+        }
+    }
+
+    // Index CALENDAR ids for AssignActivityCalendar
+    let mut calendar_ids: BTreeSet<String> = BTreeSet::new();
+    if let Some(cal_span) = tables.get("CALENDAR") {
+        for &line_idx in &cal_span.row_line_indices {
+            let fields: Vec<String> = lines[line_idx]
+                .raw
+                .strip_prefix("%R\t")
+                .unwrap_or("")
+                .split('\t')
+                .map(ToString::to_string)
+                .collect();
+            if let Some(cid) = get_col(&fields, cal_span, "clndr_id") {
+                if !cid.trim().is_empty() {
+                    calendar_ids.insert(cid.to_string());
+                }
+            }
+        }
+    }
+
+    // Index RSRC and TASKRSRC rows for UpsertResourceAssignment
+    let mut rsrc_ids: BTreeSet<String> = BTreeSet::new();
+    if let Some(rsrc_span) = tables.get("RSRC") {
+        for &line_idx in &rsrc_span.row_line_indices {
+            let fields: Vec<String> = lines[line_idx]
+                .raw
+                .strip_prefix("%R\t")
+                .unwrap_or("")
+                .split('\t')
+                .map(ToString::to_string)
+                .collect();
+            if let Some(rid) = get_col(&fields, rsrc_span, "rsrc_id") {
+                if !rid.trim().is_empty() {
+                    rsrc_ids.insert(rid.to_string());
+                }
+            }
+        }
+    }
+    let tr_span_opt = tables.get("TASKRSRC").cloned();
+    let mut max_taskrsrc_id: u64 = 5000;
+    let mut active_taskrsrc: BTreeMap<(String, String), usize> = BTreeMap::new();
+    if let Some(ref ts) = tr_span_opt {
+        for &line_idx in &ts.row_line_indices {
+            let fields: Vec<String> = lines[line_idx]
+                .raw
+                .strip_prefix("%R\t")
+                .unwrap_or("")
+                .split('\t')
+                .map(ToString::to_string)
+                .collect();
+            if let Some(trid) = get_col(&fields, ts, "taskrsrc_id") {
+                if let Ok(n) = trid.parse::<u64>() {
+                    max_taskrsrc_id = max_taskrsrc_id.max(n);
+                }
+            }
+            if get_col(&fields, ts, "proj_id") == Some(plan.selected_p6_proj_id.as_str()) {
+                if let (Some(tid), Some(rid)) = (
+                    get_col(&fields, ts, "task_id"),
+                    get_col(&fields, ts, "rsrc_id"),
+                ) {
+                    active_taskrsrc.insert((tid.to_string(), rid.to_string()), line_idx);
                 }
             }
         }
@@ -976,6 +1114,584 @@ fn patch_xer_bytes_in_memory(
                     before_value: Some(ptype),
                     after_value: None,
                 });
+            }
+            XerPatchOperation::CreateWbs {
+                wbs_short_name,
+                wbs_name,
+                parent_wbs_short_name,
+                seq_num,
+            } => {
+                if wbs_short_name.trim().is_empty() || wbs_name.trim().is_empty() {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_INVALID_WBS",
+                        "CreateWbs requires non-empty wbs_short_name and wbs_name.",
+                    ));
+                }
+                if wbs_short_to_id.contains_key(wbs_short_name) {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_DUPLICATE_WBS",
+                        format!(
+                            "WBS '{wbs_short_name}' already exists in project '{}'.",
+                            plan.selected_p6_proj_id
+                        ),
+                    ));
+                }
+                let ws = wbs_span_opt.as_ref().ok_or_else(|| {
+                    XerPatchError::new("XER_PATCH_MISSING_PROJWBS_TABLE", "Missing PROJWBS table")
+                })?;
+                let parent_wbs_id = wbs_short_to_id
+                    .get(parent_wbs_short_name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        XerPatchError::new(
+                            "XER_PATCH_DANGLING_REFERENCE",
+                            format!(
+                                "Parent WBS '{parent_wbs_short_name}' not found in project '{}'.",
+                                plan.selected_p6_proj_id
+                            ),
+                        )
+                    })?;
+                max_wbs_id += 1;
+                let new_wid = max_wbs_id.to_string();
+                let mut row_vals = vec![String::new(); ws.columns.len()];
+                let mut set_col = |col: &str, val: &str| {
+                    if let Some(&ci) = ws.col_idx.get(col) {
+                        row_vals[ci] = val.to_string();
+                    }
+                };
+                set_col("wbs_id", &new_wid);
+                set_col("proj_id", &plan.selected_p6_proj_id);
+                set_col("parent_wbs_id", &parent_wbs_id);
+                set_col("wbs_short_name", wbs_short_name);
+                set_col("wbs_name", wbs_name);
+                set_col("proj_node_flag", "N");
+                set_col("status_code", "WS_Open");
+                if let Some(seq) = seq_num {
+                    set_col("seq_num", &seq.to_string());
+                }
+                insertions_after_line
+                    .entry(ws.last_line_idx)
+                    .or_default()
+                    .push(format!("%R\t{}", row_vals.join("\t")));
+                wbs_short_to_id.insert(wbs_short_name.clone(), new_wid);
+                field_changes.push(XerPatchFieldChange {
+                    table: "PROJWBS".to_string(),
+                    entity_key: wbs_short_name.clone(),
+                    field: "row_create".to_string(),
+                    before_value: None,
+                    after_value: Some(format!("{wbs_short_name}:{wbs_name}")),
+                });
+            }
+            XerPatchOperation::PatchWbs {
+                wbs_short_name,
+                new_wbs_name,
+                new_parent_wbs_short_name,
+                new_seq_num,
+            } => {
+                let ws = wbs_span_opt.as_ref().ok_or_else(|| {
+                    XerPatchError::new("XER_PATCH_MISSING_PROJWBS_TABLE", "Missing PROJWBS table")
+                })?;
+                let Some(&line_idx) = wbs_short_to_line.get(wbs_short_name) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_WBS_NOT_FOUND",
+                        format!(
+                            "WBS '{wbs_short_name}' not found in selected project '{}'.",
+                            plan.selected_p6_proj_id
+                        ),
+                    ));
+                };
+                let mut fields: Vec<String> = lines[line_idx]
+                    .raw
+                    .strip_prefix("%R\t")
+                    .unwrap_or("")
+                    .split('\t')
+                    .map(ToString::to_string)
+                    .collect();
+                if fields.len() < ws.columns.len() {
+                    fields.resize(ws.columns.len(), String::new());
+                }
+                let mut apply_wbs_col = |col: &str, new_val: &str| -> Result<(), XerPatchError> {
+                    let Some(&ci) = ws.col_idx.get(col) else {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_COLUMN_MISSING",
+                            format!("Column '{col}' missing in PROJWBS table header"),
+                        ));
+                    };
+                    let before = fields.get(ci).cloned().unwrap_or_default();
+                    if before != new_val {
+                        fields[ci] = new_val.to_string();
+                        field_changes.push(XerPatchFieldChange {
+                            table: "PROJWBS".to_string(),
+                            entity_key: wbs_short_name.clone(),
+                            field: col.to_string(),
+                            before_value: Some(before),
+                            after_value: Some(new_val.to_string()),
+                        });
+                    }
+                    Ok(())
+                };
+                if let Some(ref wn) = new_wbs_name {
+                    apply_wbs_col("wbs_name", wn)?;
+                }
+                if let Some(ref pshort) = new_parent_wbs_short_name {
+                    if pshort == wbs_short_name {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_INVALID_WBS",
+                            format!("WBS '{wbs_short_name}' cannot be its own parent."),
+                        ));
+                    }
+                    let pid = wbs_short_to_id.get(pshort).cloned().ok_or_else(|| {
+                        XerPatchError::new(
+                            "XER_PATCH_DANGLING_REFERENCE",
+                            format!("Parent WBS '{pshort}' not found in project."),
+                        )
+                    })?;
+                    apply_wbs_col("parent_wbs_id", &pid)?;
+                }
+                if let Some(seq) = new_seq_num {
+                    apply_wbs_col("seq_num", &seq.to_string())?;
+                }
+                lines[line_idx].raw = format!("%R\t{}", fields.join("\t"));
+            }
+            XerPatchOperation::AssignActivityWbs {
+                task_code,
+                wbs_short_name,
+            } => {
+                let wbs_id = wbs_short_to_id
+                    .get(wbs_short_name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        XerPatchError::new(
+                            "XER_PATCH_DANGLING_REFERENCE",
+                            format!("WBS '{wbs_short_name}' not found in selected project."),
+                        )
+                    })?;
+                let Some(line_indices) = code_to_lines.get(task_code) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_ACTIVITY_NOT_FOUND",
+                        format!("Activity '{task_code}' not found in selected project."),
+                    ));
+                };
+                let line_idx = line_indices[0];
+                let mut fields: Vec<String> = lines[line_idx]
+                    .raw
+                    .strip_prefix("%R\t")
+                    .unwrap_or("")
+                    .split('\t')
+                    .map(ToString::to_string)
+                    .collect();
+                if fields.len() < task_span.columns.len() {
+                    fields.resize(task_span.columns.len(), String::new());
+                }
+                let Some(&ci) = task_span.col_idx.get("wbs_id") else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_COLUMN_MISSING",
+                        "Column 'wbs_id' missing in TASK table header",
+                    ));
+                };
+                let before = fields[ci].clone();
+                if before != wbs_id {
+                    fields[ci] = wbs_id.clone();
+                    lines[line_idx].raw = format!("%R\t{}", fields.join("\t"));
+                    impacted_codes.insert(task_code.clone());
+                    field_changes.push(XerPatchFieldChange {
+                        table: "TASK".to_string(),
+                        entity_key: task_code.clone(),
+                        field: "wbs_id".to_string(),
+                        before_value: Some(before),
+                        after_value: Some(wbs_id),
+                    });
+                }
+            }
+            XerPatchOperation::AssignActivityCalendar {
+                task_code,
+                calendar_id,
+            } => {
+                if calendar_id.trim().is_empty()
+                    || (!calendar_ids.is_empty() && !calendar_ids.contains(calendar_id))
+                {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_DANGLING_REFERENCE",
+                        format!("Calendar '{calendar_id}' not found in XER CALENDAR table."),
+                    ));
+                }
+                let Some(line_indices) = code_to_lines.get(task_code) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_ACTIVITY_NOT_FOUND",
+                        format!("Activity '{task_code}' not found in selected project."),
+                    ));
+                };
+                let line_idx = line_indices[0];
+                let mut fields: Vec<String> = lines[line_idx]
+                    .raw
+                    .strip_prefix("%R\t")
+                    .unwrap_or("")
+                    .split('\t')
+                    .map(ToString::to_string)
+                    .collect();
+                if fields.len() < task_span.columns.len() {
+                    fields.resize(task_span.columns.len(), String::new());
+                }
+                let Some(&ci) = task_span.col_idx.get("clndr_id") else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_COLUMN_MISSING",
+                        "Column 'clndr_id' missing in TASK table header",
+                    ));
+                };
+                let before = fields[ci].clone();
+                if &before != calendar_id {
+                    fields[ci] = calendar_id.clone();
+                    lines[line_idx].raw = format!("%R\t{}", fields.join("\t"));
+                    impacted_codes.insert(task_code.clone());
+                    field_changes.push(XerPatchFieldChange {
+                        table: "TASK".to_string(),
+                        entity_key: task_code.clone(),
+                        field: "clndr_id".to_string(),
+                        before_value: Some(before),
+                        after_value: Some(calendar_id.clone()),
+                    });
+                    impact_notes.push(format!(
+                        "Calendar change on '{task_code}' may shift working-day schedule dates when re-scheduled in P6."
+                    ));
+                }
+            }
+            XerPatchOperation::SetActivityConstraint {
+                task_code,
+                constraint_type,
+                constraint_date,
+                secondary,
+            } => {
+                const VALID_P6_CONSTRAINTS: &[&str] = &[
+                    "CS_MSO",
+                    "CS_SNET",
+                    "CS_SNLT",
+                    "CS_FNET",
+                    "CS_FNLT",
+                    "CS_MEO",
+                    "CS_MEOB",
+                    "CS_MEOA",
+                    "CS_MSOB",
+                    "CS_MSOA",
+                    "CS_ALAP",
+                    "CS_MANDSTART",
+                    "CS_MANDFIN",
+                ];
+                if let Some(ref ct) = constraint_type {
+                    if !VALID_P6_CONSTRAINTS.contains(&ct.as_str()) {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_INVALID_CONSTRAINT",
+                            format!("Unsupported P6 constraint type '{ct}' on '{task_code}'."),
+                        ));
+                    }
+                }
+                let Some(line_indices) = code_to_lines.get(task_code) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_ACTIVITY_NOT_FOUND",
+                        format!("Activity '{task_code}' not found in selected project."),
+                    ));
+                };
+                let line_idx = line_indices[0];
+                let mut fields: Vec<String> = lines[line_idx]
+                    .raw
+                    .strip_prefix("%R\t")
+                    .unwrap_or("")
+                    .split('\t')
+                    .map(ToString::to_string)
+                    .collect();
+                if fields.len() < task_span.columns.len() {
+                    fields.resize(task_span.columns.len(), String::new());
+                }
+                let (type_col, date_col) = if *secondary {
+                    ("cstr_type2", "cstr_date2")
+                } else {
+                    ("cstr_type", "cstr_date")
+                };
+                let Some(&type_ci) = task_span.col_idx.get(type_col) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_COLUMN_MISSING",
+                        format!("Column '{type_col}' missing in TASK table header"),
+                    ));
+                };
+                let Some(&date_ci) = task_span.col_idx.get(date_col) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_COLUMN_MISSING",
+                        format!("Column '{date_col}' missing in TASK table header"),
+                    ));
+                };
+                let next_type = constraint_type.clone().unwrap_or_default();
+                let next_date = if constraint_type.is_none() {
+                    String::new()
+                } else {
+                    constraint_date.clone().unwrap_or_default()
+                };
+                if fields[type_ci] != next_type {
+                    let before = fields[type_ci].clone();
+                    fields[type_ci] = next_type.clone();
+                    field_changes.push(XerPatchFieldChange {
+                        table: "TASK".to_string(),
+                        entity_key: task_code.clone(),
+                        field: type_col.to_string(),
+                        before_value: Some(before),
+                        after_value: Some(next_type),
+                    });
+                }
+                if fields[date_ci] != next_date {
+                    let before = fields[date_ci].clone();
+                    fields[date_ci] = next_date.clone();
+                    field_changes.push(XerPatchFieldChange {
+                        table: "TASK".to_string(),
+                        entity_key: task_code.clone(),
+                        field: date_col.to_string(),
+                        before_value: Some(before),
+                        after_value: Some(next_date),
+                    });
+                }
+                lines[line_idx].raw = format!("%R\t{}", fields.join("\t"));
+                impacted_codes.insert(task_code.clone());
+                impact_notes.push(format!(
+                    "Constraint update on '{task_code}' requires re-scheduling (F9) inside P6 Professional."
+                ));
+            }
+            XerPatchOperation::PatchActivityActuals {
+                task_code,
+                status_code,
+                actual_start_date,
+                actual_finish_date,
+                remaining_duration_hours,
+                physical_percent_complete,
+            } => {
+                if let Some(ref sc) = status_code {
+                    if !matches!(sc.as_str(), "TK_NotStart" | "TK_Active" | "TK_Complete") {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_INVALID_STATUS",
+                            format!("Unsupported P6 status_code '{sc}' on '{task_code}'."),
+                        ));
+                    }
+                }
+                if let Some(ref pct) = physical_percent_complete {
+                    let Ok(val) = pct.trim().parse::<f64>() else {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_INVALID_PERCENT",
+                            format!("Invalid physical_percent_complete '{pct}' on '{task_code}'."),
+                        ));
+                    };
+                    if !val.is_finite() || !(0.0..=100.0).contains(&val) {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_INVALID_PERCENT",
+                            format!(
+                                "physical_percent_complete '{pct}' must be within 0..=100 on '{task_code}'."
+                            ),
+                        ));
+                    }
+                }
+                let Some(line_indices) = code_to_lines.get(task_code) else {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_ACTIVITY_NOT_FOUND",
+                        format!("Activity '{task_code}' not found in selected project."),
+                    ));
+                };
+                let line_idx = line_indices[0];
+                let mut fields: Vec<String> = lines[line_idx]
+                    .raw
+                    .strip_prefix("%R\t")
+                    .unwrap_or("")
+                    .split('\t')
+                    .map(ToString::to_string)
+                    .collect();
+                if fields.len() < task_span.columns.len() {
+                    fields.resize(task_span.columns.len(), String::new());
+                }
+                let mut apply_act_col = |col: &str,
+                                         new_val_opt: &Option<String>,
+                                         is_dec: bool|
+                 -> Result<(), XerPatchError> {
+                    let Some(new_val) = new_val_opt else {
+                        return Ok(());
+                    };
+                    if is_dec {
+                        let dec = ExactDecimal::parse(new_val).map_err(|_| {
+                            XerPatchError::new(
+                                "XER_PATCH_INVALID_DURATION",
+                                format!("Invalid decimal '{new_val}' for {task_code}.{col}"),
+                            )
+                        })?;
+                        if dec.is_negative() {
+                            return Err(XerPatchError::new(
+                                "XER_PATCH_NEGATIVE_DURATION",
+                                format!(
+                                    "Negative decimal '{new_val}' rejected on {task_code}.{col}"
+                                ),
+                            ));
+                        }
+                    }
+                    let Some(&ci) = task_span.col_idx.get(col) else {
+                        return Err(XerPatchError::new(
+                            "XER_PATCH_COLUMN_MISSING",
+                            format!("Column '{col}' missing in TASK table header"),
+                        ));
+                    };
+                    let before = fields[ci].clone();
+                    if &before != new_val {
+                        fields[ci] = new_val.clone();
+                        field_changes.push(XerPatchFieldChange {
+                            table: "TASK".to_string(),
+                            entity_key: task_code.clone(),
+                            field: col.to_string(),
+                            before_value: Some(before),
+                            after_value: Some(new_val.clone()),
+                        });
+                    }
+                    Ok(())
+                };
+                apply_act_col("status_code", status_code, false)?;
+                apply_act_col("act_start_date", actual_start_date, false)?;
+                apply_act_col("act_end_date", actual_finish_date, false)?;
+                apply_act_col("remain_drtn_hr_cnt", remaining_duration_hours, true)?;
+                apply_act_col("phys_complete_pct", physical_percent_complete, true)?;
+                lines[line_idx].raw = format!("%R\t{}", fields.join("\t"));
+                impacted_codes.insert(task_code.clone());
+            }
+            XerPatchOperation::UpsertResourceAssignment {
+                task_code,
+                resource_id,
+                target_qty,
+                actual_qty,
+                remaining_qty,
+                target_cost,
+                actual_cost,
+                remaining_cost,
+                cost_account_id,
+            } => {
+                let ts = tr_span_opt.as_ref().ok_or_else(|| {
+                    XerPatchError::new("XER_PATCH_MISSING_TASKRSRC_TABLE", "Missing TASKRSRC table")
+                })?;
+                let tid = code_to_task_id.get(task_code).cloned().ok_or_else(|| {
+                    XerPatchError::new(
+                        "XER_PATCH_DANGLING_REFERENCE",
+                        format!("Activity '{task_code}' not found in selected project."),
+                    )
+                })?;
+                if resource_id.trim().is_empty()
+                    || (!rsrc_ids.is_empty() && !rsrc_ids.contains(resource_id))
+                {
+                    return Err(XerPatchError::new(
+                        "XER_PATCH_DANGLING_REFERENCE",
+                        format!("Resource '{resource_id}' not found in XER RSRC table."),
+                    ));
+                }
+                for (fname, opt) in [
+                    ("target_qty", target_qty),
+                    ("act_reg_qty", actual_qty),
+                    ("remain_qty", remaining_qty),
+                    ("target_cost", target_cost),
+                    ("act_reg_cost", actual_cost),
+                    ("remain_cost", remaining_cost),
+                ] {
+                    if let Some(ref v) = opt {
+                        let dec = ExactDecimal::parse(v).map_err(|_| {
+                            XerPatchError::new(
+                                "XER_PATCH_INVALID_DECIMAL",
+                                format!("Invalid decimal '{v}' for TASKRSRC.{fname}"),
+                            )
+                        })?;
+                        if dec.is_negative() {
+                            return Err(XerPatchError::new(
+                                "XER_PATCH_NEGATIVE_VALUE",
+                                format!("Negative value '{v}' rejected for TASKRSRC.{fname}"),
+                            ));
+                        }
+                    }
+                }
+
+                let entity_key = format!("{task_code}:{resource_id}");
+                if let Some(&line_idx) = active_taskrsrc.get(&(tid.clone(), resource_id.clone())) {
+                    let mut fields: Vec<String> = lines[line_idx]
+                        .raw
+                        .strip_prefix("%R\t")
+                        .unwrap_or("")
+                        .split('\t')
+                        .map(ToString::to_string)
+                        .collect();
+                    if fields.len() < ts.columns.len() {
+                        fields.resize(ts.columns.len(), String::new());
+                    }
+                    for (col, val_opt) in [
+                        ("target_qty", target_qty),
+                        ("act_reg_qty", actual_qty),
+                        ("remain_qty", remaining_qty),
+                        ("target_cost", target_cost),
+                        ("act_reg_cost", actual_cost),
+                        ("remain_cost", remaining_cost),
+                        ("acct_id", cost_account_id),
+                    ] {
+                        if let Some(val) = val_opt {
+                            let Some(&ci) = ts.col_idx.get(col) else {
+                                return Err(XerPatchError::new(
+                                    "XER_PATCH_COLUMN_MISSING",
+                                    format!("Column '{col}' missing in TASKRSRC table header"),
+                                ));
+                            };
+                            let before = fields[ci].clone();
+                            if &before != val {
+                                fields[ci] = val.clone();
+                                field_changes.push(XerPatchFieldChange {
+                                    table: "TASKRSRC".to_string(),
+                                    entity_key: entity_key.clone(),
+                                    field: col.to_string(),
+                                    before_value: Some(before),
+                                    after_value: Some(val.clone()),
+                                });
+                            }
+                        }
+                    }
+                    lines[line_idx].raw = format!("%R\t{}", fields.join("\t"));
+                } else {
+                    max_taskrsrc_id += 1;
+                    let new_trid = max_taskrsrc_id.to_string();
+                    let mut row_vals = vec![String::new(); ts.columns.len()];
+                    let mut set_col = |col: &str, val: &str| {
+                        if let Some(&ci) = ts.col_idx.get(col) {
+                            row_vals[ci] = val.to_string();
+                        }
+                    };
+                    set_col("taskrsrc_id", &new_trid);
+                    set_col("task_id", &tid);
+                    set_col("proj_id", &plan.selected_p6_proj_id);
+                    set_col("rsrc_id", resource_id);
+                    if let Some(ref v) = cost_account_id {
+                        set_col("acct_id", v);
+                    }
+                    if let Some(ref v) = target_qty {
+                        set_col("target_qty", v);
+                    }
+                    if let Some(ref v) = actual_qty {
+                        set_col("act_reg_qty", v);
+                    }
+                    if let Some(ref v) = remaining_qty {
+                        set_col("remain_qty", v);
+                    }
+                    if let Some(ref v) = target_cost {
+                        set_col("target_cost", v);
+                    }
+                    if let Some(ref v) = actual_cost {
+                        set_col("act_reg_cost", v);
+                    }
+                    if let Some(ref v) = remaining_cost {
+                        set_col("remain_cost", v);
+                    }
+                    insertions_after_line
+                        .entry(ts.last_line_idx)
+                        .or_default()
+                        .push(format!("%R\t{}", row_vals.join("\t")));
+                    field_changes.push(XerPatchFieldChange {
+                        table: "TASKRSRC".to_string(),
+                        entity_key,
+                        field: "row_create".to_string(),
+                        before_value: None,
+                        after_value: Some(new_trid),
+                    });
+                }
+                impacted_codes.insert(task_code.clone());
             }
         }
     }

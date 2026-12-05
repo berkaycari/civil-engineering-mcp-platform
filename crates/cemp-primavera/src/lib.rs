@@ -23,6 +23,7 @@ pub mod host_roundtrip;
 pub mod p6_extensions;
 pub mod pmxml_export;
 pub mod pmxml_parser;
+pub mod pmxml_patch;
 pub mod pmxml_xsd;
 pub mod workflow_capability_matrix;
 pub mod xer_audit;
@@ -104,6 +105,11 @@ pub use pmxml_parser::{
     PmxmlParseError, PmxmlProjectInventoryItem, PmxmlReadError, PmxmlReadOptions, PmxmlReadResult,
     PmxmlSecurityLimits, SharedFieldParityDifference, SharedFieldParityReport,
     PMXML_IMPORT_PROVENANCE_SCHEMA_VERSION, PMXML_INVENTORY_SCHEMA_VERSION,
+};
+pub use pmxml_patch::{
+    apply_pmxml_patch_transactional, preview_pmxml_patch, PmxmlPatchApplyResult, PmxmlPatchError,
+    PmxmlPatchFieldChange, PmxmlPatchOperation, PmxmlPatchPlan, PmxmlPatchPreviewReport,
+    PMXML_PATCH_APPROVAL_DOMAIN,
 };
 pub use pmxml_xsd::validate_pmxml_against_local_xsd;
 pub use workflow_capability_matrix::{

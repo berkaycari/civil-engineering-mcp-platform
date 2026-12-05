@@ -1968,6 +1968,23 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_schedule_roundtrip_verify",
+        description = "Prepare an explicit Primavera P6 Professional GUI operator handoff from a validated baseline .xer/.xml export or verify a P6-reexported schedule against the baseline using CEMP's ID-remap-aware round-trip comparator."
+    )]
+    pub async fn cemp_schedule_roundtrip_verify(
+        &self,
+        params: Parameters<workflows::scheduling::ScheduleRoundtripVerifyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let outcome =
+            workflows::scheduling::handle_schedule_roundtrip_verify(&self.workspace, &params.0);
+        workflows::scheduling::encode_primavera_hardening_outcome(
+            "cemp_schedule_roundtrip_verify",
+            outcome,
+            params.0.limits.as_ref(),
+        )
+    }
+
+    #[tool(
         name = "cemp_schedule_resource_leveling",
         description = "Run deterministic serial priority-based local resource leveling (cemp-heuristic-serial-priority.v1) preserving completed and in-progress work."
     )]

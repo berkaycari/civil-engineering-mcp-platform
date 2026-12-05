@@ -1747,3 +1747,172 @@ async fn p6_h2_xer_inventory_and_pmxml_audit_with_local_xsd_over_mcp() {
 
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn pr13_mcp_roundtrip_verify_handoff_and_extended_xer_patch_operations() {
+    let h = McpHarness::start().await;
+    // Activate schedule profile
+    let (err_act, _) = h
+        .call_json(
+            "cemp_capabilities_search",
+            json!({
+                "query": "primavera roundtrip xer patch",
+                "enable_profiles": ["schedule"]
+            }),
+        )
+        .await;
+    assert!(!err_act);
+
+    let baseline_pmxml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<APIBusinessObjects xmlns="http://xmlns.oracle.com/Primavera/P6/V25.12/API/BusinessObjects">
+  <Currency><ObjectId>1</ObjectId><Id>USD</Id><Name>USD</Name><Symbol>$</Symbol></Currency>
+  <Calendar>
+    <ObjectId>10</ObjectId><Name>Std5d</Name><Type>Global</Type><IsDefault>true</IsDefault>
+    <StandardWorkWeek>
+      <StandardWorkHours><DayOfWeek>Monday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Tuesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Wednesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Thursday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Friday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>16:00:00</Finish></WorkTime></StandardWorkHours>
+    </StandardWorkWeek>
+  </Calendar>
+  <Project>
+    <ObjectId>100</ObjectId><Id>PR13-RT</Id><Name>Roundtrip Check</Name>
+    <CurrencyObjectId>1</CurrencyObjectId><DefaultCalendarObjectId>10</DefaultCalendarObjectId>
+    <PlannedStartDate>2026-06-01T08:00:00</PlannedStartDate>
+    <WBS><ObjectId>200</ObjectId><Code>ROOT</Code><Name>Root</Name><SequenceNumber>1</SequenceNumber></WBS>
+    <Activity>
+      <ObjectId>300</ObjectId><WBSObjectId>200</WBSObjectId><CalendarObjectId>10</CalendarObjectId>
+      <Id>A10</Id><Name>Excavation</Name><Type>Task Dependent</Type><Status>Not Started</Status>
+      <PercentCompleteType>Duration</PercentCompleteType><PlannedDuration>16</PlannedDuration><RemainingDuration>16</RemainingDuration>
+    </Activity>
+  </Project>
+</APIBusinessObjects>"#;
+    let reexported_remapped_pmxml = baseline_pmxml
+        .replace("<ObjectId>200</ObjectId>", "<ObjectId>9200</ObjectId>")
+        .replace(
+            "<WBSObjectId>200</WBSObjectId>",
+            "<WBSObjectId>9200</WBSObjectId>",
+        )
+        .replace("<ObjectId>300</ObjectId>", "<ObjectId>9300</ObjectId>");
+    let reexported_drifted_pmxml = reexported_remapped_pmxml.replace(
+        "<PlannedDuration>16</PlannedDuration>",
+        "<PlannedDuration>40</PlannedDuration>",
+    );
+
+    fs::write(h.workspace.join("baseline.xml"), baseline_pmxml).unwrap();
+    fs::write(
+        h.workspace.join("p6_reexport.xml"),
+        reexported_remapped_pmxml,
+    )
+    .unwrap();
+    fs::write(h.workspace.join("p6_drifted.xml"), reexported_drifted_pmxml).unwrap();
+
+    // 1. Pre-handoff readiness + operator instructions (reexported_file omitted)
+    let (err_pre, pre_res) = h
+        .call_json(
+            "cemp_schedule_roundtrip_verify",
+            json!({
+                "baseline_file": "baseline.xml"
+            }),
+        )
+        .await;
+    assert!(!err_pre, "pre-handoff verify failed: {pre_res}");
+    assert_eq!(pre_res["result"]["execution_mode"], "operator_handoff");
+    assert_eq!(pre_res["result"]["status"], "AwaitingOperatorHandoff");
+    assert!(!pre_res["result"]["operator_handoff_steps"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // 2. Verified round-trip despite P6 numeric ObjectId remap
+    let (err_ok, ok_res) = h
+        .call_json(
+            "cemp_schedule_roundtrip_verify",
+            json!({
+                "baseline_file": "baseline.xml",
+                "reexported_file": "p6_reexport.xml"
+            }),
+        )
+        .await;
+    assert!(!err_ok, "roundtrip parity check failed: {ok_res}");
+    assert_eq!(ok_res["result"]["status"], "RoundtripVerified");
+    assert_eq!(ok_res["result"]["comparison"]["passed"], true);
+
+    // 3. Drifted re-export flags RoundtripDriftDetected
+    let (err_drift, drift_res) = h
+        .call_json(
+            "cemp_schedule_roundtrip_verify",
+            json!({
+                "baseline_file": "baseline.xml",
+                "reexported_file": "p6_drifted.xml"
+            }),
+        )
+        .await;
+    assert!(!err_drift);
+    assert_eq!(drift_res["result"]["status"], "RoundtripDriftDetected");
+    assert_eq!(drift_res["result"]["comparison"]["passed"], false);
+
+    // 4. Extended XerPatchOperation via cemp_schedule_xer_patch_preview
+    let sample_xer = "ERMHDR\t25.12\t2026-11-01\tProject\tadmin\tadmin\tdbx\tP6\tTRY\r\n\
+%T\tCURRTYPE\r\n\
+%F\tcurr_id\tcurr_short_name\tcurr_type\tbase_exch_rate\r\n\
+%R\t1\tTRY\tTurkish Lira\t1\r\n\
+%T\tPROJECT\r\n\
+%F\tproj_id\tproj_short_name\tclndr_id\tcurr_id\r\n\
+%R\t100\tT1\t200\t1\r\n\
+%T\tCALENDAR\r\n\
+%F\tclndr_id\tdefault_flag\tclndr_name\tclndr_type\tday_hr_cnt\tweek_hr_cnt\tclndr_data\r\n\
+%R\t200\tY\tStd\tCA_Base\t8\t40\t(0||CalendarData()())\r\n\
+%T\tPROJWBS\r\n\
+%F\twbs_id\tproj_id\tparent_wbs_id\twbs_short_name\twbs_name\tseq_num\r\n\
+%R\t300\t100\t\tROOT\tRoot\t1\r\n\
+%T\tRSRC\r\n\
+%F\trsrc_id\trsrc_short_name\trsrc_name\r\n\
+%R\t801\tC1\tCrew 1\r\n\
+%T\tTASK\r\n\
+%F\ttask_id\tproj_id\twbs_id\tclndr_id\ttask_code\ttask_name\ttask_type\tstatus_code\ttarget_drtn_hr_cnt\tremain_drtn_hr_cnt\tphys_complete_pct\tact_start_date\tact_end_date\tcstr_type\tcstr_date\tcstr_type2\tcstr_date2\r\n\
+%R\t401\t100\t300\t200\tA10\tExcavation\tTT_Task\tTK_NotStart\t16\t16\t0\t\t\t\t\t\t\r\n\
+%T\tTASKRSRC\r\n\
+%F\ttaskrsrc_id\ttask_id\tproj_id\trsrc_id\tacct_id\ttarget_qty\tact_reg_qty\tremain_qty\ttarget_cost\tact_reg_cost\tremain_cost\r\n\
+%R\t701\t401\t100\t801\t\t8\t0\t8\t500\t0\t500\r\n\
+%E\r\n";
+    fs::write(h.workspace.join("mcp_patch.xer"), sample_xer).unwrap();
+    let (err_xp, xp_res) = h
+        .call_json(
+            "cemp_schedule_xer_patch_preview",
+            json!({
+                "source_xer_file": "mcp_patch.xer",
+                "plan": {
+                    "selected_p6_proj_id": "100",
+                    "destination_rel_path": "out/mcp_patched.xer",
+                    "operations": [
+                        {
+                            "op": "set_activity_constraint",
+                            "task_code": "A10",
+                            "constraint_type": "CS_SNET",
+                            "constraint_date": "2026-11-10 08:00"
+                        },
+                        {
+                            "op": "patch_activity_actuals",
+                            "task_code": "A10",
+                            "status_code": "TK_Active",
+                            "actual_start_date": "2026-11-02 08:00",
+                            "physical_percent_complete": "25"
+                        },
+                        {
+                            "op": "upsert_resource_assignment",
+                            "task_code": "A10",
+                            "resource_id": "801",
+                            "target_cost": "750"
+                        }
+                    ]
+                }
+            }),
+        )
+        .await;
+    assert!(!err_xp, "xer patch preview failed: {xp_res}");
+    assert!(xp_res["result"]["field_changes"].as_array().unwrap().len() >= 5);
+
+    h.shutdown().await;
+}
