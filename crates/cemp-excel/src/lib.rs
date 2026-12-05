@@ -20,8 +20,10 @@ pub mod preservation;
 pub mod takeoff;
 
 pub use preservation::{
-    assess_workbook_preservation, assess_workbook_preservation_with_mode, PreservationMode,
-    WorkbookPackageInventory, WorkbookPreservationAssessment, WorkbookPreservationReport,
+    assess_workbook_preservation, assess_workbook_preservation_with_mode,
+    inspect_workbook_features, ExcelTableInventory, FormulaCacheSummary, NamedRangeInventory,
+    PageSetupInventory, PreservationMode, WorkbookFeatureInventory, WorkbookPackageInventory,
+    WorkbookPreservationAssessment, WorkbookPreservationReport,
 };
 pub use takeoff::{
     compute_source_entity_id, extract_geometry_measurements,
@@ -688,6 +690,8 @@ pub struct WorksheetInspection {
 pub struct WorkbookInspection {
     pub worksheets: Vec<WorksheetInspection>,
     pub formula_recalculation_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_inventory: Option<WorkbookFeatureInventory>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -704,6 +708,17 @@ pub struct WorkbookSpec {
 pub fn inspect_workbook(path: impl AsRef<Path>) -> Result<WorkbookInspection, ExcelError> {
     let path = path.as_ref();
     let path_text = path.display().to_string();
+    let features = inspect_workbook_features(path);
+    if features.is_xlsb {
+        return Err(ExcelError::TableMapping(
+            "ERR_EXCEL_XLSB_UNSUPPORTED: Binary .xlsb workbooks are unsupported; save as .xlsx first.".into(),
+        ));
+    }
+    if features.is_encrypted_or_ole {
+        return Err(ExcelError::TableMapping(
+            "ERR_EXCEL_ENCRYPTED_WORKBOOK: Encrypted or legacy OLE2 workbooks cannot be opened safely.".into(),
+        ));
+    }
     let mut workbook = open_workbook_auto(path).map_err(|source| ExcelError::Open {
         path: path_text,
         source,
@@ -743,6 +758,7 @@ pub fn inspect_workbook(path: impl AsRef<Path>) -> Result<WorkbookInspection, Ex
     Ok(WorkbookInspection {
         worksheets,
         formula_recalculation_supported: false,
+        feature_inventory: Some(features),
     })
 }
 
@@ -888,5 +904,138 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, ExcelError::InvalidWorksheetName(_)));
+    }
+
+    #[test]
+    fn pr12_inspects_feature_inventory_formula_cache_and_rejects_xlsb_ole2() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("inventory.xlsx");
+        let base_path = directory.path().join("base.xlsx");
+        create_workbook(
+            &base_path,
+            &WorkbookSpec {
+                worksheets: vec![WorksheetSpec {
+                    name: "Data".into(),
+                    rows: vec![
+                        vec![CellValue::Text("A".into()), CellValue::Text("B".into())],
+                        vec![CellValue::Number(5.0), CellValue::Number(10.0)],
+                    ],
+                }],
+            },
+        )
+        .unwrap();
+
+        // Build a valid minimal OOXML workbook extending base parts + custom XML with
+        // definedNames, uncached formula, cached error formula, cached zero formula,
+        // tablePart, sheetProtection, and pageSetup.
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+
+        zw.start_file("[Content_Types].xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>
+</Types>"#,
+        )
+        .unwrap();
+
+        zw.start_file("_rels/.rels", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+
+        zw.start_file("xl/workbook.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+  <definedNames><definedName name="BeamLoad">Data!$A$2:$B$2</definedName></definedNames>
+</workbook>"#,
+        )
+        .unwrap();
+
+        zw.start_file("xl/_rels/workbook.xml.rels", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+
+        zw.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Val</t></is></c></row>
+    <row r="2">
+      <c r="A2"><v>5</v></c>
+      <c r="B2"><f>A2*2</f></c>
+      <c r="C2" t="e"><f>1/0</f><v>#DIV/0!</v></c>
+      <c r="D2"><f>A2-5</f><v>0</v></c>
+    </row>
+  </sheetData>
+  <sheetProtection sheet="1"/>
+  <pageSetup orientation="landscape" paperSize="9"/>
+  <tableParts count="1"><tablePart r:id="rId1"/></tableParts>
+</worksheet>"#,
+        )
+        .unwrap();
+
+        zw.start_file("xl/worksheets/_rels/sheet1.xml.rels", opts)
+            .unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+
+        zw.start_file("xl/tables/table1.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="DataTbl" displayName="DataTbl" ref="A1:D2"/>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+
+        let report = inspect_workbook(&path).unwrap();
+        let inv = report
+            .feature_inventory
+            .expect("feature_inventory must be populated");
+        assert_eq!(inv.named_ranges.len(), 1);
+        assert_eq!(inv.named_ranges[0].name, "BeamLoad");
+        assert_eq!(inv.excel_tables.len(), 1);
+        assert_eq!(inv.excel_tables[0].display_name, "DataTbl");
+        assert_eq!(inv.protected_sheets, vec!["Data".to_string()]);
+        assert_eq!(inv.page_setups.len(), 1);
+        assert_eq!(inv.page_setups[0].orientation.as_deref(), Some("landscape"));
+        assert_eq!(inv.formula_cache.total_formula_cells, 3);
+        assert_eq!(inv.formula_cache.uncached_formula_cells, 1);
+        assert_eq!(inv.formula_cache.error_formula_cells, 1);
+        assert_eq!(inv.formula_cache.zero_cached_formula_cells, 1);
+
+        let xlsb = directory.path().join("binary.xlsb");
+        std::fs::write(&xlsb, b"PK\x03\x04dummy").unwrap();
+        assert!(inspect_workbook(&xlsb).is_err());
+
+        let ole = directory.path().join("encrypted.xlsx");
+        std::fs::write(&ole, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1dummy").unwrap();
+        assert!(inspect_workbook(&ole).is_err());
     }
 }

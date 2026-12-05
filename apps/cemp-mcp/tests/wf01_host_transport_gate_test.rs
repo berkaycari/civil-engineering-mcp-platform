@@ -111,7 +111,7 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
     assert!(!list_resp.headers().contains_key("transfer-encoding"));
     assert!(list_resp.headers().contains_key("content-length"));
     let list_json = parse_sse_first_json(&list_resp.text().await.unwrap());
-    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 111);
+    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 113);
 
     // Large payload tool call: cemp_sap2000_capability_matrix
     let sap_resp = client
@@ -170,7 +170,7 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .await
         .unwrap();
     let min_list_json = parse_sse_first_json(&min_list_resp.text().await.unwrap());
-    assert!(min_list_json["result"]["tools"].as_array().unwrap().len() < 111);
+    assert!(min_list_json["result"]["tools"].as_array().unwrap().len() < 113);
 
     // Close session 1 and verify clean reconnect with session 2
     let del_resp = client

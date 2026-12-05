@@ -169,8 +169,8 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
     let project_id = proj.project_id;
     let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());
 
-    // Gate A: Catalog lock stays at exact 111 tools across full profile
-    assert_eq!(server.catalog().len(), 111);
+    // Gate A: Catalog lock stays at exact 113 tools across full profile
+    assert_eq!(server.catalog().len(), 113);
 
     // Gate B: Real stdio binary reports serverInfo.version == "0.4.0" and handles tools/list
     let mut child = Command::new(env!("CARGO_BIN_EXE_cemp-mcp"))

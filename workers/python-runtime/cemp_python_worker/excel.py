@@ -39,6 +39,7 @@ from .protocol import (
 )
 
 OP_EXCEL_INSPECT_AND_PATCH = "cemp.excel.inspect_and_patch.v1"
+OP_EXCEL_WORKBOOK_AUTHOR = "cemp.excel.workbook_author.v1"
 OP_EXCEL_COM_RECALC_EXPORT = "cemp.excel.com_recalculate_export.v1"
 
 MAX_XLSX_BYTES = 64 * 1024 * 1024
@@ -1022,3 +1023,377 @@ def com_recalculate_and_export(
                     os.unlink(leftover)
                 except OSError:
                     pass
+
+
+_ALLOWED_AUTHOR_KEYS = frozenset(
+    {
+        "workspace_root",
+        "input_file",
+        "output_file",
+        "overwrite_authorized",
+        "operations",
+        "allow_formula_writes",
+    }
+)
+
+
+def _check_author_security(input_path: Optional[str]) -> Dict[str, Any]:
+    if not input_path:
+        return {"part_count": 0, "drawing_parts": 0, "media_parts": 0, "chart_parts": 0}
+    low = input_path.lower()
+    if low.endswith(".xlsb"):
+        raise ValueError("Binary .xlsb workbooks are unsupported (ERR_EXCEL_XLSB_UNSUPPORTED).")
+    if low.endswith(".xlsm"):
+        raise ValueError("Macro-enabled .xlsm workbooks cannot be authored (ERR_EXCEL_MACRO_WORKBOOK_FORBIDDEN).")
+    with open(input_path, "rb") as f:
+        head = f.read(8)
+    if head == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError("Encrypted or legacy OLE2 workbooks are unsupported (ERR_EXCEL_ENCRYPTED_WORKBOOK).")
+    inv = _scan_ooxml_zip_inventory(input_path)
+    if inv["has_vba_macros"]:
+        raise ValueError("Workbook contains VBA macros (ERR_EXCEL_MACRO_WORKBOOK_FORBIDDEN).")
+    if inv["external_link_parts"] > 0:
+        raise ValueError("Workbook contains external workbook links (ERR_EXCEL_EXTERNAL_LINKS_UNSUPPORTED).")
+    return inv
+
+
+def _parse_local_a1_range(ref_str: str) -> Tuple[int, int, int, int]:
+    cleaned = ref_str.strip()
+    if "[" in cleaned or "]" in cleaned:
+        raise ValueError(f"External workbook references are forbidden in range '{ref_str}' (ERR_EXCEL_EXTERNAL_REF_FORBIDDEN).")
+    if "!" in cleaned:
+        cleaned = cleaned.split("!", 1)[1]
+    parts = cleaned.split(":")
+    if len(parts) == 1:
+        r1, c1 = _parse_a1_coord(parts[0])
+        return r1, c1, r1, c1
+    if len(parts) == 2:
+        r1, c1 = _parse_a1_coord(parts[0])
+        r2, c2 = _parse_a1_coord(parts[1])
+        if r2 < r1 or c2 < c1:
+            raise ValueError(f"Range '{ref_str}' must satisfy top-left <= bottom-right.")
+        return r1, c1, r2, c2
+    raise ValueError(f"Invalid A1 range '{ref_str}'.")
+
+
+def author_workbook(payload: Any) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any], str]:
+    """Safely author workbook sheets, Excel tables, named ranges, formats/print setup, and charts via openpyxl."""
+    if not isinstance(payload, dict):
+        raise ValueError("Workbook author payload must be a JSON object.")
+    unknown = sorted(set(payload.keys()) - _ALLOWED_AUTHOR_KEYS)
+    if unknown:
+        raise ValueError(f"Unsupported keys in workbook author payload: {unknown}")
+
+    backend = probe_excel_backend()
+    if not backend["openpyxl_available"]:
+        raise RuntimeError(
+            "Required dependency 'openpyxl' is not installed in the active Python environment "
+            "(ERR_EXCEL_OPENPYXL_MISSING)."
+        )
+
+    import openpyxl
+    from openpyxl.chart import BarChart, LineChart, Reference, ScatterChart
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+
+    workspace_root = payload.get("workspace_root")
+    output_rel = payload.get("output_file")
+    operations = payload.get("operations")
+    if not isinstance(workspace_root, str) or not workspace_root.strip():
+        raise ValueError("'workspace_root' is required.")
+    if not isinstance(output_rel, str) or not output_rel.strip():
+        raise ValueError("'output_file' is required.")
+    if output_rel.strip().lower().endswith(".xlsm"):
+        raise ValueError("Writing '.xlsm' macro workbooks is forbidden (ERR_EXCEL_MACRO_WORKBOOK_FORBIDDEN).")
+    if output_rel.strip().lower().endswith(".xlsb"):
+        raise ValueError("Writing '.xlsb' workbooks is forbidden (ERR_EXCEL_XLSB_UNSUPPORTED).")
+    if not isinstance(operations, list) or len(operations) == 0:
+        raise ValueError("'operations' must be a non-empty list.")
+    if len(operations) > MAX_PATCH_ITEMS:
+        raise ValueError(f"Operations count ({len(operations)}) exceeds bound of {MAX_PATCH_ITEMS}.")
+
+    output_path = resolve_contained_artifact_path(workspace_root, output_rel, create_parents=True)
+    overwrite_authorized = bool(payload.get("overwrite_authorized", False))
+    if os.path.exists(output_path) and not overwrite_authorized:
+        raise ValueError(f"Target workbook '{output_rel}' already exists and overwrite_authorized is false.")
+
+    input_rel = payload.get("input_file")
+    input_path: Optional[str] = None
+    input_sha256: Optional[str] = None
+    if isinstance(input_rel, str) and input_rel.strip():
+        input_path = resolve_contained_artifact_path(workspace_root, input_rel, create_parents=False)
+        if not os.path.isfile(input_path):
+            raise ValueError(f"Input workbook '{input_rel}' does not exist.")
+        _check_author_security(input_path)
+        input_sha256 = _file_sha256(input_path)
+        wb = openpyxl.load_workbook(input_path, data_only=False, keep_links=False)
+        if wb.security and getattr(wb.security, "lockStructure", False):
+            wb.close()
+            raise ValueError("Workbook structure is protected/locked (ERR_EXCEL_PROTECTED_WORKBOOK).")
+    else:
+        wb = openpyxl.Workbook()
+
+    allow_formula_writes = bool(payload.get("allow_formula_writes", False))
+    applied_ops: List[Dict[str, Any]] = []
+
+    try:
+        for idx, raw_op in enumerate(operations):
+            if not isinstance(raw_op, dict) or not isinstance(raw_op.get("op"), str):
+                raise ValueError(f"operations[{idx}] must be an object with string 'op'.")
+            op_name = raw_op["op"]
+
+            if op_name == "create_sheet":
+                sheet_name = raw_op.get("sheet_name")
+                if not isinstance(sheet_name, str) or not sheet_name.strip():
+                    raise ValueError(f"operations[{idx}] create_sheet requires 'sheet_name'.")
+                if sheet_name in wb.sheetnames and not raw_op.get("overwrite_sheet", False):
+                    raise ValueError(f"Worksheet '{sheet_name}' already exists.")
+                if sheet_name in wb.sheetnames:
+                    ws = wb[sheet_name]
+                else:
+                    index = raw_op.get("index")
+                    ws = wb.create_sheet(title=sheet_name, index=index)
+                headers = raw_op.get("headers") or []
+                rows = raw_op.get("rows") or []
+                for c_idx, hv in enumerate(headers, start=1):
+                    ws.cell(row=1, column=c_idx, value=_sanitize_scalar(hv, allow_formula_writes=False))
+                row_start = 2 if headers else 1
+                for r_off, row_vals in enumerate(rows):
+                    for c_off, cv in enumerate(row_vals, start=1):
+                        ws.cell(
+                            row=row_start + r_off,
+                            column=c_off,
+                            value=_sanitize_scalar(cv, allow_formula_writes=allow_formula_writes),
+                        )
+                applied_ops.append({"index": idx, "op": op_name, "sheet": ws.title})
+
+            elif op_name == "copy_sheet":
+                src = raw_op.get("source_sheet")
+                dst = raw_op.get("target_sheet")
+                if not isinstance(src, str) or src not in wb.sheetnames:
+                    raise ValueError(f"operations[{idx}] copy_sheet source_sheet '{src}' not found.")
+                if not isinstance(dst, str) or not dst.strip():
+                    raise ValueError(f"operations[{idx}] copy_sheet requires non-empty target_sheet.")
+                if dst in wb.sheetnames:
+                    raise ValueError(f"Target worksheet '{dst}' already exists.")
+                copied = wb.copy_worksheet(wb[src])
+                copied.title = dst
+                applied_ops.append({"index": idx, "op": op_name, "source_sheet": src, "target_sheet": dst})
+
+            elif op_name == "create_or_resize_table":
+                sheet_name = raw_op.get("sheet")
+                tname = raw_op.get("table_name")
+                if not isinstance(sheet_name, str) or sheet_name not in wb.sheetnames:
+                    raise ValueError(f"operations[{idx}] table sheet '{sheet_name}' not found.")
+                if not isinstance(tname, str) or not tname.strip() or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tname):
+                    raise ValueError(f"operations[{idx}] invalid Excel table_name '{tname}'.")
+                ws = wb[sheet_name]
+                if ws.protection and ws.protection.sheet:
+                    raise ValueError(f"Worksheet '{sheet_name}' is sheet-protected (ERR_EXCEL_PROTECTED_WORKBOOK).")
+
+                headers = raw_op.get("headers")
+                rows = raw_op.get("rows")
+                ref_range = raw_op.get("ref_range")
+                if rows is not None:
+                    start_cell = raw_op.get("start_cell") or "A1"
+                    sr, sc = _parse_a1_coord(str(start_cell))
+                    r_off = 0
+                    width = 1
+                    if headers:
+                        width = max(width, len(headers))
+                        for c_off, hv in enumerate(headers):
+                            ws.cell(row=sr, column=sc + c_off, value=_sanitize_scalar(hv, allow_formula_writes=False))
+                        r_off = 1
+                    for rr, rvals in enumerate(rows):
+                        width = max(width, len(rvals))
+                        for cc, rv in enumerate(rvals):
+                            ws.cell(
+                                row=sr + r_off + rr,
+                                column=sc + cc,
+                                value=_sanitize_scalar(rv, allow_formula_writes=allow_formula_writes),
+                            )
+                    er = sr + r_off + len(rows) - 1
+                    ec = sc + width - 1
+                    ref_range = f"{get_column_letter(sc)}{sr}:{get_column_letter(ec)}{er}"
+                elif not isinstance(ref_range, str) or not ref_range.strip():
+                    raise ValueError(f"operations[{idx}] requires ref_range or start_cell+rows.")
+                else:
+                    r1, c1, r2, c2 = _parse_local_a1_range(ref_range)
+                    ref_range = f"{get_column_letter(c1)}{r1}:{get_column_letter(c2)}{r2}"
+
+                if tname in ws.tables:
+                    if not raw_op.get("overwrite_table", True):
+                        raise ValueError(f"Excel Table '{tname}' already exists on '{sheet_name}'.")
+                    ws.tables[tname].ref = ref_range
+                else:
+                    tbl = Table(displayName=tname, ref=ref_range)
+                    style_name = raw_op.get("style_name") or "TableStyleMedium2"
+                    tbl.tableStyleInfo = TableStyleInfo(
+                        name=style_name, showFirstColumn=False, showLastColumn=False, showRowStripes=True, showColumnStripes=False
+                    )
+                    ws.add_table(tbl)
+                applied_ops.append({"index": idx, "op": op_name, "sheet": sheet_name, "table_name": tname, "ref": ref_range})
+
+            elif op_name == "set_named_range":
+                nr_name = raw_op.get("name")
+                if not isinstance(nr_name, str) or not nr_name.strip():
+                    raise ValueError(f"operations[{idx}] set_named_range requires 'name'.")
+                if raw_op.get("remove", False):
+                    if nr_name in wb.defined_names:
+                        del wb.defined_names[nr_name]
+                    applied_ops.append({"index": idx, "op": op_name, "name": nr_name, "removed": True})
+                    continue
+                sheet_name = raw_op.get("sheet")
+                ref_range = raw_op.get("ref_range")
+                if not isinstance(sheet_name, str) or sheet_name not in wb.sheetnames:
+                    raise ValueError(f"operations[{idx}] named range sheet '{sheet_name}' not found.")
+                if not isinstance(ref_range, str) or not ref_range.strip():
+                    raise ValueError(f"operations[{idx}] set_named_range requires 'ref_range'.")
+                r1, c1, r2, c2 = _parse_local_a1_range(ref_range)
+                abs_ref = f"'{sheet_name}'!${get_column_letter(c1)}${r1}:${get_column_letter(c2)}${r2}"
+                local_idx = wb.sheetnames.index(sheet_name) if raw_op.get("local_only", False) else None
+                wb.defined_names.add(DefinedName(nr_name, attr_text=abs_ref, localSheetId=local_idx))
+                applied_ops.append({"index": idx, "op": op_name, "name": nr_name, "ref": abs_ref})
+
+            elif op_name == "apply_sheet_format_and_print_setup":
+                sheet_name = raw_op.get("sheet")
+                if not isinstance(sheet_name, str) or sheet_name not in wb.sheetnames:
+                    raise ValueError(f"operations[{idx}] format/print sheet '{sheet_name}' not found.")
+                ws = wb[sheet_name]
+                if ws.protection and ws.protection.sheet:
+                    raise ValueError(f"Worksheet '{sheet_name}' is sheet-protected (ERR_EXCEL_PROTECTED_WORKBOOK).")
+                col_widths = raw_op.get("column_widths") or {}
+                if not isinstance(col_widths, dict) or len(col_widths) > 200:
+                    raise ValueError("column_widths must be a dict with <= 200 entries.")
+                for col_key, wval in col_widths.items():
+                    if not isinstance(wval, (int, float)) or not math.isfinite(float(wval)) or float(wval) <= 0.0 or float(wval) > 255.0:
+                        raise ValueError(f"Invalid column width '{wval}' for column '{col_key}'.")
+                    ws.column_dimensions[str(col_key).upper()].width = float(wval)
+                if raw_op.get("freeze_panes"):
+                    fr, fc = _parse_a1_coord(str(raw_op["freeze_panes"]))
+                    ws.freeze_panes = f"{get_column_letter(fc)}{fr}"
+                if raw_op.get("print_area"):
+                    r1, c1, r2, c2 = _parse_local_a1_range(str(raw_op["print_area"]))
+                    ws.print_area = f"{get_column_letter(c1)}{r1}:{get_column_letter(c2)}{r2}"
+                if raw_op.get("orientation"):
+                    orient = str(raw_op["orientation"]).strip().lower()
+                    if orient not in ("portrait", "landscape"):
+                        raise ValueError("orientation must be 'portrait' or 'landscape'.")
+                    ws.page_setup.orientation = orient
+                if raw_op.get("fit_to_width") is not None or raw_op.get("fit_to_height") is not None:
+                    ws.sheet_properties.pageSetUpPr.fitToPage = True
+                    if raw_op.get("fit_to_width") is not None:
+                        ws.page_setup.fitToWidth = int(raw_op["fit_to_width"])
+                    if raw_op.get("fit_to_height") is not None:
+                        ws.page_setup.fitToHeight = int(raw_op["fit_to_height"])
+                cell_formats = raw_op.get("cell_formats") or []
+                for fmt_spec in cell_formats[:500]:
+                    row, col = _parse_a1_coord(str(fmt_spec["cell"]))
+                    cell = ws.cell(row=row, column=col)
+                    if fmt_spec.get("number_format"):
+                        cell.number_format = str(fmt_spec["number_format"])
+                    if fmt_spec.get("bold") is not None:
+                        cell.font = Font(
+                            name=cell.font.name if cell.font else "Calibri",
+                            size=cell.font.size if cell.font else 11,
+                            bold=bool(fmt_spec["bold"]),
+                        )
+                    if fmt_spec.get("fill_hex"):
+                        hex_rgb = str(fmt_spec["fill_hex"]).lstrip("#").upper()
+                        if re.match(r"^[0-9A-F]{6}$", hex_rgb):
+                            cell.fill = PatternFill(start_color=hex_rgb, end_color=hex_rgb, fill_type="solid")
+                applied_ops.append({"index": idx, "op": op_name, "sheet": sheet_name})
+
+            elif op_name == "create_or_update_chart":
+                sheet_name = raw_op.get("sheet")
+                if not isinstance(sheet_name, str) or sheet_name not in wb.sheetnames:
+                    raise ValueError(f"operations[{idx}] chart sheet '{sheet_name}' not found.")
+                ws = wb[sheet_name]
+                if ws.protection and ws.protection.sheet:
+                    raise ValueError(f"Worksheet '{sheet_name}' is sheet-protected (ERR_EXCEL_PROTECTED_WORKBOOK).")
+                ctype = str(raw_op.get("chart_type") or "bar").strip().lower()
+                if ctype not in ("bar", "line", "scatter"):
+                    raise ValueError(f"Unsupported chart_type '{ctype}' (allowed: bar, line, scatter).")
+                data_ref_str = raw_op.get("data_ref")
+                if not isinstance(data_ref_str, str) or not data_ref_str.strip():
+                    raise ValueError(f"operations[{idx}] create_or_update_chart requires data_ref.")
+                dr1, dc1, dr2, dc2 = _parse_local_a1_range(data_ref_str)
+                data_ref = Reference(ws, min_col=dc1, min_row=dr1, max_col=dc2, max_row=dr2)
+
+                cat_ref = None
+                if raw_op.get("categories_ref"):
+                    cr1, cc1, cr2, cc2 = _parse_local_a1_range(str(raw_op["categories_ref"]))
+                    cat_ref = Reference(ws, min_col=cc1, min_row=cr1, max_col=cc2, max_row=cr2)
+
+                chart_index = raw_op.get("chart_index")
+                if chart_index is not None and 0 <= int(chart_index) < len(ws._charts):
+                    chart = ws._charts[int(chart_index)]
+                    chart.series.clear()
+                else:
+                    chart = BarChart() if ctype == "bar" else (LineChart() if ctype == "line" else ScatterChart())
+                    anchor = str(raw_op.get("anchor_cell") or "E2")
+                    ar, ac = _parse_a1_coord(anchor)
+                    ws.add_chart(chart, f"{get_column_letter(ac)}{ar}")
+
+                if raw_op.get("title"):
+                    chart.title = str(raw_op["title"])
+                chart.add_data(data_ref, titles_from_data=bool(raw_op.get("titles_from_data", True)))
+                if cat_ref is not None:
+                    chart.set_categories(cat_ref)
+                applied_ops.append({"index": idx, "op": op_name, "sheet": sheet_name, "chart_type": ctype})
+
+            else:
+                raise ValueError(f"Unsupported workbook author operation '{op_name}'.")
+
+        out_dir = os.path.dirname(output_path) or workspace_root
+        os.makedirs(out_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".cemp_author_", suffix=".xlsx", dir=out_dir)
+        os.close(fd)
+        try:
+            wb.save(tmp_path)
+            wb_rb = openpyxl.load_workbook(tmp_path, read_only=True, data_only=False)
+            sheet_count_rb = len(wb_rb.sheetnames)
+            sheet_names_rb = list(wb_rb.sheetnames)
+            wb_rb.close()
+            inv_after = _scan_ooxml_zip_inventory(tmp_path)
+            os.replace(tmp_path, output_path)
+            tmp_path = None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+    finally:
+        wb.close()
+
+    out_sha = _file_sha256(output_path)
+    return (
+        {
+            "output_file": output_rel,
+            "input_sha256": input_sha256,
+            "output_sha256": out_sha,
+            "applied_operation_count": len(applied_ops),
+            "applied_operations": applied_ops,
+            "readback_sheet_count": sheet_count_rb,
+            "readback_sheet_names": sheet_names_rb,
+            "chart_parts_after": inv_after["chart_parts"],
+            "table_parts_after": inv_after["table_parts"],
+        },
+        [
+            make_diagnostic(
+                "EXCEL_WORKBOOK_AUTHORED",
+                "info",
+                f"Authored {len(applied_ops)} workbook operation(s) with readback verification ({sheet_count_rb} sheet(s)).",
+            )
+        ],
+        {
+            "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+            "operation_id": OP_EXCEL_WORKBOOK_AUTHOR,
+            "input_sha256": input_sha256,
+            "output_sha256": out_sha,
+        },
+        "NumericallyChecked",
+    )

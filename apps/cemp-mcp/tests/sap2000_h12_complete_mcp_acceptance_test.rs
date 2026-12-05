@@ -112,7 +112,7 @@ fn sap_h12_stdio_profile_promotion_and_journeys_a_b_c() {
         json!({ "enable_profiles": ["sap2000"] }),
     );
     assert!(!err_promo, "profile promotion failed: {promo}");
-    assert_eq!(promo["total_catalog_tools"], 111);
+    assert_eq!(promo["total_catalog_tools"], 113);
     assert!(
         rpc.saw_list_changed,
         "profile promotion must emit notifications/tools/list_changed"

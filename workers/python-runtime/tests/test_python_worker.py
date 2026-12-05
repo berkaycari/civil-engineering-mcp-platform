@@ -40,6 +40,7 @@ from cemp_python_worker.protocol import (  # noqa: E402
     write_output_artifact_json,
 )
 from cemp_python_worker.registry import (  # noqa: E402
+    OP_EXCEL_WORKBOOK_AUTHOR,
     OP_RUNTIME_CAPABILITIES,
     OP_RUNTIME_HEALTH,
     WORKER_ID_CORE,
@@ -1343,6 +1344,178 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
         sres = resp_s["result"]
         self.assertEqual(sres["point_count"], 3)
         self.assertFalse(resp_s["provenance"]["engineering_certified"])
+
+
+class Pr12ExcelAuthoringTests(unittest.TestCase):
+    def test_pr12_excel_workbook_author_and_security_guards(self):
+        from cemp_python_worker.excel import probe_excel_backend
+
+        backend = probe_excel_backend()
+        if not backend["openpyxl_available"]:
+            return
+
+        import openpyxl
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            state, resp, err, ver = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_WORKBOOK_AUTHOR,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pr12-author",
+                    "operation_id": OP_EXCEL_WORKBOOK_AUTHOR,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "output_file": "reports/schedule_summary.xlsx",
+                        "allow_formula_writes": False,
+                        "operations": [
+                            {
+                                "op": "create_sheet",
+                                "sheet_name": "Summary",
+                                "headers": ["Item", "Qty"],
+                                "rows": [["Concrete", 42.5], ["Steel", 12.0]],
+                                "overwrite_sheet": True,
+                            },
+                            {
+                                "op": "copy_sheet",
+                                "source_sheet": "Summary",
+                                "target_sheet": "SummaryCopy",
+                            },
+                            {
+                                "op": "create_or_resize_table",
+                                "sheet": "Summary",
+                                "table_name": "QtyTable",
+                                "start_cell": "A1",
+                                "headers": ["Item", "Qty"],
+                                "rows": [["Concrete", 42.5], ["Steel", 12.0]],
+                            },
+                            {
+                                "op": "set_named_range",
+                                "name": "TotalItems",
+                                "sheet": "Summary",
+                                "ref_range": "A2:B3",
+                            },
+                            {
+                                "op": "apply_sheet_format_and_print_setup",
+                                "sheet": "Summary",
+                                "column_widths": {"A": 22.0, "B": 14.0},
+                                "freeze_panes": "A2",
+                                "print_area": "A1:B3",
+                                "orientation": "landscape",
+                                "fit_to_width": 1,
+                                "fit_to_height": 1,
+                                "cell_formats": [
+                                    {"cell": "A1", "bold": True, "fill_hex": "#DCE6F1"},
+                                    {"cell": "B2", "number_format": "0.00"},
+                                ],
+                            },
+                            {
+                                "op": "create_or_update_chart",
+                                "sheet": "Summary",
+                                "chart_type": "bar",
+                                "title": "Quantities",
+                                "data_ref": "B1:B3",
+                                "categories_ref": "A2:A3",
+                                "anchor_cell": "D2",
+                                "titles_from_data": True,
+                            },
+                        ],
+                    },
+                },
+            )
+            self.assertEqual(state, "succeeded", f"author error: {err}")
+            self.assertEqual(ver, "ContractVerified")
+            res = resp["result"]
+            self.assertEqual(res["applied_operation_count"], 6)
+            self.assertGreaterEqual(res["chart_parts_after"], 1)
+            self.assertGreaterEqual(res["table_parts_after"], 1)
+            self.assertIn("Summary", res["readback_sheet_names"])
+            self.assertIn("SummaryCopy", res["readback_sheet_names"])
+
+            wb = openpyxl.load_workbook(ws / "reports/schedule_summary.xlsx", data_only=False)
+            self.assertIn("QtyTable", wb["Summary"].tables)
+            self.assertIn("TotalItems", wb.defined_names)
+            self.assertEqual(wb["Summary"].freeze_panes, "A2")
+            self.assertEqual(wb["Summary"].page_setup.orientation, "landscape")
+            wb.close()
+
+            # Protected sheet must fail closed
+            wb_prot = openpyxl.Workbook()
+            ws_prot = wb_prot.active
+            ws_prot.title = "Locked"
+            ws_prot["A1"] = "H1"
+            ws_prot.protection.sheet = True
+            wb_prot.save(ws / "protected.xlsx")
+            wb_prot.close()
+            st_prot, _, err_prot, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_WORKBOOK_AUTHOR,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pr12-prot",
+                    "operation_id": OP_EXCEL_WORKBOOK_AUTHOR,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "input_file": "protected.xlsx",
+                        "output_file": "protected_out.xlsx",
+                        "operations": [
+                            {
+                                "op": "create_or_resize_table",
+                                "sheet": "Locked",
+                                "table_name": "T1",
+                                "ref_range": "A1:A1",
+                            }
+                        ],
+                    },
+                },
+            )
+            self.assertEqual(st_prot, "failed")
+            self.assertIn("ERR_EXCEL_PROTECTED_WORKBOOK", err_prot["message"])
+
+            # .xlsm/.xlsb and external workbook chart refs must fail closed
+            for bad_out in ("bad.xlsm", "bad.xlsb"):
+                st_bad, _, err_bad, _ = execute_python_operation(
+                    WORKER_ID_CORE,
+                    OP_EXCEL_WORKBOOK_AUTHOR,
+                    {
+                        "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                        "request_id": f"req-pr12-{bad_out}",
+                        "operation_id": OP_EXCEL_WORKBOOK_AUTHOR,
+                        "payload": {
+                            "workspace_root": str(ws),
+                            "output_file": bad_out,
+                            "operations": [{"op": "create_sheet", "sheet_name": "S1"}],
+                        },
+                    },
+                )
+                self.assertEqual(st_bad, "failed")
+                self.assertIsNotNone(err_bad)
+
+            st_ext, _, err_ext, _ = execute_python_operation(
+                WORKER_ID_CORE,
+                OP_EXCEL_WORKBOOK_AUTHOR,
+                {
+                    "protocol_version": PYTHON_WORKER_PROTOCOL_VERSION,
+                    "request_id": "req-pr12-ext",
+                    "operation_id": OP_EXCEL_WORKBOOK_AUTHOR,
+                    "payload": {
+                        "workspace_root": str(ws),
+                        "output_file": "ext.xlsx",
+                        "operations": [
+                            {"op": "create_sheet", "sheet_name": "S1"},
+                            {
+                                "op": "create_or_update_chart",
+                                "sheet": "S1",
+                                "chart_type": "bar",
+                                "data_ref": "[other.xlsx]S1!A1:A3",
+                            },
+                        ],
+                    },
+                },
+            )
+            self.assertEqual(st_ext, "failed")
+            self.assertIn("ERR_EXCEL_EXTERNAL_REF_FORBIDDEN", err_ext["message"])
 
 
 if __name__ == "__main__":

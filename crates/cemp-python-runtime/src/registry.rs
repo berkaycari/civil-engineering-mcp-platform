@@ -445,6 +445,18 @@ pub fn builtin_core_worker_spec() -> PythonWorkerSpec {
                 allow_arbitrary_code: false,
             },
             PythonOperationSpec {
+                operation_id: "cemp.excel.workbook_author.v1".to_string(),
+                worker_id: WORKER_ID_PYTHON_CORE.to_string(),
+                description: "Author workbook sheets, Excel tables, named ranges, formats/print setup, and local charts via openpyxl with readback.".to_string(),
+                input_schema_id: "cemp.excel.workbook_author.in.v1".to_string(),
+                output_schema_id: "cemp.excel.workbook_author.out.v1".to_string(),
+                required_dependencies: vec!["openpyxl".to_string()],
+                optional_dependencies: vec![],
+                deterministic: true,
+                permission_scope: PermissionScope::MutationApply,
+                allow_arbitrary_code: false,
+            },
+            PythonOperationSpec {
                 operation_id: "cemp.excel.com_recalculate_export.v1".to_string(),
                 worker_id: WORKER_ID_PYTHON_CORE.to_string(),
                 description: "Run isolated Windows Office Excel COM CalculateFullRebuild and optional PDF export with macros disabled.".to_string(),

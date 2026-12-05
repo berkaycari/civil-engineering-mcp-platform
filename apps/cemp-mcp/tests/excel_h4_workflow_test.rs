@@ -2,12 +2,14 @@ use cemp_excel::{
     assess_workbook_preservation, assess_workbook_preservation_with_mode, create_workbook,
     CellValue, PreservationMode, WorkbookSpec, WorksheetSpec,
 };
-use cemp_mcp::tools::{self, ExcelReadTableParams};
+use cemp_mcp::tools::{self, ExcelInspectParams, ExcelReadTableParams};
 use cemp_mcp::workflows::{
     self, handle_excel_com_recalculate_export, handle_excel_inspect_formulas,
-    handle_excel_patch_apply, handle_excel_patch_preview, resolve_default_python_config,
+    handle_excel_patch_apply, handle_excel_patch_preview, handle_excel_workbook_apply,
+    handle_excel_workbook_preview, resolve_default_python_config, ExcelCellFormatSpec,
     ExcelCellPatch, ExcelComRecalculateParams, ExcelInspectFormulasParams, ExcelPatchApplyParams,
-    ExcelPatchPreviewParams, ExcelTablePatch, PythonWorkerExecuteParams,
+    ExcelPatchPreviewParams, ExcelTablePatch, ExcelWorkbookApplyParams, ExcelWorkbookAuthorOp,
+    ExcelWorkbookPreviewParams, PythonWorkerExecuteParams,
 };
 use cemp_project::manifest::ArtifactManifest;
 use cemp_python_runtime::{PythonWorkerManager, PythonWorkerRegistry};
@@ -334,4 +336,261 @@ wb.save(sys.argv[1])
     .await
     .unwrap();
     assert_eq!(com_unapproved.is_error, Some(true));
+}
+
+#[tokio::test]
+async fn pr12_excel_feature_inventory_uncached_guard_and_workbook_authoring_flow() {
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    tools::handle_project_init(ws, "PR-12 Excel Author Test", None).unwrap();
+    let py = configured_python_manager(ws);
+    let runtime_info = py.inspect_runtime(true).await;
+    let pkgs = runtime_info
+        .selected_interpreter
+        .as_ref()
+        .map(|i| &i.packages);
+    let has_author = py
+        .registry()
+        .list_capabilities(pkgs, runtime_info.available)
+        .into_iter()
+        .find(|c| c.operation_id == "cemp.excel.workbook_author.v1")
+        .is_some_and(|c| c.available);
+    if !has_author {
+        return;
+    }
+
+    // 1. Author a new workbook via preview -> apply with sheets, tables, named ranges, formatting/print setup, and chart
+    let ops = vec![
+        ExcelWorkbookAuthorOp::CreateSheet {
+            sheet_name: "Summary".into(),
+            headers: vec!["Element".into(), "Force_kN".into()],
+            rows: vec![
+                vec![json!("C1"), json!(120.5)],
+                vec![json!("C2"), json!(95.0)],
+            ],
+            index: None,
+            overwrite_sheet: true,
+        },
+        ExcelWorkbookAuthorOp::CopySheet {
+            source_sheet: "Summary".into(),
+            target_sheet: "Archive".into(),
+        },
+        ExcelWorkbookAuthorOp::CreateOrResizeTable {
+            sheet: "Summary".into(),
+            table_name: "ColumnLoads".into(),
+            ref_range: None,
+            start_cell: Some("A1".into()),
+            headers: Some(vec!["Element".into(), "Force_kN".into()]),
+            rows: Some(vec![
+                vec![json!("C1"), json!(120.5)],
+                vec![json!("C2"), json!(95.0)],
+            ]),
+            style_name: Some("TableStyleMedium2".into()),
+            overwrite_table: true,
+        },
+        ExcelWorkbookAuthorOp::SetNamedRange {
+            name: "DesignForces".into(),
+            sheet: Some("Summary".into()),
+            ref_range: Some("A2:B3".into()),
+            local_only: false,
+            remove: false,
+        },
+        ExcelWorkbookAuthorOp::ApplySheetFormatAndPrintSetup {
+            sheet: "Summary".into(),
+            column_widths: Some(
+                [("A".into(), 20.0), ("B".into(), 14.0)]
+                    .into_iter()
+                    .collect(),
+            ),
+            freeze_panes: Some("A2".into()),
+            print_area: Some("A1:B3".into()),
+            orientation: Some("landscape".into()),
+            fit_to_width: Some(1),
+            fit_to_height: Some(1),
+            cell_formats: Some(vec![ExcelCellFormatSpec {
+                cell: "B2".into(),
+                number_format: Some("0.00".into()),
+                bold: Some(true),
+                fill_hex: None,
+            }]),
+        },
+        ExcelWorkbookAuthorOp::CreateOrUpdateChart {
+            sheet: "Summary".into(),
+            chart_type: "bar".into(),
+            title: Some("Column Forces".into()),
+            data_ref: "B1:B3".into(),
+            categories_ref: Some("A2:A3".into()),
+            anchor_cell: Some("D2".into()),
+            chart_index: None,
+            titles_from_data: true,
+        },
+    ];
+
+    let preview_res = handle_excel_workbook_preview(
+        ws,
+        &py,
+        &ExcelWorkbookPreviewParams {
+            input_file: None,
+            output_file: "authored.xlsx".into(),
+            overwrite_authorized: false,
+            allow_formula_writes: false,
+            expected_project_revision: Some(1),
+            operations: ops.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        preview_res.is_error,
+        Some(true),
+        "preview failed: {preview_res:?}"
+    );
+    let preview_txt = match &preview_res.content[0].raw {
+        RawContent::Text(t) => &t.text,
+        other => panic!("unexpected content: {other:?}"),
+    };
+    let preview_val: Value = serde_json::from_str(preview_txt).unwrap();
+    let preview_token = preview_val["preview_token"]
+        .as_str()
+        .expect("preview_token")
+        .to_string();
+
+    let apply_res = handle_excel_workbook_apply(
+        ws,
+        &py,
+        &ExcelWorkbookApplyParams {
+            input_file: None,
+            output_file: "authored.xlsx".into(),
+            overwrite_authorized: false,
+            allow_formula_writes: false,
+            expected_project_revision: Some(1),
+            expected_input_sha256: None,
+            preview_token,
+            approved: true,
+            approval_reference: "pr12-operator-approval".into(),
+            operations: ops,
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        apply_res.is_error,
+        Some(true),
+        "apply failed: {apply_res:?}"
+    );
+    let apply_txt = match &apply_res.content[0].raw {
+        RawContent::Text(t) => &t.text,
+        other => panic!("unexpected content: {other:?}"),
+    };
+    let apply_val: Value = serde_json::from_str(apply_txt).unwrap();
+    assert_eq!(apply_val["status"], "Committed");
+    assert_eq!(apply_val["manifest_registered"], true);
+    assert!(apply_val["readback_worksheet_count"].as_u64().unwrap() >= 2);
+    assert!(!apply_val["readback_feature_inventory"]["named_ranges"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!apply_val["readback_feature_inventory"]["excel_tables"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let manifest = ArtifactManifest::load_from_file(&ws.join("manifest.json")).unwrap();
+    assert!(manifest.artifacts.iter().any(|a| a.path == "authored.xlsx"));
+
+    // 2. cemp_excel_inspect surfaces feature_inventory
+    let inspect_res = tools::handle_excel_inspect(
+        ws,
+        &ExcelInspectParams {
+            input_file: "authored.xlsx".into(),
+            max_cells_per_sheet: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        inspect_res
+            .feature_inventory
+            .as_ref()
+            .is_some_and(|inv| inv.chart_count >= 1),
+        "expected chart_count >= 1 in feature_inventory: {:?}",
+        inspect_res.feature_inventory
+    );
+
+    // 3. Patch a formula without recalculating and verify reject_uncached_formulas blocks read_table
+    let cell_patches = vec![ExcelCellPatch {
+        sheet: "Summary".into(),
+        cell: "C2".into(),
+        value: json!("=B2*1.4"),
+        number_format: None,
+        allow_overwrite_formula: false,
+    }];
+    let patch_prev = handle_excel_patch_preview(
+        ws,
+        &py,
+        &ExcelPatchPreviewParams {
+            input_file: "authored.xlsx".into(),
+            output_file: "with_formula.xlsx".into(),
+            overwrite_authorized: false,
+            allow_overwrite_formula: false,
+            allow_formula_writes: true,
+            expected_project_revision: Some(1),
+            cell_patches: cell_patches.clone(),
+            table_patches: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        patch_prev.is_error,
+        Some(true),
+        "patch preview failed: {}",
+        extract_text(&patch_prev)
+    );
+    let patch_prev_val: Value = serde_json::from_str(&extract_text(&patch_prev)).unwrap();
+    let patch_token = patch_prev_val["preview_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let patch_apply = handle_excel_patch_apply(
+        ws,
+        &py,
+        &ExcelPatchApplyParams {
+            input_file: "authored.xlsx".into(),
+            output_file: "with_formula.xlsx".into(),
+            overwrite_authorized: false,
+            allow_overwrite_formula: false,
+            allow_formula_writes: true,
+            expected_project_revision: Some(1),
+            preview_token: patch_token,
+            approved: true,
+            cell_patches,
+            table_patches: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        patch_apply.is_error,
+        Some(true),
+        "patch apply failed: {}",
+        extract_text(&patch_apply)
+    );
+
+    let blocked_err = tools::handle_excel_read_table(
+        ws,
+        &ExcelReadTableParams {
+            input_file: "with_formula.xlsx".into(),
+            worksheet: Some("Summary".into()),
+            header_row_index: Some(0),
+            id_column: Some("Element".into()),
+            allow_external: Some(true),
+            reject_uncached_formulas: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        blocked_err.contains("ERR_EXCEL_FORMULA_CACHE_STALE_OR_ERROR"),
+        "unexpected error: {blocked_err}"
+    );
 }

@@ -96,8 +96,8 @@ fn catalog_completeness_and_router_parity_61_tools_over_240_operations() {
 
     assert_eq!(
         server.catalog().len(),
-        111,
-        "Consolidated catalog must contain 111 tools"
+        113,
+        "Consolidated catalog must contain 113 tools"
     );
 
     let total_ops: usize = server.catalog().iter().map(|t| t.operations.len()).sum();
@@ -322,7 +322,7 @@ fn selective_profiles_and_token_budget_reduction_exceeds_85_percent() {
         budget.estimated_full_catalog_schema_tokens,
         budget.schema_token_reduction_percent
     );
-    assert_eq!(budget.total_catalog_tool_count, 111);
+    assert_eq!(budget.total_catalog_tool_count, 113);
     assert_eq!(budget.active_tool_count, 5);
     assert!(budget.total_operation_count > 240);
     assert!(
@@ -345,14 +345,14 @@ fn selective_profiles_and_token_budget_reduction_exceeds_85_percent() {
             .collect()
     );
 
-    // Single domain profiles: RFEM (3 + 15 = 18), Excel (3 + 8 = 11)
+    // Single domain profiles: RFEM (3 + 15 = 18), Excel (3 + 10 = 13)
     let rfem_server = CempServer::with_profiles(ws.clone(), BTreeSet::from([McpProfile::Rfem]));
     assert_eq!(rfem_server.list_active_tools().len(), 18);
     assert!(rfem_server.is_tool_active("cemp_rfem_model_preview"));
     assert!(!rfem_server.is_tool_active("cemp_sap2000_health"));
 
     let excel_server = CempServer::with_profiles(ws.clone(), BTreeSet::from([McpProfile::Excel]));
-    assert_eq!(excel_server.list_active_tools().len(), 11);
+    assert_eq!(excel_server.list_active_tools().len(), 13);
     assert!(excel_server.is_tool_active("cemp_excel_patch_preview"));
     assert!(!excel_server.is_tool_active("cemp_project_init"));
 
@@ -735,7 +735,7 @@ fn real_subprocess_stdio_profiles_cli_env_and_list_changed_e2e() {
     reader_b.read_line(&mut list_line).unwrap();
     let list_b: Value = serde_json::from_str(&list_line).unwrap();
     let tools_b = list_b["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools_b.len(), 11);
+    assert_eq!(tools_b.len(), 13);
     assert!(tools_b
         .iter()
         .any(|t| t["name"] == "cemp_excel_patch_preview"));
@@ -772,7 +772,7 @@ fn cad_x8_natural_language_discovery_corpus_and_operation_count_verification() {
     let router_tools = server.tool_router.list_all();
     catalog::verify_catalog_against_router(server.catalog(), &router_tools)
         .expect("CAD-X7/CAD-X8 catalog must match ToolRouter 1:1");
-    assert_eq!(server.catalog().len(), 111);
+    assert_eq!(server.catalog().len(), 113);
 
     // Count unique logical AutoCAD operations across all cemp_autocad_* tools
     let mut unique_autocad_ops = std::collections::BTreeSet::new();

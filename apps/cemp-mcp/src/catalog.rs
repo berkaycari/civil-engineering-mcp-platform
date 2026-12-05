@@ -3186,6 +3186,46 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         ]),
     }));
 
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_excel_workbook_preview",
+        profile: McpProfile::Excel,
+        domain: "excel",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_excel_workbook_apply"),
+        summary: "Preview workbook authoring (sheet create/copy, Excel tables, named ranges, formats/print setup, local charts) with protection/.xlsb/macro guards and HMAC preview_token.",
+        preconditions: &["Refuses .xlsb, encrypted, macro-enabled, protected, and external-link workbooks."],
+        tags: &["excel", "workbook", "sheet", "table", "named range", "chart", "print", "format", "preview"],
+        operations: op_list("cemp_excel_workbook_preview", ToolRiskClass::PreviewCompute, &[
+            ("excel.workbook.author_preview", "operations", "Validate sheet/table/named-range/format/chart operations and issue HMAC preview_token", &["author", "preview"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_excel_workbook_apply",
+        profile: McpProfile::Excel,
+        domain: "excel",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: Some(PermissionScope::MutationApply),
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_excel_workbook_preview"),
+        summary: "Apply approved Excel workbook authoring (sheets, tables, named ranges, formats, print setup, local charts) with openpyxl readback and manifest registration.",
+        preconditions: &["Requires `approved=true`, `approval_reference`, and valid `preview_token`."],
+        tags: &["excel", "workbook", "sheet", "table", "named range", "chart", "print", "format", "apply"],
+        operations: op_list("cemp_excel_workbook_apply", ToolRiskClass::ApprovedMutation, &[
+            ("excel.workbook.author_apply", "operations", "Execute bounded workbook authoring via openpyxl with readback and manifest registration", &["author", "apply"]),
+        ]),
+    }));
+
     // -------------------------------------------------------------------------
     // Profile: Rfem (15 tools: 14 RFEM + cemp_structural_verify)
     // -------------------------------------------------------------------------
@@ -4884,7 +4924,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 111);
+        assert_eq!(catalog.len(), 113);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

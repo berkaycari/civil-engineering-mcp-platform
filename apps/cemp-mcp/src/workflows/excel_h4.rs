@@ -5,7 +5,8 @@ use crate::tools::{
     register_excel_artifact_in_manifest,
 };
 use cemp_excel::{
-    assess_workbook_preservation_with_mode, PreservationMode, WorkbookPreservationAssessment,
+    assess_workbook_preservation_with_mode, inspect_workbook, inspect_workbook_features,
+    PreservationMode, WorkbookFeatureInventory, WorkbookPreservationAssessment,
 };
 use cemp_project::manifest::{resolve_safe_workspace_path, ArtifactType};
 use cemp_project::security::{SignedApprovalToken, DEFAULT_APPROVAL_TTL_SECONDS};
@@ -22,8 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const OP_EXCEL_INSPECT_AND_PATCH: &str = "cemp.excel.inspect_and_patch.v1";
+const OP_EXCEL_WORKBOOK_AUTHOR: &str = "cemp.excel.workbook_author.v1";
 const OP_EXCEL_COM_RECALC_EXPORT: &str = "cemp.excel.com_recalculate_export.v1";
 const EXCEL_H4_PATCH_TOKEN_DOMAIN: &str = "cemp.excel.h4_patch.v1";
+const EXCEL_WORKBOOK_AUTHOR_TOKEN_DOMAIN: &str = "cemp.excel.workbook_author.v1";
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -769,4 +772,540 @@ async fn com_recalc_impl(
         com_result: worker_res.result,
         diagnostics: json!(worker_res.diagnostics),
     })
+}
+
+// ---------------------------------------------------------------------------
+// PR-12: Bounded Excel Workbook Authoring (Sheets, Tables, Named Ranges, Format/Print, Charts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExcelCellFormatSpec {
+    pub cell: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ExcelWorkbookAuthorOp {
+    CreateSheet {
+        sheet_name: String,
+        #[serde(default)]
+        headers: Vec<String>,
+        #[serde(default)]
+        rows: Vec<Vec<Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+        #[serde(default)]
+        overwrite_sheet: bool,
+    },
+    CopySheet {
+        source_sheet: String,
+        target_sheet: String,
+    },
+    CreateOrResizeTable {
+        sheet: String,
+        table_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_range: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_cell: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<Vec<Vec<Value>>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style_name: Option<String>,
+        #[serde(default)]
+        overwrite_table: bool,
+    },
+    SetNamedRange {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_range: Option<String>,
+        #[serde(default)]
+        local_only: bool,
+        #[serde(default)]
+        remove: bool,
+    },
+    ApplySheetFormatAndPrintSetup {
+        sheet: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column_widths: Option<BTreeMap<String, f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freeze_panes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        print_area: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orientation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit_to_width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit_to_height: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_formats: Option<Vec<ExcelCellFormatSpec>>,
+    },
+    CreateOrUpdateChart {
+        sheet: String,
+        chart_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        data_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        categories_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor_cell: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chart_index: Option<usize>,
+        #[serde(default)]
+        titles_from_data: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExcelWorkbookPreviewParams {
+    /// Optional source/template `.xlsx` path; omit to create a new workbook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_file: Option<String>,
+    /// Target workspace-relative `.xlsx` path.
+    pub output_file: String,
+    #[serde(default)]
+    pub overwrite_authorized: bool,
+    #[serde(default)]
+    pub allow_formula_writes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project_revision: Option<u64>,
+    pub operations: Vec<ExcelWorkbookAuthorOp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExcelWorkbookApplyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_file: Option<String>,
+    pub output_file: String,
+    #[serde(default)]
+    pub overwrite_authorized: bool,
+    #[serde(default)]
+    pub allow_formula_writes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_input_sha256: Option<String>,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+    pub operations: Vec<ExcelWorkbookAuthorOp>,
+}
+
+fn validate_author_operations(
+    operations: &[ExcelWorkbookAuthorOp],
+    allow_formula_writes: bool,
+) -> Result<(), String> {
+    if operations.is_empty() {
+        return Err("workbook authoring requires at least one operation".into());
+    }
+    if operations.len() > 5000 {
+        return Err("workbook authoring operation count exceeds 5000 cap".into());
+    }
+    for (idx, op) in operations.iter().enumerate() {
+        match op {
+            ExcelWorkbookAuthorOp::CreateSheet {
+                sheet_name, rows, ..
+            } => {
+                if sheet_name.trim().is_empty() {
+                    return Err(format!(
+                        "operations[{idx}] create_sheet requires sheet_name"
+                    ));
+                }
+                if !allow_formula_writes
+                    && rows
+                        .iter()
+                        .flatten()
+                        .any(|v| v.as_str().is_some_and(|s| s.trim_start().starts_with('=')))
+                {
+                    return Err(
+                        "ERR_EXCEL_FORMULA_WRITE_FORBIDDEN: writing formula strings requires allow_formula_writes=true"
+                            .into(),
+                    );
+                }
+            }
+            ExcelWorkbookAuthorOp::CopySheet {
+                source_sheet,
+                target_sheet,
+            } => {
+                if source_sheet.trim().is_empty() || target_sheet.trim().is_empty() {
+                    return Err(format!(
+                        "operations[{idx}] copy_sheet requires source_sheet and target_sheet"
+                    ));
+                }
+            }
+            ExcelWorkbookAuthorOp::CreateOrResizeTable {
+                sheet,
+                table_name,
+                ref_range,
+                rows,
+                ..
+            } => {
+                if sheet.trim().is_empty() || table_name.trim().is_empty() {
+                    return Err(format!(
+                        "operations[{idx}] create_or_resize_table requires sheet and table_name"
+                    ));
+                }
+                if rows.is_none() && ref_range.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                    return Err(format!(
+                        "operations[{idx}] create_or_resize_table requires rows or ref_range"
+                    ));
+                }
+            }
+            ExcelWorkbookAuthorOp::SetNamedRange {
+                name,
+                sheet,
+                ref_range,
+                remove,
+                ..
+            } => {
+                if name.trim().is_empty() {
+                    return Err(format!("operations[{idx}] set_named_range requires name"));
+                }
+                if !remove
+                    && (sheet.as_deref().is_none_or(|s| s.trim().is_empty())
+                        || ref_range.as_deref().is_none_or(|s| s.trim().is_empty()))
+                {
+                    return Err(format!(
+                        "operations[{idx}] set_named_range requires sheet and ref_range when remove=false"
+                    ));
+                }
+            }
+            ExcelWorkbookAuthorOp::ApplySheetFormatAndPrintSetup {
+                sheet,
+                column_widths,
+                orientation,
+                ..
+            } => {
+                if sheet.trim().is_empty() {
+                    return Err(format!(
+                        "operations[{idx}] apply_sheet_format_and_print_setup requires sheet"
+                    ));
+                }
+                if let Some(cw) = column_widths {
+                    if cw
+                        .values()
+                        .any(|w| !w.is_finite() || *w <= 0.0 || *w > 255.0)
+                    {
+                        return Err(format!(
+                            "operations[{idx}] column_widths values must be finite in (0, 255]"
+                        ));
+                    }
+                }
+                if let Some(o) = orientation {
+                    let ol = o.trim().to_ascii_lowercase();
+                    if ol != "portrait" && ol != "landscape" {
+                        return Err(format!(
+                            "operations[{idx}] orientation must be 'portrait' or 'landscape'"
+                        ));
+                    }
+                }
+            }
+            ExcelWorkbookAuthorOp::CreateOrUpdateChart {
+                sheet,
+                chart_type,
+                data_ref,
+                categories_ref,
+                ..
+            } => {
+                if sheet.trim().is_empty() || data_ref.trim().is_empty() {
+                    return Err(format!(
+                        "operations[{idx}] create_or_update_chart requires sheet and data_ref"
+                    ));
+                }
+                let ct = chart_type.trim().to_ascii_lowercase();
+                if ct != "bar" && ct != "line" && ct != "scatter" {
+                    return Err(format!(
+                        "operations[{idx}] chart_type must be 'bar', 'line', or 'scatter'"
+                    ));
+                }
+                if data_ref.contains('[')
+                    || categories_ref.as_deref().is_some_and(|c| c.contains('['))
+                {
+                    return Err(
+                        "ERR_EXCEL_EXTERNAL_REF_FORBIDDEN: chart references must point to local workbook ranges only"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_workbook_author_safety(input_path: &Path) -> Result<WorkbookFeatureInventory, String> {
+    let features = inspect_workbook_features(input_path);
+    if features.is_xlsb {
+        return Err("ERR_EXCEL_XLSB_UNSUPPORTED: Binary .xlsb workbooks are unsupported.".into());
+    }
+    if features.is_encrypted_or_ole {
+        return Err(
+            "ERR_EXCEL_ENCRYPTED_WORKBOOK: Encrypted or legacy binary OLE2 workbooks cannot be authored."
+                .into(),
+        );
+    }
+    if features.has_vba_macros {
+        return Err(
+            "ERR_EXCEL_MACRO_WORKBOOK_FORBIDDEN: Workbook contains VBA macros; authoring refuses macro workbooks."
+                .into(),
+        );
+    }
+    if features.external_link_parts > 0 {
+        return Err(
+            "ERR_EXCEL_EXTERNAL_LINKS_UNSUPPORTED: Workbook contains external workbook links."
+                .into(),
+        );
+    }
+    if features.workbook_protected || !features.protected_sheets.is_empty() {
+        return Err(format!(
+            "ERR_EXCEL_PROTECTED_WORKBOOK: Workbook or sheet protection active (workbook_protected={}, protected_sheets={:?}).",
+            features.workbook_protected, features.protected_sheets
+        ));
+    }
+    let preservation =
+        assess_workbook_preservation_with_mode(input_path, PreservationMode::NonDestructivePatch)
+            .map_err(|e| e.to_string())?;
+    if !preservation.is_preservation_safe {
+        return Err(format!(
+            "Workbook failed NonDestructivePatch check: {}",
+            preservation.blocking_reasons.join("; ")
+        ));
+    }
+    Ok(features)
+}
+
+fn workbook_author_plan_sha256(
+    input_file: Option<&str>,
+    output_file: &str,
+    input_sha256: Option<&str>,
+    operations: &[ExcelWorkbookAuthorOp],
+    allow_formula_writes: bool,
+    project_id: Option<&str>,
+    project_revision: Option<u64>,
+) -> Result<String, String> {
+    let payload = json!({
+        "kind": "cemp_excel_workbook_author_v1",
+        "input_file": input_file,
+        "output_file": output_file,
+        "input_sha256": input_sha256,
+        "operations": operations,
+        "allow_formula_writes": allow_formula_writes,
+        "project_id": project_id,
+        "project_revision": project_revision,
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+pub async fn handle_excel_workbook_preview(
+    workspace: &Path,
+    _python_runtime: &PythonWorkerManager,
+    params: &ExcelWorkbookPreviewParams,
+) -> Result<CallToolResult, McpError> {
+    let res = workbook_preview_impl(workspace, params);
+    to_mcp_result(res, "Excel workbook preview failed")
+}
+
+fn workbook_preview_impl(
+    workspace: &Path,
+    params: &ExcelWorkbookPreviewParams,
+) -> Result<Value, String> {
+    validate_author_operations(&params.operations, params.allow_formula_writes)?;
+    let output_path = validate_xlsx_relative_path(workspace, &params.output_file)?;
+    if output_path.exists() && !params.overwrite_authorized {
+        return Err(format!(
+            "output workbook '{}' already exists; set overwrite_authorized=true to replace",
+            params.output_file
+        ));
+    }
+
+    let (input_sha256, feature_inv) = if let Some(ref raw_in) = params.input_file {
+        let in_path = resolve_safe_workspace_path(workspace, raw_in).map_err(|e| e.to_string())?;
+        if !in_path.is_file() {
+            return Err(format!("input workbook '{raw_in}' does not exist"));
+        }
+        let features = check_workbook_author_safety(&in_path)?;
+        let (sha, _) = file_digest(&in_path)?;
+        (Some(sha), Some(features))
+    } else {
+        (None, None)
+    };
+
+    let (project, manifest) = load_project_and_manifest(workspace)?;
+    let project_id = project
+        .as_ref()
+        .map(|p| p.id.as_str())
+        .or_else(|| manifest.as_ref().map(|m| m.project_id.as_str()));
+    let project_revision = project
+        .as_ref()
+        .map(|p| p.revision)
+        .or_else(|| manifest.as_ref().map(|m| m.project_revision));
+    if let Some(expected) = params.expected_project_revision {
+        if project_revision != Some(expected) {
+            return Err(format!(
+                "project revision precondition failed: expected {expected}, current {project_revision:?}"
+            ));
+        }
+    }
+
+    let plan_sha = workbook_author_plan_sha256(
+        params.input_file.as_deref(),
+        &params.output_file,
+        input_sha256.as_deref(),
+        &params.operations,
+        params.allow_formula_writes,
+        project_id,
+        project_revision,
+    )?;
+    let preview_token = SignedApprovalToken::issue(
+        EXCEL_WORKBOOK_AUTHOR_TOKEN_DOMAIN,
+        &plan_sha,
+        project_id,
+        project_revision,
+        DEFAULT_APPROVAL_TTL_SECONDS,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(json!({
+        "status": "PreviewReady",
+        "input_file": params.input_file,
+        "output_file": params.output_file,
+        "input_sha256": input_sha256,
+        "operation_count": params.operations.len(),
+        "plan_sha256": plan_sha,
+        "preview_token": preview_token,
+        "source_feature_inventory": feature_inv,
+    }))
+}
+
+pub async fn handle_excel_workbook_apply(
+    workspace: &Path,
+    python_runtime: &PythonWorkerManager,
+    params: &ExcelWorkbookApplyParams,
+) -> Result<CallToolResult, McpError> {
+    let res = workbook_apply_impl(workspace, python_runtime, params).await;
+    to_mcp_result(res, "Excel workbook apply failed")
+}
+
+async fn workbook_apply_impl(
+    workspace: &Path,
+    python_runtime: &PythonWorkerManager,
+    params: &ExcelWorkbookApplyParams,
+) -> Result<Value, String> {
+    if !params.approved {
+        return Err("Refusing Excel workbook apply: approved=true is required.".into());
+    }
+    if params.approval_reference.trim().is_empty() {
+        return Err("approval_reference cannot be empty".into());
+    }
+    validate_author_operations(&params.operations, params.allow_formula_writes)?;
+    let output_path = validate_xlsx_relative_path(workspace, &params.output_file)?;
+    if output_path.exists() && !params.overwrite_authorized {
+        return Err(format!(
+            "output workbook '{}' already exists; set overwrite_authorized=true to replace",
+            params.output_file
+        ));
+    }
+
+    let actual_input_sha = if let Some(ref raw_in) = params.input_file {
+        let in_path = resolve_safe_workspace_path(workspace, raw_in).map_err(|e| e.to_string())?;
+        if !in_path.is_file() {
+            return Err(format!("input workbook '{raw_in}' does not exist"));
+        }
+        let _ = check_workbook_author_safety(&in_path)?;
+        let (sha, _) = file_digest(&in_path)?;
+        if let Some(ref exp_sha) = params.expected_input_sha256 {
+            if !sha.eq_ignore_ascii_case(exp_sha) {
+                return Err(format!(
+                    "STALE_INPUT_WORKBOOK: expected SHA-256 '{exp_sha}', actual '{sha}'"
+                ));
+            }
+        }
+        Some(sha)
+    } else {
+        None
+    };
+
+    let (project, manifest) = load_project_and_manifest(workspace)?;
+    let project_id = project
+        .as_ref()
+        .map(|p| p.id.as_str())
+        .or_else(|| manifest.as_ref().map(|m| m.project_id.as_str()));
+    let project_revision = project
+        .as_ref()
+        .map(|p| p.revision)
+        .or_else(|| manifest.as_ref().map(|m| m.project_revision));
+    if let Some(expected) = params.expected_project_revision {
+        if project_revision != Some(expected) {
+            return Err(format!(
+                "project revision precondition failed: expected {expected}, current {project_revision:?}"
+            ));
+        }
+    }
+
+    let plan_sha = workbook_author_plan_sha256(
+        params.input_file.as_deref(),
+        &params.output_file,
+        actual_input_sha.as_deref(),
+        &params.operations,
+        params.allow_formula_writes,
+        project_id,
+        project_revision,
+    )?;
+    SignedApprovalToken::verify_and_consume(
+        Some(workspace),
+        &params.preview_token,
+        EXCEL_WORKBOOK_AUTHOR_TOKEN_DOMAIN,
+        &plan_sha,
+        project_id,
+        project_revision,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let _lock = acquire_workbook_lock(&output_path)?;
+    let payload = json!({
+        "workspace_root": workspace.display().to_string(),
+        "input_file": params.input_file,
+        "output_file": params.output_file,
+        "overwrite_authorized": params.overwrite_authorized,
+        "allow_formula_writes": params.allow_formula_writes,
+        "operations": params.operations,
+    });
+    let worker_res = python_runtime
+        .execute(OP_EXCEL_WORKBOOK_AUTHOR, payload)
+        .await
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
+
+    // Independent Rust readback & feature inventory verification on committed output
+    let rb = inspect_workbook(&output_path).map_err(|e| format!("Readback failed: {e}"))?;
+    let (registered, manifest_warnings) = register_excel_artifact_in_manifest(
+        workspace,
+        &params.output_file,
+        ArtifactType::ScheduleXlsx,
+    )?;
+
+    Ok(json!({
+        "status": "Committed",
+        "approval_reference": params.approval_reference,
+        "output_file": params.output_file,
+        "manifest_registered": registered,
+        "manifest_warnings": manifest_warnings,
+        "worker_result": worker_res.result,
+        "readback_worksheet_count": rb.worksheets.len(),
+        "readback_feature_inventory": rb.feature_inventory,
+    }))
 }

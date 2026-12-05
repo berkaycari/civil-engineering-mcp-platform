@@ -1,4 +1,4 @@
-use crate::{inspect_workbook, table_from_inspection, ExcelError};
+pub use crate::{inspect_workbook, table_from_inspection, ExcelError};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use serde::{Deserialize, Serialize};
@@ -1279,4 +1279,511 @@ pub fn assess_workbook_preservation_with_mode(
         preservation_notes,
         inventory,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NamedRangeInventory {
+    pub name: String,
+    pub scope_sheet: Option<String>,
+    pub refers_to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExcelTableInventory {
+    pub sheet: Option<String>,
+    pub name: String,
+    pub display_name: String,
+    pub ref_range: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PageSetupInventory {
+    pub sheet: String,
+    pub orientation: Option<String>,
+    pub paper_size: Option<String>,
+    pub print_area: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FormulaCacheSummary {
+    pub total_formula_cells: usize,
+    pub cached_populated_cells: usize,
+    pub uncached_formula_cells: usize,
+    pub error_formula_cells: usize,
+    pub zero_cached_formula_cells: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkbookFeatureInventory {
+    pub format: String,
+    pub is_xlsb: bool,
+    pub is_encrypted_or_ole: bool,
+    pub has_vba_macros: bool,
+    pub external_link_parts: usize,
+    pub workbook_protected: bool,
+    pub protected_sheets: Vec<String>,
+    pub named_ranges: Vec<NamedRangeInventory>,
+    pub excel_tables: Vec<ExcelTableInventory>,
+    pub chart_count: usize,
+    pub pivot_table_count: usize,
+    pub pivot_cache_count: usize,
+    pub page_setups: Vec<PageSetupInventory>,
+    pub formula_cache: FormulaCacheSummary,
+    pub unsupported_diagnostics: Vec<String>,
+}
+
+/// Inspects OOXML workbook features (named ranges, Excel tables, protection, charts, pivots,
+/// page setup, formula cache vs uncached/error/zero status, and unsupported format flags).
+pub fn inspect_workbook_features(path: &Path) -> WorkbookFeatureInventory {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut inv = WorkbookFeatureInventory {
+        format: if ext.is_empty() {
+            "unknown".into()
+        } else {
+            ext.clone()
+        },
+        is_xlsb: ext == "xlsb",
+        ..Default::default()
+    };
+
+    if inv.is_xlsb {
+        inv.unsupported_diagnostics.push(
+            "ERR_EXCEL_XLSB_UNSUPPORTED: Binary .xlsb workbooks are unsupported for preserving XML inspection/authoring.".into(),
+        );
+    }
+
+    let mut head = [0u8; 8];
+    if let Ok(mut f) = File::open(path) {
+        if let Ok(n) = f.read(&mut head) {
+            if n >= 8 && head == [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
+                inv.is_encrypted_or_ole = true;
+                inv.unsupported_diagnostics.push(
+                    "ERR_EXCEL_ENCRYPTED_WORKBOOK: Encrypted or legacy binary OLE2 workbook detected.".into(),
+                );
+                return inv;
+            }
+        }
+    }
+
+    let Ok(file) = File::open(path) else {
+        return inv;
+    };
+    let Ok(mut archive) = ZipArchive::new(file) else {
+        if !inv.is_xlsb {
+            inv.unsupported_diagnostics.push(
+                "Input file is not a valid OOXML ZIP package (corrupt, encrypted, or binary format).".into(),
+            );
+        }
+        return inv;
+    };
+
+    let mut sheet_names_ordered: Vec<(String, String)> = Vec::new();
+    let mut rid_to_target: BTreeMap<String, String> = BTreeMap::new();
+    let mut print_areas_by_sheet_idx: BTreeMap<usize, String> = BTreeMap::new();
+    let mut sheet_xmls: BTreeMap<String, String> = BTreeMap::new();
+    let mut sheet_rel_to_tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut table_xmls: BTreeMap<String, String> = BTreeMap::new();
+
+    for idx in 0..archive.len().min(MAX_PACKAGE_ENTRIES) {
+        let Ok(mut entry) = archive.by_index(idx) else {
+            continue;
+        };
+        let Ok(name_cow) = entry.name() else {
+            continue;
+        };
+        let name = name_cow.to_string();
+        let low = name.to_ascii_lowercase();
+        if low == "xl/vbaproject.bin" || low.ends_with("/vbaproject.bin") || low == "xl/vbadata.xml"
+        {
+            inv.has_vba_macros = true;
+        } else if low.starts_with("xl/externallinks/") {
+            inv.external_link_parts += 1;
+        } else if low.starts_with("xl/charts/chart") && low.ends_with(".xml") {
+            inv.chart_count += 1;
+        } else if low.starts_with("xl/pivottables/pivottable") && low.ends_with(".xml") {
+            inv.pivot_table_count += 1;
+        } else if low.starts_with("xl/pivotcache/pivotcachedefinition") && low.ends_with(".xml") {
+            inv.pivot_cache_count += 1;
+        } else if low == "encryptioninfo" || low.contains("encryptedpackage") {
+            inv.is_encrypted_or_ole = true;
+        } else if low == "xl/workbook.xml" {
+            let mut s = String::new();
+            if entry.read_to_string(&mut s).is_ok() {
+                parse_workbook_features_xml(
+                    &s,
+                    &mut inv,
+                    &mut sheet_names_ordered,
+                    &mut print_areas_by_sheet_idx,
+                );
+            }
+        } else if low == "xl/_rels/workbook.xml.rels" {
+            let mut s = String::new();
+            if entry.read_to_string(&mut s).is_ok() {
+                parse_rels_targets(&s, "xl/", &mut rid_to_target);
+            }
+        } else if low.starts_with("xl/worksheets/_rels/") && low.ends_with(".rels") {
+            let mut s = String::new();
+            if entry.read_to_string(&mut s).is_ok() {
+                let mut rels = BTreeMap::new();
+                parse_rels_targets(&s, "xl/worksheets/", &mut rels);
+                let base_sheet_xml = name
+                    .replace("xl/worksheets/_rels/", "xl/worksheets/")
+                    .trim_end_matches(".rels")
+                    .to_string();
+                let tables = rels
+                    .into_values()
+                    .filter(|t| t.to_ascii_lowercase().contains("tables/table"))
+                    .collect::<Vec<_>>();
+                sheet_rel_to_tables.insert(base_sheet_xml, tables);
+            }
+        } else if low.starts_with("xl/worksheets/sheet") && low.ends_with(".xml") {
+            let mut s = String::new();
+            if entry.read_to_string(&mut s).is_ok() {
+                sheet_xmls.insert(name, s);
+            }
+        } else if low.starts_with("xl/tables/table") && low.ends_with(".xml") {
+            let mut s = String::new();
+            if entry.read_to_string(&mut s).is_ok() {
+                table_xmls.insert(name, s);
+            }
+        }
+    }
+
+    // Resolve sheet names onto named_ranges scope, page_setups, protection, formula cache, and tables
+    for nr in &mut inv.named_ranges {
+        if let Some(ref idx_str) = nr.scope_sheet {
+            if let Ok(sheet_idx) = idx_str.parse::<usize>() {
+                if let Some((sname, _)) = sheet_names_ordered.get(sheet_idx) {
+                    nr.scope_sheet = Some(sname.clone());
+                }
+            }
+        }
+    }
+
+    let mut table_part_to_sheet: BTreeMap<String, String> = BTreeMap::new();
+    for (sheet_idx, (sheet_name, rid)) in sheet_names_ordered.iter().enumerate() {
+        let part_path = rid_to_target
+            .get(rid)
+            .cloned()
+            .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", sheet_idx + 1));
+        if let Some(tpaths) = sheet_rel_to_tables.get(&part_path) {
+            for tp in tpaths {
+                table_part_to_sheet.insert(tp.to_ascii_lowercase(), sheet_name.clone());
+            }
+        }
+        if let Some(xml) = sheet_xmls.get(&part_path) {
+            let mut protected = false;
+            let mut orientation = None;
+            let mut paper_size = None;
+            parse_worksheet_features_xml(
+                xml,
+                &mut protected,
+                &mut orientation,
+                &mut paper_size,
+                &mut inv.formula_cache,
+            );
+            if protected {
+                inv.protected_sheets.push(sheet_name.clone());
+            }
+            let print_area = print_areas_by_sheet_idx.get(&sheet_idx).cloned();
+            if orientation.is_some() || paper_size.is_some() || print_area.is_some() {
+                inv.page_setups.push(PageSetupInventory {
+                    sheet: sheet_name.clone(),
+                    orientation,
+                    paper_size,
+                    print_area,
+                });
+            }
+        }
+    }
+
+    for (part_name, xml) in &table_xmls {
+        if let Some(mut tbl) = parse_table_xml_meta(xml) {
+            tbl.sheet = table_part_to_sheet
+                .get(&part_name.to_ascii_lowercase())
+                .cloned();
+            inv.excel_tables.push(tbl);
+        }
+    }
+    inv.excel_tables.sort_by(|a, b| a.name.cmp(&b.name));
+
+    if inv.has_vba_macros {
+        inv.unsupported_diagnostics.push(
+            "ERR_EXCEL_MACRO_WORKBOOK: Workbook contains VBA macros (xl/vbaProject.bin); write operations refuse macro mutation.".into(),
+        );
+    }
+    if inv.external_link_parts > 0 {
+        inv.unsupported_diagnostics.push(format!(
+            "ERR_EXCEL_EXTERNAL_LINKS: Workbook contains {} external link part(s); external workbook references are unsupported.",
+            inv.external_link_parts
+        ));
+    }
+    if inv.workbook_protected || !inv.protected_sheets.is_empty() {
+        inv.unsupported_diagnostics.push(format!(
+            "ERR_EXCEL_PROTECTED_WORKBOOK: Workbook protection detected (workbook_protected={}, protected_sheets={:?}).",
+            inv.workbook_protected, inv.protected_sheets
+        ));
+    }
+    if inv.formula_cache.uncached_formula_cells > 0 {
+        inv.unsupported_diagnostics.push(format!(
+            "Workbook contains {} formula cell(s) without cached values; evaluate via Excel COM recalculation before treating values as final.",
+            inv.formula_cache.uncached_formula_cells
+        ));
+    }
+    if inv.formula_cache.error_formula_cells > 0 {
+        inv.unsupported_diagnostics.push(format!(
+            "Workbook contains {} formula cell(s) evaluating to cached Excel error values (#REF!, #DIV/0!, #VALUE!, etc.).",
+            inv.formula_cache.error_formula_cells
+        ));
+    }
+
+    inv
+}
+
+fn normalize_zip_rel_path(base_dir: &str, target: &str) -> String {
+    if let Some(stripped) = target.strip_prefix('/') {
+        return stripped.to_string();
+    }
+    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn parse_rels_targets(xml: &str, base_dir: &str, out: &mut BTreeMap<String, String>) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "Relationship" => {
+                if let Ok(attrs) = parse_attributes(&e) {
+                    if let (Some(id), Some(target)) = (
+                        get_attr_value(&attrs, "Id"),
+                        get_attr_value(&attrs, "Target"),
+                    ) {
+                        out.insert(id.to_string(), normalize_zip_rel_path(base_dir, target));
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+fn parse_workbook_features_xml(
+    xml: &str,
+    inv: &mut WorkbookFeatureInventory,
+    sheets_out: &mut Vec<(String, String)>,
+    print_areas: &mut BTreeMap<usize, String>,
+) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut active_def: Option<(String, Option<String>)> = None;
+    let mut def_text = String::new();
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) => match e.local_name().as_ref() {
+                "sheet" => {
+                    if let Ok(attrs) = parse_attributes(&e) {
+                        if let Some(name) = get_attr_value(&attrs, "name") {
+                            let rid = get_attr_value(&attrs, "id").unwrap_or("").to_string();
+                            sheets_out.push((name.to_string(), rid));
+                        }
+                    }
+                }
+                "workbookProtection" => {
+                    inv.workbook_protected = true;
+                }
+                "definedName" => {
+                    if let Ok(attrs) = parse_attributes(&e) {
+                        let name = get_attr_value(&attrs, "name").unwrap_or("").to_string();
+                        let local = get_attr_value(&attrs, "localSheetId").map(str::to_string);
+                        active_def = Some((name, local));
+                        def_text.clear();
+                    }
+                }
+                _ => {}
+            },
+            Event::Empty(e) => match e.local_name().as_ref() {
+                "sheet" => {
+                    if let Ok(attrs) = parse_attributes(&e) {
+                        if let Some(name) = get_attr_value(&attrs, "name") {
+                            let rid = get_attr_value(&attrs, "id").unwrap_or("").to_string();
+                            sheets_out.push((name.to_string(), rid));
+                        }
+                    }
+                }
+                "workbookProtection" => {
+                    inv.workbook_protected = true;
+                }
+                _ => {}
+            },
+            Event::Text(t) if active_def.is_some() => {
+                if let Ok(decoded) = quick_xml::escape::unescape(t.as_ref()) {
+                    def_text.push_str(&decoded);
+                } else {
+                    def_text.push_str(t.as_ref());
+                }
+            }
+            Event::End(e) if e.local_name().as_ref() == "definedName" => {
+                if let Some((name, local)) = active_def.take() {
+                    let val = def_text.trim().to_string();
+                    if name == "_xlnm.Print_Area" {
+                        if let Some(idx) = local.as_deref().and_then(|s| s.parse::<usize>().ok()) {
+                            print_areas.insert(idx, val.clone());
+                        }
+                    } else if !name.is_empty() {
+                        inv.named_ranges.push(NamedRangeInventory {
+                            name,
+                            scope_sheet: local,
+                            refers_to: val,
+                        });
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+fn parse_worksheet_features_xml(
+    xml: &str,
+    protected: &mut bool,
+    orientation: &mut Option<String>,
+    paper_size: &mut Option<String>,
+    cache: &mut FormulaCacheSummary,
+) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut in_cell = false;
+    let mut cell_has_formula = false;
+    let mut cell_is_error_type = false;
+    let mut in_v = false;
+    let mut cell_v = String::new();
+
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) => match e.local_name().as_ref() {
+                "sheetProtection" => *protected = true,
+                "pageSetup" => {
+                    if let Ok(attrs) = parse_attributes(&e) {
+                        *orientation = get_attr_value(&attrs, "orientation").map(str::to_string);
+                        *paper_size = get_attr_value(&attrs, "paperSize").map(str::to_string);
+                    }
+                }
+                "c" => {
+                    in_cell = true;
+                    cell_has_formula = false;
+                    cell_is_error_type = parse_attributes(&e)
+                        .ok()
+                        .and_then(|a| get_attr_value(&a, "t").map(|v| v == "e"))
+                        .unwrap_or(false);
+                    cell_v.clear();
+                }
+                "f" if in_cell => {
+                    cell_has_formula = true;
+                }
+                "v" if in_cell => {
+                    in_v = true;
+                    cell_v.clear();
+                }
+                _ => {}
+            },
+            Event::Empty(e) => match e.local_name().as_ref() {
+                "sheetProtection" => *protected = true,
+                "pageSetup" => {
+                    if let Ok(attrs) = parse_attributes(&e) {
+                        *orientation = get_attr_value(&attrs, "orientation").map(str::to_string);
+                        *paper_size = get_attr_value(&attrs, "paperSize").map(str::to_string);
+                    }
+                }
+                "f" if in_cell => {
+                    cell_has_formula = true;
+                }
+                _ => {}
+            },
+            Event::Text(t) if in_cell && in_v => {
+                if let Ok(decoded) = quick_xml::escape::unescape(t.as_ref()) {
+                    cell_v.push_str(&decoded);
+                } else {
+                    cell_v.push_str(t.as_ref());
+                }
+            }
+            Event::End(e) => match e.local_name().as_ref() {
+                "v" => in_v = false,
+                "c" => {
+                    if cell_has_formula {
+                        cache.total_formula_cells += 1;
+                        let trimmed = cell_v.trim();
+                        if trimmed.is_empty() {
+                            cache.uncached_formula_cells += 1;
+                        } else if cell_is_error_type || trimmed.starts_with('#') {
+                            cache.error_formula_cells += 1;
+                        } else if trimmed
+                            .parse::<f64>()
+                            .is_ok_and(|n| n.is_finite() && n == 0.0)
+                        {
+                            cache.zero_cached_formula_cells += 1;
+                        } else {
+                            cache.cached_populated_cells += 1;
+                        }
+                    }
+                    in_cell = false;
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+fn parse_table_xml_meta(xml: &str) -> Option<ExcelTableInventory> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "table" => {
+                if let Ok(attrs) = parse_attributes(&e) {
+                    let name = get_attr_value(&attrs, "name").unwrap_or("").to_string();
+                    let display_name = get_attr_value(&attrs, "displayName")
+                        .unwrap_or(&name)
+                        .to_string();
+                    let ref_range = get_attr_value(&attrs, "ref").unwrap_or("").to_string();
+                    if !name.is_empty() || !ref_range.is_empty() {
+                        return Some(ExcelTableInventory {
+                            sheet: None,
+                            name,
+                            display_name,
+                            ref_range,
+                        });
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    None
 }

@@ -1180,6 +1180,9 @@ pub struct ExcelReadTableParams {
     /// Allow mapping an external worksheet without `__cemp_metadata` (automatically enabled when header/id/unit options are set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_external: Option<bool>,
+    /// Fail closed when the workbook contains uncached or error formula cells (`PR-12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_uncached_formulas: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -1445,6 +1448,19 @@ pub fn handle_excel_read_table(
     let input = cemp_project::manifest::resolve_safe_workspace_path(workspace, &params.input_file)
         .map_err(|error| error.to_string())?;
     let report = inspect_workbook(&input).map_err(|error| error.to_string())?;
+    if params.reject_uncached_formulas.unwrap_or(false) {
+        if let Some(ref inv) = report.feature_inventory {
+            if inv.formula_cache.uncached_formula_cells > 0
+                || inv.formula_cache.error_formula_cells > 0
+            {
+                return Err(format!(
+                    "ERR_EXCEL_FORMULA_CACHE_STALE_OR_ERROR: workbook has {} uncached formula cell(s) and {} error cell(s); run Excel COM recalculation first",
+                    inv.formula_cache.uncached_formula_cells,
+                    inv.formula_cache.error_formula_cells
+                ));
+            }
+        }
+    }
     let use_external = params.allow_external.unwrap_or(false)
         || params.header_row_index.is_some()
         || params.id_column.is_some()

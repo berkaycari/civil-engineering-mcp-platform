@@ -472,6 +472,30 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_excel_workbook_preview",
+        description = "Preview workbook authoring operations (create/copy sheet, Excel tables, named ranges, bounded formats/print setup, local charts) with protection/macro/.xlsb checks and HMAC preview_token."
+    )]
+    pub async fn cemp_excel_workbook_preview(
+        &self,
+        params: Parameters<workflows::ExcelWorkbookPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::handle_excel_workbook_preview(&self.workspace, &self.python_runtime, &params.0)
+            .await
+    }
+
+    #[tool(
+        name = "cemp_excel_workbook_apply",
+        description = "Apply approved Excel workbook authoring operations (sheets, tables, named ranges, formats, print setup, charts) via sandboxed openpyxl worker with readback verification and manifest registration."
+    )]
+    pub async fn cemp_excel_workbook_apply(
+        &self,
+        params: Parameters<workflows::ExcelWorkbookApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        workflows::handle_excel_workbook_apply(&self.workspace, &self.python_runtime, &params.0)
+            .await
+    }
+
+    #[tool(
         name = "cemp_dxf_quantity_preview",
         description = "Read-only end-to-end DXF-to-quantity takeoff preview: ingests DXF geometry, filters selected layers, runs deterministic measurement and layer takeoff recipes, reconciles independent totals, previews XLSX update, and returns a bound SHA-256 preview token without modifying files."
     )]
