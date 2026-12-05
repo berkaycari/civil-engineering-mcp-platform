@@ -23,11 +23,56 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallCount {
+    pub tool_name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct ToolCallStats {
+    total_calls: AtomicU64,
+    by_tool: RwLock<BTreeMap<String, u64>>,
+}
+
+impl ToolCallStats {
+    pub fn record(&self, tool_name: &str) {
+        self.total_calls.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self
+            .by_tool
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard.entry(tool_name.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn snapshot(&self) -> (u64, Vec<ToolCallCount>) {
+        let total = self.total_calls.load(Ordering::Relaxed);
+        let guard = self
+            .by_tool
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut counts: Vec<ToolCallCount> = guard
+            .iter()
+            .map(|(tool_name, &count)| ToolCallCount {
+                tool_name: tool_name.clone(),
+                count,
+            })
+            .collect();
+        counts.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.tool_name.cmp(&b.tool_name))
+        });
+        (total, counts)
+    }
+}
 
 #[derive(Clone)]
 pub struct CempServer {
@@ -40,6 +85,7 @@ pub struct CempServer {
     pub active_profiles: Arc<RwLock<BTreeSet<McpProfile>>>,
     pub tool_catalog: Arc<Vec<ToolCatalogMetadata>>,
     pub sap2000_reset_permission: Arc<RwLock<cemp_adapter_api::PermissionContext>>,
+    pub tool_call_stats: Arc<ToolCallStats>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
@@ -104,6 +150,7 @@ impl CempServer {
             active_profiles: Arc::new(RwLock::new(profiles)),
             tool_catalog,
             sap2000_reset_permission,
+            tool_call_stats: Arc::new(ToolCallStats::default()),
         }
     }
 
@@ -142,6 +189,7 @@ impl CempServer {
             active_profiles: Arc::new(RwLock::new(initial_profiles)),
             tool_catalog: self.tool_catalog.clone(),
             sap2000_reset_permission: self.sap2000_reset_permission.clone(),
+            tool_call_stats: self.tool_call_stats.clone(),
         }
     }
 
@@ -2866,6 +2914,7 @@ impl ServerHandler for CempServer {
             None
         };
 
+        self.tool_call_stats.record(tool_name.as_ref());
         let tcc = ToolCallContext::new(self, request, context);
         let result = self.tool_router.call(tcc).await?;
 

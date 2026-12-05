@@ -757,4 +757,60 @@ describe("CEMP Desktop Stitch UI", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("shows session total tool calls and per-tool breakdown modal on Home when server is running", async () => {
+    const api = createMockApi();
+    (api.startServer as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => ({
+      state: "RUNNING",
+      transport: "streamable_http",
+      endpoint: "http://127.0.0.1:43120/mcp",
+      health_url: "http://127.0.0.1:43120/health",
+      pid: 4242,
+      cemp_version: "0.1.0",
+      binary_path: null,
+      binary_source: "test",
+      workspace_path: "C:\\tmp\\cemp-ws",
+      active_profiles: ["core"],
+      uptime_seconds: 10,
+      started_at: null,
+      last_message: "Verified MCP handshake",
+      last_error: null,
+      connected_sessions: 1,
+      total_tool_calls: 5,
+      tool_call_counts: [
+        { tool_name: "cemp_system_info", count: 3 },
+        { tool_name: "cemp_project_init", count: 2 },
+      ],
+      verified_tool_count: 2,
+      protocol_version: "2025-03-26",
+    }));
+
+    render(<App api={api} />);
+
+    // Stopped state shows dash and no Details button
+    await waitFor(() => {
+      expect(screen.getByTestId("home-total-tool-calls")).toHaveTextContent("—");
+    });
+    expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+
+    // Start server -> displays total tool calls and enables Details button
+    fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-total-tool-calls")).toHaveTextContent("5");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const dialog = await screen.findByRole("dialog", { name: "Session Tool Calls" });
+    expect(dialog).toHaveTextContent("cemp_system_info");
+    expect(dialog).toHaveTextContent("3");
+    expect(dialog).toHaveTextContent("cemp_project_init");
+    expect(dialog).toHaveTextContent("2");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Session Tool Calls" })
+      ).not.toBeInTheDocument();
+    });
+  });
 });

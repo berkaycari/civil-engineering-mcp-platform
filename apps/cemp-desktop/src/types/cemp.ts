@@ -15,6 +15,11 @@ export interface AttributedSessionInfo {
   last_seen_at: string;
 }
 
+export interface ToolCallCount {
+  tool_name: string;
+  count: number;
+}
+
 export interface ServerStatusSnapshot {
   state: ServerLifecycleState;
   transport: string;
@@ -32,6 +37,8 @@ export interface ServerStatusSnapshot {
   last_error: string | null;
   connected_sessions: number;
   active_sessions?: AttributedSessionInfo[];
+  total_tool_calls?: number;
+  tool_call_counts?: ToolCallCount[];
   verified_tool_count: number | null;
   protocol_version: string | null;
 }

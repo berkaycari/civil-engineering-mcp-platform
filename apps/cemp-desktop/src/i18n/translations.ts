@@ -31,6 +31,13 @@ export interface TranslationDict {
     stopBtn: string;
     uptimeLabel: string;
     activeAgentsLabel: string;
+    toolCallsLabel: string;
+    toolCallsDetailBtn: string;
+    toolCallsModalTitle: string;
+    toolCallsTotalLabel: string;
+    toolCallsSessionNote: string;
+    toolCallsEmpty: string;
+    closeBtn: string;
     liveFeedLabel: string;
     noLogsYet: string;
   };
@@ -164,6 +171,13 @@ const TR: TranslationDict = {
     stopBtn: "Durdur",
     uptimeLabel: "Çalışma Süresi",
     activeAgentsLabel: "Bağlı Ajanlar",
+    toolCallsLabel: "Tool Çağrısı",
+    toolCallsDetailBtn: "Detay",
+    toolCallsModalTitle: "Oturum Tool Çağrıları",
+    toolCallsTotalLabel: "Toplam Çağrı",
+    toolCallsSessionNote: "Sunucu kapatıldığında sıfırlanır.",
+    toolCallsEmpty: "Bu oturumda henüz tool çağrılmadı.",
+    closeBtn: "Kapat",
     liveFeedLabel: "Canlı Akış",
     noLogsYet: "Henüz kayıt yok.",
   },
@@ -299,6 +313,13 @@ const EN: TranslationDict = {
     stopBtn: "Stop",
     uptimeLabel: "Uptime",
     activeAgentsLabel: "Active Agents",
+    toolCallsLabel: "Tool Calls",
+    toolCallsDetailBtn: "Details",
+    toolCallsModalTitle: "Session Tool Calls",
+    toolCallsTotalLabel: "Total Calls",
+    toolCallsSessionNote: "Resets when the server stops.",
+    toolCallsEmpty: "No tools have been called in this session yet.",
+    closeBtn: "Close",
     liveFeedLabel: "Live Feed",
     noLogsYet: "No recent events.",
   },

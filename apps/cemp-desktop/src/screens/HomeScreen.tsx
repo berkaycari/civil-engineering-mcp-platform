@@ -1,5 +1,5 @@
-import React, { useRef } from "react";
-import { Play, RefreshCw, Square } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { BarChart2, Play, RefreshCw, Square, X } from "lucide-react";
 import { IntegrationStrip } from "../components/IntegrationStrip";
 import { ServerDial } from "../components/ServerDial";
 import type { AppLanguage, TranslationDict } from "../i18n/translations";
@@ -81,8 +81,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   else if (state === "FAILED") statusHeading = t.home.statusFailed;
 
   const activeAgentCount = agents.filter((a) => a.configured).length;
+  const totalToolCalls = serverStatus?.total_tool_calls ?? 0;
+  const toolCallCounts = serverStatus?.tool_call_counts ?? [];
+  const [toolStatsOpen, setToolStatsOpen] = useState(false);
   const recentLogs = logs.slice(-4).reverse();
   const feedDrag = useRef<{ pointerId: number; startX: number; startScroll: number } | null>(null);
+
+  useEffect(() => {
+    if (!isRunning) {
+      setToolStatsOpen(false);
+    }
+  }, [isRunning]);
+
+  useEffect(() => {
+    if (!toolStatsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setToolStatsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toolStatsOpen]);
 
   return (
     <div className="flex flex-1 flex-col gap-4 screen-enter">
@@ -179,8 +197,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </div>
 
-      {/* 2-Column Telemetry Metrics */}
-      <div className="grid grid-cols-2 gap-2.5">
+      {/* 3-Column Telemetry Metrics */}
+      <div className="grid grid-cols-3 gap-2.5">
         <div
           className="rounded-xl p-3 flex flex-col items-center justify-center text-center"
           style={{ backgroundColor: "var(--surface-low)" }}
@@ -211,6 +229,38 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           >
             {activeAgentCount} / {agents.length}
           </span>
+        </div>
+
+        <div
+          className="rounded-xl p-3 flex flex-col items-center justify-center text-center"
+          style={{ backgroundColor: "var(--surface-low)" }}
+        >
+          <span className="micro-label" style={{ color: "var(--outline)" }}>
+            {t.home.toolCallsLabel}
+          </span>
+          <div className="flex items-center justify-center gap-1.5 mt-1">
+            <span
+              className="font-mono-num text-sm font-semibold"
+              style={{ color: "var(--on-surface)" }}
+              data-testid="home-total-tool-calls"
+            >
+              {isRunning ? totalToolCalls : "—"}
+            </span>
+            {isRunning && (
+              <button
+                type="button"
+                onClick={() => setToolStatsOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium transition-all active:scale-95 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--surface-card)",
+                  color: "var(--primary)",
+                }}
+              >
+                <BarChart2 className="w-3 h-3" />
+                <span>{t.home.toolCallsDetailBtn}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -281,6 +331,126 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           )}
         </div>
       </div>
+
+      {toolStatsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 screen-enter"
+          style={{ backgroundColor: "rgba(11, 14, 22, 0.78)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.home.toolCallsModalTitle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setToolStatsOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-[460px] rounded-xl p-4 space-y-3 shadow-2xl"
+            style={{
+              backgroundColor: "var(--surface-card)",
+              border: "1px solid rgba(70, 69, 85, 0.55)",
+            }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2
+                  className="text-sm font-semibold"
+                  style={{ color: "var(--on-surface)" }}
+                >
+                  {t.home.toolCallsModalTitle}
+                </h2>
+                <p
+                  className="text-[11px] mt-0.5"
+                  style={{ color: "var(--outline)" }}
+                >
+                  {t.home.toolCallsSessionNote}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={t.home.closeBtn}
+                onClick={() => setToolStatsOpen(false)}
+                className="p-1 rounded-lg transition-colors cursor-pointer"
+                style={{ color: "var(--on-surface-variant)" }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              className="flex items-center justify-between rounded-lg px-3 py-2"
+              style={{ backgroundColor: "var(--surface-low)" }}
+            >
+              <span className="micro-label" style={{ color: "var(--outline)" }}>
+                {t.home.toolCallsTotalLabel}
+              </span>
+              <span
+                className="font-mono-num text-sm font-semibold"
+                style={{ color: "var(--on-surface)" }}
+              >
+                {totalToolCalls}
+              </span>
+            </div>
+
+            {toolCallCounts.length === 0 ? (
+              <div
+                className="rounded-lg p-4 text-center text-xs"
+                style={{
+                  backgroundColor: "var(--surface-lowest)",
+                  color: "var(--outline)",
+                }}
+              >
+                {t.home.toolCallsEmpty}
+              </div>
+            ) : (
+              <div
+                className="max-h-64 overflow-y-auto rounded-lg divide-y"
+                style={{
+                  backgroundColor: "var(--surface-lowest)",
+                  borderColor: "rgba(70, 69, 85, 0.25)",
+                }}
+              >
+                {toolCallCounts.map((item) => (
+                  <div
+                    key={item.tool_name}
+                    className="flex items-center justify-between gap-3 px-3 py-2"
+                  >
+                    <span
+                      className="font-mono-num text-xs truncate"
+                      style={{ color: "var(--on-surface)" }}
+                      title={item.tool_name}
+                    >
+                      {item.tool_name}
+                    </span>
+                    <span
+                      className="font-mono-num text-xs font-semibold shrink-0 px-2 py-0.5 rounded-full"
+                      style={{
+                        backgroundColor: "var(--surface-card)",
+                        color: "var(--primary)",
+                      }}
+                    >
+                      {item.count}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setToolStatsOpen(false)}
+                className="px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor: "var(--surface-low)",
+                  color: "var(--on-surface)",
+                }}
+              >
+                {t.home.closeBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

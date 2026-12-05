@@ -200,6 +200,15 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     };
   }, [api, refreshLogs]);
 
+  // Poll live server telemetry (uptime, sessions, tool call counts) while running
+  useEffect(() => {
+    if (serverStatus?.state !== "RUNNING") return;
+    const timer = window.setInterval(() => {
+      void api.getServerStatus().then(setServerStatus).catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [api, serverStatus?.state]);
+
   // Always dark theme matching Stitch design
   useEffect(() => {
     document.documentElement.classList.add("dark");

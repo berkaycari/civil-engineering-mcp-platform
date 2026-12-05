@@ -81,6 +81,10 @@ pub struct HttpHealthResponse {
     pub active_sessions: usize,
     #[serde(default)]
     pub session_attributions: Vec<AttributedSessionInfo>,
+    #[serde(default)]
+    pub total_tool_calls: u64,
+    #[serde(default)]
+    pub tool_call_counts: Vec<crate::ToolCallCount>,
     pub pid: u32,
 }
 
@@ -433,6 +437,7 @@ async fn health_handler(State(state): State<HttpAppState>) -> Json<HttpHealthRes
         state.shared_server.active_profiles().into_iter().collect();
     let total_tool_count = state.shared_server.catalog().len();
     let active_tool_count = state.shared_server.list_active_tools().len();
+    let (total_tool_calls, tool_call_counts) = state.shared_server.tool_call_stats.snapshot();
     Json(HttpHealthResponse {
         status: "ok".to_string(),
         service: "cemp-mcp".to_string(),
@@ -445,6 +450,8 @@ async fn health_handler(State(state): State<HttpAppState>) -> Json<HttpHealthRes
         active_tool_count,
         active_sessions: state.session_manager.active_count(),
         session_attributions: state.session_manager.active_sessions_snapshot(),
+        total_tool_calls,
+        tool_call_counts,
         pid: std::process::id(),
     })
 }

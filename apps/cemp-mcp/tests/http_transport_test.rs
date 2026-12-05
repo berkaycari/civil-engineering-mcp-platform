@@ -325,6 +325,7 @@ async fn streamable_http_two_clients_session_local_profiles_and_structured_outpu
     .expect("bind http");
 
     let endpoint = bound.readiness.endpoint.clone();
+    let health_url = bound.readiness.health_url.clone();
     let shared_sap_slot = bound.shared_server.sap2000_runtime.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let server_task = tokio::spawn(async move {
@@ -542,6 +543,57 @@ async fn streamable_http_two_clients_session_local_profiles_and_structured_outpu
         shared_sap_slot.inspect(|rt| rt.is_some()).await,
         "shared worker supervision slot must be populated across HTTP sessions"
     );
+
+    // 6. Client B calls cemp_system_info twice -> /health aggregates session tool call counts
+    for req_id in [16, 17] {
+        let call_sys = parse_sse_first_json(
+            &client_b
+                .post(&endpoint)
+                .bearer_auth(&token)
+                .header("Mcp-Session-Id", &sid_b)
+                .header("Accept", "application/json, text/event-stream")
+                .header("Content-Type", "application/json")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "cemp_system_info",
+                        "arguments": {}
+                    }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(call_sys["result"]["isError"], false);
+    }
+
+    let health_resp: serde_json::Value = client_a
+        .get(&health_url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health_resp["total_tool_calls"], 5);
+    let counts = health_resp["tool_call_counts"].as_array().unwrap();
+    assert_eq!(counts[0]["tool_name"], "cemp_system_info");
+    assert_eq!(counts[0]["count"], 2);
+    assert!(counts
+        .iter()
+        .any(|c| c["tool_name"] == "cemp_project_init" && c["count"] == 1));
+    assert!(counts
+        .iter()
+        .any(|c| c["tool_name"] == "cemp_sap2000_health" && c["count"] == 1));
+    assert!(counts
+        .iter()
+        .any(|c| c["tool_name"] == "cemp_capabilities_search" && c["count"] == 1));
 
     let _ = shutdown_tx.send(true);
     let _ = server_task.await;

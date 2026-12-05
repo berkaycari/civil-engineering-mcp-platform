@@ -56,6 +56,10 @@ pub struct ServerStatusSnapshot {
     pub connected_sessions: usize,
     #[serde(default)]
     pub active_sessions: Vec<cemp_mcp::http_transport::AttributedSessionInfo>,
+    #[serde(default)]
+    pub total_tool_calls: u64,
+    #[serde(default)]
+    pub tool_call_counts: Vec<cemp_mcp::ToolCallCount>,
     pub verified_tool_count: Option<usize>,
     pub protocol_version: Option<String>,
 }
@@ -298,6 +302,8 @@ impl ServerSupervisor {
             last_error: None,
             connected_sessions: 0,
             active_sessions: Vec::new(),
+            total_tool_calls: 0,
+            tool_call_counts: Vec::new(),
             verified_tool_count: None,
             protocol_version: None,
         };
@@ -329,9 +335,13 @@ impl ServerSupervisor {
                     if let Ok(h) = client.fetch_health(&endpoint, &token).await {
                         snap.connected_sessions = h.active_sessions;
                         snap.active_sessions = h.session_attributions.clone();
+                        snap.total_tool_calls = h.total_tool_calls;
+                        snap.tool_call_counts = h.tool_call_counts.clone();
                         let mut w = self.status.write().await;
                         w.connected_sessions = h.active_sessions;
                         w.active_sessions = h.session_attributions;
+                        w.total_tool_calls = h.total_tool_calls;
+                        w.tool_call_counts = h.tool_call_counts;
                         w.uptime_seconds = snap.uptime_seconds;
                     }
                 }
@@ -472,6 +482,9 @@ impl ServerSupervisor {
             s.last_error = None;
             s.last_message = Some(format!("Launching {}...", bin.path.display()));
             s.connected_sessions = 0;
+            s.active_sessions.clear();
+            s.total_tool_calls = 0;
+            s.tool_call_counts.clear();
             s.verified_tool_count = None;
         })
         .await;
@@ -788,6 +801,8 @@ impl ServerSupervisor {
                         st.uptime_seconds = None;
                         st.connected_sessions = 0;
                         st.active_sessions.clear();
+                        st.total_tool_calls = 0;
+                        st.tool_call_counts.clear();
                         st.last_error = Some(msg.clone());
                         st.last_message = Some("Unexpected process exit detected".to_string());
                         let snap = st.clone();
@@ -828,6 +843,8 @@ impl ServerSupervisor {
                     s.uptime_seconds = None;
                     s.connected_sessions = 0;
                     s.active_sessions.clear();
+                    s.total_tool_calls = 0;
+                    s.tool_call_counts.clear();
                     s.last_message = Some("Server is stopped".to_string());
                 })
                 .await;
@@ -900,6 +917,8 @@ impl ServerSupervisor {
                 s.uptime_seconds = None;
                 s.connected_sessions = 0;
                 s.active_sessions.clear();
+                s.total_tool_calls = 0;
+                s.tool_call_counts.clear();
                 s.last_message = Some(msg.to_string());
                 s.last_error = None;
             })

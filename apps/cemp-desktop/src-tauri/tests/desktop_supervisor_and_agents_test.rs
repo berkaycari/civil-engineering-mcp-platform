@@ -369,6 +369,8 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
         last_error: None,
         connected_sessions: 0,
         active_sessions: Vec::new(),
+        total_tool_calls: 0,
+        tool_call_counts: Vec::new(),
         verified_tool_count: Some(88),
         protocol_version: Some("2025-03-26".to_string()),
     };
@@ -576,6 +578,8 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
         last_error: None,
         connected_sessions: 0,
         active_sessions: Vec::new(),
+        total_tool_calls: 0,
+        tool_call_counts: Vec::new(),
         verified_tool_count: Some(88),
         protocol_version: None,
     };
@@ -678,6 +682,8 @@ fn custom_config_path_override_connects_inspects_and_disconnects() {
         last_error: None,
         connected_sessions: 0,
         active_sessions: Vec::new(),
+        total_tool_calls: 0,
+        tool_call_counts: Vec::new(),
         verified_tool_count: Some(10),
         protocol_version: None,
     };
@@ -837,6 +843,8 @@ fn per_agent_session_attribution_and_stdio_isolation_pr02() {
             last_seen_at: "2026-12-05T10:00:05Z".to_string(),
         }],
         verified_tool_count: Some(5),
+        total_tool_calls: 0,
+        tool_call_counts: Vec::new(),
         protocol_version: Some("2025-11-25".to_string()),
     };
 
