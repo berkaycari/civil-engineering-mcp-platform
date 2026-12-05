@@ -67,6 +67,15 @@ public static partial class AutoCadMutatorH3
         {
             throw new HostExecutionException("LINETYPE_NOT_FOUND", $"Linetype '{op.SetAction.Linetype}' does not exist in drawing.");
         }
+        if (op.Op == "create_extruded_solid_3d")
+        {
+            _ = CadGeometry3dValidator.ValidateAndComputeExtrusion(
+                op.Points,
+                op.BaseElevationZ,
+                op.ExtrusionHeight,
+                op.TaperAngleDeg,
+                op.CoordinateSystem);
+        }
         _ = lt;
     }
 
@@ -274,6 +283,9 @@ public static partial class AutoCadMutatorH3
                     break;
                 case "manage_draw_order_and_frames":
                     ExecManageDrawOrderAndFrames(db, tr, ms, op, modified);
+                    break;
+                case "create_extruded_solid_3d":
+                    ExecCreateExtrudedSolid3d(db, tr, ms, op, layer, created);
                     break;
                 default:
                     throw new HostExecutionException("ERR_UNSUPPORTED_EDIT_OP", $"Unsupported edit operation '{op.Op}'.");
@@ -1134,6 +1146,67 @@ public static partial class AutoCadMutatorH3
             case "move_below":
                 dot.MoveBelow(ids, ResolveEntityId(db, op.ReferenceHandle!));
                 break;
+        }
+    }
+
+    private static void ExecCreateExtrudedSolid3d(
+        Database db,
+        Transaction tr,
+        BlockTableRecord ms,
+        AutoCadEditOpDto op,
+        string layer,
+        List<string> created)
+    {
+        var plan = CadGeometry3dValidator.ValidateAndComputeExtrusion(
+            op.Points,
+            op.BaseElevationZ,
+            op.ExtrusionHeight,
+            op.TaperAngleDeg,
+            op.CoordinateSystem);
+
+        using var pl = new Polyline(plan.CleanedProfileVertices.Count);
+        for (int i = 0; i < plan.CleanedProfileVertices.Count; i++)
+        {
+            var pt = plan.CleanedProfileVertices[i];
+            pl.AddVertexAt(i, new Point2d(pt.X, pt.Y), 0.0, 0.0, 0.0);
+        }
+        pl.Closed = true;
+        pl.Elevation = plan.BaseElevationZ;
+
+        var curves = new DBObjectCollection { pl };
+        using DBObjectCollection regions = Region.CreateFromCurves(curves);
+        if (regions.Count == 0 || regions[0] is not Region profileRegion)
+        {
+            throw new HostExecutionException("SOLID_EXTRUSION_FAILED", "Closed profile did not form a valid 2D region for 3D extrusion.");
+        }
+        try
+        {
+            var solid = new Solid3d();
+            double taperRad = plan.TaperAngleDeg * (Math.PI / 180.0);
+            solid.Extrude(profileRegion, plan.ExtrusionHeight, taperRad);
+            if (plan.CoordinateSystem == "UCS")
+            {
+                Vector3d zDir = db.Ucsxdir.CrossProduct(db.Ucsydir);
+                var xform = Matrix3d.AlignCoordinateSystem(
+                    Point3d.Origin, Vector3d.XAxis, Vector3d.YAxis, Vector3d.ZAxis,
+                    db.Ucsorg, db.Ucsxdir, db.Ucsydir, zDir);
+                solid.TransformBy(xform);
+            }
+            solid.Layer = layer;
+            if (op.ColorIndex.HasValue)
+            {
+                solid.ColorIndex = op.ColorIndex.Value;
+            }
+            ms.AppendEntity(solid);
+            tr.AddNewlyCreatedDBObject(solid, true);
+            created.Add(solid.Handle.ToString());
+        }
+        finally
+        {
+            foreach (DBObject obj in regions)
+            {
+                obj.Dispose();
+            }
         }
     }
 #endif

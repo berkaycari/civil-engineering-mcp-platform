@@ -1340,6 +1340,23 @@ public sealed class AutoCadEditOpDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? WipeoutFrameMode { get; set; }
 
+    // PR-10 bounded 3D extruded solid authoring
+    [JsonPropertyName("coordinate_system")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CoordinateSystem { get; set; }
+
+    [JsonPropertyName("base_elevation_z")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? BaseElevationZ { get; set; }
+
+    [JsonPropertyName("extrusion_height")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ExtrusionHeight { get; set; }
+
+    [JsonPropertyName("taper_angle_deg")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? TaperAngleDeg { get; set; }
+
     public static readonly HashSet<string> AllowedOps = new(StringComparer.Ordinal)
     {
         "create_layer", "set_layer_properties", "create_line", "create_circle", "create_arc", "create_lwpolyline",
@@ -1356,7 +1373,8 @@ public sealed class AutoCadEditOpDto
         "create_leader_or_mleader", "edit_mleader",
         "create_table", "edit_table_cells",
         "create_hatch", "edit_hatch", "hatch_boundary_reconstruct_or_edit",
-        "boundary_trace", "manage_draw_order_and_frames"
+        "boundary_trace", "manage_draw_order_and_frames",
+        "create_extruded_solid_3d"
     };
 
     public static readonly HashSet<string> AllowedDimensionSubtypes = new(StringComparer.OrdinalIgnoreCase)
@@ -1469,6 +1487,19 @@ public sealed class AutoCadEditOpDto
         }
         ValidateCadX1Op();
         CadX3ValidationHelper.ValidateCadX3Op(this);
+        if (Op == "create_extruded_solid_3d")
+        {
+            if (Points is null || Points.Count < 3)
+                throw new ProtocolValidationException("ERR_INVALID_SOLID_PROFILE", "create_extruded_solid_3d requires points with >= 3 vertices.");
+            if (!ExtrusionHeight.HasValue || !double.IsFinite(ExtrusionHeight.Value) || ExtrusionHeight.Value <= 1e-6 || ExtrusionHeight.Value > 1000.0)
+                throw new ProtocolValidationException("ERR_INVALID_EXTRUSION_HEIGHT", "extrusion_height must be finite in (1e-6, 1000.0].");
+            if (BaseElevationZ.HasValue && !double.IsFinite(BaseElevationZ.Value))
+                throw new ProtocolValidationException("ERR_INVALID_ELEVATION", "base_elevation_z must be finite.");
+            if (TaperAngleDeg.HasValue && (!double.IsFinite(TaperAngleDeg.Value) || Math.Abs(TaperAngleDeg.Value) > 45.0))
+                throw new ProtocolValidationException("ERR_INVALID_TAPER_ANGLE", "taper_angle_deg must be finite in [-45, 45].");
+            if (!string.IsNullOrWhiteSpace(CoordinateSystem) && !CoordinateSystem.Trim().Equals("WCS", StringComparison.OrdinalIgnoreCase) && !CoordinateSystem.Trim().Equals("UCS", StringComparison.OrdinalIgnoreCase))
+                throw new ProtocolValidationException("ERR_INVALID_COORDINATE_SYSTEM", "coordinate_system must be 'WCS' or 'UCS'.");
+        }
         if (Vertices is not null)
         {
             foreach (var v in Vertices) v.Validate();

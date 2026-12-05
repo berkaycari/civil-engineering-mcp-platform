@@ -1276,6 +1276,66 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_autocad_drawing_set_preview",
+        description = "Preflight a bounded multi-DWG/DXF drawing set (1..=25 files) for containment, SHA-256 digests, DWG headers, and AutoCAD CoreConsole batch plot readiness, issuing an HMAC preview_token."
+    )]
+    pub async fn cemp_autocad_drawing_set_preview(
+        &self,
+        params: Parameters<workflows::AutocadDrawingSetPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_drawing_set_preview_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD drawing set preview serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD drawing set preview failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
+        name = "cemp_autocad_drawing_set_apply",
+        description = "Execute an approved bounded multi-DWG batch PDF plot workflow with TOCTOU SHA-256 verification, PDF verification, and optional manifest registration."
+    )]
+    pub async fn cemp_autocad_drawing_set_apply(
+        &self,
+        params: Parameters<workflows::AutocadDrawingSetApplyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match tools::handle_autocad_drawing_set_apply_with_slot(
+            &self.workspace,
+            &self.autocad_runtime,
+            &params.0,
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = serde_json::to_string_pretty(&resp).map_err(|error| {
+                    McpError::internal_error(
+                        format!("AutoCAD drawing set apply serialization failed: {error}"),
+                        None,
+                    )
+                })?;
+                Ok(CallToolResult::success(vec![Content::text(text)]))
+            }
+            Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
+                "AutoCAD drawing set apply failed: {error}"
+            ))])),
+        }
+    }
+
+    #[tool(
         name = "cemp_rfem_health",
         description = "Inspect local Dlubal RFEM 6 installation, RFEM6.exe process running state, gRPC port 9000 reachability, and API key configuration (strictly non-mutating)."
     )]

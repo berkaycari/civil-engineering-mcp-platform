@@ -938,6 +938,7 @@ public static partial class AutoCadMutatorH3
         Xline => "XLINE",
         Solid => "SOLID",
         Region => "REGION",
+        Solid3d => "3DSOLID",
         Wipeout => "WIPEOUT",
         MLeader => "MLEADER",
         Leader => "LEADER",
@@ -1222,6 +1223,13 @@ public static partial class AutoCadMutatorH3
                 break;
             case Wipeout:
                 snap.Normal = [0.0, 0.0, 1.0];
+                break;
+            case Solid3d s3d:
+                try
+                {
+                    snap.SolidVolume = s3d.MassProperties.Volume;
+                }
+                catch { }
                 break;
         }
         return snap;

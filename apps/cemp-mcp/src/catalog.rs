@@ -1432,7 +1432,7 @@ const DXF_MUTATION_OP_SPECS: [(&str, &str, &str); 70] = [
     ),
 ];
 
-const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 50] = [
+const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 51] = [
     (
         "create_layer",
         "op=create_layer",
@@ -1679,6 +1679,11 @@ const AUTOCAD_H3_EDIT_OP_SPECS: [(&str, &str, &str); 50] = [
         "op=manage_draw_order_and_frames",
         "Reorder DrawOrderTable (hatches back, annotations front, above/below) and set WIPEOUTFRAME",
     ),
+    (
+        "create_extruded_solid_3d",
+        "op=create_extruded_solid_3d",
+        "Author a bounded closed-profile extruded 3DSOLID (WCS/UCS) with analytic volume readback",
+    ),
 ];
 
 const AUTOCAD_DOC_ACTIONS: [(&str, &str, &str); 17] = [
@@ -1807,7 +1812,7 @@ const AUTOCAD_LAYER_STYLE_OP_SPECS: [(&str, &str, &str); 7] = [
     ),
 ];
 
-const AUTOCAD_BLOCK_XREF_OP_SPECS: [(&str, &str, &str); 6] = [
+const AUTOCAD_BLOCK_XREF_OP_SPECS: [(&str, &str, &str); 7] = [
     (
         "block_define",
         "op=block_define",
@@ -1822,6 +1827,11 @@ const AUTOCAD_BLOCK_XREF_OP_SPECS: [(&str, &str, &str); 6] = [
         "block_attribute_edit_or_sync",
         "op=block_attribute_edit_or_sync",
         "Edit AttributeReference tag values on BlockReferences and synchronize ATTSYNC attribute definitions",
+    ),
+    (
+        "set_dynamic_block_property",
+        "op=set_dynamic_block_property",
+        "Update DynamicBlockReferenceProperty values with unit, type, read-only, and allowed-value validation plus readback",
     ),
     (
         "wblock_export",
@@ -2851,6 +2861,46 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
             ToolRiskClass::ApprovedMutation,
             "apply",
         ),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_drawing_set_preview",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::PreviewCompute,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_drawing_set_apply"),
+        summary: "Preflight a bounded multi-DWG/DXF drawing set (1..=25 files) for containment, SHA-256 digests, and CoreConsole batch plot readiness.",
+        preconditions: &["Enforces bounded batch size <= 25 and workspace containment."],
+        tags: &["cad", "autocad", "drawing set", "multi dwg", "preflight", "batch", "plot", "pdf"],
+        operations: op_list("cemp_autocad_drawing_set_preview", ToolRiskClass::PreviewCompute, &[
+            ("autocad.drawing_set.preflight", "drawing_paths", "Validate multi-DWG/DXF set bounds, SHA-256 digests, and plot readiness", &["preflight", "batch"]),
+        ]),
+    }));
+
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_autocad_drawing_set_apply",
+        profile: McpProfile::Cad,
+        domain: "autocad",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ApprovedMutation,
+        permission_scope: None,
+        requires_approval: true,
+        requires_preview_token: true,
+        registers_manifest_artifact: true,
+        max_verification_level: VerificationLevel::WorkflowVerified,
+        paired_tool: Some("cemp_autocad_drawing_set_preview"),
+        summary: "Execute approved bounded multi-DWG batch PDF plot with TOCTOU SHA-256 verification and manifest registration.",
+        preconditions: &["Requires `approved=true`, `approval_reference`, `expected_drawing_set_sha256s`, and `preview_token`."],
+        tags: &["cad", "autocad", "drawing set", "multi dwg", "batch", "plot", "pdf", "apply"],
+        operations: op_list("cemp_autocad_drawing_set_apply", ToolRiskClass::ApprovedMutation, &[
+            ("autocad.drawing_set.batch_plot_pdf", "drawing_paths", "Execute bounded CoreConsole multi-DWG PDF export and verify output PDFs", &["batch", "plot", "pdf"]),
+        ]),
     }));
 
     let acad_civil2d_ops = |tool: &str,
@@ -4834,7 +4884,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 109);
+        assert_eq!(catalog.len(), 111);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,

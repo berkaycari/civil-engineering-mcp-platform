@@ -89,6 +89,38 @@ public static class AutoCadBlockXrefManager
                         }
                         details.Add("Edit/sync block attributes");
                         break;
+                    case "set_dynamic_block_property":
+                        foreach (var dpu in op.DynamicPropertyUpdates!)
+                        {
+                            ObjectId oid = ResolveHandle(db, dpu.Handle);
+                            if (tr.GetObject(oid, OpenMode.ForRead) is not BlockReference br)
+                                throw new HostExecutionException("ENTITY_TYPE_MISMATCH", $"Entity '{dpu.Handle}' is not a BlockReference.");
+                            if (!br.IsDynamicBlock)
+                                throw new HostExecutionException("ERR_NOT_DYNAMIC_BLOCK", $"Block insert '{dpu.Handle}' is not a dynamic block.");
+                            DynamicBlockReferenceProperty? matched = null;
+                            foreach (DynamicBlockReferenceProperty prop in br.DynamicBlockReferencePropertyCollection)
+                            {
+                                if (string.Equals(prop.PropertyName, dpu.PropertyName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    matched = prop;
+                                    break;
+                                }
+                            }
+                            if (matched is null)
+                                throw new HostExecutionException("ERR_DYNAMIC_PROPERTY_NOT_FOUND", $"Dynamic property '{dpu.PropertyName}' not found on handle '{dpu.Handle}'.");
+                            var allowed = matched.GetAllowedValues();
+                            _ = DynamicBlockPropertyHelper.ValidateAndCoerce(
+                                br.IsDynamicBlock,
+                                dpu.PropertyName,
+                                matched.Value,
+                                matched.UnitsType.ToString(),
+                                matched.ReadOnly,
+                                allowed,
+                                dpu.Value,
+                                dpu.ExpectedUnitType);
+                        }
+                        details.Add($"Set {op.DynamicPropertyUpdates.Count} dynamic block property update(s)");
+                        break;
                     case "wblock_export":
                         if (!string.IsNullOrWhiteSpace(op.BlockName) && !plannedBlocks.Contains(op.BlockName!))
                             throw new HostExecutionException("BLOCK_NOT_FOUND", $"Block '{op.BlockName}' not found for WBLOCK.");
@@ -241,6 +273,9 @@ public static class AutoCadBlockXrefManager
                         break;
                     case "block_attribute_edit_or_sync":
                         ExecBlockAttributeEditOrSync(db, op, modifiedInserts, ref syncedCount, ref updatedTags, results);
+                        break;
+                    case "set_dynamic_block_property":
+                        ExecSetDynamicBlockProperty(db, op, modifiedInserts, ref updatedTags, results);
                         break;
                     case "wblock_export":
                         ExecWblockExport(db, op, exportedPaths, exportedShas, results);
@@ -743,6 +778,50 @@ public static class AutoCadBlockXrefManager
         results.Add($"Executed XREF {op.SubAction} on {ids.Count} XREF(s)");
     }
 
+    private static void ExecSetDynamicBlockProperty(
+        Database db,
+        AutoCadBlockXrefOpDto op,
+        List<string> modifiedInserts,
+        ref int updatedProps,
+        List<string> results)
+    {
+        using Transaction tr = db.TransactionManager.StartTransaction();
+        foreach (var dpu in op.DynamicPropertyUpdates!)
+        {
+            ObjectId oid = ResolveHandle(db, dpu.Handle);
+            if (tr.GetObject(oid, OpenMode.ForWrite) is not BlockReference br)
+                throw new HostExecutionException("ENTITY_TYPE_MISMATCH", $"Entity '{dpu.Handle}' is not a BlockReference.");
+            DynamicBlockReferenceProperty? matched = null;
+            foreach (DynamicBlockReferenceProperty prop in br.DynamicBlockReferencePropertyCollection)
+            {
+                if (string.Equals(prop.PropertyName, dpu.PropertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = prop;
+                    break;
+                }
+            }
+            if (matched is null)
+                throw new HostExecutionException("ERR_DYNAMIC_PROPERTY_NOT_FOUND", $"Dynamic property '{dpu.PropertyName}' not found on handle '{dpu.Handle}'.");
+            object coerced = DynamicBlockPropertyHelper.ValidateAndCoerce(
+                br.IsDynamicBlock,
+                dpu.PropertyName,
+                matched.Value,
+                matched.UnitsType.ToString(),
+                matched.ReadOnly,
+                matched.GetAllowedValues(),
+                dpu.Value,
+                dpu.ExpectedUnitType);
+            matched.Value = coerced;
+            updatedProps++;
+            if (!modifiedInserts.Contains(dpu.Handle, StringComparer.OrdinalIgnoreCase))
+            {
+                modifiedInserts.Add(dpu.Handle);
+            }
+        }
+        tr.Commit();
+        results.Add($"Updated {op.DynamicPropertyUpdates!.Count} dynamic block property(ies)");
+    }
+
     private static void VerifyBlockXrefPostconditions(
         Database db,
         List<AutoCadBlockXrefOpDto> ops,
@@ -751,6 +830,7 @@ public static class AutoCadBlockXrefManager
     {
         var finalExpectedBlocks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var finalExpectedXrefResolved = new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
+        var expectedDynamicProps = new Dictionary<string, DynamicBlockPropertyUpdateDto>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var op in ops)
         {
@@ -764,6 +844,12 @@ public static class AutoCadBlockXrefManager
                     {
                         finalExpectedBlocks[op.OldBlockName!] = false;
                         finalExpectedBlocks[op.NewBlockName!] = true;
+                    }
+                    break;
+                case "set_dynamic_block_property":
+                    foreach (var dpu in op.DynamicPropertyUpdates!)
+                    {
+                        expectedDynamicProps[$"{dpu.Handle}::{dpu.PropertyName}"] = dpu;
                     }
                     break;
                 case "xref_attach_or_detach":
@@ -812,6 +898,23 @@ public static class AutoCadBlockXrefManager
                 throw new HostExecutionException("READBACK_MISMATCH", $"Unloaded XREF '{kv.Key}' still resolved on readback.");
             if (kv.Value is null && xrefs.Any(x => string.Equals(x.Name, kv.Key, StringComparison.OrdinalIgnoreCase)))
                 throw new HostExecutionException("READBACK_MISMATCH", $"Detached/bound XREF '{kv.Key}' still present as external XREF on readback.");
+        }
+        foreach (var kv in expectedDynamicProps)
+        {
+            ObjectId oid = ResolveHandle(db, kv.Value.Handle);
+            if (tr.GetObject(oid, OpenMode.ForRead) is not BlockReference br)
+                throw new HostExecutionException("READBACK_MISMATCH", $"Dynamic block handle '{kv.Value.Handle}' missing on readback.");
+            DynamicBlockReferenceProperty? matched = null;
+            foreach (DynamicBlockReferenceProperty prop in br.DynamicBlockReferencePropertyCollection)
+            {
+                if (string.Equals(prop.PropertyName, kv.Value.PropertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = prop;
+                    break;
+                }
+            }
+            if (matched is null || !DynamicBlockPropertyHelper.ValuesMatch(matched.Value, kv.Value.Value))
+                throw new HostExecutionException("READBACK_MISMATCH", $"Dynamic property '{kv.Value.PropertyName}' on '{kv.Value.Handle}' readback mismatch (actual='{matched?.Value}').");
         }
         tr.Commit();
 

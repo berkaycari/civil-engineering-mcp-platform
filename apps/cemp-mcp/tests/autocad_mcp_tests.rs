@@ -1,6 +1,7 @@
 use cemp_mcp::tools_cad_h3::{
     handle_autocad_block_xref_preview_with_slot, handle_autocad_document_apply_with_slot,
-    handle_autocad_document_preview_with_slot, handle_autocad_layer_style_preview_with_slot,
+    handle_autocad_document_preview_with_slot, handle_autocad_drawing_set_apply_with_slot,
+    handle_autocad_drawing_set_preview_with_slot, handle_autocad_layer_style_preview_with_slot,
     handle_autocad_layout_viewport_apply_with_slot,
     handle_autocad_layout_viewport_preview_with_slot, handle_autocad_measure_and_analyze_with_slot,
     handle_autocad_qa_and_compare_with_slot, handle_autocad_select_and_filter_with_slot,
@@ -19,10 +20,11 @@ use cemp_mcp::workers::autocad::{
 };
 use cemp_mcp::workflows::{
     AutocadBlockXrefOpParams, AutocadBlockXrefPreviewParams, AutocadDocumentApplyParams,
-    AutocadDocumentLifecycleParams, AutocadLayerStyleOpParams, AutocadLayerStylePreviewParams,
-    AutocadLayoutViewportApplyParams, AutocadLayoutViewportOpParams,
-    AutocadLayoutViewportPreviewParams, AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams,
-    AutocadSelectAndFilterParams,
+    AutocadDocumentLifecycleParams, AutocadDrawingSetApplyParams, AutocadDrawingSetPreviewParams,
+    AutocadDynamicBlockPropertyUpdateParams, AutocadEditOpParams, AutocadEditPreviewParams,
+    AutocadLayerStyleOpParams, AutocadLayerStylePreviewParams, AutocadLayoutViewportApplyParams,
+    AutocadLayoutViewportOpParams, AutocadLayoutViewportPreviewParams,
+    AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams, AutocadSelectAndFilterParams,
 };
 use cemp_mcp::CempServer;
 use serde_json::json;
@@ -286,7 +288,7 @@ async fn cad_x1_catalog_discovery_dxf_fallback_and_region_rejection() {
         .iter()
         .find(|t| t.tool_name == "cemp_autocad_edit_preview")
         .unwrap();
-    assert_eq!(edit_meta.operations.len(), 50);
+    assert_eq!(edit_meta.operations.len(), 51);
     let dxf_meta = server
         .catalog()
         .iter()
@@ -512,7 +514,7 @@ async fn cad_x2_catalog_discovery_layer_style_block_xref_and_security_guards() {
     // 1. Catalog indexes all 76 tools and new CAD-X2/CAD-X3/CAD-X4 operations
     let server = CempServer::new(ws.to_path_buf());
     let ops_indexed: usize = server.catalog().iter().map(|m| m.operations.len()).sum();
-    assert_eq!(server.catalog().len(), 109);
+    assert_eq!(server.catalog().len(), 111);
     assert!(
         ops_indexed >= 280,
         "expected >= 280 catalog ops, got {ops_indexed}"
@@ -672,7 +674,7 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 109);
+    assert_eq!(server.catalog().len(), 111);
     let sel_meta = server
         .catalog()
         .iter()
@@ -684,7 +686,7 @@ async fn cad_x3_catalog_discovery_select_filter_table_extract_boundary_qa_and_gu
         .iter()
         .find(|t| t.tool_name == "cemp_autocad_edit_preview")
         .unwrap();
-    assert_eq!(edit_meta.operations.len(), 50);
+    assert_eq!(edit_meta.operations.len(), 51);
     let dxf_meta = server
         .catalog()
         .iter()
@@ -888,7 +890,7 @@ async fn cad_x4_catalog_discovery_layout_viewport_named_view_chspace_and_guards(
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 109);
+    assert_eq!(server.catalog().len(), 111);
     let lv_prev = server
         .catalog()
         .iter()
@@ -1218,7 +1220,7 @@ async fn cad_x5_catalog_discovery_measurements_section_properties_quantity_and_c
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 109);
+    assert_eq!(server.catalog().len(), 111);
     let meas_meta = server
         .catalog()
         .iter()
@@ -1461,7 +1463,7 @@ async fn cad_x6_catalog_discovery_preflight_standards_dimension_truth_diff_and_c
     let ws = dir.path();
 
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 109);
+    assert_eq!(server.catalog().len(), 111);
 
     let qa_meta = server
         .catalog()
@@ -1713,7 +1715,7 @@ async fn cad_x7_catalog_discovery_civil2d_grid_plan_foundation_callouts_rebar_an
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path();
     let server = CempServer::new(ws.to_path_buf());
-    assert_eq!(server.catalog().len(), 109);
+    assert_eq!(server.catalog().len(), 111);
 
     let slot = cemp_mcp::workers::runtime::PersistentWorkerSlot::default();
     let dxf_path = ws.join("cadx7_mcp.dxf");
@@ -1946,4 +1948,180 @@ async fn cad_x7_catalog_discovery_civil2d_grid_plan_foundation_callouts_rebar_an
     )
     .await;
     assert_eq!(sheet["readback_verified"], true);
+}
+
+#[tokio::test]
+async fn pr10_dynamic_block_3d_solid_validation_and_drawing_set_preflight_apply() {
+    ensure_test_signing_key();
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+
+    // 1. Catalog exposes cemp_autocad_drawing_set_preview/apply & PR-10 operations
+    let server = CempServer::new(ws.to_path_buf());
+    assert_eq!(server.catalog().len(), 111);
+    let blk_meta = server
+        .catalog()
+        .iter()
+        .find(|m| m.tool_name == "cemp_autocad_block_xref_preview")
+        .unwrap();
+    assert!(blk_meta
+        .operations
+        .iter()
+        .any(|o| o.operation_id == "autocad.block_xref.preview.set_dynamic_block_property"));
+    let edit_meta = server
+        .catalog()
+        .iter()
+        .find(|m| m.tool_name == "cemp_autocad_edit_preview")
+        .unwrap();
+    assert!(edit_meta
+        .operations
+        .iter()
+        .any(|o| o.operation_id == "autocad.edit.preview.create_extruded_solid_3d"));
+
+    // 2. PR-10 fast validation guards for set_dynamic_block_property and create_extruded_solid_3d
+    let bad_dyn_err = handle_autocad_block_xref_preview_with_slot(
+        ws,
+        &server.autocad_runtime,
+        &AutocadBlockXrefPreviewParams {
+            instance_id: None,
+            document_id: Some("doc-sim".into()),
+            project_id: None,
+            project_revision: None,
+            operations: vec![AutocadBlockXrefOpParams {
+                op: "set_dynamic_block_property".into(),
+                dynamic_property_updates: Some(vec![AutocadDynamicBlockPropertyUpdateParams {
+                    handle: "2A4".into(),
+                    property_name: "DoorWidth".into(),
+                    value: json!(true),
+                    expected_unit_type: Some("Distance".into()),
+                }]),
+                ..Default::default()
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        bad_dyn_err.contains("ERR_DYNAMIC_PROPERTY_TYPE_MISMATCH"),
+        "expected dynamic property type rejection, got: {bad_dyn_err}"
+    );
+
+    let bad_solid_err = cemp_mcp::tools_cad_h3::handle_autocad_edit_preview_with_slot(
+        ws,
+        &server.autocad_runtime,
+        &AutocadEditPreviewParams {
+            instance_id: None,
+            document_id: Some("doc-sim".into()),
+            project_id: None,
+            project_revision: None,
+            chunk_size: None,
+            operations: vec![AutocadEditOpParams {
+                op: "create_extruded_solid_3d".into(),
+                layer: Some("S-FOOTING".into()),
+                coordinate_system: Some("LOCAL".into()),
+                extrusion_height: Some(0.6),
+                points: Some(vec![vec![0.0, 0.0], vec![2.0, 0.0], vec![2.0, 2.0]]),
+                ..Default::default()
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        bad_solid_err.contains("ERR_INVALID_COORDINATE_SYSTEM"),
+        "expected coordinate system rejection, got: {bad_solid_err}"
+    );
+
+    // 3. Multi-DWG drawing-set preflight: bounds enforcement + valid preflight + stale digest guard
+    let too_many_err = handle_autocad_drawing_set_preview_with_slot(
+        ws,
+        &server.autocad_runtime,
+        &AutocadDrawingSetPreviewParams {
+            drawing_paths: vec!["a.dwg".into(), "b.dwg".into(), "c.dwg".into()],
+            max_drawings: Some(2),
+            layout_names: None,
+            output_directory: "plots".into(),
+            merge_into_single_pdf_path: None,
+            stylesheet_ctb: None,
+            overwrite: Some(true),
+            unit_override: None,
+            project_id: None,
+            project_revision: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(too_many_err.contains("ERR_DRAWING_SET_LIMIT_EXCEEDED"));
+
+    // Create two synthetic DWG files (valid AC1032 header bytes) inside workspace
+    std::fs::create_dir_all(ws.join("drawings")).unwrap();
+    std::fs::write(
+        ws.join("drawings/sheet1.dwg"),
+        b"AC1032\x00\x00\x00\x00stub1",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("drawings/sheet2.dwg"),
+        b"AC1032\x00\x00\x00\x00stub2",
+    )
+    .unwrap();
+
+    let preview = handle_autocad_drawing_set_preview_with_slot(
+        ws,
+        &server.autocad_runtime,
+        &AutocadDrawingSetPreviewParams {
+            drawing_paths: vec!["drawings/sheet1.dwg".into(), "drawings/sheet2.dwg".into()],
+            max_drawings: Some(10),
+            layout_names: None,
+            output_directory: "plots".into(),
+            merge_into_single_pdf_path: Some("plots/combined_set.pdf".into()),
+            stylesheet_ctb: None,
+            overwrite: Some(true),
+            unit_override: None,
+            project_id: Some("proj-pr10".into()),
+            project_revision: Some("1".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["drawing_count"], 2);
+    assert_eq!(preview["items"][0]["header_version"], "AC1032");
+    let token = preview["preview_token"].as_str().unwrap().to_string();
+    let mut sha_map = std::collections::BTreeMap::new();
+    for (k, v) in preview["expected_drawing_set_sha256s"].as_object().unwrap() {
+        sha_map.insert(k.clone(), v.as_str().unwrap().to_string());
+    }
+
+    // Mutate sheet1 on disk after preview -> apply must reject with STALE_DRAWING_SET
+    std::fs::write(
+        ws.join("drawings/sheet1.dwg"),
+        b"AC1032\x00\x00\x00\x00modified",
+    )
+    .unwrap();
+    let stale_err = handle_autocad_drawing_set_apply_with_slot(
+        ws,
+        &server.autocad_runtime,
+        &AutocadDrawingSetApplyParams {
+            drawing_paths: vec!["drawings/sheet1.dwg".into(), "drawings/sheet2.dwg".into()],
+            max_drawings: Some(10),
+            layout_names: None,
+            output_directory: "plots".into(),
+            merge_into_single_pdf_path: Some("plots/combined_set.pdf".into()),
+            stylesheet_ctb: None,
+            overwrite: Some(true),
+            unit_override: None,
+            project_id: Some("proj-pr10".into()),
+            project_revision: Some("1".into()),
+            expected_drawing_set_sha256s: sha_map,
+            preview_token: token,
+            approved: true,
+            approval_reference: "PR10-CHECK-1".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        stale_err.contains("STALE_DRAWING_SET"),
+        "expected STALE_DRAWING_SET, got: {stale_err}"
+    );
 }

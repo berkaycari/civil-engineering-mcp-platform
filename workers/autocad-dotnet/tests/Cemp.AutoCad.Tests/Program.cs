@@ -420,7 +420,8 @@ public static class Program
             ("CadX5MeasurementsSectionPropsAndCrosscheckSuite", CadX5Tests.RunAsync),
             ("CadX6QaStandardsDimensionTruthDiffAndCheckpointsSuite", CadX6Tests.RunAsync),
             ("CadX7CivilStructural2dDraftingWorkflowsSuite", CadX7Tests.RunAsync),
-            ("Wf02DwgCoverageReportAndNestedTransformSuite", DwgCoverageReportTests.RunAsync)
+            ("Wf02DwgCoverageReportAndNestedTransformSuite", DwgCoverageReportTests.RunAsync),
+            ("Pr10DynamicBlockAnd3dSolidSuite", Pr10DynamicBlockAnd3dSolidTests.RunAsync)
         };
 
         int passed = 0;

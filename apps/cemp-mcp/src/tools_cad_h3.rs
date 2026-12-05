@@ -3,21 +3,23 @@
 use crate::tools::parse_dxf_units;
 use crate::workflows::autocad_h3::{
     apply_autocad_block_xref_workflow_with_slot, apply_autocad_civil2d_workflow_with_slot,
-    apply_autocad_document_workflow_with_slot, apply_autocad_edit_workflow_with_slot,
-    apply_autocad_layer_style_workflow_with_slot, apply_autocad_layout_viewport_workflow_with_slot,
+    apply_autocad_document_workflow_with_slot, apply_autocad_drawing_set_workflow_with_slot,
+    apply_autocad_edit_workflow_with_slot, apply_autocad_layer_style_workflow_with_slot,
+    apply_autocad_layout_viewport_workflow_with_slot,
     inspect_autocad_annotations_and_blocks_workflow_with_slot,
     measure_and_analyze_autocad_workflow_with_slot, preview_autocad_block_xref_workflow_with_slot,
     preview_autocad_civil2d_workflow_with_slot, preview_autocad_document_workflow_with_slot,
-    preview_autocad_edit_workflow_with_slot, preview_autocad_layer_style_workflow_with_slot,
+    preview_autocad_drawing_set_workflow_with_slot, preview_autocad_edit_workflow_with_slot,
+    preview_autocad_layer_style_workflow_with_slot,
     preview_autocad_layout_viewport_workflow_with_slot, qa_and_compare_autocad_workflow_with_slot,
     query_autocad_entities_workflow_with_slot, select_and_filter_autocad_workflow_with_slot,
     AutocadAnnotationsAndBlocksParams, AutocadBlockXrefApplyParams, AutocadBlockXrefPreviewParams,
     AutocadCivil2dWorkflowApplyParams, AutocadCivil2dWorkflowPreviewParams,
-    AutocadDocumentApplyParams, AutocadDocumentLifecycleParams, AutocadEditApplyParams,
-    AutocadEditPreviewParams, AutocadLayerStyleApplyParams, AutocadLayerStylePreviewParams,
-    AutocadLayoutViewportApplyParams, AutocadLayoutViewportPreviewParams,
-    AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams, AutocadQueryEntitiesParams,
-    AutocadSelectAndFilterParams,
+    AutocadDocumentApplyParams, AutocadDocumentLifecycleParams, AutocadDrawingSetApplyParams,
+    AutocadDrawingSetPreviewParams, AutocadEditApplyParams, AutocadEditPreviewParams,
+    AutocadLayerStyleApplyParams, AutocadLayerStylePreviewParams, AutocadLayoutViewportApplyParams,
+    AutocadLayoutViewportPreviewParams, AutocadMeasureAndAnalyzeParams, AutocadQaAndCompareParams,
+    AutocadQueryEntitiesParams, AutocadSelectAndFilterParams,
 };
 use cemp_dxf::{
     apply_dxf_batch, inspect_dxf_blocks_and_text, preview_dxf_batch, query_dxf_entities,
@@ -440,6 +442,26 @@ pub async fn handle_autocad_civil2d_apply_with_slot(
     params: &AutocadCivil2dWorkflowApplyParams,
 ) -> Result<serde_json::Value, String> {
     apply_autocad_civil2d_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_set_preview_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadDrawingSetPreviewParams,
+) -> Result<serde_json::Value, String> {
+    preview_autocad_drawing_set_workflow_with_slot(workspace, slot, params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn handle_autocad_drawing_set_apply_with_slot(
+    workspace: &Path,
+    slot: &crate::workers::runtime::PersistentWorkerSlot,
+    params: &AutocadDrawingSetApplyParams,
+) -> Result<serde_json::Value, String> {
+    apply_autocad_drawing_set_workflow_with_slot(workspace, slot, params)
         .await
         .map_err(|e| e.to_string())
 }

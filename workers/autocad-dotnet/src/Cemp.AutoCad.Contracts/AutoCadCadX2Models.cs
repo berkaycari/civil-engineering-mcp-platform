@@ -855,6 +855,35 @@ public sealed class AutoCadBlockAttributeUpdateDto
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class DynamicBlockPropertyUpdateDto
+{
+    [JsonPropertyName("handle")]
+    public string Handle { get; set; } = string.Empty;
+
+    [JsonPropertyName("property_name")]
+    public string PropertyName { get; set; } = string.Empty;
+
+    [JsonPropertyName("value")]
+    public JsonElement Value { get; set; }
+
+    [JsonPropertyName("expected_unit_type")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedUnitType { get; set; }
+
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(Handle))
+            throw new ProtocolValidationException("ERR_INVALID_HANDLE", "dynamic_property_updates[].handle is required.");
+        if (string.IsNullOrWhiteSpace(PropertyName))
+            throw new ProtocolValidationException("ERR_INVALID_PROPERTY_NAME", "dynamic_property_updates[].property_name is required.");
+        if (Value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+            throw new ProtocolValidationException("ERR_MISSING_PROPERTY_VALUE", $"dynamic_property_updates['{PropertyName}'].value is required.");
+        if (Value.ValueKind == JsonValueKind.Number && (!Value.TryGetDouble(out double d) || !double.IsFinite(d)))
+            throw new ProtocolValidationException("ERR_NON_FINITE_PROPERTY_VALUE", $"dynamic_property_updates['{PropertyName}'].value must be finite.");
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class AutoCadBlockXrefOpDto
 {
     [JsonPropertyName("op")]
@@ -964,9 +993,14 @@ public sealed class AutoCadBlockXrefOpDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? NewPaths { get; set; }
 
+    [JsonPropertyName("dynamic_property_updates")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DynamicBlockPropertyUpdateDto>? DynamicPropertyUpdates { get; set; }
+
     public static readonly HashSet<string> AllowedOps = new(StringComparer.Ordinal)
     {
         "block_define", "block_rename_or_replace", "block_attribute_edit_or_sync",
+        "set_dynamic_block_property",
         "wblock_export", "xref_attach_or_detach", "xref_reload_unload_repath"
     };
 
@@ -1006,6 +1040,11 @@ public sealed class AutoCadBlockXrefOpDto
             case "block_attribute_edit_or_sync":
                 if ((Updates is null || Updates.Count == 0) && (AttsyncBlockNames is null || AttsyncBlockNames.Count == 0))
                     throw new ProtocolValidationException("ERR_INVALID_BLOCK_OP", "block_attribute_edit_or_sync requires updates or attsync_block_names.");
+                break;
+            case "set_dynamic_block_property":
+                if (DynamicPropertyUpdates is null || DynamicPropertyUpdates.Count == 0)
+                    throw new ProtocolValidationException("ERR_INVALID_BLOCK_OP", "set_dynamic_block_property requires non-empty dynamic_property_updates.");
+                foreach (var dpu in DynamicPropertyUpdates) dpu.Validate();
                 break;
             case "wblock_export":
                 if (string.IsNullOrWhiteSpace(TargetFilePath))

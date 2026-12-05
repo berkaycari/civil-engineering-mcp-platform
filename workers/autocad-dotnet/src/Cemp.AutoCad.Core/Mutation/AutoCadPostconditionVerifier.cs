@@ -145,6 +145,7 @@ public sealed class EntityPostconditionSnapshot
     public List<double[]>? Corners { get; set; }
     public double? RegionArea { get; set; }
     public double? RegionPerimeter { get; set; }
+    public double? SolidVolume { get; set; }
 
     // Generic fallback for remaining entity types (bounds check)
     public double[]? BboxMin { get; set; }
@@ -180,6 +181,7 @@ public sealed class EntityPostconditionSnapshot
             Corners = Corners?.Select(p => p.ToArray()).ToList(),
             RegionArea = RegionArea,
             RegionPerimeter = RegionPerimeter,
+            SolidVolume = SolidVolume,
             BlockName = BlockName,
             InsertionPoint = InsertionPoint?.ToArray(),
             Scale = Scale?.ToArray(),
@@ -1025,6 +1027,13 @@ public static partial class AutoCadPostconditionVerifier
                 Require("region_perimeter", act.RegionPerimeter.HasValue && double.IsFinite(act.RegionPerimeter.Value) && act.RegionPerimeter.Value > 0.0, act.RegionPerimeter.HasValue && double.IsFinite(act.RegionPerimeter.Value) && act.RegionPerimeter.Value > 0.0);
                 Require("bbox_min", true, IsFiniteVec(act.BboxMin, 2));
                 Require("bbox_max", true, IsFiniteVec(act.BboxMax, 2));
+                break;
+            case "3DSOLID":
+                Require("solid_volume", act.SolidVolume.HasValue && double.IsFinite(act.SolidVolume.Value) && act.SolidVolume.Value > 0.0,
+                    act.SolidVolume.HasValue && double.IsFinite(act.SolidVolume.Value) && act.SolidVolume.Value > 0.0
+                    && (!exp.SolidVolume.HasValue || Math.Abs(exp.SolidVolume.Value - act.SolidVolume.Value) <= Math.Max(1e-3, 1e-3 * exp.SolidVolume.Value)));
+                Require("bbox_min", true, IsFiniteVec(act.BboxMin, 3));
+                Require("bbox_max", true, IsFiniteVec(act.BboxMax, 3));
                 break;
             case "HATCH":
                 Require("hatch_pattern_name", !string.IsNullOrWhiteSpace(exp.HatchPatternName), !string.IsNullOrWhiteSpace(act.HatchPatternName));

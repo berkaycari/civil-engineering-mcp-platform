@@ -795,6 +795,29 @@ public static partial class AutoCadPostconditionVerifier
                 }
                 break;
             }
+
+            case "create_extruded_solid_3d":
+            {
+                if (!TryNextHandle(createdHandles, ref createIdx, manifest, "create_extruded_solid_3d", out var h)) break;
+                var plan = CadGeometry3dValidator.ValidateAndComputeExtrusion(
+                    op.Points,
+                    op.BaseElevationZ,
+                    op.ExtrusionHeight,
+                    op.TaperAngleDeg,
+                    op.CoordinateSystem);
+                var snap = new EntityPostconditionSnapshot
+                {
+                    Handle = h,
+                    EntityType = "3DSOLID",
+                    Layer = opLayer,
+                    ColorIndex = op.ColorIndex,
+                    Visible = true,
+                    SolidVolume = plan.ExpectedAnalyticVolume
+                };
+                workingEntities[h] = snap;
+                manifest.CreatedEntities.Add(snap);
+                break;
+            }
         }
     }
 

@@ -413,6 +413,15 @@ pub struct AutocadEditOpParams {
     pub reference_handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wipeout_frame_mode: Option<i32>,
+    // PR-10 bounded 3D extruded solid authoring
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinate_system: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_elevation_z: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extrusion_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taper_angle_deg: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -706,6 +715,7 @@ pub async fn preview_autocad_edit_workflow_with_slot(
     slot: &PersistentWorkerSlot,
     params: &AutocadEditPreviewParams,
 ) -> Result<serde_json::Value, AutocadWorkflowError> {
+    validate_edit_ops_pr10(&params.operations, CAP_AUTOCAD_DRAWING_EDIT_PREVIEW)?;
     execute_autocad_worker_json(
         workspace,
         Some(slot),
@@ -736,6 +746,7 @@ pub async fn apply_autocad_edit_workflow_with_slot(
             "approval_reference cannot be empty".into(),
         ));
     }
+    validate_edit_ops_pr10(&params.operations, CAP_AUTOCAD_DRAWING_EDIT_APPLY)?;
 
     execute_autocad_worker_json(
         workspace,
@@ -2617,6 +2628,16 @@ pub struct AutocadBlockAttributeUpdateParams {
     pub attributes: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadDynamicBlockPropertyUpdateParams {
+    pub handle: String,
+    pub property_name: String,
+    pub value: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_unit_type: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutocadBlockXrefOpParams {
@@ -2673,6 +2694,8 @@ pub struct AutocadBlockXrefOpParams {
     pub xref_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_paths: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_property_updates: Option<Vec<AutocadDynamicBlockPropertyUpdateParams>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2713,6 +2736,45 @@ fn contain_block_xref_ops(
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
         let mut cloned = op.clone();
+        if op.op == "set_dynamic_block_property" {
+            let updates = op.dynamic_property_updates.as_ref().ok_or_else(|| {
+                AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_BLOCK_XREF_PREVIEW.to_string(),
+                    "ERR_INVALID_BLOCK_OP: set_dynamic_block_property requires non-empty dynamic_property_updates".into(),
+                )
+            })?;
+            if updates.is_empty() {
+                return Err(AutocadWorkflowError::OperationFailed(
+                    CAP_AUTOCAD_BLOCK_XREF_PREVIEW.to_string(),
+                    "ERR_INVALID_BLOCK_OP: dynamic_property_updates cannot be empty".into(),
+                ));
+            }
+            for u in updates {
+                if u.handle.trim().is_empty() || u.property_name.trim().is_empty() {
+                    return Err(AutocadWorkflowError::OperationFailed(
+                        CAP_AUTOCAD_BLOCK_XREF_PREVIEW.to_string(),
+                        "ERR_INVALID_BLOCK_OP: dynamic property update requires non-empty handle and property_name".into(),
+                    ));
+                }
+                match &u.value {
+                    serde_json::Value::Number(n) => {
+                        if n.as_f64().is_none_or(|v| !v.is_finite()) {
+                            return Err(AutocadWorkflowError::OperationFailed(
+                                CAP_AUTOCAD_BLOCK_XREF_PREVIEW.to_string(),
+                                "ERR_NON_FINITE_PROPERTY_VALUE: numeric dynamic property value must be finite".into(),
+                            ));
+                        }
+                    }
+                    serde_json::Value::String(_) => {}
+                    _ => {
+                        return Err(AutocadWorkflowError::OperationFailed(
+                            CAP_AUTOCAD_BLOCK_XREF_PREVIEW.to_string(),
+                            "ERR_DYNAMIC_PROPERTY_TYPE_MISMATCH: dynamic property value must be numeric or string".into(),
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(ref p) = op.target_file_path {
             let safe = resolve_safe_workspace_path(workspace, p)
                 .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
@@ -4180,5 +4242,695 @@ pub async fn apply_autocad_civil2d_workflow_with_slot(
         "created_handles": created_handles,
         "analytical_summary": plan.analytical_summary,
         "worker_apply": worker_apply,
+    }))
+}
+
+fn validate_edit_ops_pr10(
+    ops: &[AutocadEditOpParams],
+    cap_id: &str,
+) -> Result<(), AutocadWorkflowError> {
+    let err = |msg: String| AutocadWorkflowError::OperationFailed(cap_id.to_string(), msg);
+    for op in ops {
+        if op.op == "create_extruded_solid_3d" {
+            if let Some(ref cs) = op.coordinate_system {
+                let norm = cs.trim().to_ascii_uppercase();
+                if norm != "WCS" && norm != "UCS" {
+                    return Err(err(format!(
+                        "ERR_INVALID_COORDINATE_SYSTEM: coordinate_system must be 'WCS' or 'UCS', got '{cs}'"
+                    )));
+                }
+            }
+            if let Some(elev) = op.base_elevation_z {
+                if !elev.is_finite() {
+                    return Err(err(
+                        "ERR_INVALID_ELEVATION: base_elevation_z must be finite".into(),
+                    ));
+                }
+            }
+            let h = op.extrusion_height.ok_or_else(|| {
+                err("ERR_INVALID_EXTRUSION_HEIGHT: extrusion_height is required".into())
+            })?;
+            if !h.is_finite() || h <= 1e-6 || h > 1000.0 {
+                return Err(err(
+                    "ERR_INVALID_EXTRUSION_HEIGHT: extrusion_height must be finite in (1e-6, 1000.0]".into(),
+                ));
+            }
+            if let Some(taper) = op.taper_angle_deg {
+                if !taper.is_finite() || taper.abs() > 45.0 {
+                    return Err(err(
+                        "ERR_INVALID_TAPER_ANGLE: taper_angle_deg must be finite in [-45, 45]"
+                            .into(),
+                    ));
+                }
+            }
+            let pts = op.points.as_ref().ok_or_else(|| {
+                err("ERR_INVALID_SOLID_PROFILE: points closed profile is required".into())
+            })?;
+            if pts.len() < 3 {
+                return Err(err(
+                    "ERR_INVALID_SOLID_PROFILE: points requires at least 3 vertices".into(),
+                ));
+            }
+            for pt in pts {
+                if pt.len() < 2 || !pt.iter().all(|v| v.is_finite()) {
+                    return Err(err(
+                        "ERR_INVALID_SOLID_PROFILE: profile vertices must have finite coordinates"
+                            .into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// =============================================================================
+// PR-10 Multi-DWG Drawing-Set Preflight & Bounded Batch Plot
+// =============================================================================
+
+pub const MAX_DRAWING_SET_BATCH_SIZE: usize = 25;
+pub const MAX_DRAWING_SET_PDF_OUTPUTS: usize = 100;
+const DRAWING_SET_TOKEN_DOMAIN: &str = "autocad_drawing_set_batch_plot_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadDrawingSetPreviewParams {
+    pub drawing_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drawings: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_names: Option<Vec<String>>,
+    pub output_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_into_single_pdf_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet_ctb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocadDrawingSetApplyParams {
+    pub drawing_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drawings: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_names: Option<Vec<String>>,
+    pub output_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_into_single_pdf_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet_ctb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
+    pub expected_drawing_set_sha256s: BTreeMap<String, String>,
+    pub preview_token: String,
+    pub approved: bool,
+    pub approval_reference: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutocadDrawingSetItemPreflight {
+    pub relative_path: String,
+    pub format: String,
+    pub exists: bool,
+    pub size_bytes: Option<u64>,
+    pub sha256: Option<String>,
+    pub header_version: Option<String>,
+    pub layout_count: Option<usize>,
+    pub ready_for_batch_plot: bool,
+    pub blocker_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutocadDrawingSetItemResult {
+    pub relative_path: String,
+    pub status: String,
+    pub plotted_pdf_paths: Vec<String>,
+    pub error: Option<String>,
+}
+
+fn inspect_drawing_file_for_set(
+    workspace: &Path,
+    raw_path: &str,
+    unit_override: Option<&str>,
+    accore_available: bool,
+) -> Result<AutocadDrawingSetItemPreflight, AutocadWorkflowError> {
+    let err = |msg: String| {
+        AutocadWorkflowError::OperationFailed("cemp_autocad_drawing_set_preview".to_string(), msg)
+    };
+    let safe_path = resolve_safe_workspace_path(workspace, raw_path)
+        .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+    let rel = safe_path
+        .strip_prefix(workspace)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| raw_path.replace('\\', "/"));
+    let ext = safe_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "dwg" && ext != "dxf" {
+        return Err(err(format!(
+            "ERR_UNSUPPORTED_EXTENSION: drawing '{rel}' must be '.dwg' or '.dxf'"
+        )));
+    }
+    if !safe_path.is_file() {
+        return Ok(AutocadDrawingSetItemPreflight {
+            relative_path: rel,
+            format: ext.to_ascii_uppercase(),
+            exists: false,
+            size_bytes: None,
+            sha256: None,
+            header_version: None,
+            layout_count: None,
+            ready_for_batch_plot: false,
+            blocker_reason: Some("Drawing file does not exist on disk.".into()),
+        });
+    }
+    let meta = std::fs::metadata(&safe_path).map_err(|e| err(e.to_string()))?;
+    let (_, sha256) = cemp_project::cross_artifact::sha256_workspace_file_safe(workspace, &rel)
+        .map_err(|e| err(e.to_string()))?;
+
+    if ext == "dwg" {
+        let mut header = [0u8; 6];
+        let mut f = std::fs::File::open(&safe_path).map_err(|e| err(e.to_string()))?;
+        let n = std::io::Read::read(&mut f, &mut header).map_err(|e| err(e.to_string()))?;
+        let ver_str = if n == 6 && header.starts_with(b"AC10") {
+            Some(String::from_utf8_lossy(&header).to_string())
+        } else {
+            None
+        };
+        let (ready, blocker) = if ver_str.is_none() {
+            (
+                false,
+                Some(
+                    "Unrecognized or corrupt DWG binary header (expected AC10xx signature).".into(),
+                ),
+            )
+        } else if !accore_available {
+            (
+                false,
+                Some("AutoCAD CoreConsole (accoreconsole.exe) is not installed on this host for headless DWG PDF plotting.".into()),
+            )
+        } else {
+            (true, None)
+        };
+        return Ok(AutocadDrawingSetItemPreflight {
+            relative_path: rel,
+            format: "DWG".into(),
+            exists: true,
+            size_bytes: Some(meta.len()),
+            sha256: Some(sha256),
+            header_version: ver_str,
+            layout_count: None,
+            ready_for_batch_plot: ready,
+            blocker_reason: blocker,
+        });
+    }
+
+    let uo = parse_dxf_units(unit_override).map_err(err)?;
+    match cemp_dxf::inspect_dxf_extents_and_outliers(&safe_path, uo, true, None) {
+        Ok(report) => {
+            Ok(AutocadDrawingSetItemPreflight {
+                relative_path: rel,
+                format: "DXF".into(),
+                exists: true,
+                size_bytes: Some(meta.len()),
+                sha256: Some(sha256),
+                header_version: Some("DXF".into()),
+                layout_count: Some(
+                    report
+                        .per_layer_extents
+                        .as_ref()
+                        .map(|m| m.len().max(1))
+                        .unwrap_or(1),
+                ),
+                ready_for_batch_plot: accore_available,
+                blocker_reason: if accore_available {
+                    None
+                } else {
+                    Some("Headless DXF PDF plotting requires AutoCAD CoreConsole (accoreconsole.exe).".into())
+                },
+            })
+        }
+        Err(e) => Ok(AutocadDrawingSetItemPreflight {
+            relative_path: rel,
+            format: "DXF".into(),
+            exists: true,
+            size_bytes: Some(meta.len()),
+            sha256: Some(sha256),
+            header_version: None,
+            layout_count: None,
+            ready_for_batch_plot: false,
+            blocker_reason: Some(format!("DXF preflight inspection failed: {e}")),
+        }),
+    }
+}
+
+fn drawing_set_plan_sha256(
+    items: &[AutocadDrawingSetItemPreflight],
+    output_dir_rel: &str,
+    layout_names: Option<&[String]>,
+    merge_rel: Option<&str>,
+    overwrite: bool,
+    project_id: Option<&str>,
+    project_revision: Option<u64>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let manifest: Vec<(&str, Option<&str>)> = items
+        .iter()
+        .map(|i| (i.relative_path.as_str(), i.sha256.as_deref()))
+        .collect();
+    let payload = serde_json::json!({
+        "items": manifest,
+        "output_dir": output_dir_rel,
+        "layout_names": layout_names,
+        "merge_pdf": merge_rel,
+        "overwrite": overwrite,
+        "project_id": project_id,
+        "project_revision": project_revision,
+    });
+    let mut hasher = Sha256::new();
+    hasher.update(serde_json::to_vec(&payload).unwrap_or_default());
+    hex::encode(hasher.finalize())
+}
+
+fn locate_accoreconsole_from_diag(
+    diag: &crate::workflows::autocad::AutocadPreflightDiagnostics,
+) -> Option<std::path::PathBuf> {
+    diag.checks
+        .iter()
+        .find(|c| c.check == "AUTOCAD_HOST" && c.passed)
+        .and_then(|c| c.details.as_deref())
+        .and_then(|p| {
+            let acad_path = Path::new(p);
+            if acad_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("accoreconsole.exe"))
+                && acad_path.is_file()
+            {
+                Some(acad_path.to_path_buf())
+            } else {
+                acad_path
+                    .parent()
+                    .map(|dir| dir.join("accoreconsole.exe"))
+                    .filter(|cand| cand.is_file())
+            }
+        })
+}
+
+pub async fn preview_autocad_drawing_set_workflow_with_slot(
+    workspace: &Path,
+    _slot: &PersistentWorkerSlot,
+    params: &AutocadDrawingSetPreviewParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    let err = |msg: String| {
+        AutocadWorkflowError::OperationFailed("cemp_autocad_drawing_set_preview".into(), msg)
+    };
+    let limit = params.max_drawings.unwrap_or(10);
+    if limit == 0 || limit > MAX_DRAWING_SET_BATCH_SIZE {
+        return Err(err(format!(
+            "ERR_INVALID_BATCH_BOUND: max_drawings must be in 1..={MAX_DRAWING_SET_BATCH_SIZE}"
+        )));
+    }
+    if params.drawing_paths.is_empty() {
+        return Err(err(
+            "ERR_EMPTY_DRAWING_SET: drawing_paths cannot be empty".into()
+        ));
+    }
+    if params.drawing_paths.len() > limit {
+        return Err(err(format!(
+            "ERR_DRAWING_SET_LIMIT_EXCEEDED: received {} drawings, limit is {limit}",
+            params.drawing_paths.len()
+        )));
+    }
+
+    let safe_out_dir = resolve_safe_workspace_path(workspace, &params.output_directory)
+        .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+    let out_dir_rel = safe_out_dir
+        .strip_prefix(workspace)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| params.output_directory.replace('\\', "/"));
+
+    let merge_rel = if let Some(ref raw_merge) = params.merge_into_single_pdf_path {
+        let safe_merge = resolve_safe_workspace_path(workspace, raw_merge)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        if safe_merge
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+            != Some("pdf")
+        {
+            return Err(err(
+                "ERR_INVALID_MERGE_PATH: merge_into_single_pdf_path must end with .pdf".into(),
+            ));
+        }
+        Some(
+            safe_merge
+                .strip_prefix(workspace)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| raw_merge.replace('\\', "/")),
+        )
+    } else {
+        None
+    };
+
+    if let Some(ref ctb) = params.stylesheet_ctb {
+        let _ = resolve_safe_workspace_path(workspace, ctb)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+    }
+
+    let diag = crate::workflows::autocad::run_autocad_preflight_diagnostics();
+    let accore_opt = locate_accoreconsole_from_diag(&diag);
+    let accore_available = accore_opt.is_some();
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(params.drawing_paths.len());
+    for raw in &params.drawing_paths {
+        let item = inspect_drawing_file_for_set(
+            workspace,
+            raw,
+            params.unit_override.as_deref(),
+            accore_available,
+        )?;
+        if !seen.insert(item.relative_path.to_ascii_lowercase()) {
+            return Err(err(format!(
+                "ERR_DUPLICATE_DRAWING_PATH: duplicate drawing path '{}'",
+                item.relative_path
+            )));
+        }
+        items.push(item);
+    }
+
+    let overwrite = params.overwrite.unwrap_or(false);
+    let proj_rev = params
+        .project_revision
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok());
+    let plan_sha = drawing_set_plan_sha256(
+        &items,
+        &out_dir_rel,
+        params.layout_names.as_deref(),
+        merge_rel.as_deref(),
+        overwrite,
+        params.project_id.as_deref(),
+        proj_rev,
+    );
+    let preview_token = cemp_project::security::SignedApprovalToken::issue(
+        DRAWING_SET_TOKEN_DOMAIN,
+        &plan_sha,
+        params.project_id.as_deref(),
+        proj_rev,
+        cemp_project::security::DEFAULT_APPROVAL_TTL_SECONDS,
+    )
+    .map_err(err)?;
+
+    let mut expected_sha_map = BTreeMap::new();
+    let mut ready_count = 0usize;
+    let mut blocked_count = 0usize;
+    for item in &items {
+        if let Some(ref s) = item.sha256 {
+            expected_sha_map.insert(item.relative_path.clone(), s.clone());
+        }
+        if item.ready_for_batch_plot {
+            ready_count += 1;
+        } else {
+            blocked_count += 1;
+        }
+    }
+
+    Ok(serde_json::json!({
+        "workflow": "autocad_drawing_set_preflight",
+        "drawing_count": items.len(),
+        "max_drawings": limit,
+        "ready_count": ready_count,
+        "blocked_count": blocked_count,
+        "accoreconsole_available": accore_available,
+        "output_directory": out_dir_rel,
+        "merge_into_single_pdf_path": merge_rel,
+        "plan_sha256": plan_sha,
+        "preview_token": preview_token,
+        "expected_drawing_set_sha256s": expected_sha_map,
+        "items": items,
+    }))
+}
+
+pub async fn apply_autocad_drawing_set_workflow_with_slot(
+    workspace: &Path,
+    _slot: &PersistentWorkerSlot,
+    params: &AutocadDrawingSetApplyParams,
+) -> Result<serde_json::Value, AutocadWorkflowError> {
+    if !params.approved {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approved=true is required for cemp_autocad_drawing_set_apply".into(),
+        ));
+    }
+    if params.approval_reference.trim().is_empty() {
+        return Err(AutocadWorkflowError::ApprovalRequired(
+            "approval_reference cannot be empty".into(),
+        ));
+    }
+    let err = |msg: String| {
+        AutocadWorkflowError::OperationFailed("cemp_autocad_drawing_set_apply".into(), msg)
+    };
+    let limit = params.max_drawings.unwrap_or(10);
+    if limit == 0 || limit > MAX_DRAWING_SET_BATCH_SIZE {
+        return Err(err(format!(
+            "ERR_INVALID_BATCH_BOUND: max_drawings must be in 1..={MAX_DRAWING_SET_BATCH_SIZE}"
+        )));
+    }
+    if params.drawing_paths.is_empty() || params.drawing_paths.len() > limit {
+        return Err(err(format!(
+            "ERR_DRAWING_SET_LIMIT_EXCEEDED: drawing_paths length {} outside 1..={limit}",
+            params.drawing_paths.len()
+        )));
+    }
+
+    let safe_out_dir = resolve_safe_workspace_path(workspace, &params.output_directory)
+        .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+    let out_dir_rel = safe_out_dir
+        .strip_prefix(workspace)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| params.output_directory.replace('\\', "/"));
+
+    let merge_safe_opt = if let Some(ref raw_merge) = params.merge_into_single_pdf_path {
+        let safe_merge = resolve_safe_workspace_path(workspace, raw_merge)
+            .map_err(|e| AutocadWorkflowError::ExportVerification(e.to_string()))?;
+        let rel = safe_merge
+            .strip_prefix(workspace)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| raw_merge.replace('\\', "/"));
+        Some((safe_merge, rel))
+    } else {
+        None
+    };
+
+    let diag = crate::workflows::autocad::run_autocad_preflight_diagnostics();
+    let accore_opt = locate_accoreconsole_from_diag(&diag);
+    let accore_available = accore_opt.is_some();
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(params.drawing_paths.len());
+    for raw in &params.drawing_paths {
+        let item = inspect_drawing_file_for_set(
+            workspace,
+            raw,
+            params.unit_override.as_deref(),
+            accore_available,
+        )?;
+        if !seen.insert(item.relative_path.to_ascii_lowercase()) {
+            return Err(err(format!(
+                "ERR_DUPLICATE_DRAWING_PATH: duplicate drawing path '{}'",
+                item.relative_path
+            )));
+        }
+        let expected = params
+            .expected_drawing_set_sha256s
+            .get(&item.relative_path)
+            .ok_or_else(|| {
+                err(format!(
+                    "STALE_DRAWING_SET: missing expected_drawing_set_sha256s entry for '{}'",
+                    item.relative_path
+                ))
+            })?;
+        if item.sha256.as_deref() != Some(expected.as_str()) {
+            return Err(err(format!(
+                "STALE_DRAWING_SET: drawing '{}' changed or became unreadable after preview",
+                item.relative_path
+            )));
+        }
+        items.push(item);
+    }
+
+    let overwrite = params.overwrite.unwrap_or(false);
+    let proj_rev = params
+        .project_revision
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok());
+    let plan_sha = drawing_set_plan_sha256(
+        &items,
+        &out_dir_rel,
+        params.layout_names.as_deref(),
+        merge_safe_opt.as_ref().map(|(_, r)| r.as_str()),
+        overwrite,
+        params.project_id.as_deref(),
+        proj_rev,
+    );
+    cemp_project::security::SignedApprovalToken::verify_and_consume(
+        Some(workspace),
+        &params.preview_token,
+        DRAWING_SET_TOKEN_DOMAIN,
+        &plan_sha,
+        params.project_id.as_deref(),
+        proj_rev,
+    )
+    .map_err(|e| AutocadWorkflowError::ApprovalRequired(e.to_string()))?;
+
+    let accore_exe = accore_opt.ok_or_else(|| {
+        err("MISSING_VENDOR_HOST: AutoCAD CoreConsole (accoreconsole.exe) is not installed on this host for multi-DWG batch plotting.".into())
+    })?;
+
+    std::fs::create_dir_all(&safe_out_dir).map_err(|e| err(e.to_string()))?;
+    let mut results = Vec::with_capacity(items.len());
+    let mut all_pdfs = Vec::new();
+    let has_manifest = workspace.join("manifest.json").is_file();
+
+    for item in &items {
+        if all_pdfs.len() >= MAX_DRAWING_SET_PDF_OUTPUTS {
+            results.push(AutocadDrawingSetItemResult {
+                relative_path: item.relative_path.clone(),
+                status: "skipped_output_cap".into(),
+                plotted_pdf_paths: Vec::new(),
+                error: Some(format!(
+                    "Exceeded max {MAX_DRAWING_SET_PDF_OUTPUTS} PDF outputs per batch."
+                )),
+            });
+            continue;
+        }
+        if let Some(ref blocker) = item.blocker_reason {
+            results.push(AutocadDrawingSetItemResult {
+                relative_path: item.relative_path.clone(),
+                status: "blocked".into(),
+                plotted_pdf_paths: Vec::new(),
+                error: Some(blocker.clone()),
+            });
+            continue;
+        }
+        let dwg_abs = workspace.join(&item.relative_path);
+        let stem = dwg_abs
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("drawing");
+        let target_pdf = safe_out_dir.join(format!("{stem}.pdf"));
+        if target_pdf.exists() && !overwrite {
+            results.push(AutocadDrawingSetItemResult {
+                relative_path: item.relative_path.clone(),
+                status: "blocked_existing_output".into(),
+                plotted_pdf_paths: Vec::new(),
+                error: Some(format!(
+                    "Output '{}' already exists and overwrite != true.",
+                    target_pdf.display()
+                )),
+            });
+            continue;
+        }
+
+        let scr_path = safe_out_dir.join(format!(".cemp_plot_{stem}.scr"));
+        let pdf_fwd = target_pdf.to_string_lossy().replace('\\', "/");
+        let scr_body = format!("_-EXPORT\n_PDF\n_A\n\"{pdf_fwd}\"\n_QUIT\n_Y\n");
+        std::fs::write(&scr_path, &scr_body).map_err(|e| err(e.to_string()))?;
+
+        let mut cmd = std::process::Command::new(&accore_exe);
+        cemp_adapter_api::prepare_std_command(&mut cmd);
+        cmd.arg("/i")
+            .arg(&dwg_abs)
+            .arg("/s")
+            .arg(&scr_path)
+            .arg("/l")
+            .arg("en-US")
+            .current_dir(workspace);
+        let out = cmd.output();
+        let _ = std::fs::remove_file(&scr_path);
+
+        match out {
+            Ok(o) if o.status.success() && target_pdf.is_file() => {
+                let bytes = std::fs::read(&target_pdf).unwrap_or_default();
+                if bytes.starts_with(b"%PDF-") && bytes.len() > 64 {
+                    let rel_pdf = target_pdf
+                        .strip_prefix(workspace)
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_else(|_| target_pdf.to_string_lossy().into_owned());
+                    if has_manifest {
+                        let _ = ArtifactManifest::register_artifact_with_lock(
+                            workspace,
+                            &rel_pdf,
+                            ArtifactType::ReportPdf,
+                        );
+                    }
+                    all_pdfs.push(rel_pdf.clone());
+                    results.push(AutocadDrawingSetItemResult {
+                        relative_path: item.relative_path.clone(),
+                        status: "plotted".into(),
+                        plotted_pdf_paths: vec![rel_pdf],
+                        error: None,
+                    });
+                } else {
+                    results.push(AutocadDrawingSetItemResult {
+                        relative_path: item.relative_path.clone(),
+                        status: "failed".into(),
+                        plotted_pdf_paths: Vec::new(),
+                        error: Some("Emitted file failed PDF header/size verification.".into()),
+                    });
+                }
+            }
+            Ok(o) => {
+                results.push(AutocadDrawingSetItemResult {
+                    relative_path: item.relative_path.clone(),
+                    status: "failed".into(),
+                    plotted_pdf_paths: Vec::new(),
+                    error: Some(format!(
+                        "CoreConsole exited with {}: {}",
+                        o.status,
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                });
+            }
+            Err(e) => {
+                results.push(AutocadDrawingSetItemResult {
+                    relative_path: item.relative_path.clone(),
+                    status: "failed".into(),
+                    plotted_pdf_paths: Vec::new(),
+                    error: Some(format!("Failed to run CoreConsole: {e}")),
+                });
+            }
+        }
+    }
+
+    let plotted_count = results.iter().filter(|r| r.status == "plotted").count();
+    let failed_count = results.len() - plotted_count;
+    Ok(serde_json::json!({
+        "workflow": "autocad_drawing_set_batch_plot",
+        "approval_reference": params.approval_reference,
+        "drawing_count": items.len(),
+        "plotted_count": plotted_count,
+        "failed_or_blocked_count": failed_count,
+        "plotted_pdf_paths": all_pdfs,
+        "results": results,
     }))
 }
