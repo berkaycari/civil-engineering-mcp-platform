@@ -496,14 +496,14 @@ impl EnvironmentDetector for SystemEnvironment {
     fn windows_registry_sap2000_exe(&self) -> Option<PathBuf> {
         #[cfg(windows)]
         {
-            let output = std::process::Command::new("reg.exe")
-                .args([
-                    "query",
-                    r"HKCR\CLSID\{B6B21850-FB75-41DE-85EC-BC9DBEC69BD3}\LocalServer32",
-                    "/ve",
-                ])
-                .output()
-                .ok()?;
+            let mut cmd = std::process::Command::new("reg.exe");
+            cmd.args([
+                "query",
+                r"HKCR\CLSID\{B6B21850-FB75-41DE-85EC-BC9DBEC69BD3}\LocalServer32",
+                "/ve",
+            ]);
+            cemp_adapter_api::prepare_std_command(&mut cmd);
+            let output = cmd.output().ok()?;
             if !output.status.success() {
                 return None;
             }

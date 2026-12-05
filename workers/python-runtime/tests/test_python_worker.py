@@ -1193,7 +1193,10 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
                 self.assertEqual(err_u["code"], "ERR_DEPENDENCY_MISSING")
 
             # Simulated COM subprocess execution verifying atomic temp placement + readback
+            observed_kwargs: Dict[str, Any] = {}
+
             def fake_run(cmd, env=None, **kwargs):
+                observed_kwargs.update(kwargs)
                 out_tmp = Path(env["CEMP_COM_OUT_XLSX"])
                 wb_sim = openpyxl.Workbook()
                 wb_sim.active["A1"] = 10
@@ -1239,6 +1242,11 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
                 self.assertEqual(mres["recalculated_formula_count"], 1)
                 self.assertTrue((ws / "recalc.xlsx").is_file())
                 self.assertTrue((ws / "calc.pdf").is_file())
+                if os.name == "nt":
+                    self.assertEqual(
+                        observed_kwargs.get("creationflags"),
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
 
     def test_h8_dask_scientific_balsa_kyh_and_sensitivity(self) -> None:
         from cemp_python_worker.scientific import (

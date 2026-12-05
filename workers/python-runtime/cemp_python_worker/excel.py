@@ -921,13 +921,18 @@ def com_recalculate_and_export(
         env["CEMP_COM_OUT_XLSX"] = str(Path(tmp_xlsx).resolve()) if tmp_xlsx else ""
         env["CEMP_COM_OUT_PDF"] = str(Path(tmp_pdf).resolve()) if tmp_pdf else ""
 
+        run_kwargs: Dict[str, Any] = {
+            "env": env,
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout_seconds,
+            "check": False,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(
             [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps_script_path],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
+            **run_kwargs,
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()

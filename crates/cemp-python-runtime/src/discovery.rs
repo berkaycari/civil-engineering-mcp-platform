@@ -772,6 +772,7 @@ impl InterpreterDiscovery {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        cemp_adapter_api::prepare_std_command(cmd.as_std_mut());
 
         let timeout = Duration::from_millis(config.limits.probe_timeout_ms);
         let output = tokio::time::timeout(timeout, cmd.output())

@@ -18,7 +18,10 @@
         "minWidth": 380,
         "minHeight": 640,
         "maxWidth": 520,
+        "maxHeight": 900,
         "resizable": true,
+        "maximizable": false,
+        "maximized": false,
         "fullscreen": false
       }
     ],

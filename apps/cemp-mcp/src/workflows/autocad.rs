@@ -389,10 +389,10 @@ fn detect_dotnet_runtime() -> (bool, Option<String>) {
         }
     }
 
-    if let Ok(out) = std::process::Command::new("dotnet")
-        .arg("--version")
-        .output()
-    {
+    let mut dotnet_cmd = std::process::Command::new("dotnet");
+    dotnet_cmd.arg("--version");
+    cemp_adapter_api::prepare_std_command(&mut dotnet_cmd);
+    if let Ok(out) = dotnet_cmd.output() {
         if out.status.success() {
             let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
             return (true, Some(ver));

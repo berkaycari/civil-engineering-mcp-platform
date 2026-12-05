@@ -917,3 +917,22 @@ fn per_agent_session_attribution_and_stdio_isolation_pr02() {
         agents::AgentConnectionStatus::ConfigurationInstalled
     );
 }
+
+#[test]
+fn desktop_window_config_is_compact_non_maximizable_and_bounded_pr03() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let conf_raw = fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
+    let conf: Value = serde_json::from_str(&conf_raw).unwrap();
+    let win = &conf["app"]["windows"][0];
+    assert_eq!(win["maximized"], Value::Bool(false));
+    assert_eq!(win["maximizable"], Value::Bool(false));
+    assert_eq!(win["fullscreen"], Value::Bool(false));
+    assert_eq!(win["resizable"], Value::Bool(true));
+    assert!(win["maxWidth"].as_u64().unwrap() <= 540);
+    assert!(win["maxHeight"].as_u64().unwrap() <= 960);
+
+    let cap_raw =
+        fs::read_to_string(manifest_dir.join("capabilities").join("default.json")).unwrap();
+    assert!(!cap_raw.contains("allow-maximize"));
+    assert!(!cap_raw.contains("allow-set-fullscreen"));
+}
