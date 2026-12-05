@@ -405,6 +405,44 @@ fn parse_raw_pmxml(
                     top_txt.push_str(unescaped.as_ref());
                 }
             }
+            Ok(Event::GeneralRef(ref g)) => {
+                if let Some(top_txt) = text_stack.last_mut() {
+                    let resolved: String = if let Some(ch) = g
+                        .resolve_char_ref()
+                        .map_err(|err| PmxmlParseError::MalformedXml(err.to_string()))?
+                    {
+                        ch.to_string()
+                    } else {
+                        let name = g.as_ref();
+                        quick_xml::escape::resolve_xml_entity(name)
+                            .ok_or_else(|| {
+                                PmxmlParseError::MalformedXml(format!(
+                                    "Unsupported XML entity '&{name};'"
+                                ))
+                            })?
+                            .to_string()
+                    };
+                    if top_txt.len() + resolved.len() > limits.max_string_bytes {
+                        return Err(PmxmlParseError::StringLimitExceeded {
+                            len: top_txt.len() + resolved.len(),
+                            limit: limits.max_string_bytes,
+                        });
+                    }
+                    top_txt.push_str(&resolved);
+                }
+            }
+            Ok(Event::CData(ref c)) => {
+                if let Some(top_txt) = text_stack.last_mut() {
+                    let cdata = c.as_ref();
+                    if top_txt.len() + cdata.len() > limits.max_string_bytes {
+                        return Err(PmxmlParseError::StringLimitExceeded {
+                            len: top_txt.len() + cdata.len(),
+                            limit: limits.max_string_bytes,
+                        });
+                    }
+                    top_txt.push_str(cdata);
+                }
+            }
             Ok(Event::End(_)) => {
                 let node = stack.pop().ok_or_else(|| {
                     PmxmlParseError::MalformedXml("Unexpected closing tag".to_string())

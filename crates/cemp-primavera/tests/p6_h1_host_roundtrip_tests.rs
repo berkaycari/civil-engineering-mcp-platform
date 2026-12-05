@@ -2,13 +2,14 @@
 
 use cemp_primavera::{
     build_p6_h1_operator_handoff_cases, build_synthetic_test_xer_template,
-    check_update_existing_isolation, compare_schedule_roundtrip, export_schedule_model_to_xer,
-    parse_xer_bytes, read_and_map_xer_bytes, CompatibilityGatePolicy, ExportAuthorizationPolicy,
-    FieldDeltaKind, HostRoundTripEvidenceRecord, HostRoundTripEvidenceStatus, HostRoundTripPhase,
-    P6ChecksumStatus, P6HostEnvironment, P6ImportAction, P6ImportObjectAction,
-    P6ImportSettingsAllowlist, PrimaveraDatabaseMode, PrimaveraExportFormat, PrimaveraExportMode,
-    PrimaveraExportVersion, XerEncoding, XerExportOptions, XerParseMode, XerReadOptions,
-    XerSecurityLimits, HOST_ROUNDTRIP_EVIDENCE_SCHEMA_VERSION,
+    check_update_existing_isolation, compare_schedule_roundtrip, export_schedule_model_to_pmxml,
+    export_schedule_model_to_xer, parse_xer_bytes, read_and_map_pmxml_bytes,
+    read_and_map_xer_bytes, CompatibilityGatePolicy, ExportAuthorizationPolicy, FieldDeltaKind,
+    HostRoundTripEvidenceRecord, HostRoundTripEvidenceStatus, HostRoundTripPhase, P6ChecksumStatus,
+    P6HostEnvironment, P6ImportAction, P6ImportObjectAction, P6ImportSettingsAllowlist,
+    PmxmlExportOptions, PmxmlReadOptions, PrimaveraDatabaseMode, PrimaveraExportFormat,
+    PrimaveraExportMode, PrimaveraExportVersion, XerEncoding, XerExportOptions, XerParseMode,
+    XerReadOptions, XerSecurityLimits, HOST_ROUNDTRIP_EVIDENCE_SCHEMA_VERSION,
 };
 use serde_json::json;
 
@@ -231,4 +232,47 @@ fn p6_h1_optional_live_host_evidence_gate_stays_unverified_without_artifacts() {
         record.checksum_status,
         P6ChecksumStatus::NotGeneratedUnverified { .. }
     ));
+}
+
+#[test]
+fn p6_h1_pmxml_progressed_resource_cost_and_turkish_roundtrip_parity_pr07() {
+    let cases = build_p6_h1_operator_handoff_cases();
+    for (idx, source) in cases.iter().enumerate() {
+        let pmxml_res = export_schedule_model_to_pmxml(
+            source,
+            &PmxmlExportOptions {
+                target_version: PrimaveraExportVersion::P6R25_12,
+                mode: PrimaveraExportMode::Strict,
+                compatibility_policy: CompatibilityGatePolicy::AllowSyntheticProfileOnly,
+                authorization_policy: ExportAuthorizationPolicy::SourceAware,
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .expect("PMXML handoff case export succeeds");
+
+        let reimported = read_and_map_pmxml_bytes(&pmxml_res.bytes, &PmxmlReadOptions::default())
+            .expect("PMXML reimport succeeds")
+            .model;
+
+        let report = compare_schedule_roundtrip(
+            source,
+            &reimported,
+            HostRoundTripPhase::BeforeScheduleFidelity,
+        );
+        assert!(
+            report.passed,
+            "Unexpected PMXML roundtrip deltas for case {idx} ({}): {:?}",
+            source.project.project_code, report.before_schedule_deltas
+        );
+        if idx == 0 {
+            assert!(reimported.activities[0].name.contains("İıŞşĞğÇçÖöÜü"));
+        } else {
+            assert!(
+                !reimported.resource_assignments.is_empty(),
+                "Progressed resource/cost schedule must preserve resource assignments in PMXML"
+            );
+        }
+    }
 }
