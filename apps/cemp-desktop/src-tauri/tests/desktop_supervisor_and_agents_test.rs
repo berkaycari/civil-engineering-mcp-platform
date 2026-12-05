@@ -766,7 +766,10 @@ async fn desktop_settings_default_uses_focused_core_and_preserves_saved_profiles
     all_cfg.profiles = vec!["all".to_string()];
     let validated_all =
         validate_settings(&all_cfg).expect("explicit all-tools option remains valid");
-    assert_eq!(validated_all.profiles.len(), cemp_adapter_api::McpProfile::ALL.len());
+    assert_eq!(
+        validated_all.profiles.len(),
+        cemp_adapter_api::McpProfile::ALL.len()
+    );
 
     let catalog = cemp_mcp::catalog::build_platform_tool_catalog();
     let active = std::collections::BTreeSet::from([cemp_adapter_api::McpProfile::Core]);

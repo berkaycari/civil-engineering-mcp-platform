@@ -216,7 +216,11 @@ mod tests {
         assert!(!res_404.available);
         assert!(res_404.offline);
         assert_eq!(res_404.feed_status, "feed_inaccessible");
-        assert!(res_404.feed_detail.as_deref().unwrap().contains("Not Found"));
+        assert!(res_404
+            .feed_detail
+            .as_deref()
+            .unwrap()
+            .contains("Not Found"));
 
         let res_401 = map_check_outcome(
             "0.4.0",

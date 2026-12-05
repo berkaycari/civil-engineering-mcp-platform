@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   Circle,
+  ClipboardCopy,
   FileText,
   Folder,
   FolderOpen,
@@ -19,6 +20,7 @@ import type {
   AppInfoResponse,
   DesktopSettings,
   ProfileOptionInfo,
+  SupportSummaryResponse,
   UpdateCheckResult,
 } from "../types/cemp";
 
@@ -33,6 +35,7 @@ interface SettingsScreenProps {
   onOpenUpdateDialog: (res: UpdateCheckResult) => void;
   onOpenConfigDir: () => void;
   onOpenLogDir: () => void;
+  onGetSupportSummary: () => Promise<SupportSummaryResponse>;
   onDirtyChange: (dirty: boolean) => void;
   controllerRef: React.MutableRefObject<{ save: () => Promise<boolean> } | null>;
   t: TranslationDict;
@@ -50,6 +53,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onOpenUpdateDialog,
   onOpenConfigDir,
   onOpenLogDir,
+  onGetSupportSummary,
   onDirtyChange,
   controllerRef,
   t,
@@ -60,6 +64,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [supportSummary, setSupportSummary] = useState<string | null>(null);
+  const [copyingSummary, setCopyingSummary] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -152,6 +159,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       setUpdateNote(t.settings.offlineUpdates);
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleCopySupportSummary = async () => {
+    setCopyingSummary(true);
+    try {
+      const res = await onGetSupportSummary();
+      setSupportSummary(res.redacted_text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.redacted_text);
+      }
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 1800);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCopyingSummary(false);
     }
   };
 
@@ -549,6 +573,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <span>{t.settings.configBtn}</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          disabled={copyingSummary}
+          onClick={() => void handleCopySupportSummary()}
+          className="w-full px-3 py-2 rounded-lg font-mono-num text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors active:scale-95 disabled:opacity-60 cursor-pointer"
+          style={{
+            backgroundColor: copiedSummary
+              ? "var(--tertiary)"
+              : "var(--surface-high)",
+            color: copiedSummary ? "var(--on-tertiary)" : "var(--on-surface)",
+          }}
+        >
+          {copiedSummary ? (
+            <Check className="w-3.5 h-3.5" />
+          ) : (
+            <ClipboardCopy
+              className="w-3.5 h-3.5"
+              style={{ color: "var(--primary)" }}
+            />
+          )}
+          <span>
+            {copiedSummary
+              ? t.settings.supportSummaryCopied
+              : t.settings.supportSummaryBtn}
+          </span>
+        </button>
+
+        {supportSummary && (
+          <pre
+            aria-label="Redacted support summary"
+            className="mt-1 p-2.5 rounded-lg font-mono-num text-[10px] leading-relaxed overflow-x-auto max-h-40 whitespace-pre-wrap break-all"
+            style={{
+              backgroundColor: "var(--surface-lowest)",
+              color: "var(--on-surface-variant)",
+            }}
+          >
+            {supportSummary}
+          </pre>
+        )}
       </div>
     </form>
   );

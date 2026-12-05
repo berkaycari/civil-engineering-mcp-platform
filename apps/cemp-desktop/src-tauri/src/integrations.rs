@@ -105,12 +105,22 @@ pub enum BundleSyncOutcome {
 fn find_packaged_autocad_bundle(paths: &DesktopPaths) -> Option<PathBuf> {
     let mut roots = Vec::new();
     if let Some(ref res_dir) = paths.resource_dir {
-        roots.push(res_dir.join("staged").join("workers").join("autocad-bundle"));
+        roots.push(
+            res_dir
+                .join("staged")
+                .join("workers")
+                .join("autocad-bundle"),
+        );
         roots.push(res_dir.join("workers").join("autocad-bundle"));
     }
     if let Ok(cur_exe) = std::env::current_exe() {
         if let Some(exe_dir) = cur_exe.parent() {
-            roots.push(exe_dir.join("staged").join("workers").join("autocad-bundle"));
+            roots.push(
+                exe_dir
+                    .join("staged")
+                    .join("workers")
+                    .join("autocad-bundle"),
+            );
             roots.push(exe_dir.join("workers").join("autocad-bundle"));
         }
     }
@@ -147,8 +157,12 @@ pub fn sync_autocad_bundle_dir(
     for rel in AUTOCAD_BUNDLE_FILES {
         let src = src_bundle.join(rel);
         let dst = dst_bundle.join(rel);
-        let src_bytes = fs::read(&src)
-            .map_err(|e| format!("Failed reading packaged bundle file '{}': {e}", src.display()))?;
+        let src_bytes = fs::read(&src).map_err(|e| {
+            format!(
+                "Failed reading packaged bundle file '{}': {e}",
+                src.display()
+            )
+        })?;
 
         if let Ok(dst_bytes) = fs::read(&dst) {
             if dst_bytes == src_bytes {

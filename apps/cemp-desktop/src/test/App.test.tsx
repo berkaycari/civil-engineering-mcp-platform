@@ -175,6 +175,17 @@ function createMockApi(
       log_dir: "C:\\logs",
       backups_dir: "C:\\backups",
     })),
+    getSupportSummary: vi.fn(async () => ({
+      generated_at: "2026-12-05T00:00:00Z",
+      app_version: "0.4.1",
+      cemp_version: "0.4.1",
+      os: "windows",
+      arch: "x86_64",
+      active_profiles: ["core", "cad"],
+      host_summary: ["AutoCAD: detected", "SAP2000: detected"],
+      redacted_text:
+        "CEMP Support Summary\nWorkspace: <USERPROFILE>\\workspace\nHost Detection: AutoCAD: detected",
+    })),
     getServerStatus: vi.fn(async () => serverStatus),
     startServer: vi.fn(async () => {
       serverStatus = {
@@ -716,6 +727,33 @@ describe("CEMP Desktop Stitch UI", () => {
     await waitFor(() => {
       expect(
         screen.getByText(/Update feed inaccessible/i)
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("generates and copies a redacted local support summary from Settings", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const api = createMockApi();
+    render(<App api={api} />);
+
+    await waitFor(() => screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Copy Support Summary/i })
+    );
+
+    await waitFor(() => {
+      expect(api.getSupportSummary).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("<USERPROFILE>")
+      );
+      expect(
+        screen.getByLabelText("Redacted support summary")
       ).toBeInTheDocument();
     });
   });

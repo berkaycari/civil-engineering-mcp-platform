@@ -172,7 +172,7 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
     // Gate A: Catalog lock stays at exact 116 tools across full profile
     assert_eq!(server.catalog().len(), 116);
 
-    // Gate B: Real stdio binary reports serverInfo.version == "0.4.0" and handles tools/list
+    // Gate B: Real stdio binary reports the Cargo package version and handles tools/list
     let mut child = Command::new(env!("CARGO_BIN_EXE_cemp-mcp"))
         .arg("--workspace")
         .arg(&ws)
@@ -198,7 +198,6 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
             init_resp["result"]["serverInfo"]["version"],
             env!("CARGO_PKG_VERSION")
         );
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.0");
 
         stdin
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
@@ -256,7 +255,10 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
         .unwrap()
         .to_string();
     let http_init_json = parse_sse_first_json(&http_init.text().await.unwrap());
-    assert_eq!(http_init_json["result"]["serverInfo"]["version"], "0.4.0");
+    assert_eq!(
+        http_init_json["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
 
     client
         .post(&endpoint)

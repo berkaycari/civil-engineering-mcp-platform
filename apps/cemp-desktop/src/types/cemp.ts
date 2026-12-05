@@ -48,6 +48,17 @@ export interface AppInfoResponse {
   backups_dir: string;
 }
 
+export interface SupportSummaryResponse {
+  generated_at: string;
+  app_version: string;
+  cemp_version: string;
+  os: string;
+  arch: string;
+  active_profiles: string[];
+  host_summary: string[];
+  redacted_text: string;
+}
+
 export interface ProfileOptionInfo {
   id: string;
   label: string;

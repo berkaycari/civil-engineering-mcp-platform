@@ -414,6 +414,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onOpenUpdateDialog={(res) => setAvailableUpdate(res)}
             onOpenConfigDir={() => void api.openConfigDir()}
             onOpenLogDir={() => void api.openLogDir()}
+            onGetSupportSummary={() => api.getSupportSummary()}
             onDirtyChange={setSettingsDirty}
             controllerRef={settingsController}
             t={t}

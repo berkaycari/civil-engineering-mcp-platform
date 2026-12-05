@@ -98,6 +98,8 @@ export interface TranslationDict {
     feedInaccessibleUpdates: string;
     logsBtn: string;
     configBtn: string;
+    supportSummaryBtn: string;
+    supportSummaryCopied: string;
   };
   confirm: {
     connectTitle: string;
@@ -229,6 +231,8 @@ const TR: TranslationDict = {
     feedInaccessibleUpdates: "Yayın akışına erişilemedi (özel depo/yetki gerekli); yetkili kurulumu proje sahibinden edinin.",
     logsBtn: "Günlükler",
     configBtn: "Yapılandırma",
+    supportSummaryBtn: "Destek Özeti Kopyala",
+    supportSummaryCopied: "Özet panoya kopyalandı",
   },
   confirm: {
     connectTitle: "CEMP Bağlantısını Kur",
@@ -362,6 +366,8 @@ const EN: TranslationDict = {
     feedInaccessibleUpdates: "Update feed inaccessible (private release); obtain the verified installer from the project owner.",
     logsBtn: "Logs",
     configBtn: "Config",
+    supportSummaryBtn: "Copy Support Summary",
+    supportSummaryCopied: "Copied redacted summary",
   },
   confirm: {
     connectTitle: "Connect CEMP MCP",

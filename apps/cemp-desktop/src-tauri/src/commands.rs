@@ -493,3 +493,233 @@ pub async fn restore_agent_configuration(
     let _ = app.emit("cemp://agent-changed", &info);
     Ok(info)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupportSummaryResponse {
+    pub generated_at: String,
+    pub app_version: String,
+    pub cemp_version: String,
+    pub os: String,
+    pub arch: String,
+    pub active_profiles: Vec<String>,
+    pub host_summary: Vec<String>,
+    pub redacted_text: String,
+}
+
+/// Scrubs user-identifying home paths, environment home variables, Bearer tokens, and secret
+/// assignments before exposing diagnostics text to copy-paste support channels.
+pub fn redact_support_text(input: &str) -> String {
+    let mut out = input.to_string();
+    for env_key in ["USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim();
+            if trimmed.len() >= 3 {
+                out = out.replace(trimmed, &format!("<{env_key}>"));
+                let fwd = trimmed.replace('\\', "/");
+                out = out.replace(&fwd, &format!("<{env_key}>"));
+            }
+        }
+    }
+
+    // Also scrub generic C:\Users\<user> or /home/<user> or /Users/<user> segments.
+    for prefix in ["\\Users\\", "/Users/", "/home/"] {
+        let mut cursor = 0usize;
+        while let Some(rel) = out[cursor..].find(prefix) {
+            let start = cursor + rel + prefix.len();
+            let end_rel = out[start..]
+                .find(['\\', '/', ' ', '"', '\'', '\r', '\n', ';', ','])
+                .unwrap_or(out.len() - start);
+            if end_rel > 0 {
+                out.replace_range(start..start + end_rel, "<USER>");
+                cursor = start + "<USER>".len();
+            } else {
+                cursor = start;
+            }
+        }
+    }
+
+    // Scrub Bearer <token> sequences case-insensitively.
+    let lower = out.to_ascii_lowercase();
+    if lower.contains("bearer ") {
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut idx = 0usize;
+        let bytes = out.as_bytes();
+        let low_bytes = lower.as_bytes();
+        while idx < bytes.len() {
+            if idx + 7 <= low_bytes.len() && &low_bytes[idx..idx + 7] == b"bearer " {
+                rebuilt.push_str("Bearer <REDACTED>");
+                idx += 7;
+                while idx < bytes.len()
+                    && !matches!(
+                        bytes[idx],
+                        b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b';'
+                    )
+                {
+                    idx += 1;
+                }
+            } else if let Some(ch) = out[idx..].chars().next() {
+                rebuilt.push(ch);
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        out = rebuilt;
+    }
+
+    // Scrub common key=val or key: val secrets (token=, api_key=, password=, secret=).
+    for kw in ["token", "api_key", "apikey", "password", "secret"] {
+        for sep in ['=', ':'] {
+            let needle = format!("{kw}{sep}");
+            let mut scan = 0usize;
+            while let Some(pos) = out[scan..].to_ascii_lowercase().find(&needle) {
+                let val_start = scan + pos + needle.len();
+                let mut trimmed_start = val_start;
+                while trimmed_start < out.len()
+                    && out.as_bytes()[trimmed_start].is_ascii_whitespace()
+                {
+                    trimmed_start += 1;
+                }
+                let val_end_rel = out[trimmed_start..]
+                    .find([' ', '\t', '\r', '\n', ';', ',', '"', '\''])
+                    .unwrap_or(out.len() - trimmed_start);
+                if val_end_rel > 0 {
+                    out.replace_range(trimmed_start..trimmed_start + val_end_rel, "<REDACTED>");
+                    scan = trimmed_start + "<REDACTED>".len();
+                } else {
+                    scan = trimmed_start;
+                }
+            }
+        }
+    }
+
+    out
+}
+
+#[tauri::command]
+pub async fn get_support_summary(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+) -> Result<SupportSummaryResponse, String> {
+    let settings = state.settings.read().await.clone();
+    let status = state.supervisor.status().await;
+    let ws = PathBuf::from(&settings.workspace_path);
+    let sys = handle_system_info(&ws);
+    let logs = state.logs.list();
+
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+    let os = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+    let generated_at = chrono::Utc::now().to_rfc3339();
+
+    let host_summary = vec![
+        format!(
+            "AutoCAD: {}",
+            if sys.autocad_installed {
+                "detected"
+            } else {
+                "not_detected"
+            }
+        ),
+        format!(
+            "SAP2000: {}",
+            if sys.sap2000_installed {
+                "detected"
+            } else {
+                "not_detected"
+            }
+        ),
+        format!(
+            "Excel: {}",
+            if sys.excel_installed {
+                "detected"
+            } else {
+                "not_detected"
+            }
+        ),
+        format!(
+            "Primavera P6: {}",
+            if sys.primavera_installed {
+                "detected"
+            } else {
+                "not_detected"
+            }
+        ),
+        format!(
+            "RFEM 6: {}",
+            if sys.rfem_installed {
+                "detected"
+            } else {
+                "not_detected"
+            }
+        ),
+    ];
+
+    let mut lines = vec![
+        format!("CEMP Support Summary ({generated_at})"),
+        format!(
+            "App: {} v{} (cemp-mcp v{})",
+            app.package_info().name,
+            app_version,
+            status.cemp_version
+        ),
+        format!("Platform: {os}/{arch}"),
+        format!(
+            "Server: {:?} | Transport: {} | Sessions: {} | VerifiedTools: {:?}",
+            status.state, status.transport, status.connected_sessions, status.verified_tool_count
+        ),
+        format!("Active Profiles: {}", settings.profiles.join(", ")),
+        format!(
+            "Workspace: {}",
+            redact_support_text(&settings.workspace_path)
+        ),
+        format!(
+            "Config Dir: {}",
+            redact_support_text(&state.paths.config_dir.to_string_lossy())
+        ),
+        format!("Host Detection: {}", host_summary.join(" | ")),
+    ];
+
+    if let Some(ref err) = status.last_error {
+        lines.push(format!("Last Server Error: {}", redact_support_text(err)));
+    }
+    lines.push("Recent Logs (redacted, last 15):".to_string());
+    let start_idx = logs.len().saturating_sub(15);
+    for entry in &logs[start_idx..] {
+        lines.push(format!(
+            "  [{}] {:?} [{}] {}",
+            entry.timestamp,
+            entry.level,
+            entry.subsystem,
+            redact_support_text(&entry.message)
+        ));
+    }
+
+    Ok(SupportSummaryResponse {
+        generated_at,
+        app_version,
+        cemp_version: status.cemp_version,
+        os,
+        arch,
+        active_profiles: settings.profiles,
+        host_summary,
+        redacted_text: lines.join("\n"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_support_text;
+
+    #[test]
+    fn support_summary_redacts_user_paths_and_tokens() {
+        let raw = "Connected C:\\Users\\Alice\\Documents\\cemp-ws with Bearer eyJhbGciOi.abc.123 and token=supersecret123!";
+        let redacted = redact_support_text(raw);
+        assert!(!redacted.contains("Alice"));
+        assert!(!redacted.contains("eyJhbGciOi"));
+        assert!(!redacted.contains("supersecret123!"));
+        assert!(redacted.contains("<USER>") || redacted.contains("<USERPROFILE>"));
+        assert!(redacted.contains("Bearer <REDACTED>"));
+        assert!(redacted.contains("token=<REDACTED>"));
+    }
+}

@@ -77,6 +77,7 @@ pub fn run() {
             commands::get_system_info,
             commands::get_profiles,
             commands::get_settings,
+            commands::get_support_summary,
             commands::update_settings,
             commands::select_workspace,
             commands::open_config_dir,

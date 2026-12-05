@@ -16,6 +16,7 @@ import type {
   PlatformIntegrationsReport,
   ProfileOptionInfo,
   ServerStatusSnapshot,
+  SupportSummaryResponse,
   ToolCatalogResponse,
   UpdateCheckResult,
   UpdateProgressEvent,
@@ -23,6 +24,7 @@ import type {
 
 export interface CempBackendApi {
   getAppInfo(): Promise<AppInfoResponse>;
+  getSupportSummary(): Promise<SupportSummaryResponse>;
   getServerStatus(): Promise<ServerStatusSnapshot>;
   startServer(): Promise<ServerStatusSnapshot>;
   stopServer(): Promise<ServerStatusSnapshot>;
@@ -63,6 +65,7 @@ export interface CempBackendApi {
 
 export const tauriApi: CempBackendApi = {
   getAppInfo: () => invoke<AppInfoResponse>("get_app_info"),
+  getSupportSummary: () => invoke<SupportSummaryResponse>("get_support_summary"),
   getServerStatus: () => invoke<ServerStatusSnapshot>("get_server_status"),
   startServer: () => invoke<ServerStatusSnapshot>("start_server"),
   stopServer: () => invoke<ServerStatusSnapshot>("stop_server"),
