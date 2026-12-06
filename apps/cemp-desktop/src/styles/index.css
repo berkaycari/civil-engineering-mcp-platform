@@ -180,21 +180,12 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .integration-ticker {
-    overflow-x: auto;
-  }
-
-  .integration-ticker-track {
-    animation: none;
-  }
-
   .integration-scan-mark > span,
   .integration-result-mark {
     animation: none;
   }
 
-  .integration-scan-exit,
-  .integration-ticker-copy {
+  .integration-scan-exit {
     display: none;
   }
 }

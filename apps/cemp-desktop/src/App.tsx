@@ -57,6 +57,8 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
   const [profiles, setProfiles] = useState<ProfileOptionInfo[]>([]);
   const [agents, setAgents] = useState<AgentClientInfo[]>([]);
   const [logs, setLogs] = useState<DesktopLogEntry[]>([]);
+  const agentScopeRef = useRef<AgentScope>("global");
+  const lastSessionSigRef = useRef<string>("");
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
@@ -200,14 +202,55 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     };
   }, [api, refreshLogs]);
 
+  const refreshAgentsForCurrentScope = useCallback(
+    async (scope: AgentScope = agentScopeRef.current) => {
+      const list =
+        scope === "workspace"
+          ? await api.detectAgentClientsForScope("workspace")
+          : await api.detectAgentClients();
+      setAgents(list);
+      return list;
+    },
+    [api]
+  );
+
   // Poll live server telemetry (uptime, sessions, tool call counts) while running
+  // and automatically refresh agent connection statuses when live sessions change.
   useEffect(() => {
-    if (serverStatus?.state !== "RUNNING") return;
+    if (serverStatus?.state !== "RUNNING") {
+      lastSessionSigRef.current = "";
+      return;
+    }
     const timer = window.setInterval(() => {
-      void api.getServerStatus().then(setServerStatus).catch(() => {});
+      void api
+        .getServerStatus()
+        .then((snap) => {
+          setServerStatus(snap);
+          const sessionSig = `${snap.connected_sessions}:${(snap.active_sessions ?? [])
+            .map((s) => `${s.session_id}:${s.client_name ?? ""}`)
+            .sort()
+            .join(",")}`;
+          if (sessionSig !== lastSessionSigRef.current) {
+            lastSessionSigRef.current = sessionSig;
+            void refreshAgentsForCurrentScope().catch(() => {});
+          }
+        })
+        .catch(() => {});
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [api, serverStatus?.state]);
+  }, [api, serverStatus?.state, refreshAgentsForCurrentScope]);
+
+  // Refresh live server & agent statuses whenever the user opens the Agents tab
+  useEffect(() => {
+    if (screen !== "agents") return;
+    void api
+      .getServerStatus()
+      .then((snap) => {
+        setServerStatus(snap);
+        return refreshAgentsForCurrentScope();
+      })
+      .catch(() => {});
+  }, [api, screen, refreshAgentsForCurrentScope]);
 
   // Always dark theme matching Stitch design
   useEffect(() => {
@@ -382,14 +425,19 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
               setConfirmState({ kind: "disconnect", client, scope })
             }
             onReload={async (client, scope) => {
+              agentScopeRef.current = scope;
               const refreshed = await api.reloadAgentStatus(client.id, scope);
               setAgents((prev) =>
                 prev.map((item) => (item.id === refreshed.id ? refreshed : item))
               );
-              const status = await api.getServerStatus();
+              const [status] = await Promise.all([
+                api.getServerStatus(),
+                refreshAgentsForCurrentScope(scope).catch(() => {}),
+              ]);
               setServerStatus(status);
             }}
             onScopeChange={(scope) => {
+              agentScopeRef.current = scope;
               void api
                 .detectAgentClientsForScope(scope)
                 .then(setAgents)
