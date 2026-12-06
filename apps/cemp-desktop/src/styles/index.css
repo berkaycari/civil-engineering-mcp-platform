@@ -106,6 +106,12 @@ body,
   width: 100%;
   container-type: inline-size;
   overflow: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.integration-ticker::-webkit-scrollbar {
+  display: none;
 }
 
 .integration-ticker-track {

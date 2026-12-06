@@ -7,7 +7,7 @@ name = "cemp-python-worker"
 version = "0.1.0"
 description = "Trusted, isolated Python engineering worker runtime, parametric modeling, and scientific stack for CEMP"
 readme = "README.md"
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.12,<3.16"
 license = "MIT"
 authors = [{ name = "CEMP Architecture Team" }]
 # Zero mandatory third-party dependencies so the base/parametric runtime works on a clean Python 3.12 stdlib.

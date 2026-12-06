@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 /// Exact protocol version string carried inside `cemp.python.worker.v1` request/response payloads.
 pub const PYTHON_WORKER_PROTOCOL_VERSION: &str = "cemp.python.worker.v1";
 
-/// Protocol version range supported by CEMP Python workers (`>=3.12.0, <3.14.0`).
+/// Protocol version range supported by CEMP Python workers (`>=3.12.0, <3.16.0`).
 pub const SUPPORTED_PYTHON_MIN_MAJOR: u16 = 3;
 pub const SUPPORTED_PYTHON_MIN_MINOR: u16 = 12;
 pub const SUPPORTED_PYTHON_MIN_PATCH: u16 = 0;
 pub const SUPPORTED_PYTHON_MAX_EXCL_MAJOR: u16 = 3;
-pub const SUPPORTED_PYTHON_MAX_EXCL_MINOR: u16 = 14;
+pub const SUPPORTED_PYTHON_MAX_EXCL_MINOR: u16 = 16;
 pub const SUPPORTED_PYTHON_MAX_EXCL_PATCH: u16 = 0;
 
 /// Explicit verification state returned by Python workers.

@@ -1039,6 +1039,14 @@ pub fn classify_http_client_session_status(
     reload_guidance: &str,
     server_status: &ServerStatusSnapshot,
 ) -> (AgentConnectionStatus, String) {
+    if !is_server_running_healthy(server_status) {
+        return (
+            AgentConnectionStatus::ConfigurationInstalled,
+            format!(
+                "CEMP configuration installed for {client_name}. Start the CEMP server to allow {client_name} to connect."
+            ),
+        );
+    }
     let matched = matching_client_sessions(client_id, server_status);
     if !matched.is_empty() {
         (

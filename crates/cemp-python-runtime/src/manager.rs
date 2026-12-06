@@ -1478,7 +1478,7 @@ impl PythonWorkerManager {
         let interpreter = runtime_info.selected_interpreter.ok_or_else(|| {
             PythonRuntimeError::new(
                 codes::ERR_PYTHON_INTERPRETER_NOT_FOUND,
-                "No compatible Python interpreter (>=3.12, <3.14) discovered on host",
+                "No compatible Python interpreter (>=3.12, <3.16) discovered on host",
                 false,
                 Some(
                     "Run `uv sync` in workers/python-runtime or configure CEMP_PYTHON_EXECUTABLE.",

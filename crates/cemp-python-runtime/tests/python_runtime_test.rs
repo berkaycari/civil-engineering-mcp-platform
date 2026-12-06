@@ -51,15 +51,19 @@ fn copy_probe_to_temp(dir: &Path) {
 fn test_version_parsing_and_range() {
     let v312 = PythonVersion::parse("3.12.10").unwrap();
     let v313 = PythonVersion::parse("3.13.0").unwrap();
-    let v311 = PythonVersion::parse("3.11.9").unwrap();
     let v314 = PythonVersion::parse("3.14.0").unwrap();
+    let v315 = PythonVersion::parse("3.15.1").unwrap();
+    let v311 = PythonVersion::parse("3.11.9").unwrap();
+    let v316 = PythonVersion::parse("3.16.0").unwrap();
     let min = PythonVersion::new(3, 12, 0);
-    let max = PythonVersion::new(3, 14, 0);
+    let max = PythonVersion::new(3, 16, 0);
 
     assert!(v312.satisfies_range(&min, &max));
     assert!(v313.satisfies_range(&min, &max));
+    assert!(v314.satisfies_range(&min, &max));
+    assert!(v315.satisfies_range(&min, &max));
     assert!(!v311.satisfies_range(&min, &max));
-    assert!(!v314.satisfies_range(&min, &max));
+    assert!(!v316.satisfies_range(&min, &max));
 }
 
 #[test]

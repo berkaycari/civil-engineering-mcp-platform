@@ -165,7 +165,7 @@ pub struct PythonRuntimeConfig {
     pub probe_script_path: Option<PathBuf>,
     /// Minimum inclusive Python version (`3.12.0`).
     pub min_version: PythonVersion,
-    /// Maximum exclusive Python version (`3.14.0`).
+    /// Maximum exclusive Python version (`3.16.0`).
     pub max_version_exclusive: PythonVersion,
     /// Vendor-specific runtimes (only evaluated when `allow_vendor_runtime == true`).
     pub allow_vendor_runtime: bool,
@@ -679,6 +679,14 @@ impl InterpreterDiscovery {
                 #[cfg(not(windows))]
                 {
                     out.push((
+                        dir.join("python3.15"),
+                        PythonRuntimeProfile::ConfiguredSystem,
+                    ));
+                    out.push((
+                        dir.join("python3.14"),
+                        PythonRuntimeProfile::ConfiguredSystem,
+                    ));
+                    out.push((
                         dir.join("python3.13"),
                         PythonRuntimeProfile::ConfiguredSystem,
                     ));
@@ -694,36 +702,65 @@ impl InterpreterDiscovery {
 
         #[cfg(windows)]
         {
+            // Standard per-user and per-machine Windows Python installers, including
+            // PEP 773 Python Install Manager (`%LOCALAPPDATA%\Python\pythoncore-*`).
             if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-                let base = PathBuf::from(local_app_data)
-                    .join("Programs")
-                    .join("Python");
-                for ver in ["Python313", "Python312"] {
+                let local_base = PathBuf::from(&local_app_data);
+                collect_windows_python_subdirs(
+                    &local_base.join("Programs").join("Python"),
+                    &["Python3"],
+                    &mut out,
+                );
+                collect_windows_python_subdirs(
+                    &local_base.join("Python"),
+                    &["pythoncore-"],
+                    &mut out,
+                );
+                for conda in ["miniconda3", "anaconda3"] {
                     out.push((
-                        base.join(ver).join("python.exe"),
+                        local_base.join(conda).join("python.exe"),
                         PythonRuntimeProfile::ConfiguredSystem,
                     ));
                 }
             }
-            for base_dir in [
-                r"C:\Python313",
-                r"C:\Python312",
-                r"C:\Program Files\Python313",
-                r"C:\Program Files\Python312",
-            ] {
+            for root_dir in [r"C:\", r"C:\Program Files", r"C:\Program Files (x86)"] {
+                collect_windows_python_subdirs(Path::new(root_dir), &["Python3"], &mut out);
+            }
+            if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+                let home = PathBuf::from(user_profile);
                 out.push((
-                    PathBuf::from(base_dir).join("python.exe"),
+                    home.join("scoop")
+                        .join("apps")
+                        .join("python")
+                        .join("current")
+                        .join("python.exe"),
                     PythonRuntimeProfile::ConfiguredSystem,
                 ));
+                for conda in ["miniconda3", "anaconda3", "miniforge3", "mambaforge"] {
+                    out.push((
+                        home.join(conda).join("python.exe"),
+                        PythonRuntimeProfile::ConfiguredSystem,
+                    ));
+                }
+            }
+            for conda in [
+                r"C:\ProgramData\miniconda3\python.exe",
+                r"C:\ProgramData\anaconda3\python.exe",
+            ] {
+                out.push((PathBuf::from(conda), PythonRuntimeProfile::ConfiguredSystem));
             }
         }
 
         #[cfg(target_os = "macos")]
         {
             for p in [
+                "/opt/homebrew/bin/python3.15",
+                "/opt/homebrew/bin/python3.14",
                 "/opt/homebrew/bin/python3.13",
                 "/opt/homebrew/bin/python3.12",
                 "/opt/homebrew/bin/python3",
+                "/usr/local/bin/python3.15",
+                "/usr/local/bin/python3.14",
                 "/usr/local/bin/python3.13",
                 "/usr/local/bin/python3.12",
                 "/usr/local/bin/python3",
@@ -736,9 +773,13 @@ impl InterpreterDiscovery {
         #[cfg(target_os = "linux")]
         {
             for p in [
+                "/usr/local/bin/python3.15",
+                "/usr/local/bin/python3.14",
                 "/usr/local/bin/python3.13",
                 "/usr/local/bin/python3.12",
                 "/usr/local/bin/python3",
+                "/usr/bin/python3.15",
+                "/usr/bin/python3.14",
                 "/usr/bin/python3.13",
                 "/usr/bin/python3.12",
                 "/usr/bin/python3",
@@ -870,7 +911,7 @@ impl InterpreterDiscovery {
                     config.max_version_exclusive
                 ),
                 false,
-                Some("Select a Python 3.12 or 3.13 interpreter."),
+                Some("Select a Python 3.12–3.15 interpreter."),
             ));
         }
 
@@ -904,5 +945,41 @@ impl InterpreterDiscovery {
             profile,
             packages: parsed.packages,
         })
+    }
+}
+
+#[cfg(windows)]
+fn collect_windows_python_subdirs(
+    parent: &Path,
+    prefixes: &[&str],
+    out: &mut Vec<(PathBuf, PythonRuntimeProfile)>,
+) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name();
+            let name_str = name.to_str()?;
+            let matches_prefix = prefixes.iter().any(|p| {
+                name_str
+                    .to_ascii_lowercase()
+                    .starts_with(&p.to_ascii_lowercase())
+            });
+            if matches_prefix && e.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+                Some(e.path())
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Sort descending so newer versions (e.g. Python315, Python314, Python313, Python312) come first.
+    dirs.sort_by(|a, b| b.cmp(a));
+    for dir in dirs {
+        out.push((
+            dir.join("python.exe"),
+            PythonRuntimeProfile::ConfiguredSystem,
+        ));
     }
 }
