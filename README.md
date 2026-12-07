@@ -25,18 +25,22 @@ CEMP gives AI agents [Model Context Protocol (MCP)](https://modelcontextprotocol
 
 ## Integrations
 
-CEMP Desktop starts with the **5-tool `core` profile**. The full CEMP catalog contains **117 MCP tools**. Enable the profiles you need in Desktop Settings or discover them with `cemp_capabilities_search`.
+CEMP Desktop enables **all profiles** by default. The full CEMP catalog contains **117 MCP tools**. Choose a smaller set in Desktop Settings or discover tools with `cemp_capabilities_search`.
 
-| Application | Tested | Connection / profile | What it can do |
+| Application | Test status / version | Connection / profile | What it can do |
 | --- | --- | --- | --- |
-| <img src="docs/logo/apps/autocad.png" width="22" height="22" alt="" /> **Autodesk AutoCAD** | **Live** · 2027 | In-process Windows .NET plug-in and worker · `cad` | Read and edit DWGs, layers, blocks, layouts, xrefs, and supported 3D solids. Plot to PDF. |
-| <img src="docs/logo/apps/sap2000.png" width="22" height="22" alt="" /> **CSI SAP2000** | **Live** · v26.2 | CSI OAPI / Windows STA COM · `sap2000` | Read and edit SDB models, run analyses and design checks, and extract static or modal results. |
-| <img src="docs/logo/apps/rfem.png" width="22" height="22" alt="" /> **Dlubal RFEM 6** | **Live** · 6.16 | Dlubal gRPC API via an isolated worker · `rfem` | Inspect and build models, run the solver, and extract results. Live calls require a Dlubal API key. |
-| <img src="docs/logo/apps/excel.png" width="22" height="22" alt="" /> **Microsoft Excel** | **File workflow + live COM** · Excel 16 | OOXML file engine and optional Windows Office COM · `excel` | Read and patch XLSX files, audit formulas, recalculate and export PDF through Excel. |
-| <img src="docs/logo/apps/primavera.png" width="22" height="22" alt="" /> **Oracle Primavera P6** | **File round trips and re-export checks** | XER/PMXML exchange with P6 Professional · `schedule` | Audit and patch schedules, prepare reviewed handoff files, and compare P6 re-exports. |
-| <img src="docs/logo/apps/python.png" width="22" height="22" alt="" /> **Python** | **Worker and MCP IPC** · 3.12 | Isolated CEMP worker · `python` | Run registered engineering calculations and parametric operations. |
-| <img src="docs/logo/apps/dxf.png" width="22" height="22" alt="" /> **Headless DXF** | **Offline end to end** | Built-in Rust file engine · `cad` | Read and author supported 2D geometry and reconcile quantity takeoffs. |
-| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **MCP contract tested** · live Blender pending | Blender Lab MCP bundled with Windows x64 Desktop · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
+| <img src="docs/logo/apps/autocad.png" width="22" height="22" alt="" /> **Autodesk AutoCAD** | **Tested** · 2027 | In-process Windows .NET plug-in and worker · `cad` | Read and edit DWGs, layers, blocks, layouts, xrefs, and supported 3D solids. Plot to PDF. |
+| <img src="docs/logo/apps/sap2000.png" width="22" height="22" alt="" /> **CSI SAP2000** | **Tested** · 27.1.0 | CSI OAPI / Windows STA COM · `sap2000` | Read and edit SDB models, run analyses and design checks, and extract static or modal results. |
+| <img src="docs/logo/apps/rfem.png" width="22" height="22" alt="" /> **Dlubal RFEM 6** | **Tested** · 6.16 | Dlubal gRPC API via an isolated worker · `rfem` | Inspect and build models, run the solver, and extract results. Live calls require a Dlubal API key. |
+| <img src="docs/logo/apps/excel.png" width="22" height="22" alt="" /> **Microsoft Excel** | **Tested** · Excel 16, XLSX and COM | OOXML file engine and optional Windows Office COM · `excel` | Read and patch XLSX files, audit formulas, recalculate and export PDF through Excel. |
+| <img src="docs/logo/apps/primavera.png" width="22" height="22" alt="" /> **Oracle Primavera P6** | **Tested** · file round trips and re-exports | XER/PMXML exchange with P6 Professional · `schedule` | Audit and patch schedules, prepare reviewed handoff files, and compare P6 re-exports. |
+| <img src="docs/logo/apps/python.png" width="22" height="22" alt="" /> **Python** | **Tested** · 3.12, worker and MCP IPC | Isolated CEMP worker · `python` | Run registered engineering calculations and parametric operations. |
+| <img src="docs/logo/apps/dxf.png" width="22" height="22" alt="" /> **Headless DXF** | **Tested** · offline end to end | Built-in Rust file engine · `cad` | Read and author supported 2D geometry and reconcile quantity takeoffs. |
+| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **Tested (MCP contract)** · Blender 5.1+ required, host test pending | Blender Lab MCP bundled with Windows x64 Desktop · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
+
+**SAP2000 model compatibility.** SAP2000 26.2.0 rejected the `.sdb` saved in 27.1.0 during testing. Use 27.1.0 to reopen that model.
+
+**Blender host verification.** Run the [Blender scene inspection smoke test](docs/desktop/README.md#blender-scene-inspection-smoke-test) to verify and record the exact host version.
 
 ## Workflow
 

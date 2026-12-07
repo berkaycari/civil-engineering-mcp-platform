@@ -8,7 +8,7 @@
 
 CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520` max width). The native title bar and the installer use the name **Civil Engineering MCP Platform** and the square app icon. The in-app top bar uses the transparent CEMP logo beside the version and tool count.
 
-- **Home (`HomeScreen`)** shows the applications in a fixed grid with a status indicator on each card. Every name stays visible with reduced motion enabled. A check means ready, a circle with an exclamation mark means detected with limited capability or a pending connection, and a cross means unavailable. The tooltip shows the integration details. File tools for Excel and Primavera P6 remain available without the desktop applications. Drag the live feed horizontally to read the first 240 characters of each message and hover for the full text.
+- **Home (`HomeScreen`)** shows application logos and names in a fixed grid. Hover over a card to see its installation, connection, and capability details. Every name stays visible with reduced motion enabled. File tools for Excel and Primavera P6 remain available without the desktop applications. Drag the live feed horizontally to read the first 240 characters of each message and hover for the full text.
 - **Bottom navigation** switches between **Home**, **Tools**, **Agents**, and **Settings**.
 - **Tools (`ToolsScreen`):** Searchable list of registered MCP tools (`LIVE` when server is running, `OFFLINE REGISTRY` when stopped) with inline expand for description, required parameters, and `Copy name`.
 - **Agents (`AgentsScreen`):** `Global | Workspace` toggle and one-click `Connect` / `Disconnect` (gated by explicit authorization sheet) for Google Antigravity, Claude Desktop, Cursor, and Visual Studio Code.
@@ -75,6 +75,13 @@ The Windows x64 CEMP installer includes the Blender Lab MCP server, its private 
 3. Enable the **Blender** profile in CEMP Desktop. Start or restart the CEMP server, open a scene in Blender, and ask your connected agent to inspect it.
 
 Windows x64 release builds stage the pinned [Blender Lab source](https://projects.blender.org/lab/blender_mcp/src/commit/dbbf836ad4b1025f14a2b3b504c43903f39e0b04) and its license alongside the runtime. The build machine uses Python with pip. Set `CEMP_BUILD_PYTHON` if that interpreter is at a custom path.
+
+### Blender scene inspection smoke test
+
+1. Follow the add-on setup above, then check **Help → About Blender** and record the exact version.
+2. Select a scratch CEMP workspace outside the CEMP source or installation directory. In a new default Blender scene, rename **Cube** to `CEMP_Test_Cube` and note the active render engine.
+3. Connect your agent to CEMP and ask it to call `cemp_blender_scene_inspect` twice with `{"view":"summary"}` and `{"view":"objects"}`.
+4. Confirm that the summary reports the active render engine and data-block counts and that the object result contains `CEMP_Test_Cube`, `Camera`, and `Light` in the collection. Record the Blender version and the two tool results.
 
 ---
 
