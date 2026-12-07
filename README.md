@@ -62,6 +62,12 @@ Live AutoCAD, SAP2000, and Excel COM integrations require Windows.
 
 Blender integration requires Blender 5.1 or later. The Windows x64 installer includes the Blender Lab MCP runtime and add-on. See the [Blender setup in the Desktop guide](docs/desktop/README.md#5-blender-lab-mcp-preview).
 
+### Windows SmartScreen warnings
+
+The v0.5.1 Windows x64 EXE ships unsigned. Windows uses Authenticode to verify the installer's publisher, and Microsoft Defender SmartScreen may warn when the publisher or the downloaded file has limited reputation. See [Microsoft's SmartScreen explanation](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
+
+If SmartScreen shows an unrecognized-app warning for the installer from [CEMP GitHub Releases](https://github.com/berkaycari/civil-engineering-mcp-platform/releases), select **More info**, then **Run anyway** if the option is available and you trust the download.
+
 ## Example: AutoCAD to SAP2000
 
 > “Inspect the framing in `framing.dwg`. Show me what would transfer to SAP2000 and flag any missing inputs. After I approve the model, run the selected load cases and report the displacements.”
