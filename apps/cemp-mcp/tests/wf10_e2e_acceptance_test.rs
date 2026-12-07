@@ -1,3 +1,5 @@
+mod common;
+
 use cemp_adapter_api::{
     evaluate_task_preflight, resume_workflow_with_decisions, BlockerReasonCode, McpProfile,
     TaskPreflightRequest,
@@ -164,6 +166,7 @@ fn seed_structural_dxf(ws: &Path, rel_path: &str, beam_end_x: f64) {
 
 #[tokio::test]
 async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
+    common::configure_test_signing_key();
     let ws = temp_ws("e2e");
     let proj = handle_project_init(&ws, "WF10 Release E2E", Some("SI_M_KN")).unwrap();
     let project_id = proj.project_id;

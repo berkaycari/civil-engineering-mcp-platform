@@ -1,3 +1,5 @@
+mod common;
+
 use cemp_adapter_api::McpProfile;
 use cemp_dxf::{
     apply_dxf_batch, preview_dxf_batch, DrawingDeliverableIntent, DxfBatchApplyRequest,
@@ -136,6 +138,7 @@ fn seed_structural_frame_dxf(ws: &Path, rel_path: &str, beam_end_x: f64) {
 
 #[tokio::test]
 async fn wf09_all_five_recipes_execute_explain_repeat_and_reharvest_on_new_revision() {
+    common::configure_test_signing_key();
     let ws = temp_dir("recipes");
     let proj = handle_project_init(&ws, "WF09 Recipes", Some("SI_M_KN")).unwrap();
     let project_id = proj.project_id;

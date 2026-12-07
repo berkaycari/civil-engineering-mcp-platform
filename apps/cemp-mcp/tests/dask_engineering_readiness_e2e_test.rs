@@ -1185,12 +1185,11 @@ async fn live_sap2000_rigid_offset_and_lumped_mass_scratch() {
     assert_eq!(output["is_mock_data"], false);
 }
 
-#[tokio::test]
-async fn readback_rejects_10mm_inflated_general_section_and_verifies_live_6x6mm_rectangle() {
+#[test]
+fn readback_rejects_10mm_inflated_general_section_and_accepts_6x6mm_rectangle() {
     let (spec, snap) = minimal_readback_fixture();
     verify_sap2000_model_readback_against_spec(&snap, &spec, 1.0e-6).expect("6x6mm rect match");
 
-    // 1. Negative check: if SAP2000 falls back to SetGeneral + 10 mm, readback must fail!
     let mut inflated_snap = snap.clone();
     inflated_snap.frame_sections[0].prop_type = "General".to_string();
     inflated_snap.frame_sections[0].depth_m = None;
@@ -1204,11 +1203,15 @@ async fn readback_rejects_10mm_inflated_general_section_and_verifies_live_6x6mm_
     let dim_err =
         verify_sap2000_model_readback_against_spec(&wrong_dim_snap, &spec, 1.0e-6).unwrap_err();
     assert!(dim_err.contains("depth_m (T3) mismatch"));
+}
 
-    // 2. Live SAP2000 .sdb roundtrip check when SAP2000 is installed
+#[tokio::test]
+#[ignore = "Requires live CSI SAP2000 v26 installation + license on Windows"]
+async fn live_sap2000_verifies_6x6mm_rectangle_readback() {
     if locate_sap2000_worker_exe().is_none() {
         return;
     }
+    let (spec, _) = minimal_readback_fixture();
     configure_test_signing_key();
     let ws = tempfile::tempdir().expect("tempdir rect6");
     let slot = PersistentWorkerSlot::new();

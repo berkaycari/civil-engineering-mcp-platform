@@ -1,3 +1,5 @@
+mod common;
+
 use cemp_adapter_api::McpProfile;
 use cemp_mcp::{
     workflows::sap2000_hardening::{
@@ -21,6 +23,7 @@ fn temp_workspace(tag: &str) -> PathBuf {
 
 #[tokio::test]
 async fn wf04_worker_table_query_preserving_clone_edit_and_second_readback() {
+    common::configure_test_signing_key();
     let ws = temp_workspace("tables_edits");
     let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());
 
@@ -193,6 +196,7 @@ async fn wf04_worker_table_query_preserving_clone_edit_and_second_readback() {
 
 #[tokio::test]
 async fn pr11_mixed_batch_all_preserving_edit_variants_and_mesh_plan_only() {
+    common::configure_test_signing_key();
     let ws = temp_workspace("pr11_mixed_batch");
     let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());
 

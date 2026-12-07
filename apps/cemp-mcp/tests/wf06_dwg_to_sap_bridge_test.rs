@@ -1,3 +1,5 @@
+mod common;
+
 use cemp_adapter_api::McpProfile;
 use cemp_dxf::{
     apply_dxf_batch, preview_dxf_batch, DxfBatchApplyRequest, DxfBatchPreviewRequest,
@@ -139,6 +141,7 @@ fn seed_frame_dxf(ws: &Path, rel_path: &str, beam_end_x: f64) {
 
 #[tokio::test]
 async fn wf06_cad_interpretation_continuity_m11_sap2000_and_rev2_delta() {
+    common::configure_test_signing_key();
     let ws = temp_workspace("cad_sap");
     let proj_res = handle_project_init(&ws, "WF06 Cad To Sap", Some("SI_M_KN")).unwrap();
     let project_id = proj_res.project_id;

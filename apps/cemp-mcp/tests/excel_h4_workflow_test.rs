@@ -1,3 +1,5 @@
+mod common;
+
 use cemp_excel::{
     assess_workbook_preservation, assess_workbook_preservation_with_mode, create_workbook,
     CellValue, PreservationMode, WorkbookSpec, WorksheetSpec,
@@ -42,6 +44,7 @@ fn extract_text(res: &rmcp::model::CallToolResult) -> String {
 
 #[tokio::test]
 async fn h4_excel_preservation_inspect_patch_manifest_and_security_flow() {
+    common::configure_test_signing_key();
     let dir = tempdir().unwrap();
     let ws = dir.path();
 
@@ -340,6 +343,7 @@ wb.save(sys.argv[1])
 
 #[tokio::test]
 async fn pr12_excel_feature_inventory_uncached_guard_and_workbook_authoring_flow() {
+    common::configure_test_signing_key();
     let dir = tempdir().unwrap();
     let ws = dir.path();
     tools::handle_project_init(ws, "PR-12 Excel Author Test", None).unwrap();

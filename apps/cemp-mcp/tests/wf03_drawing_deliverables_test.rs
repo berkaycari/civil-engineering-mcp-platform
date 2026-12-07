@@ -1,3 +1,5 @@
+mod common;
+
 use cemp_dxf::{
     apply_isolated_drawing_revision, execute_checked_drawing_deliverable,
     preview_isolated_drawing_revision, query_dxf_entities, validate_drawing_intent_inputs,
@@ -16,6 +18,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn wf03_foundation_deliverable_validates_missing_inputs_then_drafts_and_verifies_readback() {
+    common::configure_test_signing_key();
     let ws = temp_dir("foundation");
 
     // 1. Missing units/standards/level triggers structured preflight questions

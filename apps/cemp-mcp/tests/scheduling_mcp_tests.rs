@@ -1,6 +1,8 @@
 //! End-to-end MCP protocol, functional, and security integration tests for M7.7
 //! scheduling and Primavera P6 MCP tools (`apps/cemp-mcp`).
 
+mod common;
+
 use cemp_mcp::stdio_transport::{
     CempStdioTransport, MAX_MCP_JSONRPC_DEPTH, MAX_MCP_JSONRPC_LINE_BYTES,
 };
@@ -1750,6 +1752,7 @@ async fn p6_h2_xer_inventory_and_pmxml_audit_with_local_xsd_over_mcp() {
 
 #[tokio::test]
 async fn pr13_mcp_roundtrip_verify_handoff_and_extended_xer_patch_operations() {
+    common::configure_test_signing_key();
     let h = McpHarness::start().await;
     // Activate schedule profile
     let (err_act, _) = h
