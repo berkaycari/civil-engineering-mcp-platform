@@ -40,7 +40,7 @@ CEMP Desktop enables **all profiles** by default. The full CEMP catalog contains
 
 ## Workflow
 
-![The AI agent exchanges MCP calls and application results with CEMP. Its Rust engineering core handles units, geometry, structural models, project data, schedules, and file processing. CEMP Desktop targets Windows, macOS, and Linux.](docs/logo/cemp-workflow.png)
+![A prompt flows through an AI agent to CEMP MCP. CEMP routes calls and results across eight integrations and uses a Rust engineering core. The CEMP Desktop Home preview shows a running local server.](docs/logo/cemp-workflow.png)
 
 ## Platforms
 
@@ -53,8 +53,6 @@ CEMP Desktop and the local MCP server target **Windows**, **macOS**, and **Linux
 | Linux | x64 AppImage and Debian package |
 
 Live AutoCAD, SAP2000, and Excel COM integrations require Windows. The bundled Blender Lab MCP runtime and add-on ship with the Windows x64 installer.
-
-<sub>Platform icons by <a href="https://fontawesome.com/license/free">Font Awesome</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Colors adapted for the diagram.</sub>
 
 ## Install CEMP Desktop
 
@@ -99,3 +97,7 @@ Additional documentation:
 - **Session attribution:** HTTP `/health` and the Desktop **Agents** screen surface connected MCP client sessions and per-client Reload controls.
 
 CEMP automation complements, and never replaces, independent professional engineering review.
+
+## License
+
+CEMP source code is available under the [MIT License](LICENSE).
