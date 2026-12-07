@@ -11,7 +11,9 @@ const stagedRoot = path.join(desktopDir, "src-tauri", "staged");
 const stagedBinDir = path.join(stagedRoot, "bin");
 const stagedWorkersDir = path.join(stagedRoot, "workers");
 
-const isWin = process.platform === "win32";
+const targetTriple = process.env.TAURI_ENV_TARGET_TRIPLE?.trim();
+const isWin = targetTriple ? targetTriple.includes("-windows-") : process.platform === "win32";
+const isX64 = targetTriple ? targetTriple.startsWith("x86_64-") : process.arch === "x64";
 const exeName = isWin ? "cemp-mcp.exe" : "cemp-mcp";
 const stageTargetDir = process.env.CEMP_STAGE_TARGET_DIR
   ? path.resolve(repoRoot, process.env.CEMP_STAGE_TARGET_DIR)
@@ -39,7 +41,7 @@ function copyDirClean(src, dst, filterFn = () => true) {
 }
 
 if (process.env.CEMP_SKIP_STAGE !== "1") {
-  if (isWin && process.arch === "x64") {
+  if (isWin && isX64) {
     console.log("[cemp-desktop] Staging bundled Blender Lab MCP and its add-on...");
     execFileSync(
       process.env.CEMP_BUILD_PYTHON || "python",
@@ -61,11 +63,12 @@ if (process.env.CEMP_SKIP_STAGE !== "1") {
       "cemp-mcp",
       "--target-dir",
       stageTargetDir,
+      ...(targetTriple ? ["--target", targetTriple] : []),
     ],
     { cwd: repoRoot, stdio: "inherit" }
   );
 
-  const builtBin = path.join(stageTargetDir, "release", exeName);
+  const builtBin = path.join(stageTargetDir, targetTriple ?? "", "release", exeName);
   if (!fs.existsSync(builtBin)) {
     throw new Error(`Expected built cemp-mcp binary at ${builtBin}`);
   }

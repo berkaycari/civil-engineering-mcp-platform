@@ -1216,15 +1216,17 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
                 pdf_tmp.write_bytes(b"%PDF-1.4\n%%EOF\n")
                 return subprocess.CompletedProcess(cmd, 0, stdout="OK:1\n", stderr="")
 
+            com_probe = {
+                "excel_com_available": True,
+                "excel_executable": r"C:\Mock\EXCEL.EXE",
+                "powershell_available": True,
+                "reason": None,
+            }
             with (
+                mock.patch("cemp_python_worker.registry.probe_excel_com_backend", return_value=com_probe),
                 mock.patch(
                     "cemp_python_worker.excel.probe_excel_com_backend",
-                    return_value={
-                        "excel_com_available": True,
-                        "excel_executable": "C:\\Mock\\EXCEL.EXE",
-                        "powershell_available": True,
-                        "reason": None,
-                    },
+                    return_value=com_probe,
                 ),
                 mock.patch("cemp_python_worker.excel.shutil.which", return_value="powershell.exe"),
                 mock.patch("cemp_python_worker.excel.subprocess.run", side_effect=fake_run),
