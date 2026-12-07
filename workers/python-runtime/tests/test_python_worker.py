@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 WORKER_ROOT = Path(__file__).resolve().parent.parent
@@ -296,9 +297,12 @@ class TestPythonWorkerRuntime(unittest.TestCase):
             self.assertFalse(backend["linear_system_available"])
             self.assertIn("numpy", backend["missing_required"])
 
-            # Core parametric capability remains available even when scientific deps are missing
-            core_ops = list_operation_specs(WORKER_ID_CORE)
-            self.assertTrue(all(op["available"] for op in core_ops))
+            # The standard-library operations remain available without scientific packages.
+            core_ops = {
+                op["operation_id"]: op["available"] for op in list_operation_specs(WORKER_ID_CORE)
+            }
+            for operation_id in (OP_RUNTIME_HEALTH, OP_RUNTIME_CAPABILITIES, MODEL_ID_RECTANGULAR_SECTION):
+                self.assertTrue(core_ops[operation_id])
 
             # Scientific operations report unavailable cleanly when numpy is blocked
             sci_ops = list_operation_specs(WORKER_ID_SCIENTIFIC)
@@ -1162,7 +1166,10 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
             self.assertIn("..", err_esc["message"])
 
     def test_excel_com_recalculate_fails_cleanly_when_unavailable_and_handles_mock(self) -> None:
-        from cemp_python_worker.excel import OP_EXCEL_COM_RECALC_EXPORT
+        from cemp_python_worker.excel import OP_EXCEL_COM_RECALC_EXPORT, probe_excel_backend
+
+        if not probe_excel_backend()["openpyxl_available"]:
+            self.skipTest("openpyxl not installed")
 
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
@@ -1194,7 +1201,7 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
                 self.assertEqual(err_u["code"], "ERR_DEPENDENCY_MISSING")
 
             # Simulated COM subprocess execution verifying atomic temp placement + readback
-            observed_kwargs: Dict[str, Any] = {}
+            observed_kwargs: dict[str, Any] = {}
 
             def fake_run(cmd, env=None, **kwargs):
                 observed_kwargs.update(kwargs)

@@ -1093,7 +1093,7 @@ def author_workbook(payload: Any) -> Tuple[Dict[str, Any], List[Dict[str, Any]],
 
     import openpyxl
     from openpyxl.chart import BarChart, LineChart, Reference, ScatterChart
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
     from openpyxl.workbook.defined_name import DefinedName
     from openpyxl.worksheet.table import Table, TableStyleInfo

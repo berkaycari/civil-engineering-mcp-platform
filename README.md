@@ -40,11 +40,25 @@ CEMP Desktop enables **all profiles** by default. The full CEMP catalog contains
 
 ## Workflow
 
-![The AI agent sends MCP calls to CEMP and receives results from its connected applications. The Rust engineering core inside CEMP handles units, geometry, structural models, project data, scheduling, and file processing.](docs/logo/cemp-workflow.png)
+![The AI agent exchanges MCP calls and application results with CEMP. Its Rust engineering core handles units, geometry, structural models, project data, schedules, and file processing. CEMP Desktop targets Windows, macOS, and Linux.](docs/logo/cemp-workflow.png)
+
+## Platforms
+
+CEMP Desktop and the local MCP server target **Windows**, **macOS**, and **Linux**. The Rust core provides DXF, XLSX, and schedule file workflows across these platforms. Integration availability depends on the host application and runtime.
+
+| Platform | Desktop release targets |
+| --- | --- |
+| Windows | x64 NSIS (.exe) and MSI |
+| macOS | Apple Silicon and Intel DMG |
+| Linux | x64 AppImage and Debian package |
+
+Live AutoCAD, SAP2000, and Excel COM integrations require Windows. The bundled Blender Lab MCP runtime and add-on ship with the Windows x64 installer.
+
+<sub>Platform icons by <a href="https://fontawesome.com/license/free">Font Awesome</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Colors adapted for the diagram.</sub>
 
 ## Install CEMP Desktop
 
-1. Open [GitHub Releases](https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest) and download the Windows x64 file ending in `x64-setup.exe` from **Assets**.
+1. Open [GitHub Releases](https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest) and check **Assets** for your platform's installer. When both Windows installers are listed, use the x64 file ending in `x64-setup.exe` for a standard installation.
 2. Install and open **Civil Engineering MCP Platform**. In **Settings**, choose a workspace and enable the profiles for your applications.
 3. On **Home**, click **Start**. In **Agents**, connect your MCP client. You can now send requests to that agent while CEMP Desktop manages the local server.
 
