@@ -318,6 +318,10 @@ fn build_rs_balsa_tower_spec() -> cemp_structural::Sap2000ModelBuildSpec {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn sap8_profile_10_tool_parity_and_failure_recovery_ledger() {
     configure_test_signing_key();
 
@@ -600,6 +604,10 @@ async fn sap8_live_windows_response_spectrum_cqc_and_group_scaling() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn sap_reset_lifecycle_auth_shutdown_propagation_and_unresolved_restart_guard() {
     use cemp_adapter_api::{PermissionContext, PermissionScope, ToolRiskClass, WorkerAuditLog};
     use cemp_mcp::workers::registry::WorkerRegistry;
@@ -938,6 +946,10 @@ async fn sap_reset_lifecycle_auth_shutdown_propagation_and_unresolved_restart_gu
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn sap_include_element_forces_default_and_omission_and_binding_checks() {
     let ws = tempfile::tempdir().expect("tempdir element forces");
     let proj = cemp_project::Project::new("SAP-FORCES", cemp_project::UnitSystemPreset::SiMKn);

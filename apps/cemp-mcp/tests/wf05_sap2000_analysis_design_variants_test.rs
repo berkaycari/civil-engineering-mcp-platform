@@ -18,6 +18,10 @@ fn temp_workspace(tag: &str) -> PathBuf {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn wf05_worker_steel_concrete_design_and_isolated_variants_preserve_baseline() {
     let ws = temp_workspace("design_variants");
     let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());

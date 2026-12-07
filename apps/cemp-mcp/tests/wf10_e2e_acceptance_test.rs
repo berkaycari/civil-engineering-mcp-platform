@@ -165,11 +165,8 @@ fn seed_structural_dxf(ws: &Path, rel_path: &str, beam_end_x: f64) {
 }
 
 #[tokio::test]
-async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
-    common::configure_test_signing_key();
-    let ws = temp_ws("e2e");
-    let proj = handle_project_init(&ws, "WF10 Release E2E", Some("SI_M_KN")).unwrap();
-    let project_id = proj.project_id;
+async fn wf10_release_stdio_http_and_catalog() {
+    let ws = temp_ws("transport");
     let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());
 
     // Gate A: Catalog lock stays at exact 117 tools across full profile
@@ -301,10 +298,16 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
 
     let _ = shutdown_tx.send(true);
     let _ = server_task.await;
+    let _ = fs::remove_dir_all(&ws);
+}
 
-    // -----------------------------------------------------------------------
-    // All 8 User Acceptance Scenarios (Roadmap Section 4)
-    // -----------------------------------------------------------------------
+#[tokio::test]
+async fn wf10_release_user_scenarios() {
+    common::configure_test_signing_key();
+    let ws = temp_ws("scenarios");
+    let proj = handle_project_init(&ws, "WF10 Release E2E", Some("SI_M_KN")).unwrap();
+    let project_id = proj.project_id;
+    let server = CempServer::with_profiles(ws.clone(), McpProfile::all_set());
 
     // Scenario 1: Read existing DWG/DXF, reconcile column/entity counts & report missing XREF
     let cov_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -419,29 +422,30 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
     assert!(iso_apply.source_preserved_unchanged);
     assert!(iso_apply.untouched_entities_preserved);
 
-    // Scenario 4: Existing SAP2000 model table query & preserving clone edit via worker IPC
-    let src_rel = "models/scn4_base.sdb";
-    let dst_rel = "models/scn4_edit.sdb";
-    fs::create_dir_all(ws.join("models")).unwrap();
-    fs::write(ws.join(src_rel), b"; WF10 SAP2000 baseline\n").unwrap();
-    let base_sha = format!("{:x}", Sha256::digest(fs::read(ws.join(src_rel)).unwrap()));
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        // Scenario 4: Existing SAP2000 model table query & preserving clone edit via worker IPC
+        let src_rel = "models/scn4_base.sdb";
+        let dst_rel = "models/scn4_edit.sdb";
+        fs::create_dir_all(ws.join("models")).unwrap();
+        fs::write(ws.join(src_rel), b"; WF10 SAP2000 baseline\n").unwrap();
+        let base_sha = format!("{:x}", Sha256::digest(fs::read(ws.join(src_rel)).unwrap()));
 
-    let snap: cemp_structural::Sap2000SemanticSnapshot = serde_json::from_value(json!({
-        "project_id": project_id,
-        "revision_id": "R01",
-        "source_sha256": base_sha,
-        "unit_preset": "kn_meter_c",
-        "joint_coords": { "J1": [0.0, 0.0, 0.0] },
-        "frame_assignments": { "C1": "C40X40" },
-        "area_assignments": {},
-        "load_assignments": {},
-        "table_revisions": {},
-        "mesh_signature": "mesh-r1",
-        "unmanaged_attributes": {},
-        "existing_result_cases": ["DEAD"]
-    }))
-    .unwrap();
-    let edit_plan: cemp_structural::Sap2000PreservingEditPlan = serde_json::from_value(json!({
+        let snap: cemp_structural::Sap2000SemanticSnapshot = serde_json::from_value(json!({
+            "project_id": project_id,
+            "revision_id": "R01",
+            "source_sha256": base_sha,
+            "unit_preset": "kn_meter_c",
+            "joint_coords": { "J1": [0.0, 0.0, 0.0] },
+            "frame_assignments": { "C1": "C40X40" },
+            "area_assignments": {},
+            "load_assignments": {},
+            "table_revisions": {},
+            "mesh_signature": "mesh-r1",
+            "unmanaged_attributes": {},
+            "existing_result_cases": ["DEAD"]
+        }))
+        .unwrap();
+        let edit_plan: cemp_structural::Sap2000PreservingEditPlan = serde_json::from_value(json!({
         "plan_id": "wf10-edit-1",
         "source_model_file": src_rel,
         "source_revision_id": "R01",
@@ -450,114 +454,116 @@ async fn wf10_release_v0_4_0_stdio_http_catalog_and_all_8_user_scenarios() {
         "operations": [{ "op": "reassign_frame_section", "frame_name": "C1", "new_section": "C50X50" }]
     }))
     .unwrap();
-    let scn4 = execute_existing_sdb_table_update_recipe(
-        &ws,
-        &server.sap2000_runtime,
-        src_rel,
-        dst_rel,
-        "Frame Section Assignments",
-        &snap,
-        &edit_plan,
-        true,
-        true,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(scn4.status, "completed");
-
-    // Scenario 5: DWG-to-SAP2000 M11 bridge with approved inputs & continuity checks
-    seed_structural_dxf(&ws, "cad/scn5_frame.dxf", 6.0);
-    let inputs = CadEngineeringInputs {
-        unit_override: Some("m".to_string()),
-        stories: vec![M11StorySpec {
-            story_level: 1,
-            elevation_base_m: 0.0,
-            elevation_top_m: 3.2,
-        }],
-        default_column_width_m: Some(0.4),
-        default_column_depth_m: Some(0.4),
-        default_beam_width_m: Some(0.3),
-        default_beam_depth_m: Some(0.5),
-        default_wall_thickness_m: Some(0.25),
-        material_grade: Some("C30".to_string()),
-        support_restraint_mode: Some("fixed".to_string()),
-        gravity_load_kn_m: Some(15.0),
-    };
-    let scn5 = execute_dwg_to_sap_building_frame_recipe(
-        &ws,
-        &server.sap2000_runtime,
-        &project_id,
-        "cad/scn5_frame.dxf",
-        "models/scn5_frame.sdb",
-        &CadLayerMappingRules::default(),
-        &inputs,
-        true,
-        true,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(scn5.status, "completed");
-
-    // Scenario 6: Isolated parametric comparison preserving baseline
-    let var_params: Sap2000ParametricCompareParams = serde_json::from_value(json!({
-        "approved": true,
-        "allow_mock_host": true,
-        "worker_variant_run": {
-            "baseline_model_file": src_rel,
-            "unit_preset": "kn_meter_c",
-            "variants": [
-                {
-                    "variant_id": "VAR-C50",
-                    "target_model_file": "models/scn6_c50.sdb",
-                    "edits": [{
-                        "table_key": "Frame Section Assignments",
-                        "object_name": "C1",
-                        "field_key": "AnalSect",
-                        "new_value": "C50X50"
-                    }],
-                    "cases_to_run": ["DEAD"]
-                },
-                {
-                    "variant_id": "VAR-C60",
-                    "target_model_file": "models/scn6_c60.sdb",
-                    "edits": [{
-                        "table_key": "Frame Section Assignments",
-                        "object_name": "C1",
-                        "field_key": "AnalSect",
-                        "new_value": "C60X60"
-                    }],
-                    "cases_to_run": ["DEAD"]
-                }
-            ]
-        }
-    }))
-    .unwrap();
-    let scn6 =
-        handle_sap2000_parametric_compare_with_slot(&ws, &server.sap2000_runtime, &var_params)
-            .await
-            .unwrap();
-    assert_eq!(
-        scn6["worker_variant_result"]["baseline_preserved_unchanged"],
-        true
-    );
-
-    // Scenario 7: Steel & concrete design check runs via worker IPC
-    let design_params: Sap2000NativeDesignParams = serde_json::from_value(json!({
-        "model_file": src_rel,
-        "design_kind": "steel",
-        "code_name": "AISC 360-16",
-        "combo_names": ["1.2D+1.6L"],
-        "model_sha256": base_sha,
-        "approved": true,
-        "allow_mock_host": true
-    }))
-    .unwrap();
-    let scn7 = handle_sap2000_native_design_with_slot(&ws, &server.sap2000_runtime, &design_params)
+        let scn4 = execute_existing_sdb_table_update_recipe(
+            &ws,
+            &server.sap2000_runtime,
+            src_rel,
+            dst_rel,
+            "Frame Section Assignments",
+            &snap,
+            &edit_plan,
+            true,
+            true,
+            None,
+        )
         .await
         .unwrap();
-    assert_eq!(scn7["worker_design_result"]["governing_member"], "B1");
+        assert_eq!(scn4.status, "completed");
+
+        // Scenario 5: DWG-to-SAP2000 M11 bridge with approved inputs & continuity checks
+        seed_structural_dxf(&ws, "cad/scn5_frame.dxf", 6.0);
+        let inputs = CadEngineeringInputs {
+            unit_override: Some("m".to_string()),
+            stories: vec![M11StorySpec {
+                story_level: 1,
+                elevation_base_m: 0.0,
+                elevation_top_m: 3.2,
+            }],
+            default_column_width_m: Some(0.4),
+            default_column_depth_m: Some(0.4),
+            default_beam_width_m: Some(0.3),
+            default_beam_depth_m: Some(0.5),
+            default_wall_thickness_m: Some(0.25),
+            material_grade: Some("C30".to_string()),
+            support_restraint_mode: Some("fixed".to_string()),
+            gravity_load_kn_m: Some(15.0),
+        };
+        let scn5 = execute_dwg_to_sap_building_frame_recipe(
+            &ws,
+            &server.sap2000_runtime,
+            &project_id,
+            "cad/scn5_frame.dxf",
+            "models/scn5_frame.sdb",
+            &CadLayerMappingRules::default(),
+            &inputs,
+            true,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(scn5.status, "completed");
+
+        // Scenario 6: Isolated parametric comparison preserving baseline
+        let var_params: Sap2000ParametricCompareParams = serde_json::from_value(json!({
+            "approved": true,
+            "allow_mock_host": true,
+            "worker_variant_run": {
+                "baseline_model_file": src_rel,
+                "unit_preset": "kn_meter_c",
+                "variants": [
+                    {
+                        "variant_id": "VAR-C50",
+                        "target_model_file": "models/scn6_c50.sdb",
+                        "edits": [{
+                            "table_key": "Frame Section Assignments",
+                            "object_name": "C1",
+                            "field_key": "AnalSect",
+                            "new_value": "C50X50"
+                        }],
+                        "cases_to_run": ["DEAD"]
+                    },
+                    {
+                        "variant_id": "VAR-C60",
+                        "target_model_file": "models/scn6_c60.sdb",
+                        "edits": [{
+                            "table_key": "Frame Section Assignments",
+                            "object_name": "C1",
+                            "field_key": "AnalSect",
+                            "new_value": "C60X60"
+                        }],
+                        "cases_to_run": ["DEAD"]
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        let scn6 =
+            handle_sap2000_parametric_compare_with_slot(&ws, &server.sap2000_runtime, &var_params)
+                .await
+                .unwrap();
+        assert_eq!(
+            scn6["worker_variant_result"]["baseline_preserved_unchanged"],
+            true
+        );
+
+        // Scenario 7: Steel & concrete design check runs via worker IPC
+        let design_params: Sap2000NativeDesignParams = serde_json::from_value(json!({
+            "model_file": src_rel,
+            "design_kind": "steel",
+            "code_name": "AISC 360-16",
+            "combo_names": ["1.2D+1.6L"],
+            "model_sha256": base_sha,
+            "approved": true,
+            "allow_mock_host": true
+        }))
+        .unwrap();
+        let scn7 =
+            handle_sap2000_native_design_with_slot(&ws, &server.sap2000_runtime, &design_params)
+                .await
+                .unwrap();
+        assert_eq!(scn7["worker_design_result"]["governing_member"], "B1");
+    }
 
     // Scenario 8: Partial scope + actionable blocker reporting + resume completion
     let req = TaskPreflightRequest {

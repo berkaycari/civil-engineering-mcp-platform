@@ -514,7 +514,7 @@ async fn streamable_http_two_clients_session_local_profiles_and_structured_outpu
         "cemp_project_init"
     );
 
-    // 5. Shared worker supervision slot check (call cemp_sap2000_health in mock mode -> populates shared_sap_slot!)
+    // 5. Exercise worker supervision on Windows and the unavailable worker response elsewhere.
     let call_sap = parse_sse_first_json(
         &client_a
             .post(&endpoint)
@@ -538,11 +538,27 @@ async fn streamable_http_two_clients_session_local_profiles_and_structured_outpu
             .await
             .unwrap(),
     );
-    assert_eq!(call_sap["result"]["isError"], false);
-    assert!(
-        shared_sap_slot.inspect(|rt| rt.is_some()).await,
-        "shared worker supervision slot must be populated across HTTP sessions"
-    );
+    let sap_result = &call_sap["result"];
+    let has_sap_runtime = shared_sap_slot.inspect(|runtime| runtime.is_some()).await;
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        assert_eq!(sap_result["isError"], false, "SAP2000 health: {sap_result}");
+        assert!(
+            has_sap_runtime,
+            "shared SAP2000 worker slot must be populated"
+        );
+    } else {
+        assert_eq!(sap_result["isError"], true, "SAP2000 health: {sap_result}");
+        assert!(
+            sap_result["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("SAP2000 worker binary not found")),
+            "expected an unavailable SAP2000 worker: {sap_result}"
+        );
+        assert!(
+            !has_sap_runtime,
+            "unavailable worker must leave the slot empty"
+        );
+    }
 
     // 6. Client B calls cemp_system_info twice -> /health aggregates session tool call counts
     for req_id in [16, 17] {

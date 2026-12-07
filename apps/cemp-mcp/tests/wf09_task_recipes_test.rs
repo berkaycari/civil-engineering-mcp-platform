@@ -289,59 +289,52 @@ async fn wf09_all_five_recipes_execute_explain_repeat_and_reharvest_on_new_revis
     .expect("paused frame recipe");
     assert_eq!(paused_frame.status, "partial_needs_input");
 
-    let built_frame = execute_dwg_to_sap_building_frame_recipe(
-        &ws,
-        &server.sap2000_runtime,
-        &project_id,
-        "cad/frame_r1.dxf",
-        "models/frame.sdb",
-        &CadLayerMappingRules::default(),
-        &cmp_inputs,
-        true,
-        true,
-        None,
-    )
-    .await
-    .expect("dwg_to_sap_building_frame completed");
-    assert_eq!(built_frame.status, "completed");
-    assert_eq!(built_frame.payload["sap2000_build"]["status"], "APPLIED");
-    assert!(
-        !built_frame.handover.artifacts_produced[0].verified_on_reopen,
-        "Mock DWG-to-SAP run must NOT report verified_on_reopen=true"
-    );
-    assert!(ws.join("m11/extended_model.json").exists());
-    assert!(
-        cmp.handover
-            .broken_links
-            .iter()
-            .any(|l| l == "sap2000_analysis_results"),
-        "Revision 2 geometry change must invalidate downstream SAP2000 analysis results"
-    );
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        let built_frame = execute_dwg_to_sap_building_frame_recipe(
+            &ws,
+            &server.sap2000_runtime,
+            &project_id,
+            "cad/frame_r1.dxf",
+            "models/frame.sdb",
+            &CadLayerMappingRules::default(),
+            &cmp_inputs,
+            true,
+            true,
+            None,
+        )
+        .await
+        .expect("dwg_to_sap_building_frame completed");
+        assert_eq!(built_frame.status, "completed");
+        assert_eq!(built_frame.payload["sap2000_build"]["status"], "APPLIED");
+        assert!(
+            !built_frame.handover.artifacts_produced[0].verified_on_reopen,
+            "Mock DWG-to-SAP run must NOT report verified_on_reopen=true"
+        );
+        assert!(ws.join("m11/extended_model.json").exists());
+        // 5. Recipe: existing_sdb_table_update against baseline.sdb
+        let src_rel = "models/baseline.sdb";
+        let dst_rel = "models/frame_updated.sdb";
+        fs::create_dir_all(ws.join("models")).unwrap();
+        fs::write(ws.join(src_rel), b"; SAP2000 WF-09 baseline\n").unwrap();
+        let src_sha = format!("{:x}", Sha256::digest(fs::read(ws.join(src_rel)).unwrap()));
 
-    // 5. Recipe: existing_sdb_table_update against baseline.sdb
-    let src_rel = "models/baseline.sdb";
-    let dst_rel = "models/frame_updated.sdb";
-    fs::create_dir_all(ws.join("models")).unwrap();
-    fs::write(ws.join(src_rel), b"; SAP2000 WF-09 baseline\n").unwrap();
-    let src_sha = format!("{:x}", Sha256::digest(fs::read(ws.join(src_rel)).unwrap()));
+        let snapshot: cemp_structural::Sap2000SemanticSnapshot = serde_json::from_value(json!({
+            "project_id": project_id,
+            "revision_id": "R01",
+            "source_sha256": src_sha,
+            "unit_preset": "kn_meter_c",
+            "joint_coords": { "J1": [0.0, 0.0, 0.0] },
+            "frame_assignments": { "C1": "C40X40" },
+            "area_assignments": {},
+            "load_assignments": {},
+            "table_revisions": {},
+            "mesh_signature": "mesh-r1",
+            "unmanaged_attributes": { "TENDON_1": "PT-Profile" },
+            "existing_result_cases": ["DEAD"]
+        }))
+        .unwrap();
 
-    let snapshot: cemp_structural::Sap2000SemanticSnapshot = serde_json::from_value(json!({
-        "project_id": project_id,
-        "revision_id": "R01",
-        "source_sha256": src_sha,
-        "unit_preset": "kn_meter_c",
-        "joint_coords": { "J1": [0.0, 0.0, 0.0] },
-        "frame_assignments": { "C1": "C40X40" },
-        "area_assignments": {},
-        "load_assignments": {},
-        "table_revisions": {},
-        "mesh_signature": "mesh-r1",
-        "unmanaged_attributes": { "TENDON_1": "PT-Profile" },
-        "existing_result_cases": ["DEAD"]
-    }))
-    .unwrap();
-
-    let plan: cemp_structural::Sap2000PreservingEditPlan = serde_json::from_value(json!({
+        let plan: cemp_structural::Sap2000PreservingEditPlan = serde_json::from_value(json!({
         "plan_id": "wf09-edit-1",
         "source_model_file": src_rel,
         "source_revision_id": "R01",
@@ -351,22 +344,31 @@ async fn wf09_all_five_recipes_execute_explain_repeat_and_reharvest_on_new_revis
     }))
     .unwrap();
 
-    let sdb_upd = execute_existing_sdb_table_update_recipe(
-        &ws,
-        &server.sap2000_runtime,
-        src_rel,
-        dst_rel,
-        "Frame Section Assignments",
-        &snapshot,
-        &plan,
-        true,
-        true,
-        None,
-    )
-    .await
-    .expect("existing_sdb_table_update completed");
-    assert_eq!(sdb_upd.status, "completed");
-    assert!(ws.join(dst_rel).exists());
+        let sdb_upd = execute_existing_sdb_table_update_recipe(
+            &ws,
+            &server.sap2000_runtime,
+            src_rel,
+            dst_rel,
+            "Frame Section Assignments",
+            &snapshot,
+            &plan,
+            true,
+            true,
+            None,
+        )
+        .await
+        .expect("existing_sdb_table_update completed");
+        assert_eq!(sdb_upd.status, "completed");
+        assert!(ws.join(dst_rel).exists());
+    }
+
+    assert!(
+        cmp.handover
+            .broken_links
+            .iter()
+            .any(|l| l == "sap2000_analysis_results"),
+        "Revision 2 geometry change must invalidate downstream SAP2000 analysis results"
+    );
 
     let _ = fs::remove_dir_all(&ws);
 }

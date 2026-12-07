@@ -22,6 +22,10 @@ fn temp_workspace(tag: &str) -> PathBuf {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn wf04_worker_table_query_preserving_clone_edit_and_second_readback() {
     common::configure_test_signing_key();
     let ws = temp_workspace("tables_edits");
@@ -195,6 +199,10 @@ async fn wf04_worker_table_query_preserving_clone_edit_and_second_readback() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn pr11_mixed_batch_all_preserving_edit_variants_and_mesh_plan_only() {
     common::configure_test_signing_key();
     let ws = temp_workspace("pr11_mixed_batch");

@@ -197,30 +197,32 @@ async fn wf06_cad_interpretation_continuity_m11_sap2000_and_rev2_delta() {
     assert!(draft1.continuity_issues.is_empty());
     assert_eq!(draft1.candidates.len(), 3);
 
-    let bridge_res = materialize_cad_to_sap2000_via_m11(
-        &ws,
-        &server.sap2000_runtime,
-        &project_id,
-        &draft1,
-        &inputs,
-        "models/wf06_frame.sdb",
-        true,
-    )
-    .await
-    .expect("CAD to M11 to SAP2000 bridge");
-    assert_eq!(bridge_res["sap2000_build"]["status"], "APPLIED");
-    assert!(
-        bridge_res["sap2000_build"]["joints_written"]
-            .as_u64()
-            .unwrap()
-            >= 4
-    );
-    assert!(
-        bridge_res["sap2000_build"]["frames_written"]
-            .as_u64()
-            .unwrap()
-            >= 3
-    );
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        let bridge_res = materialize_cad_to_sap2000_via_m11(
+            &ws,
+            &server.sap2000_runtime,
+            &project_id,
+            &draft1,
+            &inputs,
+            "models/wf06_frame.sdb",
+            true,
+        )
+        .await
+        .expect("CAD to M11 to SAP2000 bridge");
+        assert_eq!(bridge_res["sap2000_build"]["status"], "APPLIED");
+        assert!(
+            bridge_res["sap2000_build"]["joints_written"]
+                .as_u64()
+                .unwrap()
+                >= 4
+        );
+        assert!(
+            bridge_res["sap2000_build"]["frames_written"]
+                .as_u64()
+                .unwrap()
+                >= 3
+        );
+    }
 
     // 3. Revision 2 changes beam length (creating both delta and a continuity warning)
     let rev2_rel = "cad/frame_rev2.dxf";

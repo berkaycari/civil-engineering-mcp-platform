@@ -238,6 +238,10 @@ fn build_portal_m63_extended_model(top_z_m: f64) -> ExtendedStructuralModel {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(all(windows, target_arch = "x86_64")),
+    ignore = "Requires the Windows x64 SAP2000 worker"
+)]
 async fn sap7_preview_requires_approval_and_rejects_tamper_and_nonce_replay() {
     configure_test_signing_key();
     let ws = tempfile::tempdir().expect("tempdir sap7 offline");
