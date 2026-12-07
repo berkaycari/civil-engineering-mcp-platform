@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "../App";
+import { IntegrationStrip } from "../components/IntegrationStrip";
+import { getTranslations } from "../i18n/translations";
 import type { CempBackendApi } from "../services/tauriApi";
 import type {
   AgentClientInfo,
@@ -412,7 +414,7 @@ describe("CEMP Desktop Stitch UI", () => {
         { ...host, id: "rfem", name: "Dlubal RFEM 6" },
         { ...host, id: "sap2000", name: "CSI SAP2000" },
         { ...host, id: "primavera", name: "Oracle Primavera P6" },
-        { ...host, id: "blender", name: "Blender", installed_on_machine: false },
+        { ...host, id: "blender", name: "Blender", installed_on_machine: false, worker_available: true },
         { ...engine, id: "structural_dask", name: "Structural Verification & DASK" },
       ],
     });
@@ -421,11 +423,14 @@ describe("CEMP Desktop Stitch UI", () => {
       render(<App api={api} />);
       await act(async () => vi.advanceTimersByTimeAsync(2399));
       const group = screen.getByRole("group", { name: "Integrations" });
-      expect(within(group).getByRole("list")).toHaveClass("integration-grid");
+      const scanningList = within(group).getByRole("list");
+      expect(scanningList).toHaveAttribute("aria-busy", "true");
+      expect(group.querySelector(".integration-copy")).toHaveAttribute("aria-hidden", "true");
       expect(within(group).getByRole("status")).toHaveTextContent("Scanning integrations…");
-      expect(within(group).getByText("AutoCAD")).toBeVisible();
-      expect(within(group).getByText("AutoCAD").closest("li")).toHaveAttribute("title", "Scanning integrations…");
-      expect(within(group).getByText("Blender")).toBeVisible();
+      expect(within(scanningList).getByText("AutoCAD")).toBeVisible();
+      expect(within(scanningList).getByText("AutoCAD").closest("li")).toHaveAttribute("title", "Scanning integrations…");
+      expect(within(scanningList).getByText("Blender")).toBeVisible();
+      expect(scanningList.querySelector(".lucide-check")).not.toBeInTheDocument();
       expect(within(group).queryByText(/DASK/)).not.toBeInTheDocument();
       expect(screen.queryByTitle(/Autodesk AutoCAD: Installation detected/)).not.toBeInTheDocument();
 
@@ -438,9 +443,47 @@ describe("CEMP Desktop Stitch UI", () => {
       const missing = within(visibleList).getByTitle(/Microsoft Excel: Installation not detected/);
       expect(found).toHaveAttribute("title", expect.stringContaining("Connect=NOT_CONNECTED"));
       expect(missing).toHaveAttribute("title", expect.stringContaining("Install=NOT_INSTALLED"));
-      expect(visibleList.querySelector("svg")).not.toBeInTheDocument();
+      expect(found.querySelector(".lucide-check")).toBeInTheDocument();
+      expect(missing.querySelector("svg")).not.toBeInTheDocument();
+      expect(within(visibleList).getByText("Blender").closest("li")?.querySelector(".lucide-check")).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("lets the user drag the integration row when reduced motion is enabled", () => {
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const matchMedia = vi.spyOn(window, "matchMedia").mockReturnValue({ ...preference, matches: true });
+    try {
+      render(<IntegrationStrip integrations={null} t={getTranslations("en")} />);
+      const strip = screen.getByRole("group", { name: "Integrations" });
+      const setPointerCapture = vi.fn();
+      Object.defineProperties(strip, {
+        clientWidth: { value: 320 },
+        scrollWidth: { value: 600 },
+        setPointerCapture: { value: setPointerCapture },
+      });
+      const dragEvent = (type: string, clientX: number) => Object.assign(
+        new MouseEvent(type, { bubbles: true, clientX }),
+        { pointerId: 1, pointerType: "mouse" }
+      );
+
+      fireEvent(strip, dragEvent("pointerdown", 160));
+      expect(setPointerCapture).toHaveBeenCalledWith(1);
+      fireEvent(strip, dragEvent("pointermove", 80));
+      expect(strip.scrollLeft).toBe(80);
+      fireEvent(strip, dragEvent("pointermove", 130));
+      expect(strip.scrollLeft).toBe(30);
+      fireEvent(strip, dragEvent("lostpointercapture", 130));
+      fireEvent(strip, dragEvent("pointermove", 100));
+      expect(strip.scrollLeft).toBe(30);
+
+      matchMedia.mockReturnValue({ ...preference, matches: false });
+      fireEvent(strip, dragEvent("pointerdown", 160));
+      fireEvent(strip, dragEvent("pointermove", 80));
+      expect(strip.scrollLeft).toBe(30);
+    } finally {
+      matchMedia.mockRestore();
     }
   });
 

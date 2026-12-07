@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useRef } from "react";
+import { Check } from "lucide-react";
 import autocadLogo from "../../../../docs/logo/apps/autocad.png";
 import blenderLogo from "../../../../docs/logo/apps/blender.png";
 import dxfLogo from "../../../../docs/logo/apps/dxf.png";
@@ -39,6 +40,7 @@ function integrationDetails(item: IntegrationInventoryItem, host: boolean, t: Tr
 }
 
 export const IntegrationStrip: React.FC<IntegrationStripProps> = ({ integrations, t }) => {
+  const stripDrag = useRef<{ pointerId: number; startX: number; startScroll: number } | null>(null);
   const byId = new Map(Array.isArray(integrations) ? integrations.map(item => [item.id, item]) : []);
   const apps = Array.isArray(integrations)
     ? APPLICATIONS.filter(app => byId.has(app.id))
@@ -50,7 +52,26 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({ integrations
       : !apps.length ? t.home.noIntegrationResults : null;
 
   return (
-    <div role="group" aria-label={t.home.integrationsLabel}>
+    <div
+      className="integration-strip"
+      role="group"
+      aria-label={t.home.integrationsLabel}
+      tabIndex={apps.length ? 0 : undefined}
+      onPointerDown={event => {
+        const strip = event.currentTarget;
+        if (event.pointerType !== "mouse" || event.button !== 0 || strip.scrollWidth <= strip.clientWidth) return;
+        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        stripDrag.current = { pointerId: event.pointerId, startX: event.clientX, startScroll: strip.scrollLeft };
+        strip.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const drag = stripDrag.current;
+        if (drag?.pointerId === event.pointerId) {
+          event.currentTarget.scrollLeft = drag.startScroll + drag.startX - event.clientX;
+        }
+      }}
+      onLostPointerCapture={() => { stripDrag.current = null; }}
+    >
       {scanMessage && (
         <div
           role="status"
@@ -60,23 +81,30 @@ export const IntegrationStrip: React.FC<IntegrationStripProps> = ({ integrations
         </div>
       )}
       {!!apps.length && (
-        <ul className="integration-grid" aria-busy={integrations === null}>
-          {apps.map(({ id, label, logo, host }) => {
-            const item = byId.get(id);
-            const details = item ? integrationDetails(item, host, t) : null;
-            return (
-              <li
-                key={id}
-                className="integration-card"
-                title={details ?? scanMessage ?? undefined}
-              >
-                <img src={logo} alt="" className="h-3.5 w-3.5 shrink-0 object-contain" />
-                <span>{label}</span>
-                {details && <span className="sr-only"> {details}</span>}
-              </li>
-            );
-          })}
-        </ul>
+        <div className="integration-track">
+          {[false, true].map(copy => (
+            <ul
+              key={copy ? "copy" : "primary"}
+              className={copy ? "integration-list integration-copy" : "integration-list"}
+              aria-hidden={copy || undefined}
+              aria-busy={copy ? undefined : integrations === null}
+            >
+              {apps.map(({ id, label, logo, host }) => {
+                const item = byId.get(id);
+                const details = item ? integrationDetails(item, host, t) : null;
+                const detected = item?.installed_on_machine || (id === "blender" && item?.worker_available);
+                return (
+                  <li key={id} className="integration-card" title={details ?? scanMessage ?? undefined}>
+                    <img src={logo} alt="" draggable={false} className="h-3.5 w-3.5 shrink-0 object-contain" />
+                    <span>{label}</span>
+                    {detected && <Check className="ml-auto h-3 w-3 shrink-0 text-[var(--tertiary)]" aria-hidden="true" />}
+                    {details && !copy && <span className="sr-only"> {details}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          ))}
+        </div>
       )}
     </div>
   );
