@@ -125,17 +125,3 @@ body,
   font-weight: 600;
   white-space: nowrap;
 }
-
-.integration-scan-dot {
-  flex: none;
-  width: 0.375rem;
-  height: 0.375rem;
-  border-radius: 50%;
-  background: var(--primary);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .integration-scan-dot {
-    animation: pulse-soft 1.25s ease-in-out infinite;
-  }
-}

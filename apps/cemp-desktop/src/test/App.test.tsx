@@ -424,6 +424,7 @@ describe("CEMP Desktop Stitch UI", () => {
       expect(within(group).getByRole("list")).toHaveClass("integration-grid");
       expect(within(group).getByRole("status")).toHaveTextContent("Scanning integrations…");
       expect(within(group).getByText("AutoCAD")).toBeVisible();
+      expect(within(group).getByText("AutoCAD").closest("li")).toHaveAttribute("title", "Scanning integrations…");
       expect(within(group).getByText("Blender")).toBeVisible();
       expect(within(group).queryByText(/DASK/)).not.toBeInTheDocument();
       expect(screen.queryByTitle(/Autodesk AutoCAD: Installation detected/)).not.toBeInTheDocument();
@@ -435,8 +436,9 @@ describe("CEMP Desktop Stitch UI", () => {
       expect(within(visibleList).queryByText(/DASK/)).not.toBeInTheDocument();
       const found = within(visibleList).getByTitle(/Autodesk AutoCAD: Installation detected/);
       const missing = within(visibleList).getByTitle(/Microsoft Excel: Installation not detected/);
-      expect(found.querySelector(".lucide-circle-alert")).toBeInTheDocument();
-      expect(missing.querySelector(".lucide-x")).toBeInTheDocument();
+      expect(found).toHaveAttribute("title", expect.stringContaining("Connect=NOT_CONNECTED"));
+      expect(missing).toHaveAttribute("title", expect.stringContaining("Install=NOT_INSTALLED"));
+      expect(visibleList.querySelector("svg")).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
