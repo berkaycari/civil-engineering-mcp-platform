@@ -10,6 +10,17 @@ use std::sync::{Arc, RwLock};
 pub const MAX_LOG_ENTRIES: usize = 1_500;
 pub const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_LOG_ARCHIVES: usize = 3;
+const SETTINGS_VERSION: u32 = 2;
+const LEGACY_ALL_PROFILES: [McpProfile; 8] = [
+    McpProfile::Core,
+    McpProfile::Cad,
+    McpProfile::Excel,
+    McpProfile::Rfem,
+    McpProfile::Sap2000,
+    McpProfile::Schedule,
+    McpProfile::Python,
+    McpProfile::Dask,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -74,10 +85,12 @@ pub struct DesktopSettings {
 impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
-            settings_version: 1,
+            settings_version: SETTINGS_VERSION,
             workspace_path: default_workspace_dir().to_string_lossy().to_string(),
-            // Focused startup toolset using Core discovery; saved settings preserve custom choices.
-            profiles: vec![McpProfile::Core.as_str().to_string()],
+            profiles: McpProfile::ALL
+                .iter()
+                .map(|profile| profile.as_str().to_string())
+                .collect(),
             transport_mode: TransportPreference::StreamableHttp,
             auto_port: false,
             http_port: 43120,
@@ -268,15 +281,23 @@ pub fn load_or_init_settings(path: &Path) -> DesktopSettings {
             {
                 let _ = fs::create_dir_all(&default_ws);
             }
+            let needs_migration = parsed.settings_version < SETTINGS_VERSION;
             if parsed.settings_version < 1 {
                 parsed.auto_port = false;
                 parsed.http_port = 43120;
-                parsed.settings_version = 1;
-                if let Ok(valid) = validate_settings(&parsed) {
-                    let _ = save_settings_atomic(path, &valid);
-                    return valid;
+            }
+            if needs_migration {
+                if validate_profiles(&parsed.profiles)
+                    .is_ok_and(|profiles| profiles == BTreeSet::from(LEGACY_ALL_PROFILES))
+                {
+                    parsed.profiles = vec!["all".to_string()];
                 }
-            } else if let Ok(valid) = validate_settings(&parsed) {
+                parsed.settings_version = SETTINGS_VERSION;
+            }
+            if let Ok(valid) = validate_settings(&parsed) {
+                if needs_migration {
+                    let _ = save_settings_atomic(path, &valid);
+                }
                 return valid;
             }
         }

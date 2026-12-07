@@ -541,13 +541,35 @@ fn legacy_settings_migrates_to_stable_port_43120() {
     let migrated = load_or_init_settings(&cfg_file);
     assert!(!migrated.auto_port);
     assert_eq!(migrated.http_port, 43120);
-    assert_eq!(migrated.settings_version, 1);
+    assert_eq!(migrated.settings_version, 2);
+    assert_eq!(migrated.profiles, vec!["core", "cad"]);
 
     let on_disk: DesktopSettings =
         serde_json::from_str(&fs::read_to_string(&cfg_file).unwrap()).unwrap();
     assert!(!on_disk.auto_port);
     assert_eq!(on_disk.http_port, 43120);
-    assert_eq!(on_disk.settings_version, 1);
+    assert_eq!(on_disk.settings_version, 2);
+}
+
+#[test]
+fn legacy_all_profiles_gain_blender_once() {
+    let root = TempDir::new().unwrap();
+    let mut settings = DesktopSettings {
+        settings_version: 1,
+        workspace_path: root.path().join("ws").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let cfg_file = root.path().join("settings.json");
+    settings.profiles.retain(|profile| profile != "blender");
+    fs::write(&cfg_file, serde_json::to_string(&settings).unwrap()).unwrap();
+
+    let mut migrated = load_or_init_settings(&cfg_file);
+    assert_eq!(migrated.profiles, DesktopSettings::default().profiles);
+    assert_eq!(migrated.settings_version, 2);
+
+    migrated.profiles.retain(|profile| profile != "blender");
+    fs::write(&cfg_file, serde_json::to_string(&migrated).unwrap()).unwrap();
+    assert_eq!(load_or_init_settings(&cfg_file).profiles, migrated.profiles);
 }
 
 #[test]
@@ -751,11 +773,14 @@ fn custom_config_path_override_connects_inspects_and_disconnects() {
 }
 
 #[tokio::test]
-async fn desktop_settings_default_uses_focused_core_and_preserves_saved_profiles() {
+async fn desktop_settings_default_enables_all_and_preserves_saved_profiles() {
     let root = TempDir::new().unwrap();
     let paths = test_paths(&root);
     let mut cfg = load_or_init_settings(&paths.settings_file);
-    assert_eq!(cfg.profiles, vec!["core".to_string()]);
+    assert_eq!(
+        cfg.profiles,
+        cemp_adapter_api::McpProfile::ALL.map(|profile| profile.as_str().to_string())
+    );
 
     cfg.profiles = vec!["core".to_string(), "cad".to_string(), "sap2000".to_string()];
     validate_settings(&cfg).expect("valid custom profiles");
