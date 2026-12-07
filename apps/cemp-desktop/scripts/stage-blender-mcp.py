@@ -18,6 +18,7 @@ PYTHON_VERSION = "3.13.17"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
 ADDON_NAME = "blender-lab-mcp-addon.zip"
+PAYLOAD_LAYOUT_VERSION = 2
 
 
 def fetch_upstream(work: Path) -> Path:
@@ -96,7 +97,11 @@ def mcp_smoke(payload: Path) -> None:
 
 
 def stage(destination: Path) -> None:
-    stamp = {"blender_mcp_revision": REVISION, "python_version": PYTHON_VERSION}
+    stamp = {
+        "blender_mcp_revision": REVISION,
+        "python_version": PYTHON_VERSION,
+        "payload_layout_version": PAYLOAD_LAYOUT_VERSION,
+    }
     manifest = destination / "versions.json"
     if manifest.is_file() and json.loads(manifest.read_text(encoding="utf-8")) == stamp:
         if (destination / ADDON_NAME).is_file() and (destination / "blender-lab-mcp-source.zip").is_file():
@@ -142,7 +147,13 @@ def stage(destination: Path) -> None:
             if "LICENSE" not in package.namelist():
                 package.write(source / "LICENSE", "LICENSE")
         (payload / "run_blender_mcp.py").write_text(
-            "from blmcp import main\n\nraise SystemExit(main())\n", encoding="utf-8"
+            "from pathlib import Path\n"
+            "import site\n\n"
+            "# Process wheel setup files (including pywin32.pth) only in the bundled directory.\n"
+            "site.addsitedir(str(Path(__file__).resolve().parent / 'site-packages'))\n\n"
+            "from blmcp import main\n\n"
+            "raise SystemExit(main())\n",
+            encoding="utf-8",
         )
         mcp_smoke(payload)
         (payload / manifest.name).write_text(json.dumps(stamp, indent=2), encoding="utf-8")
