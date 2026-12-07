@@ -8,7 +8,7 @@
 
 CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520` max width). The native title bar and the installer use the name **Civil Engineering MCP Platform** and the square app icon. The in-app top bar uses the transparent CEMP logo beside the version and tool count.
 
-- **Home (`HomeScreen`)** shows integration detection, server controls, uptime, active agents, and the live feed. Integration chips loop to the right and pause on hover or keyboard focus. A scan line animates for at least 2.4 seconds, then results appear in a shuffled order. A green check marks a detected desktop application and a red cross marks one that was not detected. The tooltip shows the integration details. File tools for Excel and Primavera P6 remain available without the desktop applications. Drag the live feed horizontally to read the first 240 characters of each message. Hover over a message to see the full text.
+- **Home (`HomeScreen`)** shows the applications in a fixed grid with a status indicator on each card. Every name stays visible with reduced motion enabled. A check means ready, a circle with an exclamation mark means detected with limited capability or a pending connection, and a cross means unavailable. The tooltip shows the integration details. File tools for Excel and Primavera P6 remain available without the desktop applications. Drag the live feed horizontally to read the first 240 characters of each message and hover for the full text.
 - **Bottom navigation** switches between **Home**, **Tools**, **Agents**, and **Settings**.
 - **Tools (`ToolsScreen`):** Searchable list of registered MCP tools (`LIVE` when server is running, `OFFLINE REGISTRY` when stopped) with inline expand for description, required parameters, and `Copy name`.
 - **Agents (`AgentsScreen`):** `Global | Workspace` toggle and one-click `Connect` / `Disconnect` (gated by explicit authorization sheet) for Google Antigravity, Claude Desktop, Cursor, and Visual Studio Code.
@@ -52,7 +52,7 @@ Add these repository secrets before running `.github/workflows/desktop-release.y
 
 For standard Windows x64 installation, download the asset ending in `x64-setup.exe`. GitHub automatically includes the tag's source ZIP and tarball; installers are listed separately.
 
-The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** badge (`icons/setup.ico`). The wizard uses the standard CEMP logo on the welcome and finish panels and in the header of intermediate pages. The installed application and NSIS uninstaller use the standard square CEMP icon. The uninstall wizard uses the CEMP header artwork. Windows lists **BC Technologies** as the publisher in Apps & Features.
+The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** badge (`icons/setup.ico`). The wizard uses the standard CEMP logo on the welcome and finish panels and in the header of intermediate pages. The installed application and NSIS uninstaller use the standard square CEMP icon. The uninstall wizard uses the CEMP header artwork. Windows lists **BCT** as the publisher in Apps & Features.
 
 ---
 
@@ -64,7 +64,21 @@ The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** bad
 
 ---
 
-## 5. Development, Testing & Packaging
+## 5. Blender Lab MCP Preview
+
+CEMP can inspect the open Blender session through the official Blender Lab MCP server. The agent calls `cemp_blender_scene_inspect` on its existing CEMP connection with `{"view":"summary"}` for counts and the render engine or `{"view":"objects"}` for collections and objects. The preview covers scene inspection. Scene editing, file transfer, and render export remain pending.
+
+The Windows x64 CEMP installer includes the Blender Lab MCP server, its private Python runtime, and the **Blender Lab MCP add-on ZIP**. CEMP starts the server on demand.
+
+1. In CEMP Desktop, go to **Settings → Show Blender add-on** to locate the bundled ZIP.
+2. In **Blender 5.1 or later**, use **Edit → Preferences → Get Extensions → Install from Disk** and select that ZIP. Enable the add-on and start its local listener with the default host and port. Blender Lab requires **Allow Online Access** in Blender's System preferences to start the listener.
+3. Enable the **Blender** profile in CEMP Desktop. Start or restart the CEMP server, open a scene in Blender, and ask your connected agent to inspect it.
+
+Windows x64 release builds stage the pinned [Blender Lab source](https://projects.blender.org/lab/blender_mcp/src/commit/dbbf836ad4b1025f14a2b3b504c43903f39e0b04) and its license alongside the runtime. The build machine uses Python with pip. Set `CEMP_BUILD_PYTHON` if that interpreter is at a custom path.
+
+---
+
+## 6. Development, Testing & Packaging
 
 The app and root README share the logo in `docs/logo/cemp-transparent-logo.svg`. From the repository root, run `node apps/cemp-desktop/scripts/generate-icons.mjs` after changing the square ICO in `docs/logo/` to refresh the Tauri bundle icons.
 

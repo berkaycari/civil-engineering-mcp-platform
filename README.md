@@ -15,54 +15,40 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest"><strong>Download CEMP Desktop</strong></a> ·
   <a href="#integrations">Integrations</a> ·
-  <a href="#support-matrix">Support matrix</a> ·
-  <a href="#example-autocad-to-sap2000">Example workflow</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#diagnostics--troubleshooting">Diagnostics</a> ·
+  <a href="#example-autocad-to-sap2000">AutoCAD → SAP2000 example</a> ·
   <a href="docs/desktop/README.md">Desktop guide</a>
 </p>
 
 CEMP gives AI agents [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools for civil and structural engineering. Mutating workflows use typed operations, scoped approval, and readback appropriate to the backend.
 
-### How a prompt becomes a verified engineering workflow
-
-```mermaid
-flowchart LR
-    Prompt["Prompt"] --> Agent["AI agent"]
-    Agent -->|"MCP tool call"| CEMP["CEMP MCP"]
-    CEMP --> Files["File engines"]
-    CEMP --> Host["Application workers"]
-    classDef input fill:#adc6ff,stroke:#5073a8,color:#181b24
-    classDef server fill:#c3c0ff,stroke:#6558a8,color:#181b24
-    classDef integration fill:#92e6ce,stroke:#407c6f,color:#181b24
-    class Prompt,Agent input
-    class CEMP server
-    class Files,Host integration
-```
-
 ## Integrations
 
-CEMP starts with a minimal **5-tool `core` profile** and offers **116 MCP tools** through optional profiles for CAD, structural analysis, Excel, scheduling, and Python. Agents can find operations with `cemp_capabilities_search`.
+CEMP Desktop starts with the **5-tool `core` profile**. The full CEMP catalog contains **117 MCP tools**. Enable the profiles you need in Desktop Settings or discover them with `cemp_capabilities_search`.
 
-| Integration | Profile | Capabilities |
-| --- | --- | --- |
-| **Headless DXF & Geometry** | `cad` | Inspect/author 2D geometry, compute reconciled quantity takeoffs, and track artifact hashes without external hosts. |
-| **Autodesk AutoCAD** | `cad` | Drive live DWGs (layers, blocks, dynamic block properties, layouts/viewports, xrefs, bounded 3D extruded solids, multi-DWG PDF plotting) via `.NET` worker and in-process plug-in, with a DXF fallback for supported operations. |
-| **CSI SAP2000** | `sap2000` | Inspect/build/edit `.sdb` structural models, run bounded table queries and analyses, run design checks, and extract verified static/modal results via STA COM `.NET` worker. |
-| **Dlubal RFEM 6** | `rfem` | Inspect and author RFEM models and extract structural results through an isolated Python gRPC worker. |
-| **Microsoft Excel & OOXML** | `excel` | Inspect workbook feature inventory (tables, named ranges, print setups, formula cache), enforce stale-formula guards, author/patch XLSX atomically, and optionally recalculate/export PDF via Office COM. |
-| **Oracle Primavera P6** | `schedule` | Parse/audit CP1254/UTF-8 XER and PMXML, patch activities/WBS/calendars/constraints/actuals/resources, generate verified `OperatorHandoff` packages, and compare P6 GUI re-exports with ID-remap awareness. |
-
-## Support matrix
-
-| Host / Engine | Execution Mode | Status in v0.4.5 | Scope & Boundaries |
+| Application | Tested | Connection / profile | What it can do |
 | --- | --- | --- | --- |
-| **Headless DXF & Excel OOXML** | `FileEngine` | **Verified offline & e2e** | Deterministic Rust + Python (`openpyxl`) engines; blocks `.xlsb`, `.xlsm`/VBA, external workbook links, and encrypted OLE2 files fail-closed. |
-| **Autodesk AutoCAD 2027** | `NativeHost` (Windows) | **Verified host runtime** | AutoCAD 2027 compatibility & Civil 3D `ClassDictionary` probing built in; live Civil 3D host execution unverified where Civil 3D is absent. |
-| **CSI SAP2000 (v26)** | `NativeHost` (Windows) | **Verified contract & runtime gates** | Bounded table read/edit, multi-page design readback, and explicit `plan_only` mesh labeling; requires local SAP2000 license/OAPI for live host runs. |
-| **Oracle Primavera P6** | `FileEngine` + `OperatorHandoff` | **File exchange and re-export comparison** | XER & PMXML preservation patching and P6 GUI comparator (`cemp_schedule_roundtrip_verify`); live EPPM execution requires an independently verified backend. |
-| **Dlubal RFEM 6** | `NativeHost` (optional) | **Isolated worker contract** | Requires external Dlubal RFEM 6 gRPC runtime when targeting live RFEM sessions. |
+| <img src="docs/logo/apps/autocad.png" width="22" height="22" alt="" /> **Autodesk AutoCAD** | **Live** · 2027 | In-process Windows .NET plug-in and worker · `cad` | Read and edit DWGs, layers, blocks, layouts, xrefs, and supported 3D solids. Plot to PDF. |
+| <img src="docs/logo/apps/sap2000.png" width="22" height="22" alt="" /> **CSI SAP2000** | **Live** · v26.2 | CSI OAPI / Windows STA COM · `sap2000` | Read and edit SDB models, run analyses and design checks, and extract static or modal results. |
+| <img src="docs/logo/apps/rfem.png" width="22" height="22" alt="" /> **Dlubal RFEM 6** | **Live** · 6.16 | Dlubal gRPC API via an isolated worker · `rfem` | Inspect and build models, run the solver, and extract results. Live calls require a Dlubal API key. |
+| <img src="docs/logo/apps/excel.png" width="22" height="22" alt="" /> **Microsoft Excel** | **File workflow + live COM** · Excel 16 | OOXML file engine and optional Windows Office COM · `excel` | Read and patch XLSX files, audit formulas, recalculate and export PDF through Excel. |
+| <img src="docs/logo/apps/primavera.png" width="22" height="22" alt="" /> **Oracle Primavera P6** | **File round trips and re-export checks** | XER/PMXML exchange with P6 Professional · `schedule` | Audit and patch schedules, prepare reviewed handoff files, and compare P6 re-exports. |
+| <img src="docs/logo/apps/python.png" width="22" height="22" alt="" /> **Python** | **Worker and MCP IPC** · 3.12 | Isolated CEMP worker · `python` | Run registered engineering calculations and parametric operations. |
+| <img src="docs/logo/apps/dxf.png" width="22" height="22" alt="" /> **Headless DXF** | **Offline end to end** | Built-in Rust file engine · `cad` | Read and author supported 2D geometry and reconcile quantity takeoffs. |
+| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **MCP contract tested** · live Blender pending | Blender Lab MCP bundled with Windows x64 Desktop · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
+
+## Workflow
+
+![The AI agent sends MCP calls to CEMP and receives results from its connected applications. The Rust engineering core inside CEMP handles units, geometry, structural models, project data, scheduling, and file processing.](docs/logo/cemp-workflow.png)
+
+## Install CEMP Desktop
+
+1. Open [GitHub Releases](https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest) and download the Windows x64 file ending in `x64-setup.exe` from **Assets**.
+2. Install and open **Civil Engineering MCP Platform**. In **Settings**, choose a workspace and enable the profiles for your applications.
+3. On **Home**, click **Start**. In **Agents**, connect your MCP client. You can now send requests to that agent while CEMP Desktop manages the local server.
+
+The Windows x64 installer includes the CEMP server, workers, Blender Lab MCP runtime, and Blender add-on ZIP. If you use Blender 5.1 or later, open **Settings → Show Blender add-on** to find the included ZIP. Live integrations use the supported host applications on your machine. See the [Desktop guide](docs/desktop/README.md) for setup details.
 
 ## Example: AutoCAD to SAP2000
 
@@ -73,7 +59,7 @@ CEMP starts with a minimal **5-tool `core` profile** and offers **116 MCP tools*
 3. After approval, create a separate `.sdb` with `cemp_sap2000_model_apply` and verify that the reopened model matches the approved scope.
 4. Preview and run the selected cases, then use `cemp_sap2000_results_extract` to report displacements with units and the source model revision.
 
-## Quick start
+## Build from source
 
 Run the MCP server directly over stdio with selective profiles enabled:
 
