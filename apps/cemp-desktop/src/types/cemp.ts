@@ -53,6 +53,7 @@ export interface AppInfoResponse {
   data_dir: string;
   log_dir: string;
   backups_dir: string;
+  blender_addon_bundled?: boolean;
 }
 
 export interface SupportSummaryResponse {

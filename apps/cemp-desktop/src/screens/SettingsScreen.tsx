@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { version } from "../../package.json";
 import {
   Check,
   CheckCircle2,
@@ -34,6 +35,7 @@ interface SettingsScreenProps {
   onCheckForUpdate: () => Promise<UpdateCheckResult>;
   onOpenUpdateDialog: (res: UpdateCheckResult) => void;
   onOpenConfigDir: () => void;
+  onRevealBlenderAddon: () => void;
   onOpenLogDir: () => void;
   onGetSupportSummary: () => Promise<SupportSummaryResponse>;
   onDirtyChange: (dirty: boolean) => void;
@@ -52,6 +54,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onCheckForUpdate,
   onOpenUpdateDialog,
   onOpenConfigDir,
+  onRevealBlenderAddon,
   onOpenLogDir,
   onGetSupportSummary,
   onDirtyChange,
@@ -403,6 +406,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             );
           })}
         </div>
+        {appInfo?.blender_addon_bundled && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--on-surface-variant)]">
+              {t.settings.blenderAddonHint}
+            </span>
+            <button
+              type="button"
+              onClick={onRevealBlenderAddon}
+              className="shrink-0 rounded-lg bg-[var(--surface-high)] px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
+            >
+              {t.settings.revealBlenderAddon}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3. Language (Dark-only per Stitch design) */}
@@ -486,7 +503,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           }}
         >
           <span>
-            {appInfo?.app_name ?? "Civil Engineering MCP Platform"} v{appInfo?.app_version ?? "0.1.0"}
+            {appInfo?.app_name ?? "Civil Engineering MCP Platform"} v{appInfo?.app_version ?? version}
           </span>
           <span
             className="flex items-center gap-1 font-medium"

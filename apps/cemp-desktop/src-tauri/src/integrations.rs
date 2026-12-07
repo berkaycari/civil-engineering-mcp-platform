@@ -4,7 +4,7 @@ use crate::mcp_client::McpHttpToolDefinition;
 use crate::state::{validate_profiles, DesktopLogStore, DesktopPaths, LogLevel};
 use crate::supervisor::ServerSupervisor;
 use cemp_mcp::desktop_introspection::{
-    build_catalog_snapshot, build_integrations_report, extract_schema_parameters,
+    build_catalog_snapshot, build_integrations_report_with_resources, extract_schema_parameters,
     map_tool_to_integration_id, CatalogSnapshotReport, CatalogToolDetail,
     PlatformIntegrationsReport,
 };
@@ -19,8 +19,11 @@ pub struct ToolCatalogResponse {
     pub snapshot: CatalogSnapshotReport,
 }
 
-pub async fn get_integrations_inventory(workspace: &Path) -> PlatformIntegrationsReport {
-    build_integrations_report(workspace).await
+pub async fn get_integrations_inventory(
+    workspace: &Path,
+    paths: &DesktopPaths,
+) -> PlatformIntegrationsReport {
+    build_integrations_report_with_resources(workspace, paths.resource_dir.as_deref()).await
 }
 
 /// Returns the tool catalog. When the managed server is RUNNING and verified live `tools/list`

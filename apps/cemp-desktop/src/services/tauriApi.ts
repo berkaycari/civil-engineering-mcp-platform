@@ -41,6 +41,7 @@ export interface CempBackendApi {
   pickWorkspaceDirectory(defaultPath?: string): Promise<string | null>;
   pickAgentConfigFile(defaultPath?: string): Promise<string | null>;
   openConfigDir(): Promise<void>;
+  revealBlenderAddon(): Promise<void>;
   openLogDir(): Promise<void>;
   checkForUpdate(): Promise<UpdateCheckResult>;
   installUpdate(): Promise<void>;
@@ -104,6 +105,7 @@ export const tauriApi: CempBackendApi = {
     return typeof selected === "string" ? selected : null;
   },
   openConfigDir: () => invoke<void>("open_config_dir"),
+  revealBlenderAddon: () => invoke<void>("reveal_blender_addon"),
   openLogDir: () => invoke<void>("open_log_dir"),
   checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update"),
   installUpdate: () => invoke<void>("install_update"),

@@ -1,7 +1,6 @@
 //! Consolidated CEMP MCP tool catalog, profile governance, and dynamic capability discovery (`H7` / `MCP-002`).
 //!
-//! Indexes all 61 top-level MCP tools and their >240 discrete sub-operations across the 8 CEMP
-//! profiles (`core`, `cad`, `excel`, `rfem`, `sap2000`, `schedule`, `python`, `dask`), provides
+//! Indexes top-level MCP tools and their discrete sub-operations across CEMP profiles, provides
 //! `cemp_capabilities_search` and `cemp_capability_describe`, and tracks exact schema byte/token
 //! budgets for `CEMP_MCP_PROFILES` selective `ListTools` exposure.
 
@@ -71,7 +70,7 @@ pub struct CapabilitiesSearchParams {
     /// Optional space- or comma-separated keyword query matched across tool names, domains, summaries, tags, and indexed sub-operations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
-    /// Optional profile filter (`core`, `cad`, `excel`, `rfem`, `sap2000`, `schedule`, `python`, `dask`, or domain alias).
+    /// Optional profile filter (`core`, `cad`, `excel`, `rfem`, `sap2000`, `schedule`, `python`, `dask`, `blender`, or domain alias).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Optional domain filter substring (e.g., `dxf`, `autocad`, `excel`, `rfem`, `structural`, `sap2000`, `schedule`, `python`).
@@ -115,6 +114,7 @@ pub enum ExecutionMode {
     PlanOnly,
     OperatorHandoff,
     HybridFileOrNative,
+    ExternalMcp,
 }
 
 /// Actionable runtime availability state surfaced to the agent (`PR-09`).
@@ -527,6 +527,7 @@ struct HostRuntimeInventorySnapshot {
     p6_installed: bool,
     rfem_installed: bool,
     python_available: bool,
+    blender_launcher_configured: bool,
 }
 
 impl HostRuntimeInventorySnapshot {
@@ -545,6 +546,10 @@ impl HostRuntimeInventorySnapshot {
             rfem_installed: sys.rfem_installed,
             python_available: python_cfg.allow_execution
                 && python_cfg.worker_root.join("run_worker.py").is_file(),
+            blender_launcher_configured: crate::workflows::blender::configured_launcher(
+                workspace, None,
+            )
+            .is_ok(),
         }
     }
 }
@@ -638,6 +643,14 @@ fn evaluate_tool_availability(
             vec!["RF6", "JSON"],
             "Dlubal RFEM 6 gRPC + Python RFEM worker",
         )
+    } else if tool == "cemp_blender_scene_inspect" {
+        (
+            ExecutionMode::ExternalMcp,
+            false,
+            inv.blender_launcher_configured,
+            vec!["BLEND"],
+            "Blender 5.1+ with the Blender Lab add-on and local MCP runtime",
+        )
     } else if tool.starts_with("cemp_python_") {
         (
             ExecutionMode::NativeHost,
@@ -661,7 +674,11 @@ fn evaluate_tool_availability(
         missing.push(format!("profile:{}", meta.profile.as_str()));
     }
     if !worker_ok {
-        missing.push("worker_executable".to_string());
+        missing.push(if execution_mode == ExecutionMode::ExternalMcp {
+            "blender_mcp_launcher".to_string()
+        } else {
+            "worker_executable".to_string()
+        });
     }
     if execution_mode == ExecutionMode::NativeHost && !host_detected {
         missing.push(format!("vendor_host:{}", meta.domain));
@@ -678,8 +695,17 @@ fn evaluate_tool_availability(
     } else if !worker_ok {
         (
             OperationAvailabilityStatus::UnavailableWorker,
-            "Verify packaged worker binaries or build the required CEMP worker runtime."
-                .to_string(),
+            if execution_mode == ExecutionMode::ExternalMcp {
+                "Use the bundled Blender MCP runtime in CEMP Desktop for Windows x64."
+            } else {
+                "Verify packaged worker binaries or build the required CEMP worker runtime."
+            }
+            .to_string(),
+        )
+    } else if execution_mode == ExecutionMode::ExternalMcp {
+        (
+            OperationAvailabilityStatus::Ready,
+            "Open Blender and start its MCP add-on before inspecting the scene.".to_string(),
         )
     } else if execution_mode == ExecutionMode::NativeHost && !host_detected {
         (
@@ -1969,7 +1995,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         preconditions: &["Optional filters validate strictly against known profiles, risk classes, and permission scopes."],
         tags: &["core", "discovery", "search", "profiles", "catalog", "tokens"],
         operations: op_list("cemp_capabilities_search", ToolRiskClass::ReadOnly, &[
-            ("core.capabilities.search", "query", "Search tools and sub-operations across all 8 CEMP profiles", &["search", "discovery"]),
+            ("core.capabilities.search", "query", "Search tools and sub-operations across all CEMP profiles", &["search", "discovery"]),
             ("core.profiles.switch", "set_profiles/enable_profiles/disable_profiles", "Switch or toggle active CEMP_MCP_PROFILES and emit list_changed", &["profiles", "list_changed"]),
         ]),
     }));
@@ -4626,6 +4652,44 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
     }));
 
     // -------------------------------------------------------------------------
+    // Profile: Blender
+    // -------------------------------------------------------------------------
+    catalog.push(make_tool_meta(ToolSpecSeed {
+        tool_name: "cemp_blender_scene_inspect",
+        profile: McpProfile::Blender,
+        domain: "blender",
+        always_loaded: false,
+        risk_class: ToolRiskClass::ReadOnly,
+        permission_scope: None,
+        requires_approval: false,
+        requires_preview_token: false,
+        registers_manifest_artifact: false,
+        max_verification_level: VerificationLevel::ContractVerified,
+        paired_tool: None,
+        summary: "Inspect the open Blender scene through the official Blender Lab MCP server.",
+        preconditions: &["Open Blender 5.1 or later and start the included Blender Lab add-on."],
+        tags: &["blender", "scene", "objects", "visualization", "mcp"],
+        operations: op_list(
+            "cemp_blender_scene_inspect",
+            ToolRiskClass::ReadOnly,
+            &[
+                (
+                    "blender.scene.summary",
+                    "view=summary",
+                    "Read Blender data-block counts and the active render engine",
+                    &["blender", "scene"],
+                ),
+                (
+                    "blender.scene.objects",
+                    "view=objects",
+                    "Read Blender collections and objects",
+                    &["blender", "objects"],
+                ),
+            ],
+        ),
+    }));
+
+    // -------------------------------------------------------------------------
     // Profile: Python (3 tools)
     // -------------------------------------------------------------------------
     catalog.push(make_tool_meta(ToolSpecSeed {
@@ -4984,7 +5048,7 @@ mod tests {
     #[test]
     fn static_catalog_has_expected_tools_over_240_unique_operations_and_valid_invariants() {
         let catalog = build_platform_tool_catalog();
-        assert_eq!(catalog.len(), 116);
+        assert_eq!(catalog.len(), 117);
         let op_count: usize = catalog.iter().map(|m| m.operations.len()).sum();
         assert!(
             op_count > 240,
@@ -5040,6 +5104,7 @@ mod tests {
             p6_installed: true,
             rfem_installed: false,
             python_available: true,
+            blender_launcher_configured: false,
         };
 
         let summary = evaluate_tool_availability(&synthetic_meta, &active, &inv);

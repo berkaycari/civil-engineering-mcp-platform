@@ -23,11 +23,12 @@ pub enum McpProfile {
     Schedule,
     Python,
     Dask,
+    Blender,
 }
 
 impl McpProfile {
-    /// Ordered canonical list of all 8 CEMP MCP profiles.
-    pub const ALL: [Self; 8] = [
+    /// Ordered canonical list of CEMP MCP profiles.
+    pub const ALL: [Self; 9] = [
         Self::Core,
         Self::Cad,
         Self::Excel,
@@ -36,9 +37,10 @@ impl McpProfile {
         Self::Schedule,
         Self::Python,
         Self::Dask,
+        Self::Blender,
     ];
 
-    /// Returns the complete set of all 8 profiles.
+    /// Returns the complete profile set.
     pub fn all_set() -> BTreeSet<Self> {
         Self::ALL.into_iter().collect()
     }
@@ -54,6 +56,7 @@ impl McpProfile {
             Self::Schedule => "schedule",
             Self::Python => "python",
             Self::Dask => "dask",
+            Self::Blender => "blender",
         }
     }
 
@@ -68,8 +71,9 @@ impl McpProfile {
             "schedule" | "scheduling" | "primavera" | "p6" | "xer" | "pmxml" => Ok(Self::Schedule),
             "python" | "py" | "scientific" | "parametric" => Ok(Self::Python),
             "dask" | "competition" => Ok(Self::Dask),
+            "blender" => Ok(Self::Blender),
             other => Err(format!(
-                "unknown MCP profile '{other}'; expected one of: core, cad, excel, rfem, sap2000, schedule, python, dask"
+                "unknown MCP profile '{other}'; expected one of: core, cad, excel, rfem, sap2000, schedule, python, dask, blender"
             )),
         }
     }
@@ -77,7 +81,7 @@ impl McpProfile {
     /// Parses a comma-, semicolon-, or whitespace-separated list of profiles.
     ///
     /// Special tokens:
-    /// - `"all"`, `"*"`, or `"full"` -> all 8 profiles
+    /// - `"all"`, `"*"`, or `"full"` -> all profiles
     /// - `"minimal"` or `"discovery"` -> `{Core}`
     pub fn parse_profile_list(raw: &str) -> Result<BTreeSet<Self>, String> {
         let trimmed = raw.trim();

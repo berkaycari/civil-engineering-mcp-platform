@@ -81,6 +81,7 @@ pub fn run() {
             commands::update_settings,
             commands::select_workspace,
             commands::open_config_dir,
+            commands::reveal_blender_addon,
             commands::open_log_dir,
             commands::check_for_update,
             commands::install_update,

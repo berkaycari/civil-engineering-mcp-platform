@@ -129,6 +129,8 @@ pub fn map_tool_to_integration_id(meta: &ToolCatalogMetadata) -> &'static str {
         "primavera"
     } else if name.starts_with("cemp_python_") || domain == "python" {
         "python_runtime"
+    } else if domain == "blender" {
+        "blender"
     } else if name.starts_with("cemp_dxf_") || domain == "dxf" || domain == "cad" {
         "headless_dxf"
     } else if name.starts_with("cemp_dask_")
@@ -338,6 +340,13 @@ fn extract_detected_version(details: Option<&str>, prefix: &str) -> Option<Strin
 
 /// Builds the full integration & worker inventory using CEMP's authoritative host detectors.
 pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrationsReport {
+    build_integrations_report_with_resources(workspace, None).await
+}
+
+pub async fn build_integrations_report_with_resources(
+    workspace: &Path,
+    resource_dir: Option<&Path>,
+) -> PlatformIntegrationsReport {
     let sys = tools::handle_system_info(workspace);
     let catalog = crate::catalog::build_platform_tool_catalog();
     let is_windows = sys.os == "windows";
@@ -959,7 +968,63 @@ pub async fn build_integrations_report(workspace: &Path) -> PlatformIntegrations
         });
     }
 
-    // 8. Structural Verification & DASK Pipeline
+    // 8. External Blender Lab MCP server
+    {
+        let launcher = crate::workflows::blender::configured_launcher(workspace, resource_dir);
+        let configured = launcher.is_ok();
+        let explanation = match &launcher {
+            Ok(_) => "Blender Lab MCP launcher configured. An inspection call verifies the open Blender session.".to_string(),
+            Err(error) => error.clone(),
+        };
+        integrations.push(IntegrationInventoryItem {
+            id: "blender".to_string(),
+            name: "Blender".to_string(),
+            category: "Visualization".to_string(),
+            profile: McpProfile::Blender,
+            cemp_supported: true,
+            supported_oses: vec![
+                "windows".to_string(),
+                "macos".to_string(),
+                "linux".to_string(),
+            ],
+            os_supported: true,
+            installed_on_machine: false,
+            detected_version: None,
+            detected_path: None,
+            worker_available: configured,
+            worker_path: launcher
+                .ok()
+                .map(|launcher| launcher.executable.to_string_lossy().into_owned()),
+            runtime_available: configured,
+            runtime_details: "Blender Lab MCP over local stdio".to_string(),
+            connected_and_operational: false,
+            installation_status: if configured {
+                "MCP_CONFIGURED"
+            } else {
+                "UNKNOWN"
+            }
+            .to_string(),
+            connectivity_status: "ON_DEMAND".to_string(),
+            capability_status: if configured { "PARTIAL" } else { "UNAVAILABLE" }.to_string(),
+            capability_notes: vec![
+                "Reads scene data-block counts and the object hierarchy.".to_string()
+            ],
+            configuration_required: !configured,
+            configuration_requirements: vec![
+                "Blender 5.1+ with the included Blender Lab MCP add-on enabled".to_string(),
+            ],
+            status_code: if configured {
+                "ON_DEMAND"
+            } else {
+                "REQUIRES_CONFIGURATION"
+            }
+            .to_string(),
+            explanation,
+            related_tool_count: count_tools_for_integration(&catalog, "blender"),
+        });
+    }
+
+    // 9. Structural Verification & DASK Pipeline
     {
         integrations.push(IntegrationInventoryItem {
             id: "structural_dask".to_string(),

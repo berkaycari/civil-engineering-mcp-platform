@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { version } from "../package.json";
 import { BottomNav } from "./components/BottomNav";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { TopBar } from "./components/TopBar";
@@ -366,7 +367,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       style={{ backgroundColor: "var(--surface)", color: "var(--on-surface)" }}
     >
       <TopBar
-        appVersion={appInfo?.app_version ?? "0.1.5"}
+          appVersion={appInfo?.app_version ?? version}
         toolCount={toolCount}
         serverRunning={serverStatus?.state === "RUNNING"}
         t={t}
@@ -470,6 +471,11 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             onCheckForUpdate={() => api.checkForUpdate()}
             onOpenUpdateDialog={(res) => setAvailableUpdate(res)}
             onOpenConfigDir={() => void api.openConfigDir()}
+            onRevealBlenderAddon={() => {
+              void api.revealBlenderAddon().catch((error) => {
+                setErrorBanner(error instanceof Error ? error.message : String(error));
+              });
+            }}
             onOpenLogDir={() => void api.openLogDir()}
             onGetSupportSummary={() => api.getSupportSummary()}
             onDirtyChange={setSettingsDirty}

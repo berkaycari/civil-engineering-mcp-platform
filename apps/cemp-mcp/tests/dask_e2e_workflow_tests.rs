@@ -230,7 +230,7 @@ async fn h8_isolated_scratch_dask_e2e_workflows_a_through_e(
     let search_report: CapabilitiesSearchReport =
         serde_json::from_str(&search_res.content[0].as_text().unwrap().text)?;
     assert_eq!(search_report.matched_tool_count, 11);
-    assert_eq!(search_report.total_catalog_tools, 116);
+    assert_eq!(search_report.total_catalog_tools, 117);
 
     // Workflow A.1: Inspect & validate DASK model
     let inspect_res = client

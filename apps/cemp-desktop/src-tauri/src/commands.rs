@@ -37,6 +37,7 @@ pub struct AppInfoResponse {
     pub data_dir: String,
     pub log_dir: String,
     pub backups_dir: String,
+    pub blender_addon_bundled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +65,10 @@ pub async fn get_app_info(
         data_dir: state.paths.data_dir.to_string_lossy().to_string(),
         log_dir: state.paths.log_dir.to_string_lossy().to_string(),
         backups_dir: state.paths.backups_dir.to_string_lossy().to_string(),
+        blender_addon_bundled: cemp_mcp::workflows::blender::bundled_addon(
+            state.paths.resource_dir.as_deref(),
+        )
+        .is_some(),
     })
 }
 
@@ -135,7 +140,7 @@ pub async fn get_integrations(
 ) -> Result<PlatformIntegrationsReport, String> {
     let settings = state.settings.read().await.clone();
     let ws = PathBuf::from(&settings.workspace_path);
-    Ok(get_integrations_inventory(&ws).await)
+    Ok(get_integrations_inventory(&ws, &state.paths).await)
 }
 
 #[tauri::command]
@@ -184,6 +189,11 @@ pub async fn get_profiles() -> Result<Vec<ProfileOptionInfo>, String> {
             "python",
             "Python Runtime",
             "Isolated scientific & parametric engineering workers",
+        ),
+        (
+            "blender",
+            "Blender",
+            "Read-only scene and object inspection through Blender Lab MCP",
         ),
         (
             "dask",
@@ -273,6 +283,19 @@ pub async fn open_config_dir(
     app.opener()
         .open_path(dir_str, None::<&str>)
         .map_err(|e| format!("Failed to open configuration directory: {e}"))
+}
+
+#[tauri::command]
+pub async fn reveal_blender_addon(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntime>,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let addon = cemp_mcp::workflows::blender::bundled_addon(state.paths.resource_dir.as_deref())
+        .ok_or("Bundled Blender Lab add-on not found.")?;
+    app.opener()
+        .reveal_item_in_dir(addon)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

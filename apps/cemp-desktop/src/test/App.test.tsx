@@ -294,6 +294,7 @@ function createMockApi(
     pickWorkspaceDirectory: vi.fn(async () => null),
     pickAgentConfigFile: vi.fn(async () => null),
     openConfigDir: vi.fn(async () => {}),
+    revealBlenderAddon: vi.fn(async () => {}),
     openLogDir: vi.fn(async () => {}),
     checkForUpdate: vi.fn(async () => defaultUpdate),
     installUpdate: vi.fn(async () => {}),
@@ -399,7 +400,7 @@ describe("CEMP Desktop Stitch UI", () => {
     });
   });
 
-  it("keeps the loop during scanning and assigns non-sequential result delays", async () => {
+  it("keeps public integration cards visible while scanning and shows their results", async () => {
     const api = createMockApi();
     const report = await api.getIntegrations();
     const [host, engine] = report.integrations;
@@ -411,30 +412,31 @@ describe("CEMP Desktop Stitch UI", () => {
         { ...host, id: "rfem", name: "Dlubal RFEM 6" },
         { ...host, id: "sap2000", name: "CSI SAP2000" },
         { ...host, id: "primavera", name: "Oracle Primavera P6" },
+        { ...host, id: "blender", name: "Blender", installed_on_machine: false },
+        { ...engine, id: "structural_dask", name: "Structural Verification & DASK" },
       ],
     });
     vi.useFakeTimers();
     try {
       render(<App api={api} />);
       await act(async () => vi.advanceTimersByTimeAsync(2399));
-      const ticker = screen.getByRole("group", { name: "Integrations" });
-      expect(ticker).toHaveClass("integration-ticker");
-      expect(within(ticker).getByRole("status")).toHaveTextContent("Scanning integrations…");
+      const group = screen.getByRole("group", { name: "Integrations" });
+      expect(within(group).getByRole("list")).toHaveClass("integration-grid");
+      expect(within(group).getByRole("status")).toHaveTextContent("Scanning integrations…");
+      expect(within(group).getByText("AutoCAD")).toBeVisible();
+      expect(within(group).getByText("Blender")).toBeVisible();
+      expect(within(group).queryByText(/DASK/)).not.toBeInTheDocument();
       expect(screen.queryByTitle(/Autodesk AutoCAD: Installation detected/)).not.toBeInTheDocument();
 
       await act(async () => vi.advanceTimersByTimeAsync(1));
-      const visibleList = within(ticker).getByRole("list");
+      const visibleList = within(group).getByRole("list");
       expect(within(visibleList).getByText("Primavera")).toBeVisible();
-      expect(ticker.querySelector(".integration-ticker-copy")).toHaveAttribute("aria-hidden", "true");
+      expect(within(visibleList).getAllByRole("listitem")).toHaveLength(6);
+      expect(within(visibleList).queryByText(/DASK/)).not.toBeInTheDocument();
       const found = within(visibleList).getByTitle(/Autodesk AutoCAD: Installation detected/);
       const missing = within(visibleList).getByTitle(/Microsoft Excel: Installation not detected/);
-      expect(found.querySelector(".lucide-check")).toBeInTheDocument();
+      expect(found.querySelector(".lucide-circle-alert")).toBeInTheDocument();
       expect(missing.querySelector(".lucide-x")).toBeInTheDocument();
-      const delays = Array.from(visibleList.querySelectorAll<SVGElement>(".integration-result-mark"),
-        mark => mark.style.animationDelay);
-      const ordered = ["0ms", "75ms", "150ms", "225ms", "300ms"];
-      expect(delays).not.toEqual(ordered);
-      expect(new Set(delays)).toEqual(new Set(ordered));
     } finally {
       vi.useRealTimers();
     }
@@ -813,4 +815,15 @@ describe("CEMP Desktop Stitch UI", () => {
       ).not.toBeInTheDocument();
     });
   });
+});
+
+it("reveals the packaged Blender add-on from Settings", async () => {
+  const api = createMockApi();
+  const info = await api.getAppInfo();
+  api.getAppInfo = vi.fn(async () => ({ ...info, blender_addon_bundled: true }));
+  render(<App api={api} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show Blender add-on" }));
+  expect(api.revealBlenderAddon).toHaveBeenCalledOnce();
 });

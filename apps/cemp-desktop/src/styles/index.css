@@ -102,90 +102,40 @@ body,
   border-radius: 9999px;
 }
 
-.integration-ticker {
-  width: 100%;
-  container-type: inline-size;
-  overflow: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+.integration-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.3rem, 1fr));
+  gap: 0.375rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
 }
 
-.integration-ticker::-webkit-scrollbar {
-  display: none;
-}
-
-.integration-ticker-track {
+.integration-card {
   display: flex;
-  width: max-content;
-  animation: integration-ticker-right 28s linear infinite;
-}
-
-.integration-ticker-set {
-  display: flex;
-  min-width: 100cqw;
-  flex: none;
   align-items: center;
-  gap: .5rem;
-  padding-inline-end: .5rem;
-}
-
-.integration-ticker:hover .integration-ticker-track,
-.integration-ticker:focus-within .integration-ticker-track {
-  animation-play-state: paused;
-}
-
-@keyframes integration-ticker-right {
-  from { transform: translate3d(-50%, 0, 0); }
-  to { transform: translate3d(0, 0, 0); }
-}
-
-.integration-scan-mark {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
+  gap: 0.375rem;
+  min-height: 2rem;
+  padding: 0.375rem 0.5rem;
   border: 1px solid var(--outline-variant);
-  border-radius: 2px;
+  border-radius: 0.5rem;
+  background: var(--surface-low);
+  color: var(--on-surface);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.integration-scan-mark > span {
-  position: absolute;
-  top: 1px;
-  inset-inline: 1px;
-  height: 2px;
+.integration-scan-dot {
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
   background: var(--primary);
-  box-shadow: 0 0 4px var(--primary);
-  animation: integration-scan 0.75s ease-in-out infinite alternate both;
 }
 
-.integration-result-mark {
-  animation: integration-result 200ms ease-out both;
-}
-
-.integration-scan-exit {
-  animation: integration-scan-exit 1ms step-end both;
-}
-
-@keyframes integration-scan {
-  from { transform: translateY(0); }
-  to { transform: translateY(6px); }
-}
-
-@keyframes integration-result {
-  from { opacity: 0; transform: scale(.65); }
-  to { opacity: 1; transform: scale(1); }
-}
-
-@keyframes integration-scan-exit {
-  to { visibility: hidden; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .integration-scan-mark > span,
-  .integration-result-mark {
-    animation: none;
-  }
-
-  .integration-scan-exit {
-    display: none;
+@media (prefers-reduced-motion: no-preference) {
+  .integration-scan-dot {
+    animation: pulse-soft 1.25s ease-in-out infinite;
   }
 }

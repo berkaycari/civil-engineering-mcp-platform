@@ -11,6 +11,7 @@ export interface TranslationDict {
     toolsUnit: string;
   };
   home: {
+    integrationsLabel: string;
     scanningIntegrations: string;
     integrationsUnavailable: string;
     noIntegrationResults: string;
@@ -94,6 +95,8 @@ export interface TranslationDict {
     workspaceWatched: string;
     browseBtn: string;
     modulesTitle: string;
+    blenderAddonHint: string;
+    revealBlenderAddon: string;
     languageTitle: string;
     languageLabel: string;
     serverSystemTitle: string;
@@ -151,6 +154,7 @@ const TR: TranslationDict = {
     toolsUnit: "Araç",
   },
   home: {
+    integrationsLabel: "Entegrasyonlar",
     scanningIntegrations: "Entegrasyonlar taranıyor…",
     integrationsUnavailable: "Entegrasyon taraması tamamlanamadı.",
     noIntegrationResults: "Entegrasyon sonucu bulunamadı.",
@@ -234,6 +238,8 @@ const TR: TranslationDict = {
     workspaceWatched: "İzlendi",
     browseBtn: "Gözat",
     modulesTitle: "Modüller",
+    blenderAddonHint: "Blender’da Diskten Kur ile eklentiyi etkinleştir.",
+    revealBlenderAddon: "Blender eklentisini göster",
     languageTitle: "Dil",
     languageLabel: "Uygulama Dili",
     serverSystemTitle: "Sunucu & Sistem",
@@ -293,6 +299,7 @@ const EN: TranslationDict = {
     toolsUnit: "Tools",
   },
   home: {
+    integrationsLabel: "Integrations",
     scanningIntegrations: "Scanning integrations…",
     integrationsUnavailable: "Integration scan failed.",
     noIntegrationResults: "No integration results.",
@@ -376,6 +383,8 @@ const EN: TranslationDict = {
     workspaceWatched: "Active",
     browseBtn: "Browse",
     modulesTitle: "Modules",
+    blenderAddonHint: "Enable the add-on in Blender using Install from Disk.",
+    revealBlenderAddon: "Show Blender add-on",
     languageTitle: "Language",
     languageLabel: "App Language",
     serverSystemTitle: "Server & System",

@@ -1,5 +1,6 @@
 pub mod autocad;
 pub mod autocad_h3;
+pub mod blender;
 pub mod dask;
 pub mod dxf_quantity;
 pub mod excel_h4;

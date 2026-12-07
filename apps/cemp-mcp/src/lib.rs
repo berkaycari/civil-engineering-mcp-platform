@@ -2161,6 +2161,17 @@ impl CempServer {
     }
 
     #[tool(
+        name = "cemp_blender_scene_inspect",
+        description = "Read data-block counts or list scene objects from an open Blender session via the locally installed Blender Lab MCP server."
+    )]
+    pub async fn cemp_blender_scene_inspect(
+        &self,
+        params: Parameters<workflows::blender::BlenderSceneInspectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(workflows::blender::inspect_scene(&self.workspace, params.0).await)
+    }
+
+    #[tool(
         name = "cemp_python_runtime_info",
         description = "Inspect discovered Python interpreter, runtime profile, protocol version, installed packages, and managed worker health without executing arbitrary code."
     )]
@@ -2616,7 +2627,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_capabilities_search",
-        description = "Search all CEMP MCP tools and >240 indexed sub-operations across domain profiles (core, cad, excel, rfem, sap2000, schedule, python, dask), inspect schema token-budget metrics, and optionally enable/disable profiles in the active MCP session (emitting notifications/tools/list_changed)."
+        description = "Search CEMP tools and their indexed sub-operations across domain profiles, inspect schema token-budget metrics, and optionally enable or disable profiles in the active MCP session (emitting notifications/tools/list_changed)."
     )]
     pub async fn cemp_capabilities_search(
         &self,

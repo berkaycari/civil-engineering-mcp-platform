@@ -39,6 +39,15 @@ function copyDirClean(src, dst, filterFn = () => true) {
 }
 
 if (process.env.CEMP_SKIP_STAGE !== "1") {
+  if (isWin && process.arch === "x64") {
+    console.log("[cemp-desktop] Staging bundled Blender Lab MCP and its add-on...");
+    execFileSync(
+      process.env.CEMP_BUILD_PYTHON || "python",
+      [path.join(__dirname, "stage-blender-mcp.py"), path.join(stagedWorkersDir, "blender-mcp")],
+      { cwd: repoRoot, stdio: "inherit", windowsHide: true }
+    );
+  }
+
   console.log("[cemp-desktop] Staging cemp-mcp release binary...");
   execFileSync(
     "cargo",

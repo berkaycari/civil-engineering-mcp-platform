@@ -47,6 +47,12 @@ jobs:
         working-directory: apps/cemp-desktop
         run: npm ci
 
+      - name: Setup Python for Blender MCP staging
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Setup .NET 10 SDK
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4
