@@ -36,11 +36,7 @@ CEMP Desktop enables **all profiles** by default. The full CEMP catalog contains
 | <img src="docs/logo/apps/primavera.png" width="22" height="22" alt="" /> **Oracle Primavera P6** | **Tested** · file round trips and re-exports | XER/PMXML exchange with P6 Professional · `schedule` | Audit and patch schedules, prepare reviewed handoff files, and compare P6 re-exports. |
 | <img src="docs/logo/apps/python.png" width="22" height="22" alt="" /> **Python** | **Tested** · 3.12, worker and MCP IPC | Isolated CEMP worker · `python` | Run registered engineering calculations and parametric operations. |
 | <img src="docs/logo/apps/dxf.png" width="22" height="22" alt="" /> **Headless DXF** | **Tested** · offline end to end | Built-in Rust file engine · `cad` | Read and author supported 2D geometry and reconcile quantity takeoffs. |
-| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **Tested (MCP contract)** · Blender 5.1+ required, host test pending | Blender Lab MCP bundled with Windows x64 Desktop · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
-
-**SAP2000 model compatibility.** SAP2000 26.2.0 rejected the `.sdb` saved in 27.1.0 during testing. Use 27.1.0 to reopen that model.
-
-**Blender host verification.** Run the [Blender scene inspection smoke test](docs/desktop/README.md#blender-scene-inspection-smoke-test) to verify and record the exact host version.
+| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **Tested** · Blender 5.1+ required | Blender Lab MCP bundled with Windows x64 Desktop · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
 
 ## Workflow
 
