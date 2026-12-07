@@ -589,7 +589,7 @@ fn edge_active_for_oos(
     effective_oos: OutOfSequenceMode,
     is_progressed: bool,
 ) -> bool {
-    if is_progressed
+    !(is_progressed
         && matches!(
             effective_oos,
             OutOfSequenceMode::ProgressOverride | OutOfSequenceMode::ActualDates
@@ -598,11 +598,7 @@ fn edge_active_for_oos(
             succ.status,
             ActivityStatus::InProgress | ActivityStatus::Completed
         )
-        && pred.status != ActivityStatus::Completed
-    {
-        return false;
-    }
-    true
+        && pred.status != ActivityStatus::Completed)
 }
 
 #[allow(clippy::too_many_arguments)]
