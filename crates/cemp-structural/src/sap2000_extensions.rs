@@ -54,6 +54,24 @@ pub fn normalize_sap2000_model_path(raw: &str) -> String {
     }
 }
 
+fn sap2000_model_basename(raw: &str) -> String {
+    // SAP2000 paths can originate on Windows even when snapshots are read on Unix.
+    let normalized = normalize_sap2000_model_path(raw).replace('\\', "/");
+    let path = match normalized.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &normalized[2..],
+        _ => normalized.as_str(),
+    };
+    let path = match path.strip_prefix("//") {
+        Some(unc) if !unc.starts_with('/') => unc.splitn(3, '/').nth(2).unwrap_or(""),
+        _ => path,
+    };
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("sap2000_model.sdb")
+        .to_string()
+}
+
 /// Converts engineering Poisson ratios `[nu12, nu13, nu23]` (where `-nu_ij/E_i`)
 /// into CSI `SetMPOrthotropic` convention `[U12, U13, U23]` (where `-U_ij/E_j`).
 pub fn convert_engineering_nu_to_csi_u(e: [f64; 3], nu: [f64; 3]) -> [f64; 3] {
@@ -1757,12 +1775,7 @@ pub fn map_sap2000_snapshot_to_extended_model(
         }
     }
 
-    let normalized_model_file = normalize_sap2000_model_path(model_file_name);
-    let base_name = std::path::Path::new(&normalized_model_file)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("sap2000_model.sdb")
-        .to_string();
+    let base_name = sap2000_model_basename(model_file_name);
 
     let extended_model = ExtendedStructuralModel {
         base: StructuralModel {
@@ -2265,17 +2278,11 @@ pub fn map_sap2000_results_to_bundles_with_options(
         })
         .collect();
 
-    let model_name = std::path::Path::new(&raw.model_file)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("sap2000_model.sdb")
-        .to_string();
-
     let source = StructuralResultSource {
         application: "CSI SAP2000".to_string(),
         application_version: raw.program_version.clone(),
         api_version: raw.oapi_version.map(|v| format!("{v:.3}")),
-        model_name,
+        model_name: sap2000_model_basename(&raw.model_file),
         model_id: model_sha256.clone(),
         extraction_timestamp_utc: None,
     };
@@ -4011,6 +4018,24 @@ mod tests {
     }
 
     #[test]
+    fn sap2000_model_basename_is_independent_of_host_path_syntax() {
+        for path in [
+            "tower.sdb",
+            "/tmp/tower.sdb",
+            r"D:\scratch\tower.sdb",
+            r"D:tower.sdb",
+            r"D:\scratch/tower.sdb",
+            r"\\?\D:\scratch\tower.sdb",
+            r"\\?\UNC\server\share\tower.sdb",
+        ] {
+            assert_eq!(sap2000_model_basename(path), "tower.sdb", "{path}");
+        }
+        for path in ["", "D:/", r"\\server\share", "D:/scratch/.."] {
+            assert_eq!(sap2000_model_basename(path), "sap2000_model.sdb", "{path}");
+        }
+    }
+
+    #[test]
     fn sap2000_results_map_to_validated_static_and_modal_si_bundles() {
         let mut name_map = Sap2000NameMap::default();
         name_map.joints.insert("J1".to_string(), 1);
@@ -4019,7 +4044,7 @@ mod tests {
         name_map.load_cases.insert("DEAD".to_string(), 1);
 
         let raw = Sap2000RawResultsSnapshot {
-            model_file: "tower.sdb".to_string(),
+            model_file: r"\\?\UNC\server\share\tower.sdb".to_string(),
             present_eunits_code: 5, // kN, mm, C -> f=1000 N, l=0.001 m, moment=1 N·m
             program_version: Some("26.2.0".to_string()),
             oapi_version: Some(2.006),
@@ -4120,6 +4145,10 @@ mod tests {
             .result_bundle
             .validate()
             .expect("static bundle valid");
+        assert_eq!(
+            mapped.result_bundle.result_set.source.model_name,
+            "tower.sdb"
+        );
         assert!(
             (mapped.result_bundle.result_set.nodal_displacements[0]
                 .u_x
