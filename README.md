@@ -36,7 +36,7 @@ CEMP Desktop enables **all profiles** by default. The full CEMP catalog contains
 | <img src="docs/logo/apps/primavera.png" width="22" height="22" alt="" /> **Oracle Primavera P6** | **Tested** · file round trips and re-exports | XER/PMXML exchange with P6 Professional · `schedule` | Audit and patch schedules, prepare reviewed handoff files, and compare P6 re-exports. |
 | <img src="docs/logo/apps/python.png" width="22" height="22" alt="" /> **Python** | **Tested** · 3.12, worker and MCP IPC | Isolated CEMP worker · `python` | Run registered engineering calculations and parametric operations. |
 | <img src="docs/logo/apps/dxf.png" width="22" height="22" alt="" /> **Headless DXF** | **Tested** · offline end to end | Built-in Rust file engine · `cad` | Read and author supported 2D geometry and reconcile quantity takeoffs. |
-| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **Tested** · Blender 5.1+ required | Blender Lab MCP bundled with Windows x64 Desktop · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
+| <img src="docs/logo/apps/blender.png" width="22" height="22" alt="" /> **Blender** | **Tested** | Blender Lab MCP · `blender` | Read the open scene's data-block counts, render engine, collections, and objects. |
 
 ## Workflow
 
@@ -52,15 +52,15 @@ CEMP Desktop and the local MCP server target **Windows**, **macOS**, and **Linux
 | macOS | Apple Silicon and Intel DMG |
 | Linux | x64 AppImage and Debian package |
 
-Live AutoCAD, SAP2000, and Excel COM integrations require Windows. The bundled Blender Lab MCP runtime and add-on ship with the Windows x64 installer.
+Live AutoCAD, SAP2000, and Excel COM integrations require Windows.
 
 ## Install CEMP Desktop
 
-1. Open [GitHub Releases](https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest) and check **Assets** for your platform's installer. When both Windows installers are listed, use the x64 file ending in `x64-setup.exe` for a standard installation.
+1. Choose your platform's installer from the [latest release](https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest).
 2. Install and open **Civil Engineering MCP Platform**. In **Settings**, choose a workspace and enable the profiles for your applications.
 3. On **Home**, click **Start**. In **Agents**, connect your MCP client. You can now send requests to that agent while CEMP Desktop manages the local server.
 
-The Windows x64 installer includes the CEMP server, workers, Blender Lab MCP runtime, and Blender add-on ZIP. If you use Blender 5.1 or later, open **Settings → Show Blender add-on** to find the included ZIP. Live integrations use the supported host applications on your machine. See the [Desktop guide](docs/desktop/README.md) for setup details.
+Blender integration requires Blender 5.1 or later. The Windows x64 installer includes the Blender Lab MCP runtime and add-on. See the [Blender setup in the Desktop guide](docs/desktop/README.md#5-blender-lab-mcp-preview).
 
 ## Example: AutoCAD to SAP2000
 
@@ -92,9 +92,7 @@ Additional documentation:
 
 ## Diagnostics & troubleshooting
 
-- **Local Support Summary:** In **Desktop -> Settings -> Server & System**, click **Copy Support Summary** to copy a redacted diagnostic bundle (versions, platform, active profiles, transport state, host detection results, and recent logs with user home paths and Bearer tokens scrubbed).
-- **Private update feeds:** Unsigned or private-repo installs report clear `auth_required`, `feed_inaccessible`, or `offline` states in Settings instead of raw transport errors.
-- **Session attribution:** HTTP `/health` and the Desktop **Agents** screen surface connected MCP client sessions and per-client Reload controls.
+In **Settings → Server & System**, select **Copy Support Summary** to copy redacted diagnostics.
 
 CEMP automation complements, and never replaces, independent professional engineering review.
 

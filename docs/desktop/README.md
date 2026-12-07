@@ -21,7 +21,7 @@ CEMP Desktop uses a compact window (`400×760` default, `380×640` minimum, `520
 - **Startup check:** On launch, `updater::check` queries `https://github.com/berkaycari/civil-engineering-mcp-platform/releases/latest/download/latest.json`. The automatic check runs again on the next launch. Settings also provides a manual check.
 - **Private releases:** The current client requests this endpoint without GitHub credentials. When the release feed returns HTTP 401/403/404 (`auth_required` / `feed_inaccessible`), CEMP reports that the update feed is inaccessible rather than claiming the app is up to date. Installers from a private release can be distributed manually by the project owner (verified via `SHA256SUMS.txt` and Authenticode signature), or automatic updates can use an owner-approved accessible release feed.
 - **Optional prompt:** When the feed returns a newer version, `Update available` offers **Later** or **Update now**. A startup check reads release metadata. Only **Update now** downloads and installs the update. **Later** keeps the current version and the prompt can appear again at the next launch.
-- **Unavailable feed:** Network, DNS, and HTTP errors are logged as `INFO updater "Update check unavailable: ..."`. The desktop and local MCP server continue to work.
+- **Unavailable feed:** Other update check failures, including network and DNS errors, report `offline`. The desktop and local MCP server continue to work.
 - **Safe Windows upgrade:** Before `download_and_install` runs, `updater::install` stops the supervised `cemp-mcp` process (`supervisor.stop()`) to avoid Windows file locks on `staged/bin/cemp-mcp.exe`, verifies the minisign signature, emits download progress, and restarts the app.
 
 ---
@@ -60,6 +60,7 @@ The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** bad
 
 - **Stable port `43120`:** Default `DesktopSettings` uses `auto_port: false, http_port: 43120` (with automatic migration via `settings_version: 1`) so Antigravity, Cursor, and VS Code `serverUrl` endpoints remain valid across desktop restarts and updates.
 - **Streamable HTTP (`cemp-mcp`):** Binds strictly to `127.0.0.1`, validates `Host` (DNS rebinding protection) and `Origin` headers, and enforces constant-time `Authorization: Bearer <token>` on `/health` and `/mcp`. STDIO mode (`--transport stdio`) remains untouched.
+- **Client sessions:** The HTTP `/health` response and the **Agents** screen show connected MCP client sessions. Use **Reload** in **Agents** to refresh a client.
 - **Process containment & agent safety:** `ServerSupervisor` uses argument vectors only, `ProcessContainmentGuard`, and `--exit-on-stdin-eof`; agent config updates create timestamped backups and write atomically while preserving unrelated entries.
 
 ---
