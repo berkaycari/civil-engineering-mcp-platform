@@ -10,6 +10,7 @@ public static class Program
     private const int StdOutputHandle = -11;
     private const int StdErrorHandle = -12;
     private const uint DuplicateSameAccess = 2;
+    private static readonly UTF8Encoding IpcEncoding = new(encoderShouldEmitUTF8Identifier: false);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GetStdHandle(int nStdHandle);
@@ -30,7 +31,7 @@ public static class Program
         bool bInheritHandle,
         uint dwOptions);
 
-    private static (TextWriter Writer, bool OwnsWriter) IsolateIpcStdout()
+    private static TextWriter IsolateIpcStdout()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -56,23 +57,26 @@ public static class Program
                     var stream = new FileStream(safeHandle, FileAccess.Write);
                     var writer = new StreamWriter(
                         stream,
-                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+                        IpcEncoding)
                     {
                         AutoFlush = true,
                     };
-                    return (writer, true);
+                    return writer;
                 }
             }
         }
 
-        var fallback = Console.Out;
+        var fallback = new StreamWriter(Console.OpenStandardOutput(), IpcEncoding, leaveOpen: true)
+        {
+            AutoFlush = true,
+        };
         Console.SetOut(Console.Error);
-        return (fallback, false);
+        return fallback;
     }
 
     public static int Main(string[] args)
     {
-        var (ipcOut, ownsWriter) = IsolateIpcStdout();
+        using var ipcOut = IsolateIpcStdout();
         var allowMockHost = args.Any(a => string.Equals(a, "--allow-mock-host", StringComparison.Ordinal));
         ISap2000Session session = allowMockHost
             ? new MockSap2000Session()
@@ -80,18 +84,16 @@ public static class Program
 
         try
         {
+            // The Rust worker transport sends UTF-8 regardless of the Windows console code page.
+            using var ipcIn = new StreamReader(Console.OpenStandardInput(), IpcEncoding, leaveOpen: true);
             var engine = new Sap2000WorkerEngine(session);
-            return engine.RunLoop(Console.In, ipcOut);
+            return engine.RunLoop(ipcIn, ipcOut);
         }
         finally
         {
             if (session is IDisposable disposable)
             {
                 disposable.Dispose();
-            }
-            if (ownsWriter)
-            {
-                ipcOut.Dispose();
             }
         }
     }

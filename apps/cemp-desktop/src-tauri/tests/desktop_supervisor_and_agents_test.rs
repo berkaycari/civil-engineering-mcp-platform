@@ -606,12 +606,27 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
         protocol_version: None,
     };
 
-    // Pre-populate codex config.toml with an unrelated section
+    // Exercise repair of a nested headers table alongside a separately launched CEMP server.
     let codex_cfg = workspace.join(".codex").join("config.toml");
     fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
     fs::write(
         &codex_cfg,
-        "model = \"o3\"\n\n[mcp_servers.other]\nurl = \"http://localhost:9999/mcp\"\n",
+        r#"model = "o3"
+
+[mcp_servers.other]
+url = "http://localhost:9999/mcp"
+
+[mcp_servers.cemp]
+url = "http://localhost:8888/mcp"
+disabled_tools = ["cemp_sap2000_analysis_run"]
+[mcp_servers.cemp.http_headers]
+authorization = "Bearer old-token"
+X-Client = "agent-test"
+
+[mcp_servers.cemp_local]
+command = "cemp-mcp"
+args = ["--transport", "stdio"]
+"#,
     )
     .unwrap();
 
@@ -639,6 +654,15 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
         )
         .expect("connect cli agent");
         assert!(res.client.configured);
+        if client_id == AgentClientId::OpenaiCodex {
+            assert!(res.client.status_detail.contains("'cemp_local' stdio"));
+            assert_eq!(res.client.unrelated_server_count, 2);
+            let raw = fs::read_to_string(&codex_cfg).unwrap();
+            assert!(!raw.contains("old-token"));
+            assert!(raw.contains("Bearer tok-cli"));
+            assert!(raw.contains("agent-test"));
+            assert!(raw.contains("disabled_tools"));
+        }
 
         let val = agents::validate_client_config(
             client_id,
@@ -670,7 +694,9 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
 
     let codex_after = fs::read_to_string(&codex_cfg).unwrap();
     assert!(codex_after.contains("[mcp_servers.other]"));
+    assert!(codex_after.contains("[mcp_servers.cemp_local]"));
     assert!(!codex_after.contains("[mcp_servers.cemp]"));
+    assert!(!codex_after.contains("[mcp_servers.cemp.http_headers]"));
 }
 
 #[test]

@@ -61,6 +61,7 @@ The Windows NSIS setup executable uses the square CEMP logo with a **SETUP** bad
 - **Stable port `43120`:** Default `DesktopSettings` uses `auto_port: false, http_port: 43120` (with automatic migration via `settings_version: 1`) so Antigravity, Cursor, and VS Code `serverUrl` endpoints remain valid across desktop restarts and updates.
 - **Streamable HTTP (`cemp-mcp`):** Binds strictly to `127.0.0.1`, validates `Host` (DNS rebinding protection) and `Origin` headers, and enforces constant-time `Authorization: Bearer <token>` on `/health` and `/mcp`. STDIO mode (`--transport stdio`) remains untouched.
 - **Client sessions:** The HTTP `/health` response and the **Agents** screen show connected MCP client sessions. Use **Reload** in **Agents** to refresh a client.
+- **Codex and Tool Calls:** Select the engineering project in **Settings** and use the managed HTTP entry configured under **Agents → OpenAI Codex**. Start a new Codex session after a configuration change. An independently launched `cemp_local` stdio entry has its own workspace and call count. If you rename that workspace, update the launch argument in Codex as well.
 - **Process containment & agent safety:** `ServerSupervisor` uses argument vectors only, `ProcessContainmentGuard`, and `--exit-on-stdin-eof`; agent config updates create timestamped backups and write atomically while preserving unrelated entries.
 
 ---

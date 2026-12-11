@@ -11,6 +11,7 @@ use crate::supervisor::ServerStatusSnapshot;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use toml_edit::{value as toml_value, DocumentMut, InlineTable, Item, Table, TableLike};
 
 // -----------------------------------------------------------------------------
 // Shared JSON MCP adapter for Claude Code, Gemini CLI, and OpenCode
@@ -959,88 +960,29 @@ fn detect_codex() -> (bool, Option<String>) {
     (false, None)
 }
 
-fn parse_toml_string_value(line: &str) -> Option<String> {
-    let (_, rhs) = line.split_once('=')?;
-    let val = rhs.trim();
-    if val.len() >= 2
-        && ((val.starts_with('"') && val.ends_with('"'))
-            || (val.starts_with('\'') && val.ends_with('\'')))
+fn parse_codex_config(raw: &str) -> Result<DocumentMut, String> {
+    // TOML diagnostics can contain source lines with authorization headers.
+    let doc = raw
+        .parse::<DocumentMut>()
+        .map_err(|_| "Invalid Codex config.toml syntax.".to_string())?;
+    if doc
+        .get("mcp_servers")
+        .is_some_and(|item| !item.is_table_like())
     {
-        Some(val[1..val.len() - 1].to_string())
-    } else {
-        None
+        return Err("Codex config.toml mcp_servers must be a TOML table.".to_string());
     }
+    Ok(doc)
 }
 
-fn extract_codex_section(raw: &str, server_name: &str) -> (bool, Option<String>, usize) {
-    let target_header = format!("[mcp_servers.{server_name}]");
-    let mut current_section: Option<String> = None;
-    let mut has_entry = false;
-    let mut endpoint = None;
-    let mut unrelated = 0usize;
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            current_section = Some(trimmed.to_string());
-            if trimmed == target_header {
-                has_entry = true;
-            } else if trimmed.starts_with("[mcp_servers.") {
-                unrelated += 1;
-            }
-            continue;
-        }
-        if current_section.as_deref() == Some(target_header.as_str())
-            && trimmed.starts_with("url")
-            && endpoint.is_none()
-        {
-            endpoint = parse_toml_string_value(trimmed);
-        }
-    }
-
-    (has_entry, endpoint, unrelated)
+fn codex_server<'a>(doc: &'a DocumentMut, server_name: &str) -> Option<&'a dyn TableLike> {
+    doc.get("mcp_servers")?
+        .as_table_like()?
+        .get(server_name)?
+        .as_table_like()
 }
 
-fn remove_toml_section(raw: &str, target_header: &str) -> String {
-    let mut out = Vec::new();
-    let mut skipping = false;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            skipping = trimmed == target_header;
-            if skipping {
-                continue;
-            }
-        }
-        if !skipping {
-            out.push(line);
-        }
-    }
-    let mut joined = out.join("\n").trim_end().to_string();
-    if !joined.is_empty() {
-        joined.push('\n');
-    }
-    joined
-}
-
-fn upsert_codex_toml_section(
-    raw: &str,
-    server_name: &str,
-    endpoint: &str,
-    bearer_token: &str,
-) -> String {
-    let target_header = format!("[mcp_servers.{server_name}]");
-    let cleaned = remove_toml_section(raw, &target_header);
-    let escaped_ep = endpoint.replace('\\', "\\\\").replace('"', "\\\"");
-    let escaped_tok = bearer_token.replace('\\', "\\\\").replace('"', "\\\"");
-    let section = format!(
-        "{target_header}\nurl = \"{escaped_ep}\"\nhttp_headers = {{ Authorization = \"Bearer {escaped_tok}\" }}\n"
-    );
-    if cleaned.is_empty() {
-        section
-    } else {
-        format!("{cleaned}\n{section}")
-    }
+fn codex_server_enabled(server: &dyn TableLike) -> bool {
+    server.get("enabled").and_then(Item::as_bool) != Some(false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1076,29 +1018,51 @@ pub fn inspect_openai_codex(
     let mut unrelated_server_count = 0usize;
     let mut config_valid = true;
     let mut validation_error = None;
+    let mut enabled = true;
+    let mut separate_stdio = false;
 
     if let Some(ref p) = target_path {
         if p.is_file() {
-            match fs::read_to_string(p) {
-                Ok(raw) => {
-                    let (has_entry, ep, unrelated) = extract_codex_section(&raw, server_name);
-                    unrelated_server_count = unrelated;
-                    if has_entry {
+            let parsed = fs::read_to_string(p)
+                .map_err(|e| format!("Failed to read '{}': {e}", p.display()))
+                .and_then(|raw| parse_codex_config(&raw));
+            match parsed {
+                Ok(doc) => {
+                    if let Some(server) = codex_server(&doc, server_name) {
                         configured = true;
                         configured_server_name = Some(server_name.to_string());
-                        configured_endpoint = ep;
-                        configured_transport = Some("streamable_http".to_string());
+                        configured_endpoint =
+                            server.get("url").and_then(Item::as_str).map(str::to_owned);
+                        configured_transport = if configured_endpoint.is_some() {
+                            Some("streamable_http".to_string())
+                        } else if server.get("command").and_then(Item::as_str).is_some() {
+                            Some("stdio".to_string())
+                        } else {
+                            None
+                        };
+                        enabled = codex_server_enabled(server);
                     }
+                    unrelated_server_count = doc
+                        .get("mcp_servers")
+                        .and_then(Item::as_table_like)
+                        .map_or(0, |servers| {
+                            servers.len().saturating_sub(usize::from(configured))
+                        });
+                    separate_stdio = server_name != "cemp_local"
+                        && codex_server(&doc, "cemp_local").is_some_and(|server| {
+                            codex_server_enabled(server)
+                                && server.get("command").and_then(Item::as_str).is_some()
+                        });
                 }
                 Err(e) => {
                     config_valid = false;
-                    validation_error = Some(format!("Failed to read '{}': {e}", p.display()));
+                    validation_error = Some(e);
                 }
             }
         }
     }
 
-    let (status, status_detail) = if !config_valid {
+    let (status, mut status_detail) = if !config_valid {
         (
             AgentConnectionStatus::ConnectionFailed,
             validation_error
@@ -1116,6 +1080,16 @@ pub fn inspect_openai_codex(
             format!(
                 "OpenAI Codex detected ({unrelated_server_count} existing MCP server(s) preserved)."
             ),
+        )
+    } else if !enabled {
+        (
+            AgentConnectionStatus::ConnectionFailed,
+            format!("Codex has disabled the '{server_name}' entry. Enable it in Codex or use Update/Repair."),
+        )
+    } else if configured_transport.as_deref() == Some("stdio") {
+        (
+            AgentConnectionStatus::ConfigurationInstalled,
+            format!("Codex launches '{server_name}' separately over stdio. Use the managed HTTP connection for the Desktop Tool Calls counter."),
         )
     } else if !is_server_running_healthy(server_status) {
         (
@@ -1139,6 +1113,11 @@ pub fn inspect_openai_codex(
             server_status,
         )
     };
+    if separate_stdio {
+        status_detail = format!(
+            "Codex also has a separate 'cemp_local' stdio server. Use '{server_name}' for the Desktop Tool Calls counter. {status_detail}"
+        );
+    }
 
     let latest_backup = target_path
         .as_ref()
@@ -1198,7 +1177,11 @@ pub fn connect_openai_codex(
     } else {
         String::new()
     };
-    let (has_entry, _, _) = extract_codex_section(&existing, server_name);
+    let mut doc = parse_codex_config(&existing)?;
+    let has_entry = doc
+        .get("mcp_servers")
+        .and_then(Item::as_table_like)
+        .is_some_and(|servers| servers.contains_key(server_name));
     if has_entry && !overwrite_existing {
         return Err(format!(
             "CONFLICT: OpenAI Codex already contains entry '{server_name}' in '{}'. Confirm Update/Repair.",
@@ -1206,10 +1189,37 @@ pub fn connect_openai_codex(
         ));
     }
 
+    if doc.get("mcp_servers").is_none() {
+        doc["mcp_servers"] = Item::Table(Table::new());
+    }
+    let servers = doc
+        .get_mut("mcp_servers")
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| "Codex config.toml mcp_servers must be a TOML table.".to_string())?;
+    if !has_entry {
+        servers.insert(server_name, Item::Table(Table::new()));
+    }
+    let server = servers
+        .get_mut(server_name)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("Codex MCP entry '{server_name}' must be a TOML table."))?;
+    for key in [
+        "command",
+        "args",
+        "cwd",
+        "env",
+        "env_vars",
+        "bearer_token_env_var",
+        "enabled",
+    ] {
+        server.remove(key);
+    }
+    server.insert("url", toml_value(endpoint));
+    set_codex_managed_authorization(server, bearer_token);
+    let updated = doc.to_string();
     let backup =
         create_config_backup(AgentClientId::OpenaiCodex, &target_path, &paths.backups_dir)?;
     let action_taken = if has_entry { "updated" } else { "installed" };
-    let updated = upsert_codex_toml_section(&existing, server_name, endpoint, bearer_token);
     write_file_atomic(&target_path, &updated)?;
     logs.push(
         LogLevel::Info,
@@ -1249,6 +1259,33 @@ pub fn connect_openai_codex(
     })
 }
 
+fn set_codex_managed_authorization(server: &mut dyn TableLike, bearer_token: &str) {
+    for key in ["http_headers", "env_http_headers"] {
+        if let Some(headers) = server.get_mut(key).and_then(Item::as_table_like_mut) {
+            let previous = headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+                .map(|(name, _)| name.to_owned())
+                .collect::<Vec<_>>();
+            for name in previous {
+                headers.remove(&name);
+            }
+        }
+    }
+    if !server.get("http_headers").is_some_and(Item::is_table_like) {
+        server.insert("http_headers", toml_value(InlineTable::new()));
+    }
+    if let Some(headers) = server
+        .get_mut("http_headers")
+        .and_then(Item::as_table_like_mut)
+    {
+        headers.insert(
+            "Authorization",
+            toml_value(format!("Bearer {bearer_token}")),
+        );
+    }
+}
+
 pub fn disconnect_openai_codex(
     paths: &DesktopPaths,
     workspace: &Path,
@@ -1268,17 +1305,19 @@ pub fn disconnect_openai_codex(
     } else {
         return Err("OpenAI Codex config.toml does not exist".to_string());
     };
-    let (has_entry, _, _) = extract_codex_section(&existing, server_name);
-    if !has_entry {
+    let mut doc = parse_codex_config(&existing)?;
+    let removed = doc
+        .get_mut("mcp_servers")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|servers| servers.remove(server_name));
+    if removed.is_none() {
         return Err(format!(
             "No CEMP entry '{server_name}' found in OpenAI Codex config.toml"
         ));
     }
     let backup =
         create_config_backup(AgentClientId::OpenaiCodex, &target_path, &paths.backups_dir)?;
-    let target_header = format!("[mcp_servers.{server_name}]");
-    let updated = remove_toml_section(&existing, &target_header);
-    write_file_atomic(&target_path, &updated)?;
+    write_file_atomic(&target_path, &doc.to_string())?;
     logs.push(
         LogLevel::Info,
         "agent:openai_codex",
@@ -1327,16 +1366,24 @@ pub fn validate_openai_codex_config(
             errors: vec!["Configuration file does not exist".to_string()],
         };
     }
-    match fs::read_to_string(&target_path) {
-        Ok(raw) => {
-            let (has_entry, ep, _) = extract_codex_section(&raw, server_name);
-            let matches = has_entry && ep.as_deref() == server_status.endpoint.as_deref();
+    match fs::read_to_string(&target_path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| parse_codex_config(&raw))
+    {
+        Ok(doc) => {
+            let entry = codex_server(&doc, server_name);
+            let matches = entry.is_some_and(|server| {
+                let url = server.get("url").and_then(Item::as_str);
+                codex_server_enabled(server)
+                    && url.is_some()
+                    && url == server_status.endpoint.as_deref()
+            });
             AgentConfigValidationReport {
                 client_id: AgentClientId::OpenaiCodex,
                 config_path: target_path.to_string_lossy().to_string(),
                 exists: true,
                 valid_json: true,
-                has_cemp_entry: has_entry,
+                has_cemp_entry: entry.is_some(),
                 entry_matches_server: matches,
                 unrelated_entries: Vec::new(),
                 errors: Vec::new(),
@@ -1350,7 +1397,7 @@ pub fn validate_openai_codex_config(
             has_cemp_entry: false,
             entry_matches_server: false,
             unrelated_entries: Vec::new(),
-            errors: vec![e.to_string()],
+            errors: vec![e],
         },
     }
 }

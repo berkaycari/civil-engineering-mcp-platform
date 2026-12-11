@@ -167,8 +167,8 @@ internal static class Sap2000ResultsExtractor
                 ? CrossCheckJointDisplacements(binding, dbTablesObj, jointDisplRows)
                 : null;
 
-            var (_, lengthToM) = Sap2000SummaryBuilder.GetSiFactors(presentUnits);
-            var (jointCoordsM, addedMassKg, massCom) = ReadJointCoordsAndAddedMass(binding, pointObj, lengthToM);
+            var (forceToN, lengthToM) = Sap2000SummaryBuilder.GetSiFactors(presentUnits);
+            var (jointCoordsM, addedMassKg, massCom) = ReadJointCoordsAndAddedMass(binding, pointObj, forceToN, lengthToM);
             var jointTowers = ResolveJointTowers(binding, groupDefObj, pointObj, request.TowerDefinitions);
             var massSources = ReadMassSourcesSafe(binding, sourceMassObj);
             var assembledMassKg = TryReadAssembledMassFromDbTables(binding, dbTablesObj, presentUnits);
@@ -853,12 +853,16 @@ internal static class Sap2000ResultsExtractor
     private static (Dictionary<string, double[]> CoordsM, double AddedMassKg, double[]? ComM) ReadJointCoordsAndAddedMass(
         Sap2000ApiBinding binding,
         object? pointObj,
+        double forceToN,
         double lengthToM)
     {
         var coords = new Dictionary<string, double[]>(StringComparer.Ordinal);
         double addedMass = 0.0;
         double mxSum = 0.0, mySum = 0.0, mzSum = 0.0;
         if (pointObj is null) return (coords, 0.0, null);
+
+        // Translational mass from PointObj.GetMass is in present force × s² / length.
+        var massToKg = forceToN / lengthToM;
 
         var nameArgs = new object?[] { 0, Array.Empty<string>() };
         if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetNameList", nameArgs) is not int rc || rc != 0)
@@ -879,7 +883,7 @@ internal static class Sap2000ResultsExtractor
                 var ma = new object?[] { jn, new double[6] };
                 if (Sap2000AssemblyLoader.InvokeMethod(binding.PointObjInterface, pointObj, "GetMass", ma) is int mrc && mrc == 0 && ma[1] is double[] mArr && mArr.Length >= 3)
                 {
-                    var mAvg = (mArr[0] + mArr[1]) * 0.5;
+                    var mAvg = (mArr[0] + mArr[1]) * 0.5 * massToKg;
                     if (mAvg > 0.0)
                     {
                         addedMass += mAvg;

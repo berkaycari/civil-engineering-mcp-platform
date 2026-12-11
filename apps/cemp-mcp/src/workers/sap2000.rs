@@ -223,6 +223,8 @@ pub fn build_sap2000_worker_spec(
             inherit_parent_env: false,
             include_platform_runtime_defaults: true,
             allowlisted_parent_vars: vec![
+                "CEMP_SAP2000_EXE".to_string(),
+                "CEMP_SAP2000_INSTALL_DIR".to_string(),
                 "DOTNET_ROOT".to_string(),
                 "DOTNET_CLI_HOME".to_string(),
                 "ProgramFiles".to_string(),
@@ -271,9 +273,11 @@ pub fn locate_sap2000_worker_exe() -> Option<PathBuf> {
             if candidate.is_file() {
                 return Some(candidate);
             }
-            let staged_candidate = d.join("sap2000-worker").join(exe_name);
-            if staged_candidate.is_file() {
-                return Some(staged_candidate);
+            for worker_root in [d.to_path_buf(), d.join("workers")] {
+                let staged_candidate = worker_root.join("sap2000-worker").join(exe_name);
+                if staged_candidate.is_file() {
+                    return Some(staged_candidate);
+                }
             }
             dir = d.parent();
         }
