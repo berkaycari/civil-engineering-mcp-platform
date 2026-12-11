@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-adapter-api"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "hex",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-dask"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-project",
  "cemp-schedule",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-desktop"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-adapter-api",
  "cemp-mcp",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-dxf"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-geometry",
  "cemp-project",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-excel"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "calamine",
  "cemp-geometry",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-geometry"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-units",
  "serde",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-mcp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "axum",
  "cemp-adapter-api",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-primavera"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-project",
  "cemp-schedule",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-project"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-units",
  "chrono",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-python-runtime"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-adapter-api",
  "cemp-project",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-schedule"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-structural"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cemp-adapter-api",
  "cemp-units",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "cemp-units"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "schemars 1.2.3",
  "serde",
