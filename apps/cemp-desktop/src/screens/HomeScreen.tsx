@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { BarChart2, Play, RefreshCw, Square, X } from "lucide-react";
 import { IntegrationStrip } from "../components/IntegrationStrip";
 import { ServerDial } from "../components/ServerDial";
@@ -84,6 +84,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const httpTotal = serverStatus?.total_tool_calls ?? 0;
   const stdioCounts = serverStatus?.stdio_tool_call_counts ?? [];
   const stdioTotal = stdioCounts.reduce((total, item) => total + item.count, 0);
+  const toolCallsLabelId = useId();
   const [toolStatsOpen, setToolStatsOpen] = useState(false);
   const [toolStatsSource, setToolStatsSource] = useState<"HTTP" | "STDIO">("HTTP");
   const totalToolCalls = toolStatsSource === "HTTP" ? httpTotal : stdioTotal;
@@ -195,8 +196,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </div>
 
-      {/* 3-Column Telemetry Metrics */}
-      <div className="grid grid-cols-3 gap-2.5">
+      {/* Telemetry */}
+      <div className="grid grid-cols-2 gap-2.5">
         <div
           className="rounded-xl p-3 flex flex-col items-center justify-center text-center"
           style={{ backgroundColor: "var(--surface-low)" }}
@@ -229,32 +230,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </span>
         </div>
 
-        <div
-          className="rounded-xl p-3 flex flex-col items-center justify-center text-center"
+        <section
+          aria-labelledby={toolCallsLabelId}
+          className="col-span-2 rounded-xl p-3"
           style={{ backgroundColor: "var(--surface-low)" }}
         >
-          <span className="micro-label" style={{ color: "var(--outline)" }}>
-            {t.home.toolCallsLabel}
-          </span>
-          <div className="flex items-center justify-center gap-1.5 mt-1">
-            <span
-              className="font-mono-num text-sm font-semibold"
-              style={{ color: "var(--on-surface)" }}
-            >
-              HTTP <span data-testid="home-total-tool-calls">{isRunning ? httpTotal : "-"}</span>
-            </span>
-          </div>
-          <div className="flex items-center justify-center gap-1.5">
-            <span className="font-mono-num text-xs font-semibold" style={{ color: "var(--on-surface)" }}>
-              STDIO <span data-testid="home-stdio-tool-calls">{stdioTotal}</span>
-            </span>
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <h2 id={toolCallsLabelId} className="micro-label" style={{ color: "var(--outline)" }}>
+              {t.home.toolCallsLabel}
+            </h2>
               <button
                 type="button"
+              aria-haspopup="dialog"
                 onClick={() => {
                   setToolStatsSource(isRunning ? "HTTP" : "STDIO");
                   setToolStatsOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium transition-all active:scale-95 cursor-pointer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-opacity hover:opacity-80 cursor-pointer"
                 style={{
                   backgroundColor: "var(--surface-card)",
                   color: "var(--primary)",
@@ -264,7 +256,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span>{t.home.toolCallsDetailBtn}</span>
               </button>
           </div>
-        </div>
+          <dl className="grid grid-cols-2 gap-2">
+            {[
+              { source: "HTTP", value: isRunning ? httpTotal : "-", testId: "home-total-tool-calls" },
+              { source: "STDIO", value: stdioTotal, testId: "home-stdio-tool-calls" },
+            ].map(({ source, value, testId }) => (
+              <div
+                key={source}
+                className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 rounded-lg px-3 py-2"
+                style={{ backgroundColor: "var(--surface-lowest)" }}
+              >
+                <dt className="micro-label" style={{ color: "var(--on-surface-variant)" }}>
+                  {source}
+                </dt>
+                <dd
+                  data-testid={testId}
+                  className="ml-auto max-w-full break-all text-right font-mono-num text-base leading-none font-semibold tabular-nums"
+                  style={{ color: "var(--on-surface)" }}
+                >
+                  {value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       </div>
 
       {/* Live Feed */}
@@ -379,16 +394,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </button>
             </div>
 
-            <div className="flex gap-2">
+            <div className="grid grid-cols-2 gap-1 rounded-lg p-1" style={{ backgroundColor: "var(--surface-lowest)" }}>
               {(["HTTP", "STDIO"] as const).map((source) => (
                 <button
                   key={source}
                   type="button"
                   aria-pressed={toolStatsSource === source}
                   onClick={() => setToolStatsSource(source)}
-                  className="rounded-full px-3 py-1 text-xs cursor-pointer"
+                  className="rounded-md px-3 py-2 text-center text-xs font-semibold cursor-pointer"
                   style={{
-                    backgroundColor: "var(--surface-low)",
+                    backgroundColor: toolStatsSource === source ? "var(--surface-low)" : "transparent",
                     color: toolStatsSource === source ? "var(--primary)" : "var(--on-surface-variant)",
                   }}
                 >
