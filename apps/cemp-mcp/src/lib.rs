@@ -516,7 +516,7 @@ impl CempServer {
 
     #[tool(
         name = "cemp_excel_com_recalculate_export",
-        description = "Run headless Windows Office Excel COM CalculateFullRebuild and optional PDF export (macros force-disabled) after explicit approval (approved=true)."
+        description = "Run Excel COM CalculateFullRebuild with macros disabled. Supply input_file, approved=true and output_xlsx_file or output_pdf_file. Existing targets require overwrite_authorized=true. Do not send approval_reference."
     )]
     pub async fn cemp_excel_com_recalculate_export(
         &self,

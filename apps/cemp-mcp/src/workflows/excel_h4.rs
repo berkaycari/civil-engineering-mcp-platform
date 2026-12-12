@@ -657,6 +657,18 @@ async fn patch_apply_impl(
     })
 }
 
+#[test]
+fn com_rebuild_contract_is_distinct_from_patch_approval() {
+    let mut request = serde_json::json!({"input_file":"source.xlsx","output_xlsx_file":"computed.xlsx","approved":true});
+    let params: ExcelComRecalculateParams = serde_json::from_value(request.clone()).unwrap();
+    assert!(!params.overwrite_authorized);
+    request["approval_reference"] = serde_json::json!("unexpected");
+    assert!(serde_json::from_value::<ExcelComRecalculateParams>(request)
+        .unwrap_err()
+        .to_string()
+        .contains("approval_reference"));
+}
+
 pub async fn handle_excel_com_recalculate_export(
     workspace: &Path,
     python_runtime: &PythonWorkerManager,

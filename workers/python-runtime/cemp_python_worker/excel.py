@@ -100,13 +100,17 @@ def probe_excel_backend() -> Dict[str, Any]:
             "missing_required": ["openpyxl"],
         }
     try:
+        # Metadata can survive an incomplete installation or a missing dependency.
         version = importlib.metadata.version("openpyxl")
+        from openpyxl import load_workbook
+        if not callable(load_workbook):
+            raise ImportError("openpyxl loader unavailable")
         return {
             "openpyxl_available": True,
             "openpyxl_version": version,
             "missing_required": [],
         }
-    except importlib.metadata.PackageNotFoundError:
+    except (importlib.metadata.PackageNotFoundError, ImportError, OSError):
         return {
             "openpyxl_available": False,
             "openpyxl_version": None,
@@ -781,6 +785,8 @@ def inspect_and_patch_workbook(
 
 _POWERSHELL_COM_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$stage = 'activation'
 $inPath = $env:CEMP_COM_IN
 $outXlsx = $env:CEMP_COM_OUT_XLSX
 $outPdf = $env:CEMP_COM_OUT_PDF
@@ -795,19 +801,27 @@ try {
     # msoAutomationSecurityForceDisable = 3 (strictly disable VBA macros)
     $excel.AutomationSecurity = 3
 
+    $stage = 'open'
     $wb = $excel.Workbooks.Open($inPath, 0, $true)
+    $stage = 'calculate'
     $wb.ForceFullCalculation = $true
     $excel.CalculateFullRebuild()
 
     if ($outXlsx -and $outXlsx.Trim().Length -gt 0) {
         # 51 = xlOpenXMLWorkbook (.xlsx)
+        $stage = 'save'
         $wb.SaveAs($outXlsx, 51)
     }
     if ($outPdf -and $outPdf.Trim().Length -gt 0) {
         # 0 = xlTypePDF
+        $stage = 'pdf'
         $wb.ExportAsFixedFormat(0, $outPdf)
     }
     Write-Output ('OK:' + $wb.Worksheets.Count)
+} catch {
+    $cause = $_.Exception.GetBaseException()
+    [Console]::Error.WriteLine(('CEMP_COM_ERROR {0} {1} 0x{2:X8}' -f $stage, $cause.GetType().Name, $cause.HResult))
+    exit 1
 } finally {
     if ($wb -ne $null) {
         try { $wb.Close($false) } catch {}
@@ -821,6 +835,45 @@ try {
     [GC]::WaitForPendingFinalizers()
 }
 """
+
+
+def _com_failure(proc: subprocess.CompletedProcess) -> str:
+    import re
+    detail = re.search(r"^CEMP_COM_ERROR (activation|open|calculate|save|pdf) [A-Za-z0-9_]+ 0x[0-9a-fA-F]{8}$",
+                       (proc.stderr or "").strip(), re.MULTILINE)
+    code = detail.group() if detail else f"PowerShell exit {proc.returncode}"
+    return f"Excel COM recalculation/export failed: {code}"
+
+
+def _formula_cache_audit(path: str) -> Dict[str, Any]:
+    """Count stored formula results independently of optional Python backends."""
+    from xml.etree.ElementTree import iterparse
+
+    _scan_ooxml_zip_inventory(path)
+    sheets = formulas = missing = errors = 0
+    with zipfile.ZipFile(path) as book:
+        for part in book.namelist():
+            if not part.startswith("xl/worksheets/") or not part.endswith(".xml"):
+                continue
+            sheets += 1
+            with book.open(part) as data:
+                for _, cell in iterparse(data, events=("end",)):
+                    tag = cell.tag.rsplit("}", 1)[-1]
+                    if tag == "c":
+                        if cell.find("{*}f") is not None:
+                            formulas += 1
+                            value = cell.find("{*}v")
+                            if value is None or (value.text is None and cell.get("t") != "str"):
+                                missing += 1
+                            if cell.get("t") == "e":
+                                errors += 1
+                        cell.clear()
+                    elif tag == "row":
+                        cell.clear()
+    if not sheets:
+        raise ValueError("No worksheet XML found in recalculated workbook.")
+    return {"worksheet_count": sheets, "formula_count": formulas,
+            "missing_cache_count": missing, "formula_error_count": errors}
 
 
 def com_recalculate_and_export(
@@ -872,6 +925,9 @@ def com_recalculate_and_export(
         if out_pdf_rel
         else None
     )
+    for target in (out_xlsx_path, out_pdf_path):
+        if target and os.path.exists(target) and os.path.samefile(input_path, target):
+            raise ValueError("COM export must preserve its source workbook.")
     if out_xlsx_path and os.path.exists(out_xlsx_path) and not overwrite_authorized:
         raise ValueError(
             f"Target file '{out_xlsx_rel}' exists and overwrite_authorized is false."
@@ -926,6 +982,8 @@ def com_recalculate_and_export(
             "env": env,
             "capture_output": True,
             "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
             "timeout": timeout_seconds,
             "check": False,
         }
@@ -936,35 +994,48 @@ def com_recalculate_and_export(
             **run_kwargs,
         )
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(f"Excel COM recalculation/export failed: {detail}")
+            raise RuntimeError(_com_failure(proc))
 
         output_xlsx_sha256: Optional[str] = None
         output_pdf_sha256: Optional[str] = None
         recalculated_formulas: List[Dict[str, Any]] = []
+        cache_audit = None
+        if tmp_pdf and (not os.path.isfile(tmp_pdf) or not os.path.getsize(tmp_pdf)):
+            raise RuntimeError("Excel COM did not produce PDF export output.")
 
         if tmp_xlsx and out_xlsx_path:
             if not os.path.isfile(tmp_xlsx):
                 raise RuntimeError("Excel COM did not produce recalculated XLSX output.")
+            cache_audit = _formula_cache_audit(tmp_xlsx)
             backend = probe_excel_backend()
             if backend["openpyxl_available"]:
                 import openpyxl
 
-                wb_f = openpyxl.load_workbook(tmp_xlsx, read_only=True, data_only=False)
-                wb_c = openpyxl.load_workbook(tmp_xlsx, read_only=True, data_only=True)
-                try:
+                from contextlib import ExitStack, closing
+
+                # Short-circuiting paired row generators can leave a ZIP member open.
+                # Own both OS handles explicitly before publishing on Windows.
+                with ExitStack() as stack:
+                    def reader(data_only: bool):
+                        stream = stack.enter_context(open(tmp_xlsx, "rb"))
+                        book = openpyxl.load_workbook(stream, read_only=True, data_only=data_only)
+                        return stack.enter_context(closing(book))
+
+                    wb_f, wb_c = reader(False), reader(True)
                     for sname in wb_f.sheetnames:
+                        if len(recalculated_formulas) >= 200:
+                            break
                         ws_f = wb_f[sname]
                         ws_c = wb_c[sname]
-                        c_rows = list(ws_c.iter_rows(values_only=True))
-                        for r_idx, f_row in enumerate(ws_f.iter_rows(values_only=True)):
+                        rows = zip(ws_f.iter_rows(values_only=True), ws_c.iter_rows(values_only=True))
+                        for r_idx, (f_row, c_row) in enumerate(rows):
+                            if len(recalculated_formulas) >= 200:
+                                break
                             for c_idx, fv in enumerate(f_row):
+                                if len(recalculated_formulas) >= 200:
+                                    break
                                 if isinstance(fv, str) and fv.startswith("="):
-                                    cv = (
-                                        c_rows[r_idx][c_idx]
-                                        if r_idx < len(c_rows) and c_idx < len(c_rows[r_idx])
-                                        else None
-                                    )
+                                    cv = c_row[c_idx] if c_idx < len(c_row) else None
                                     recalculated_formulas.append(
                                         {
                                             "sheet": sname,
@@ -974,9 +1045,6 @@ def com_recalculate_and_export(
                                             "recalculated_value": _serialize_cell_value(cv)[0],
                                         }
                                     )
-                finally:
-                    wb_f.close()
-                    wb_c.close()
             os.replace(tmp_xlsx, out_xlsx_path)
             tmp_xlsx = None
             output_xlsx_sha256 = _file_sha256(out_xlsx_path)
@@ -997,7 +1065,8 @@ def com_recalculate_and_export(
             "output_pdf_sha256": output_pdf_sha256,
             "recalculation_engine": "Microsoft Excel COM (CalculateFullRebuild)",
             "macros_disabled": True,
-            "recalculated_formula_count": len(recalculated_formulas),
+            "recalculated_formula_count": cache_audit["formula_count"] if cache_audit else None,
+            "formula_cache_audit": cache_audit,
             "recalculated_formulas": recalculated_formulas[:200],
         }
         provenance = {

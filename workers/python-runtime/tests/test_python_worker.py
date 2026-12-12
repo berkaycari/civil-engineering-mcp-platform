@@ -986,6 +986,51 @@ class TestPythonWorkerRuntime(unittest.TestCase):
 
 
 class TestExcelInspectPatchAndCom(unittest.TestCase):
+    def test_com_rejects_source_replacement_before_host_start(self):
+        import zipfile
+        from cemp_python_worker.excel import com_recalculate_and_export
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source.xlsx"
+            with zipfile.ZipFile(source, "w") as book:
+                book.writestr("xl/workbook.xml", "<workbook/>")
+            before = source.read_bytes()
+            with self.assertRaisesRegex(ValueError, "preserve its source"):
+                com_recalculate_and_export({"workspace_root": folder, "input_file": source.name,
+                                            "output_xlsx_file": source.name, "overwrite_authorized": True})
+            self.assertEqual(source.read_bytes(), before)
+
+    def test_com_error_keeps_only_stage_and_hresult(self):
+        from cemp_python_worker.excel import _com_failure
+        proc = subprocess.CompletedProcess([], 1, stderr="private input\nCEMP_COM_ERROR activation COMException 0x80070005\n")
+        self.assertIn("activation COMException 0x80070005", _com_failure(proc))
+        self.assertNotIn("private", _com_failure(proc))
+        proc.stderr = None
+        self.assertIn("exit 1", _com_failure(proc))
+
+    def test_formula_audit_counts_missing_and_errors_without_openpyxl(self):
+        import zipfile
+        from cemp_python_worker.excel import _formula_cache_audit
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "audit.xlsx"
+            with zipfile.ZipFile(path, "w") as book:
+                for i in range(8):
+                    cells = '<c><f>1+1</f><v>2</v></c>' * 259
+                    if i == 0:
+                        cells += '<c><f>2</f></c><c t="e"><f>1/0</f><v>#DIV/0!</v></c>'
+                    book.writestr(f"xl/worksheets/sheet{i + 1}.xml",
+                                  f'<worksheet xmlns="urn:test"><sheetData><row>{cells}</row></sheetData></worksheet>')
+            self.assertEqual(_formula_cache_audit(str(path)), {
+                "worksheet_count": 8, "formula_count": 2074, "missing_cache_count": 1,
+                "formula_error_count": 1})
+
+    def test_metadata_without_importable_backend_is_not_ready(self):
+        from cemp_python_worker.excel import probe_excel_backend
+        with mock.patch("importlib.metadata.version", return_value="3.1.5"), \
+                mock.patch.dict(sys.modules, {"openpyxl": None}):
+            report = probe_excel_backend()
+        self.assertFalse(report["openpyxl_available"])
+        self.assertEqual(report["missing_required"], ["openpyxl"])
+
     def _build_complex_27_sheet_workbook(self, path: Path) -> None:
         import io
 
@@ -1203,12 +1248,15 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
             # Simulated COM subprocess execution verifying atomic temp placement + readback
             observed_kwargs: dict[str, Any] = {}
 
+            formula_rows = 1
+
             def fake_run(cmd, env=None, **kwargs):
                 observed_kwargs.update(kwargs)
                 out_tmp = Path(env["CEMP_COM_OUT_XLSX"])
                 wb_sim = openpyxl.Workbook()
                 wb_sim.active["A1"] = 10
-                wb_sim.active["A2"] = "=A1*2"
+                for row in range(2, formula_rows + 2):
+                    wb_sim.active[f"A{row}"] = "=A1*2"
                 wb_sim.save(out_tmp)
                 wb_sim.close()
 
@@ -1250,6 +1298,17 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
                 mres = resp_m["result"]
                 self.assertTrue(mres["macros_disabled"])
                 self.assertEqual(mres["recalculated_formula_count"], 1)
+                # Stop sampling mid-sheet. Open ZIP readers must not block publication.
+                from cemp_python_worker.excel import com_recalculate_and_export
+                formula_rows = 2074
+                large = com_recalculate_and_export({
+                    "workspace_root": str(ws), "input_file": "calc.xlsx",
+                    "output_xlsx_file": "large.xlsx", "output_pdf_file": "large.pdf",
+                })[0]
+                self.assertEqual(large["recalculated_formula_count"], 2074)
+                self.assertEqual(len(large["recalculated_formulas"]), 200)
+                self.assertEqual(large["formula_cache_audit"]["missing_cache_count"], 2074)
+                self.assertEqual(list(ws.glob(".cemp_com_*")), [])
                 self.assertTrue((ws / "recalc.xlsx").is_file())
                 self.assertTrue((ws / "calc.pdf").is_file())
                 if os.name == "nt":
