@@ -536,6 +536,9 @@ pub fn parse_reg_query_local_server_exe(stdout: &str) -> Option<PathBuf> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemInfoReport {
+    /// Process-local configuration only. No credentials or fingerprints are exposed.
+    #[serde(default)]
+    pub approval_signing_available: bool,
     pub os: String,
     pub arch: String,
     pub workspace_path: String,
@@ -622,6 +625,7 @@ pub fn detect_system_info(env: &dyn EnvironmentDetector, workspace: &Path) -> Sy
     let (dotnet_runtime_installed, dotnet_sdk_installed) = detect_dotnet(env);
 
     SystemInfoReport {
+        approval_signing_available: cemp_project::security::get_approval_signing_key().is_ok(),
         os: os.to_string(),
         arch: arch.to_string(),
         workspace_path: workspace.to_string_lossy().to_string(),

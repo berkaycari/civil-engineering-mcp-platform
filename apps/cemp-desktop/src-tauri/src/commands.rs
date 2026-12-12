@@ -637,6 +637,14 @@ pub async fn get_support_summary(
 
     let host_summary = vec![
         format!(
+            "Approval signing (desktop process): {}",
+            if sys.approval_signing_available {
+                "configured"
+            } else {
+                "unavailable"
+            }
+        ),
+        format!(
             "AutoCAD: {}",
             if sys.autocad_installed {
                 "detected"

@@ -529,9 +529,9 @@ pub async fn handle_sap2000_model_inspect_with_slot(
 }
 
 fn compute_file_sha256_hex(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("Failed to read SAP2000 file '{}': {e}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    cemp_project::manifest::compute_file_sha256(path)
+        .map(|(digest, _)| digest)
+        .map_err(|e| format!("Failed to read SAP2000 file '{}': {e}", path.display()))
 }
 
 fn compute_analysis_plan_hash(
@@ -1152,7 +1152,54 @@ pub async fn handle_sap2000_results_preview_with_slot(
     )
     .await?;
     normalize_response_model_file(&mut preview_raw);
+    if !params.allow_mock_host {
+        if let Some(plan) = case_read_plan(&preview_raw) {
+            preview_raw["case_read_plan"] = plan;
+        }
+    }
     Ok(preview_raw)
+}
+
+// Each batch is a separate read. Do not replay an operation or include output paths.
+fn case_read_plan(preview: &Value) -> Option<Value> {
+    let sha = preview["sdb_sha256"].as_str()?;
+    if preview["is_locked"] != true || !is_valid_sha256_hex(sha) || preview["is_mock_data"] == true
+    {
+        return None;
+    }
+    let selected = preview["selected_cases"].as_array()?;
+    let finished = preview["available_finished_cases"].as_array()?;
+    if selected.is_empty() || selected.len() > 4096 {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+    for case in selected {
+        let name = case.as_str()?;
+        if name.trim().is_empty() || !finished.contains(case) || !seen.insert(name) {
+            return None;
+        }
+        batches.push(json!({"load_cases":[name],"expected_sdb_sha256":sha}));
+    }
+    Some(json!({"scope":"individual_load_cases_only","batches":batches}))
+}
+
+#[test]
+fn result_batches_require_finished_cases_and_locked_identity() {
+    let names: Vec<_> = (0..17).map(|n| format!("case-{n}")).collect();
+    let mut p = json!({"is_locked":true,"sdb_sha256":"a".repeat(64),"selected_cases":names,"available_finished_cases":names});
+    let plan = case_read_plan(&p).unwrap();
+    let batches = plan["batches"].as_array().unwrap();
+    assert_eq!(batches.len(), 17);
+    for (batch, name) in batches.iter().zip(&names) {
+        assert_eq!(batch["load_cases"], json!([name]));
+        assert_eq!(batch["expected_sdb_sha256"], p["sdb_sha256"]);
+    }
+    p["is_locked"] = json!(false);
+    assert!(case_read_plan(&p).is_none());
+    p["is_locked"] = json!(true);
+    p["available_finished_cases"] = json!([]);
+    assert!(case_read_plan(&p).is_none());
 }
 
 pub async fn handle_sap2000_results_extract_with_slot(
@@ -1225,6 +1272,12 @@ pub async fn handle_sap2000_results_extract_with_slot(
     } else {
         None
     };
+
+    if let (Some(expected), Some(actual)) = (&params.expected_sdb_sha256, &disk_sdb_sha_before) {
+        if !expected.trim().eq_ignore_ascii_case(actual) {
+            return Err("SAP2000_SDB_HASH_MISMATCH: model changed since results preview. Reconcile before reading.".into());
+        }
+    }
 
     let expected_sha = params
         .expected_sdb_sha256
@@ -1884,6 +1937,8 @@ pub async fn handle_sap2000_model_preview_with_slot(
     _slot: &PersistentWorkerSlot,
     params: &Sap2000ModelPreviewParams,
 ) -> Result<Value, String> {
+    // Avoid loading a potentially large model when a signed preview cannot be issued.
+    cemp_project::security::get_approval_signing_key()?;
     let plan = load_and_build_sap2000_model_plan(
         workspace,
         &params.model_file,

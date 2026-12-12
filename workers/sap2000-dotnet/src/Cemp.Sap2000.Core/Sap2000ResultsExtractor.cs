@@ -149,6 +149,7 @@ internal static class Sap2000ResultsExtractor
             var jointAccAbsRows = ExtractJointAccAbs(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var jointReactRows = ExtractJointReact(binding, resultsObj, targetGroup, itemTypeGroupAll);
             var baseReactRows = ExtractBaseReact(binding, resultsObj);
+            var additional = ReadAdditionalCases(binding, sapModel, resultsObj, presentUnits);
             var frameForceRows = request.IncludeElementForces
                 ? ExtractFrameForce(binding, resultsObj, targetGroup, itemTypeGroupAll)
                 : [];
@@ -197,6 +198,8 @@ internal static class Sap2000ResultsExtractor
                 ["area_force_rows"] = areaForceRows.Count,
                 ["link_force_rows"] = linkForceRows.Count,
                 ["modal_period_rows"] = modalPeriodRows.Count,
+                ["buckling_factors"] = additional.Factors.Count,
+                ["generalized_displacements"] = additional.Displacements.Count,
                 ["mode_shape_rows"] = modeShapeRows.Count,
             };
 
@@ -231,6 +234,7 @@ internal static class Sap2000ResultsExtractor
                     area_force_rows = areaForceRows,
                     link_force_rows = linkForceRows,
                     modal_period_rows = modalPeriodRows,
+                    additional_case_results = additional,
                     mode_shape_rows = modeShapeRows,
                     joint_acc_abs_rows = jointAccAbsRows,
                 };
@@ -287,6 +291,7 @@ internal static class Sap2000ResultsExtractor
                 AreaForceRows = omitElementForceArrays ? null : areaForceRows,
                 LinkForceRows = omitElementForceArrays ? null : linkForceRows,
                 ModalPeriodRows = omitHeavyRawArrays ? null : modalPeriodRows,
+                AdditionalCaseResults = omitHeavyRawArrays ? additional.Preview(64) : additional,
                 ModeShapeRows = omitHeavyRawArrays ? null : modeShapeRows,
                 JointAccAbsRows = omitHeavyRawArrays ? null : jointAccAbsRows,
                 DatabaseTablesCrossCheck = crossCheck,
@@ -480,6 +485,83 @@ internal static class Sap2000ResultsExtractor
             });
         }
         return list;
+    }
+
+    private static AdditionalCaseResults ReadAdditionalCases(
+        Sap2000ApiBinding binding, object sapModel, object results, int units)
+    {
+        var data = new AdditionalCaseResults(units, [], [], []);
+        // Results use the selection already established on this STA. Factors are dimensionless.
+        try
+        {
+            object?[] args = [0, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<double>(), Array.Empty<double>()];
+            Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsInterface, results, "BucklingFactor", args);
+            int n = (int)args[0]!;
+            if (n < 0) throw new InvalidDataException();
+            if (n > 0)
+            {
+                var cases = RequireArr<string>(args[1], n, "BucklingFactor.LoadCase");
+                var steps = RequireArr<string>(args[2], n, "BucklingFactor.StepType");
+                var numbers = RequireArr<double>(args[3], n, "BucklingFactor.StepNum");
+                var factors = RequireArr<double>(args[4], n, "BucklingFactor.Factor");
+                for (int i = 0; i < n; i++)
+                {
+                    if (!double.IsFinite(numbers[i]) || !double.IsFinite(factors[i]) || string.IsNullOrWhiteSpace(cases[i]))
+                        throw new InvalidDataException();
+                    data.Factors.Add(new(cases[i], steps[i], numbers[i], factors[i], null, null));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            data.Factors.Clear();
+            data.Unavailable.Add($"BucklingFactor: {ex.GetBaseException().GetType().Name}");
+        }
+
+        object? definitions = null;
+        try
+        {
+            var property = binding.SapModelInterface.GetProperty("GDispl") ?? throw new MissingMemberException();
+            definitions = property.GetValue(sapModel) ?? throw new MissingMemberException();
+            object?[] list = [0, Array.Empty<string>()];
+            Sap2000AssemblyLoader.InvokeIntReturn(property.PropertyType, definitions, "GetNameList", list);
+            int count = (int)list[0]!;
+            if (count < 0) throw new InvalidDataException();
+            if (count == 0) return data;
+            foreach (string name in RequireArr<string>(list[1], count, "GDispl.Name").Take(count).Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(name)) throw new InvalidDataException();
+                object?[] args = [name, 0, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+                    Array.Empty<double>(), Array.Empty<string>(), Array.Empty<double>()];
+                Sap2000AssemblyLoader.InvokeIntReturn(binding.ResultsInterface, results, "GeneralizedDispl", args);
+                int n = (int)args[1]!;
+                if (n < 0) throw new InvalidDataException();
+                if (n == 0) continue;
+                var ids = RequireArr<string>(args[2], n, "GeneralizedDispl.GD");
+                var cases = RequireArr<string>(args[3], n, "GeneralizedDispl.LoadCase");
+                var steps = RequireArr<string>(args[4], n, "GeneralizedDispl.StepType");
+                var numbers = RequireArr<double>(args[5], n, "GeneralizedDispl.StepNum");
+                var types = RequireArr<string>(args[6], n, "GeneralizedDispl.DType");
+                var values = RequireArr<double>(args[7], n, "GeneralizedDispl.Value");
+                for (int i = 0; i < n; i++)
+                {
+                    if (!double.IsFinite(numbers[i]) || !double.IsFinite(values[i]) || ids[i] != name ||
+                        string.IsNullOrWhiteSpace(cases[i]) || string.IsNullOrWhiteSpace(types[i]))
+                        throw new InvalidDataException();
+                    data.Displacements.Add(new(cases[i], steps[i], numbers[i], values[i], ids[i], types[i]));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            data.Displacements.Clear();
+            data.Unavailable.Add($"GeneralizedDispl: {ex.GetBaseException().GetType().Name}");
+        }
+        finally
+        {
+            Sap2000AssemblyLoader.SafeFinalReleaseComObject(definitions);
+        }
+        return data;
     }
 
     private static List<Sap2000RawBaseReactRowDto> ExtractBaseReact(

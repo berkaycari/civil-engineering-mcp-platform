@@ -11,6 +11,11 @@ public static class Program
 {
     public static int Main()
     {
+        var sample = new AdditionalCaseResults(6, [new("B", "Mode", 1, 2.5, null, null)],
+            [new("X", "Max", 0, -0.001, "D1", "Translation"), new("X", "Min", 0, -0.002, "D1", "Translation")], []);
+        var preview = JsonSerializer.Deserialize<AdditionalCaseResults>(JsonSerializer.Serialize(sample.Preview(1)))!;
+        Assert(preview.Truncated && preview.Displacements.Single().Name == "D1" && preview.Factors.Single().Value == 2.5
+            && sample.Displacements.Count == 2 && !sample.Truncated, "Compact case data retains provenance and marks truncation.");
         TestLiveComProbeReportsBlockedOrAvailableDeterministically();
         TestAllSixteenEUnitsPresetsRoundTripAndRejectInvalid();
         TestStaDispatcherSingleThreadAffinityAndShutdown();

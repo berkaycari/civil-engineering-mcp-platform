@@ -1009,7 +1009,8 @@ pub fn sanitize_relative_path(path_str: &str) -> Result<PathBuf, ManifestError> 
     Ok(PathBuf::from(norm))
 }
 
-fn compute_file_sha256(path: &Path) -> io::Result<(String, u64)> {
+/// Streams a file at an already validated path. Returns its digest and byte count.
+pub fn compute_file_sha256(path: &Path) -> io::Result<(String, u64)> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];

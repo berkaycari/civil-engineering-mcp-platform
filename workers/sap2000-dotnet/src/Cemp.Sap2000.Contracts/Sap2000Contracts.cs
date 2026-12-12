@@ -1296,6 +1296,9 @@ public sealed record Sap2000ResultsExtractResponse
     [JsonPropertyName("modal_period_rows")]
     public List<Sap2000RawModalPeriodRowDto>? ModalPeriodRows { get; init; }
 
+    [JsonPropertyName("additional_case_results")]
+    public AdditionalCaseResults? AdditionalCaseResults { get; init; }
+
     [JsonPropertyName("mode_shape_rows")]
     public List<Sap2000RawModeShapeRowDto>? ModeShapeRows { get; init; }
 
