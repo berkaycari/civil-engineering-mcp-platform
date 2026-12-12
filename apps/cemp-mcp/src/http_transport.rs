@@ -524,7 +524,10 @@ impl BoundHttpServer {
             let is_post = req.method() == Method::POST;
             let is_delete = req.method() == Method::DELETE;
             let (parts, body) = req.into_parts();
-            let req_bytes = to_bytes(body, 16 * 1024 * 1024).await.unwrap_or_default();
+            let req_bytes = match to_bytes(body, 16 * 1024 * 1024).await {
+                Ok(bytes) => bytes,
+                Err(error) => return body_error(error, false),
+            };
             let pending_calls = if is_post {
                 serde_json::from_slice::<serde_json::Value>(&req_bytes)
                     .map(|v| crate::structured_output::extract_call_tool_names(&v))
@@ -649,6 +652,26 @@ pub async fn run_http_server(
     Ok(())
 }
 
+fn body_error(error: axum::Error, outgoing: bool) -> Response {
+    use std::error::Error;
+    let oversized = error
+        .source()
+        .is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>());
+    let (status, code) = match (outgoing, oversized) {
+        (true, true) => (StatusCode::BAD_GATEWAY, "response_too_large"),
+        (true, false) => (StatusCode::BAD_GATEWAY, "response_interrupted"),
+        (false, true) => (StatusCode::PAYLOAD_TOO_LARGE, "request_too_large"),
+        (false, false) => (StatusCode::BAD_REQUEST, "request_interrupted"),
+    };
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "error": code, "retryable": false, "reconcile_before_retry": outgoing
+        })),
+    )
+        .into_response()
+}
+
 async fn enrich_mcp_response(
     resp: Response,
     pending_calls: &std::collections::HashMap<String, String>,
@@ -664,11 +687,9 @@ async fn enrich_mcp_response(
     // for the negotiated HTTP version without inheriting upstream framing headers.
     parts.headers.remove(header::TRANSFER_ENCODING);
     parts.headers.remove(header::CONTENT_LENGTH);
-    let Ok(bytes) = to_bytes(body, 32 * 1024 * 1024).await else {
-        parts
-            .headers
-            .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
-        return Response::from_parts(parts, Body::empty());
+    let bytes = match to_bytes(body, 32 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(error) => return body_error(error, true),
     };
 
     let enriched_bytes = if content_type.contains("application/json") {
@@ -718,6 +739,24 @@ async fn enrich_mcp_response(
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn failed_bodies_never_become_empty_successes() {
+        let err = to_bytes(Body::from("oversized"), 2).await.unwrap_err();
+        assert_eq!(
+            body_error(err, false).status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let body = Body::from_stream(futures::stream::once(async {
+            Err::<Bytes, _>(std::io::Error::other("private worker details"))
+        }));
+        let resp = enrich_mcp_response(Response::new(body), &Default::default()).await;
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let data = to_bytes(resp.into_body(), 1024).await.unwrap();
+        let json: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(json["reconcile_before_retry"], true);
+        assert!(!String::from_utf8_lossy(&data).contains("private"));
+    }
 
     #[tokio::test]
     async fn secured_router_counts_one_call_after_handshake() {

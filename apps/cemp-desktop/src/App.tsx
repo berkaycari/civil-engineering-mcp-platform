@@ -34,6 +34,7 @@ const MIN_INTEGRATION_SCAN_MS = 2400;
 type PendingConfirmation =
   | {
       kind: "connect";
+      preferHttp?: boolean;
       client: AgentClientInfo;
       scope: AgentScope;
     }
@@ -322,6 +323,7 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
           server_name: settings.agent_server_name,
           authorized: true,
           overwrite_existing: current.client.configured,
+          prefer_codex_http: current.preferHttp,
           config_path_override: trimmedOverride,
         });
       } else {
@@ -423,8 +425,8 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
             settings={settings}
             httpPort={settings?.http_port ?? 43120}
             busyAgentId={busyAgentId}
-            onConnect={(client, scope) =>
-              setConfirmState({ kind: "connect", client, scope })
+            onConnect={(client, scope, preferHttp) =>
+              setConfirmState({ kind: "connect", client, scope, preferHttp })
             }
             onDisconnect={(client, scope) =>
               setConfirmState({ kind: "disconnect", client, scope })
@@ -504,7 +506,9 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
       <ConfirmDialog
         open={confirmState !== null}
         mode={confirmState?.kind ?? "connect"}
-        agentName={confirmState?.client.name ?? ""}
+        agentName={confirmState?.kind === "connect" && confirmState.preferHttp
+          ? t.agents.codexHttpNotice
+          : confirmState?.client.name ?? ""}
         targetPath={confirmTargetPath}
         examplePath={confirmExamplePath}
         onBrowseTargetPath={(currentPath) =>

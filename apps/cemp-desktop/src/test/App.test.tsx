@@ -602,6 +602,23 @@ describe("CEMP Desktop Stitch UI", () => {
     expect(screen.getByText(/input_file/)).toBeInTheDocument();
   });
 
+  it("requests direct Codex HTTP only after explicit confirmation", async () => {
+    const api = createMockApi();
+    const [agent] = await api.detectAgentClients();
+    vi.mocked(api.detectAgentClients).mockResolvedValue([{
+      ...agent, id: "openai_codex", name: "OpenAI Codex", configured: true,
+      configured_transport: "streamable_http", status: "CONNECTED",
+    }]);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use HTTP" }));
+    expect(api.connectAgent).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Connect" }));
+    await waitFor(() => expect(api.connectAgent).toHaveBeenCalledWith(expect.objectContaining({
+      client_id: "openai_codex", prefer_codex_http: true, overwrite_existing: true,
+    })));
+  });
+
   it("connects and disconnects agent with reassuring notice and shows MCP JSON", async () => {
     const api = createMockApi();
     render(<App api={api} />);

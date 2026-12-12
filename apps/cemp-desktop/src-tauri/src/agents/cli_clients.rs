@@ -1115,7 +1115,7 @@ pub fn inspect_openai_codex(
     };
     if separate_stdio {
         status_detail = format!(
-            "Codex also has a separate 'cemp_local' stdio server. Use '{server_name}' for the Desktop Tool Calls counter. {status_detail}"
+            "Codex also has a separate 'cemp_local' stdio server. Use '{server_name}' for direct HTTP. {status_detail}"
         );
     }
 
@@ -1163,6 +1163,7 @@ pub fn connect_openai_codex(
     endpoint: &str,
     bearer_token: &str,
     overwrite_existing: bool,
+    prefer_http: bool,
     server_status: &ServerStatusSnapshot,
     logs: &DesktopLogStore,
     override_path: Option<&Path>,
@@ -1178,6 +1179,9 @@ pub fn connect_openai_codex(
         String::new()
     };
     let mut doc = parse_codex_config(&existing)?;
+    if prefer_http {
+        prefer_verified_http(&mut doc, server_name, endpoint, server_status)?;
+    }
     let has_entry = doc
         .get("mcp_servers")
         .and_then(Item::as_table_like)
@@ -1257,6 +1261,58 @@ pub fn connect_openai_codex(
             target_path.display()
         ),
     })
+}
+
+fn prefer_verified_http(
+    doc: &mut DocumentMut,
+    server_name: &str,
+    endpoint: &str,
+    status: &ServerStatusSnapshot,
+) -> Result<(), String> {
+    if server_name == "cemp_local" {
+        return Err("Use a separate managed HTTP name before switching from cemp_local.".into());
+    }
+    let Some(local) = codex_server(doc, "cemp_local").filter(|s| codex_server_enabled(*s)) else {
+        return Ok(());
+    };
+    let command = local
+        .get("command")
+        .and_then(Item::as_str)
+        .unwrap_or_default();
+    let exe = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let args = local.get("args").and_then(Item::as_array);
+    if !matches!(exe.as_str(), "cemp-mcp" | "cemp-mcp.exe")
+        || local.contains_key("url")
+        || !args.is_some_and(|a| {
+            a.iter()
+                .zip(a.iter().skip(1))
+                .any(|(k, v)| k.as_str() == Some("--transport") && v.as_str() == Some("stdio"))
+        })
+    {
+        return Err("Unknown cemp_local launch configuration. No settings changed.".into());
+    }
+    let matches = codex_server(doc, server_name).is_some_and(|server| {
+        codex_server_enabled(server) && server.get("url").and_then(Item::as_str) == Some(endpoint)
+    });
+    if !matches
+        || !is_server_running_healthy(status)
+        || status.endpoint.as_deref() != Some(endpoint)
+        || super::matching_client_sessions(AgentClientId::OpenaiCodex, status).is_empty()
+    {
+        return Err("No verified Codex HTTP session for this endpoint. Start CEMP before Codex, then reopen Codex. STDIO was preserved.".into());
+    }
+    let entry = doc
+        .get_mut("mcp_servers")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|servers| servers.get_mut("cemp_local"))
+        .and_then(Item::as_table_like_mut)
+        .ok_or("Cannot edit cemp_local safely.")?;
+    entry.insert("enabled", toml_value(false));
+    Ok(())
 }
 
 fn set_codex_managed_authorization(server: &mut dyn TableLike, bearer_token: &str) {

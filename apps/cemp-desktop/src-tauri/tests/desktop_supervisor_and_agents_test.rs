@@ -296,6 +296,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             server_name: Some("cemp".to_string()),
             authorized: false,
             overwrite_existing: false,
+            prefer_codex_http: false,
             config_path_override: None,
         },
         &paths,
@@ -315,6 +316,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            prefer_codex_http: false,
             config_path_override: None,
         },
         &paths,
@@ -347,6 +349,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            prefer_codex_http: false,
             config_path_override: None,
         },
         &paths,
@@ -514,6 +517,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            prefer_codex_http: false,
             config_path_override: None,
         },
         &paths,
@@ -538,6 +542,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            prefer_codex_http: false,
             config_path_override: None,
         },
         &paths,
@@ -774,6 +779,7 @@ args = ["--transport", "stdio"]
                 server_name: Some("cemp".to_string()),
                 authorized: true,
                 overwrite_existing: true,
+                prefer_codex_http: false,
                 config_path_override: None,
             },
             &paths,
@@ -792,6 +798,46 @@ args = ["--transport", "stdio"]
             assert!(raw.contains("Bearer tok-cli"));
             assert!(raw.contains("agent-test"));
             assert!(raw.contains("disabled_tools"));
+            let switch = agents::ConnectAgentRequest {
+                client_id,
+                scope: AgentScope::Workspace,
+                workspace_path: settings.workspace_path.clone(),
+                server_name: Some("cemp".into()),
+                authorized: true,
+                overwrite_existing: true,
+                prefer_codex_http: true,
+                config_path_override: None,
+            };
+            let mut live = server_status.clone();
+            live.connected_sessions = 1;
+            live.active_sessions = vec![cemp_mcp::http_transport::AttributedSessionInfo {
+                session_id: "test".into(),
+                client_name: Some("gemini-cli".into()),
+                client_version: None,
+                connected_at: String::new(),
+                last_seen_at: String::new(),
+            }];
+            assert!(
+                agents::connect_client(&switch, &paths, &settings, &live, "tok-cli", &logs)
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(&codex_cfg).unwrap(), raw);
+            live.active_sessions[0].client_name = Some("codex-mcp-client".into());
+            let updated =
+                agents::connect_client(&switch, &paths, &settings, &live, "tok-cli", &logs)
+                    .unwrap();
+            assert!(!updated.client.status_detail.contains("'cemp_local' stdio"));
+            let after = std::fs::read_to_string(&codex_cfg).unwrap();
+            let doc = after.parse::<toml_edit::DocumentMut>().unwrap();
+            assert_eq!(
+                doc["mcp_servers"]["cemp_local"]["enabled"].as_bool(),
+                Some(false)
+            );
+            assert_eq!(
+                doc["mcp_servers"]["cemp_local"]["command"].as_str(),
+                Some("cemp-mcp")
+            );
+            assert!(after.contains("disabled_tools"));
         }
 
         let val = agents::validate_client_config(
@@ -881,6 +927,7 @@ fn custom_config_path_override_connects_inspects_and_disconnects() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: false,
+            prefer_codex_http: false,
             config_path_override: Some(custom_codex_cfg.to_string_lossy().to_string()),
         },
         &paths,
@@ -1039,6 +1086,7 @@ fn per_agent_session_attribution_and_stdio_isolation_pr02() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: true,
+            prefer_codex_http: false,
             config_path_override: Some(agy_cfg.to_string_lossy().to_string()),
         },
         &paths,
@@ -1056,6 +1104,7 @@ fn per_agent_session_attribution_and_stdio_isolation_pr02() {
             server_name: Some("cemp".to_string()),
             authorized: true,
             overwrite_existing: true,
+            prefer_codex_http: false,
             config_path_override: Some(cursor_cfg.to_string_lossy().to_string()),
         },
         &paths,

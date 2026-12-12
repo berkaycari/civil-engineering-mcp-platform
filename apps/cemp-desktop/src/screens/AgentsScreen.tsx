@@ -26,7 +26,7 @@ interface AgentsScreenProps {
   settings: DesktopSettings | null;
   httpPort: number;
   busyAgentId: string | null;
-  onConnect: (client: AgentClientInfo, scope: AgentScope) => void;
+  onConnect: (client: AgentClientInfo, scope: AgentScope, preferHttp?: boolean) => void;
   onDisconnect: (client: AgentClientInfo, scope: AgentScope) => void;
   onReload?: (client: AgentClientInfo, scope: AgentScope) => Promise<void> | void;
   onScopeChange?: (scope: AgentScope) => void;
@@ -285,6 +285,18 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {client.id === "openai_codex" && client.configured && (
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      title={t.agents.codexHttpNotice}
+                      onClick={() => onConnect(client, effectiveScope, true)}
+                      className="px-3 py-1.5 rounded-full text-[11px] font-semibold disabled:opacity-45 cursor-pointer"
+                      style={{ backgroundColor: "var(--surface-high)", color: "var(--primary)" }}
+                    >
+                      {t.agents.codexHttp}
+                    </button>
+                  )}
                   {showReload && (
                     <button
                       type="button"

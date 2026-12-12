@@ -128,6 +128,8 @@ pub struct ConnectAgentRequest {
     pub authorized: bool,
     pub overwrite_existing: bool,
     #[serde(default)]
+    pub prefer_codex_http: bool,
+    #[serde(default)]
     pub config_path_override: Option<String>,
 }
 
@@ -798,6 +800,7 @@ pub fn connect_client(
                 endpoint,
                 bearer_token,
                 req.overwrite_existing,
+                req.prefer_codex_http,
                 server_status,
                 logs,
                 override_path.as_deref(),

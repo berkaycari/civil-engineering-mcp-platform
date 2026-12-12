@@ -75,6 +75,8 @@ export interface TranslationDict {
     connectBtn: string;
     disconnectBtn: string;
     reloadBtn: string;
+    codexHttp: string;
+    codexHttpNotice: string;
     reloadingBtn: string;
     reloadSuccess: string;
     reloadFailed: string;
@@ -219,6 +221,8 @@ const TR: TranslationDict = {
     connectBtn: "Bağla",
     disconnectBtn: "Bağlantıyı Kes",
     reloadBtn: "Yenile",
+    codexHttp: "HTTP kullan",
+    codexHttpNotice: "OpenAI Codex · Masaüstü çalışma klasörünü kullan ve doğrulanmış HTTP bağlantısından sonra cemp_local STDIO kaydını devre dışı bırak",
     reloadingBtn: "Yenileniyor…",
     reloadSuccess: "Yenilendi",
     reloadFailed: "Yenileme başarısız",
@@ -365,6 +369,8 @@ const EN: TranslationDict = {
     connectBtn: "Connect",
     disconnectBtn: "Disconnect",
     reloadBtn: "Reload",
+    codexHttp: "Use HTTP",
+    codexHttpNotice: "OpenAI Codex · Use the desktop workspace and disable cemp_local STDIO after verifying the HTTP session",
     reloadingBtn: "Reloading…",
     reloadSuccess: "Refreshed",
     reloadFailed: "Reload failed",

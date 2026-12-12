@@ -280,6 +280,7 @@ export interface ConnectAgentRequest {
   server_name?: string | null;
   authorized: boolean;
   overwrite_existing: boolean;
+  prefer_codex_http?: boolean;
   config_path_override?: string | null;
 }
 
