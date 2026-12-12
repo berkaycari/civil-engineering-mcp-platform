@@ -137,6 +137,11 @@ pub struct DaskMassAndStockReport {
     pub rod_mass_nominal_g: f64,
     pub panel_mass_nominal_g: f64,
     pub adhesive_and_reserves_g: f64,
+    pub nominal_density_used_kg_m3: f64,
+    pub joint_allowance_g: f64,
+    pub glue_reserve_g: f64,
+    pub label_allowance_g: f64,
+    pub stock_estimate_method: String,
     pub net_mass_low_g: f64,
     pub net_mass_nominal_g: f64,
     pub net_mass_high_g: f64,
@@ -221,6 +226,20 @@ fn validate_opts(opts: &DaskMassReconciliationOptions) -> Result<(), DaskError> 
                 id: "measured_density_kg_m3".into(),
                 field: "measured_density_kg_m3".into(),
                 reason: "must be finite and > 0".into(),
+            });
+        }
+    }
+    for (field, value) in [
+        ("adhesive_per_36mm2_g", opts.adhesive_per_36mm2_g),
+        ("glue_reserve_g", opts.glue_reserve_g),
+        ("label_allowance_g", opts.label_allowance_g),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(DaskError::InvalidValue {
+                entity: "reconciliation_options",
+                id: field.into(),
+                field: field.into(),
+                reason: "must be finite and >= 0".into(),
             });
         }
     }
@@ -424,9 +443,19 @@ pub fn reconcile_dask_mass_and_stock(
     let adhesive_nom_g =
         contact_count * opts.adhesive_per_36mm2_g + opts.glue_reserve_g + opts.label_allowance_g;
 
-    let net_mass_low_g = total_vol_mm3 * opts.low_density_kg_m3 * 1.0e-6 + adhesive_nom_g * 0.5;
+    let net_mass_low_g =
+        total_vol_mm3 * opts.low_density_kg_m3.min(nominal_rho) * 1.0e-6 + adhesive_nom_g * 0.5;
     let net_mass_nominal_g = rod_mass_nominal_g + panel_mass_nominal_g + adhesive_nom_g;
-    let net_mass_high_g = total_vol_mm3 * opts.high_density_kg_m3 * 1.0e-6 + adhesive_nom_g * 1.5;
+    let net_mass_high_g =
+        total_vol_mm3 * opts.high_density_kg_m3.max(nominal_rho) * 1.0e-6 + adhesive_nom_g * 1.5;
+    if !net_mass_high_g.is_finite() {
+        return Err(DaskError::InvalidValue {
+            entity: "reconciliation",
+            id: model.project_id.clone(),
+            field: "net_mass_high_g".into(),
+            reason: "non-finite mass".into(),
+        });
+    }
 
     let rod_effective_len = total_rod_length_mm + (rod_count as f64) * opts.kerf_mm;
     let estimated_full_rods_required = ((rod_effective_len / 980.0).ceil() as usize).max(1);
@@ -501,7 +530,7 @@ pub fn reconcile_dask_mass_and_stock(
         },
         DaskCompetitionRuleCheck {
             rule_id: "DASK-STOCK-300R-40S".into(),
-            status: if stock_within_limits { "PASS" } else { "FAIL" }.into(),
+            status: if stock_within_limits { "ESTIMATE_WITHIN_LIMITS" } else { "ESTIMATE_OVER_LIMITS" }.into(),
             detail: format!(
                 "Estimated {estimated_full_rods_required}/{DASK_MAX_FULL_RODS} rods, {estimated_full_sheets_required}/{DASK_MAX_FULL_SHEETS} sheets"
             ),
@@ -580,6 +609,11 @@ pub fn reconcile_dask_mass_and_stock(
         rod_mass_nominal_g,
         panel_mass_nominal_g,
         adhesive_and_reserves_g: adhesive_nom_g,
+        nominal_density_used_kg_m3: nominal_rho,
+        joint_allowance_g: contact_count * opts.adhesive_per_36mm2_g,
+        glue_reserve_g: opts.glue_reserve_g,
+        label_allowance_g: opts.label_allowance_g,
+        stock_estimate_method: "aggregate length with kerf / 980 mm and area / 88000 mm2, minimum one each. No placement verified.".into(),
         net_mass_low_g,
         net_mass_nominal_g,
         net_mass_high_g,

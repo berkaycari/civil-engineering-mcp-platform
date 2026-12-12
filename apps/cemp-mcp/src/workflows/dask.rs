@@ -305,6 +305,9 @@ pub fn handle_dask_convert_extended(
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DaskReconcileMassAndStockParams {
+    /// Opt in to a placement plan for homogeneous rods and rectangular panels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_sizes: Option<cemp_dask::stock::StockSizes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +321,8 @@ pub struct DaskReconcileMassAndStockParams {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DaskReconcileMassAndStockToolReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<cemp_dask::stock::Layout>,
     pub reconciliation: DaskMassAndStockReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison_vs_baseline: Option<DaskRevisionComparisonReport>,
@@ -342,7 +347,19 @@ pub fn handle_dask_reconcile_mass_and_stock(
         None
     };
 
+    let layout = params
+        .stock_sizes
+        .clone()
+        .map(|stock| {
+            cemp_dask::stock::plan(
+                &model,
+                stock,
+                params.options.clone().unwrap_or_default().kerf_mm,
+            )
+        })
+        .transpose()?;
     Ok(DaskReconcileMassAndStockToolReport {
+        layout,
         reconciliation,
         comparison_vs_baseline,
     })

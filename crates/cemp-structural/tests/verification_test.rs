@@ -636,6 +636,54 @@ fn test_missing_and_invalid_material_properties_block_or_fail_promotion() {
 }
 
 #[test]
+fn timber_missing_strength_blocks_capacity_without_requiring_steel_yield() {
+    let mut model = portal_frame_model();
+    model.materials[0].category = MaterialCategory::Timber;
+    model.materials[0].yield_strength = None;
+    let bundle = portal_result_bundle(1.0);
+    let report =
+        verify_structural_engineering(&model, Some(&bundle), &valid_context(&model, &bundle));
+    assert_eq!(
+        check_status(&report, "CHK-03-MATERIAL-COMPLETENESS"),
+        CheckStatus::Blocked
+    );
+}
+
+#[test]
+fn support_graph_distinguishes_unrestrained_and_coupled_only_nodes() {
+    use cemp_structural::{verify_extended_structural_engineering, ExtendedStructuralModel};
+    let mut base = portal_frame_model();
+    base.nodes.push(StructuralNode {
+        id: 99,
+        x: Length::meters(1.0),
+        y: Length::meters(1.0),
+        z: Length::meters(1.0),
+        support_id: None,
+        comment: None,
+    });
+    let ctx = valid_context(&base, &portal_result_bundle(1.0));
+    let mut ext = ExtendedStructuralModel::from_base(base);
+    ext.links.push(
+        serde_json::from_value(
+            serde_json::json!({"id":1,"name":"L","node_i":1,"node_j":99,"property_id":1}),
+        )
+        .unwrap(),
+    );
+    ext.link_properties.push(serde_json::from_value(serde_json::json!({"id":1,"name":"P","dof_active":[true,false,false,false,false,false],"dof_fixed":[false,false,false,false,false,false],"stiffness_si":[0,0,0,0,0,0]})).unwrap());
+    let status = |m: &ExtendedStructuralModel| {
+        check_status(
+            &verify_extended_structural_engineering(m, None, &ctx),
+            "CHK-05-SUPPORT-COMPLETENESS",
+        )
+    };
+    assert_eq!(status(&ext), CheckStatus::Fail);
+    ext.link_properties[0].stiffness_si[0] = 100.0;
+    assert_eq!(status(&ext), CheckStatus::Blocked);
+    ext.link_properties[0].dof_active[0] = false;
+    assert_eq!(status(&ext), CheckStatus::Fail);
+}
+
+#[test]
 fn test_missing_supports_and_collinear_spin_instability_rejected() {
     let mut no_sup = portal_frame_model();
     no_sup.nodal_supports.clear();

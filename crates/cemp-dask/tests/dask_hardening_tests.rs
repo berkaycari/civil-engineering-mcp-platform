@@ -130,6 +130,27 @@ fn design_relations_accept_dask_versioned_records_and_reject_unknown_versions() 
 }
 
 #[test]
+fn mass_envelope_covers_density_override_and_rejects_negative_reserves() {
+    let model: DaskModel = serde_json::from_str(sample_synthetic_dask_json()).unwrap();
+    let mut opts = DaskMassReconciliationOptions {
+        measured_density_kg_m3: Some(400.0),
+        ..Default::default()
+    };
+    let r = reconcile_dask_mass_and_stock(&model, Some(&opts)).unwrap();
+    assert!(r.net_mass_high_g >= r.net_mass_nominal_g);
+    assert_eq!(
+        r.adhesive_and_reserves_g,
+        r.joint_allowance_g + r.glue_reserve_g + r.label_allowance_g
+    );
+    assert!(r
+        .rule_checks
+        .iter()
+        .any(|rule| rule.status == "ESTIMATE_WITHIN_LIMITS"));
+    opts.glue_reserve_g = -1.0;
+    assert!(reconcile_dask_mass_and_stock(&model, Some(&opts)).is_err());
+}
+
+#[test]
 fn reconciliation_and_calibration_fail_closed_without_measured_provenance() {
     let model: DaskModel = serde_json::from_str(sample_synthetic_dask_json()).unwrap();
     let rec =

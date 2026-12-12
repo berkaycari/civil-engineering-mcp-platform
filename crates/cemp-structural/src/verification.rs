@@ -1822,7 +1822,17 @@ fn check_materials(
             }
         }
 
-        if mat.yield_strength.is_none() {
+        if mat.yield_strength.is_none() && mat.category == crate::MaterialCategory::Timber {
+            review_notes.push(format!(
+                "Timber material {} needs a declared strength basis before strength or nonlinear verification. Elastic stiffness alone does not establish capacity.",
+                mat.id
+            ));
+            entities.push(VerificationEntityRef::new(
+                "material",
+                mid.clone(),
+                Some("timber strength basis unverified".into()),
+            ));
+        } else if mat.yield_strength.is_none() {
             failures.push(format!(
                 "Material {} is missing yield_strength / characteristic design strength",
                 mat.id
@@ -2313,12 +2323,72 @@ fn check_supports(
             }
         }
     }
-    for (idx, comp) in connected_components(&adj).iter().enumerate() {
-        if !comp.iter().any(|nid| all_supported_node_ids.contains(nid)) {
+    // Keep the member/surface graph separate from possible paths through couplings.
+    // A path through a local axis is not evidence of global DOF stability.
+    let direct = connected_components(&adj);
+    if let Some(extended) = ext {
+        let properties: BTreeMap<_, _> =
+            extended.link_properties.iter().map(|p| (p.id, p)).collect();
+        let mut connect = |a, b| {
+            if node_map.contains_key(&a) && node_map.contains_key(&b) {
+                adj.entry(a).or_default().insert(b);
+                adj.entry(b).or_default().insert(a);
+            }
+        };
+        for link in &extended.links {
+            if let Some(p) = properties.get(&link.property_id) {
+                if (0..3).any(|i| {
+                    p.dof_active[i]
+                        && (p.dof_fixed[i]
+                            || (p.stiffness_si[i].is_finite() && p.stiffness_si[i] > 0.0))
+                }) {
+                    connect(link.node_i, link.node_j);
+                }
+            }
+        }
+        for group in &extended.rigid_body_node_groups {
+            for pair in group.windows(2) {
+                connect(pair[0], pair[1]);
+            }
+        }
+    }
+    let reachable: BTreeSet<_> = connected_components(&adj)
+        .into_iter()
+        .filter(|c| c.iter().any(|n| all_supported_node_ids.contains(n)))
+        .flatten()
+        .collect();
+    let mut coupled_only = 0;
+    for (idx, comp) in direct.iter().enumerate() {
+        if comp.iter().any(|nid| all_supported_node_ids.contains(nid)) {
+            continue;
+        }
+        let via_coupling = comp.iter().any(|n| reachable.contains(n));
+        if via_coupling {
+            coupled_only += 1;
+        } else {
             issues.push(format!(
                 "Disconnected structural component {} has no support",
                 idx + 1
             ));
+        }
+        for id in comp {
+            if let Some(n) = node_map.get(id) {
+                let reason = if via_coupling {
+                    "verify coupling DOFs and releases"
+                } else {
+                    "no support path"
+                };
+                entities.push(VerificationEntityRef::new(
+                    "node",
+                    Some(id.to_string()),
+                    Some(format!(
+                        "{reason} at ({}, {}, {}) m",
+                        n.x.value(),
+                        n.y.value(),
+                        n.z.value()
+                    )),
+                ));
+            }
         }
     }
 
@@ -2335,6 +2405,20 @@ fn check_supports(
                 "Support and boundary-condition validation failed: {}",
                 issues.join("; ")
             ),
+            false,
+        );
+    }
+
+    if coupled_only > 0 {
+        return make_check(
+            "CHK-05-SUPPORT-COMPLETENESS",
+            VerificationCategory::SupportBoundaryConditions,
+            CheckStatus::Blocked,
+            CheckSeverity::Critical,
+            true,
+            Vec::new(),
+            entities,
+            format!("{coupled_only} component(s) reach supports only through couplings. Verify local axes, active DOFs, stiffness, releases and solver stability."),
             false,
         );
     }

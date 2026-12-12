@@ -15,6 +15,7 @@ pub mod provenance_chain;
 pub mod readiness;
 pub mod reconciliation;
 pub mod schema;
+pub mod stock;
 pub mod units;
 pub mod validation;
 
