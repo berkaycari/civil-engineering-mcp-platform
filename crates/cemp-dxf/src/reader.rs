@@ -627,13 +627,13 @@ impl DxfReader {
                         }
                     }
                 }
-                other => {
-                    let type_name = format!("{other:?}");
+                _ => {
+                    let type_name = crate::cad_model::dxf_entity_type_name(e);
                     let warn = UnsupportedEntityWarning {
                         entity_type: type_name,
                         layer,
                         handle,
-                        reason: "Entity type is not in the initial M2.1 planar CAD subset (LINE, CIRCLE, ARC)"
+                        reason: "Skipped by planar import. Inspect read coverage before using quantities."
                             .to_string(),
                     };
                     if options.policy == ImportPolicy::Strict {

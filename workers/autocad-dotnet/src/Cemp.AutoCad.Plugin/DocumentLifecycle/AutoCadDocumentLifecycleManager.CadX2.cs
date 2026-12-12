@@ -101,6 +101,8 @@ public static partial class AutoCadDocumentLifecycleManager
             }
         }
 
+        if (request.Action == "recover_and_verify")
+            digest = DrawingRecovery.Digest(request.SourceFilePath!, request.FilePath!, digest);
         string planSha = PreviewTokenHelper.ComputeCanonicalSha256(new { doc_id = docId, request });
         string token = PreviewTokenHelper.IssueHashBoundToken(
             signingKey, instanceId, docId, digest,
@@ -156,6 +158,9 @@ public static partial class AutoCadDocumentLifecycleManager
             currentDigest = PreviewTokenHelper.ComputeDrawingStateDigest(docId, dbmod, editCounter, (int)targetDoc.Database.Insunits);
         }
 
+        string documentState = currentDigest;
+        if (inner.Action == "recover_and_verify")
+            currentDigest = DrawingRecovery.Digest(inner.SourceFilePath!, inner.FilePath!, documentState);
         if (!string.Equals(request.ExpectedDrawingStateDigest, currentDigest, StringComparison.OrdinalIgnoreCase))
         {
             throw new HostExecutionException("STALE_DRAWING_CONTEXT", $"Drawing state digest mismatch for {inner.Action}.");
@@ -171,7 +176,7 @@ public static partial class AutoCadDocumentLifecycleManager
         }
         else
         {
-            response = ExecuteRecoverAndVerify(instanceId, docId, inner);
+            response = ExecuteRecoverAndVerify(instanceId, docId, inner, documentState, currentDigest);
         }
         return true;
     }
@@ -809,7 +814,9 @@ public static partial class AutoCadDocumentLifecycleManager
     private static AutoCadDocumentApplyResponse ExecuteRecoverAndVerify(
         string instanceId,
         string docId,
-        AutoCadDocumentLifecycleRequest inner)
+        AutoCadDocumentLifecycleRequest inner,
+        string documentState,
+        string expectedDigest)
     {
         string srcPath = Path.GetFullPath(inner.SourceFilePath!);
         string outPath = Path.GetFullPath(inner.FilePath!);
@@ -820,13 +827,14 @@ public static partial class AutoCadDocumentLifecycleManager
         string? outDir = Path.GetDirectoryName(outPath);
         if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
 
-        string preSrcSha = Convert.ToHexStringLower(SHA256.HashData(ReadAllBytesShared(srcPath)));
+        string preSrcSha = DrawingRecovery.Hash(srcPath);
         bool fix = inner.FixErrors ?? true;
         int purged = 0;
         int entityCount = 0;
 
-        using (var sideDb = new Database(false, true))
+        DrawingRecovery.Publish(srcPath, outPath, inner.Overwrite == true, documentState, expectedDigest, staged =>
         {
+            using var sideDb = new Database(false, true);
             if (srcPath.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase))
                 sideDb.DxfIn(srcPath, null);
             else
@@ -847,12 +855,21 @@ public static partial class AutoCadDocumentLifecycleManager
             }
             entityCount = CountModelspaceEntities(sideDb);
             if (outPath.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase))
-                sideDb.DxfOut(outPath, 16, DwgVersion.Current);
+                sideDb.DxfOut(staged, 16, DwgVersion.Current);
             else
-                sideDb.SaveAs(outPath, true, DwgVersion.Current, sideDb.SecurityParameters);
-        }
+                sideDb.SaveAs(staged, true, DwgVersion.Current, sideDb.SecurityParameters);
+            return (entityCount, (int)sideDb.Insunits);
+        }, staged =>
+        {
+            using var verifyDb = new Database(false, true);
+            if (staged.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase))
+                verifyDb.DxfIn(staged, null);
+            else
+                verifyDb.ReadDwgFile(staged, FileOpenMode.OpenForReadAndAllShare, true, null);
+            return (CountModelspaceEntities(verifyDb), (int)verifyDb.Insunits);
+        });
 
-        string postSrcSha = Convert.ToHexStringLower(SHA256.HashData(ReadAllBytesShared(srcPath)));
+        string postSrcSha = DrawingRecovery.Hash(srcPath);
         bool untouched = string.Equals(preSrcSha, postSrcSha, StringComparison.OrdinalIgnoreCase);
         if (!untouched)
         {

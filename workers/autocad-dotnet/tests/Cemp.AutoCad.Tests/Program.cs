@@ -360,6 +360,7 @@ internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
 {
     public int MainThreadId => Environment.CurrentManagedThreadId;
     public bool SimulateBusy { get; set; }
+    public bool WrapFailure { get; set; }
     public int ArtificialDelayMs { get; set; }
 
     public async Task<T> InvokeOnMainThreadAsync<T>(Func<T> action, CancellationToken cancellationToken)
@@ -368,6 +369,9 @@ internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
         {
             await Task.Delay(ArtificialDelayMs, cancellationToken).ConfigureAwait(false);
         }
+
+        if (WrapFailure)
+            throw new System.Reflection.TargetInvocationException(new InvalidOperationException("private path"));
 
         if (SimulateBusy)
         {
@@ -380,6 +384,40 @@ internal sealed class ConfigurableDispatcher : IMainThreadDispatcher
 
 public static class Program
 {
+    private static Task TestDrawingRecovery()
+    {
+        var dir = Directory.CreateTempSubdirectory("cemp-recovery-test-");
+        try
+        {
+            string source = Path.Combine(dir.FullName, "source.dxf");
+            string dest = Path.Combine(dir.FullName, "result.dwg");
+            File.WriteAllText(source, "source");
+            File.WriteAllText(dest, "original");
+            string digest = DrawingRecovery.Digest(source, dest, "state");
+            (int, int) Write(string path) { File.WriteAllText(path, "new"); return (123, 4); }
+            foreach (var mismatch in new[] { (122, 4), (123, 5) })
+            {
+                try
+                {
+                    DrawingRecovery.Publish(source, dest, true, "state", digest, Write, _ => mismatch);
+                    throw new InvalidOperationException("Incorrect recovery accepted");
+                }
+                catch (HostExecutionException ex) when (ex.ErrorCode == "READBACK_MISMATCH") { }
+                Assert(File.ReadAllText(dest) == "original" && dir.GetFiles().Length == 2, "Preserve target and clean staging");
+            }
+            DrawingRecovery.Publish(source, dest, true, "state", digest, Write, _ => (123, 4));
+            Assert(File.ReadAllText(dest) == "new" && File.ReadAllText(source) == "source", "Publish verified copy");
+            try
+            {
+                DrawingRecovery.Publish(source, dest, true, "state", digest, Write, _ => (123, 4));
+                throw new InvalidOperationException("Stale preview accepted");
+            }
+            catch (HostExecutionException ex) when (ex.ErrorCode == "STALE_DRAWING_CONTEXT") { }
+        }
+        finally { dir.Delete(recursive: true); }
+        return Task.CompletedTask;
+    }
+
     public static async Task<int> Main()
     {
         Environment.SetEnvironmentVariable("CEMP_AUTOCAD_ALLOW_TEST_HOST", "1");
@@ -388,6 +426,7 @@ public static class Program
             ("DtoRoundTripAndStrictUnknownFieldRejection", TestDtoRoundTripAndUnknownFieldRejectionAsync),
             ("FramingLimitsAndEmbeddedNewlines", TestFramingLimitsAndNewlinesAsync),
             ("InstanceRecordValidationAndSelection", TestInstanceRecordValidationAndSelectionAsync),
+            ("DrawingRecovery", TestDrawingRecovery),
             ("NamedPipeBridgeAuthAndCommands", TestNamedPipeBridgeAuthAndCommandsAsync),
             ("NamedPipeBridgeBusyAndTimeout", TestNamedPipeBridgeBusyAndTimeoutAsync),
             ("OperationLedgerLifecycle", TestOperationLedgerLifecycleAsync),
@@ -789,6 +828,19 @@ public static class Program
 
         // Now test dispatch timeout
         dispatcher.SimulateBusy = false;
+        dispatcher.WrapFailure = true;
+        var failed = await NamedPipeBridgeClient.SendRequestAsync(record, new BridgeCommandRequest
+        {
+            CorrelationId = "corr-inner",
+            OperationId = "op-inner",
+            Command = BridgeProtocolConstants.CmdDocumentList,
+            TimeoutMs = 2000,
+            Payload = JsonSerializer.SerializeToElement(new DocumentListRequest())
+        }).ConfigureAwait(false);
+        Assert(!failed.Succeeded && failed.Error?.Code == "PLUGIN_EXECUTION_ERROR"
+            && failed.Error.Message.Contains("InvalidOperationException")
+            && !failed.Error.Message.Contains("private path"), "Report only sanitized native cause");
+        dispatcher.WrapFailure = false;
         dispatcher.ArtificialDelayMs = 400;
 
         BridgeCommandResponse timeoutResp = await NamedPipeBridgeClient.SendRequestAsync(

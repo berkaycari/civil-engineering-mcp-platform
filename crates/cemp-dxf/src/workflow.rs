@@ -37,7 +37,57 @@ pub struct EntityTypeCount {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WarningGroup {
+    pub entity_type: String,
+    pub layer: String,
+    pub reason: String,
+    pub count: usize,
+    pub sample_handles: Vec<String>,
+}
+
+fn warning_groups(warnings: &[UnsupportedEntityWarning]) -> Vec<WarningGroup> {
+    let mut groups = BTreeMap::new();
+    for w in warnings {
+        let group = groups
+            .entry((&w.entity_type, &w.layer, &w.reason))
+            .or_insert_with(|| WarningGroup {
+                entity_type: w.entity_type.clone(),
+                layer: w.layer.clone(),
+                reason: w.reason.clone(),
+                count: 0,
+                sample_handles: Vec::new(),
+            });
+        group.count += 1;
+        if let Some(handle) = &w.handle {
+            if group.sample_handles.len() < 5 && !group.sample_handles.contains(handle) {
+                group.sample_handles.push(handle.clone());
+            }
+        }
+    }
+    groups.into_values().collect()
+}
+
+#[test]
+fn groups_preserve_warning_occurrences_and_bound_unique_samples() {
+    let mut input: Vec<_> = (0..10_000)
+        .map(|i| UnsupportedEntityWarning {
+            entity_type: "POINT".into(),
+            layer: "A".into(),
+            handle: Some((i / 2).to_string()),
+            reason: "unsupported".into(),
+        })
+        .collect();
+    input[0].layer = "B".into();
+    let groups = warning_groups(&input);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].count, 9999);
+    assert_eq!(groups[0].sample_handles, ["0", "1", "2", "3", "4"]);
+    assert_eq!(groups[1].count, 1);
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DxfInspectionReport {
+    pub warning_groups: Vec<WarningGroup>,
     pub units: DxfDrawingUnits,
     pub entity_count: usize,
     pub layers: Vec<String>,
@@ -146,12 +196,13 @@ impl DxfWorkflow {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        let warnings = imported
+        let warnings: Vec<_> = imported
             .warnings
             .into_iter()
             .filter(|warning| layer.is_none_or(|value| warning.layer == value))
             .collect();
         Ok(DxfInspectionReport {
+            warning_groups: warning_groups(&warnings),
             units: imported.units,
             entity_count,
             layers,

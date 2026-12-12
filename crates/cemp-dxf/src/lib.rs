@@ -113,7 +113,7 @@ pub use reader::{DxfImportOptions, DxfReader, ImportPolicy, ImportResult};
 pub use units::DxfDrawingUnits;
 pub use workflow::{
     DxfInspectionReport, DxfReplacementStrategy, DxfWorkflow, DxfWorkflowOptions,
-    DxfWorkflowReport, EntityTypeCount, ManifestRegistrationStatus,
+    DxfWorkflowReport, EntityTypeCount, ManifestRegistrationStatus, WarningGroup,
 };
 pub use writer::{DxfExportOptions, DxfPolylineEncoding, DxfWriter};
 

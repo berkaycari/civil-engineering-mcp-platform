@@ -133,6 +133,23 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
         LastErrorCode = _lastErrorCode
     };
 
+    internal static async Task<byte[]> ReadSandboxMessageAsync(string path, CancellationToken cancellationToken)
+    {
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) == 32 && deadline.ElapsedMilliseconds < 500)
+            {
+                // Windows may briefly lock a newly published file. Retry the read only.
+                await Task.Delay(15, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
     internal static string GetSandboxChannelDir(string pipeName) =>
         Path.Combine(Path.GetTempPath(), "cemp-acad-sandbox-pipes", pipeName);
 
@@ -230,7 +247,7 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
 
                     try
                     {
-                        byte[] requestBytes = await File.ReadAllBytesAsync(reqFile, cancellationToken).ConfigureAwait(false);
+                        byte[] requestBytes = await ReadSandboxMessageAsync(reqFile, cancellationToken).ConfigureAwait(false);
                         File.Delete(reqFile);
 
                         using var inStream = new MemoryStream(requestBytes);
@@ -532,7 +549,10 @@ public sealed class NamedPipeBridgeServer : IAsyncDisposable, IDisposable
                 OperationId = request.OperationId,
                 Command = request.Command,
                 Succeeded = false,
-                Error = StructuredWorkerErrorDto.Create("PLUGIN_EXECUTION_ERROR", ex.Message, retryable: false),
+                // Reflection wrappers hide the native cause. Never forward paths, arguments or stack traces.
+                Error = StructuredWorkerErrorDto.Create("PLUGIN_EXECUTION_ERROR",
+                    $"Plugin dispatch failed ({ex.GetType().Name}, cause: {ex.GetBaseException().GetType().Name}, HRESULT: 0x{ex.GetBaseException().HResult:X8}).",
+                    retryable: false),
                 ExecutedThreadId = Environment.CurrentManagedThreadId
             };
         }
@@ -1053,7 +1073,7 @@ public static class NamedPipeBridgeClient
             await Task.Delay(15, cancellationToken).ConfigureAwait(false);
         }
 
-        byte[] respBytes = await File.ReadAllBytesAsync(respFile, cancellationToken).ConfigureAwait(false);
+        byte[] respBytes = await NamedPipeBridgeServer.ReadSandboxMessageAsync(respFile, cancellationToken).ConfigureAwait(false);
         try
         {
             File.Delete(respFile);
