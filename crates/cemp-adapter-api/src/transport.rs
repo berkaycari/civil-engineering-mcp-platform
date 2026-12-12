@@ -259,6 +259,8 @@ pub struct ArtifactTransportSession {
     config: ArtifactStagingConfig,
     authorized_slots: Vec<AuthorizedOutputSlot>,
     keep_on_drop: bool,
+    // A live lease prevents a concurrent reaper from deleting an active operation.
+    _lease: File,
 }
 
 impl ArtifactTransportSession {
@@ -301,40 +303,32 @@ impl ArtifactTransportSession {
             }
         })?;
 
-        let op_dir = base_canon.join(&op_id);
-        if op_dir.exists() {
-            if fs::symlink_metadata(&op_dir)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false)
-            {
-                return Err(ArtifactTransportError::ContainmentViolation {
-                    path: op_dir.display().to_string(),
-                    reason: "existing operation staging directory is a symlink".into(),
-                });
-            }
-        } else {
-            fs::create_dir_all(&op_dir).map_err(|e| {
-                ArtifactTransportError::InvalidStagingRoot {
-                    path: op_dir.display().to_string(),
-                    reason: e.to_string(),
-                }
-            })?;
+        if op_id.ends_with('.') || op_id.contains(':') {
+            return Err(ArtifactTransportError::InvalidStagingRoot {
+                path: op_id,
+                reason: "operation ID must be a single portable directory name".into(),
+            });
         }
-        fs::create_dir_all(op_dir.join("in")).map_err(|e| ArtifactTransportError::Io {
-            path: op_dir.join("in").display().to_string(),
+        let op_dir = base_canon.join(&op_id);
+        let staging_error = |e: std::io::Error| ArtifactTransportError::InvalidStagingRoot {
+            path: op_dir.display().to_string(),
             reason: e.to_string(),
-        })?;
-        fs::create_dir_all(op_dir.join("out")).map_err(|e| ArtifactTransportError::Io {
-            path: op_dir.join("out").display().to_string(),
-            reason: e.to_string(),
-        })?;
-
+        };
+        // Never adopt a directory left by another session, even if its ID matches.
+        fs::create_dir(&op_dir).map_err(staging_error)?;
+        let mut lease = File::create_new(op_dir.join(LEASE_NAME)).map_err(staging_error)?;
+        lease.lock().map_err(staging_error)?;
+        lease
+            .write_all(lease_tag(&op_id).as_bytes())
+            .map_err(staging_error)?;
+        fs::create_dir(op_dir.join("in")).map_err(staging_error)?;
+        fs::create_dir(op_dir.join("out")).map_err(staging_error)?;
         let session_root_canon =
             fs::canonicalize(&op_dir).map_err(|e| ArtifactTransportError::InvalidStagingRoot {
                 path: op_dir.display().to_string(),
                 reason: e.to_string(),
             })?;
-        if !session_root_canon.starts_with(&base_canon) {
+        if session_root_canon.parent() != Some(base_canon.as_path()) {
             return Err(ArtifactTransportError::ContainmentViolation {
                 path: session_root_canon.display().to_string(),
                 reason: "session directory escaped workspace staging root".into(),
@@ -347,6 +341,7 @@ impl ArtifactTransportSession {
             config,
             authorized_slots: Vec::new(),
             keep_on_drop: false,
+            _lease: lease,
         })
     }
 
@@ -575,8 +570,16 @@ impl Drop for ArtifactTransportSession {
     }
 }
 
-/// Removes abandoned operation staging directories older than `max_age`, skipping symlinks.
+const LEASE_NAME: &str = ".cemp-operation";
+fn lease_tag(id: &str) -> String {
+    format!("cemp.worker.ipc/v1/{id}")
+}
+
+/// Removes only marked, unlocked operation directories. Unknown directories are preserved.
 pub fn cleanup_stale_staging_dirs(staging_root: &Path, max_age: Duration) -> usize {
+    if !fs::symlink_metadata(staging_root).is_ok_and(|m| m.is_dir()) {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(staging_root) else {
         return 0;
     };
@@ -596,7 +599,30 @@ pub fn cleanup_stale_staging_dirs(staging_root: &Path, max_age: Duration) -> usi
         let Ok(age) = now.duration_since(modified) else {
             continue;
         };
-        if age >= max_age && fs::remove_dir_all(&path).is_ok() {
+        if age < max_age {
+            continue;
+        }
+        let marker = path.join(LEASE_NAME);
+        if !fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let Ok(mut lease) = OpenOptions::new().read(true).write(true).open(marker) else {
+            continue;
+        };
+        if lease.try_lock().is_err() {
+            continue;
+        }
+        let expected = lease_tag(&entry.file_name().to_string_lossy());
+        let mut tag = Vec::new();
+        if Read::by_ref(&mut lease)
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut tag)
+            .is_err()
+            || tag != expected.as_bytes()
+        {
+            continue;
+        }
+        if fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }

@@ -1060,6 +1060,23 @@ fn test_ipc_v1_1_concurrent_operation_isolation_and_stale_cleanup() {
         ArtifactTransportSession::create(td.path(), "op-conc-b", ArtifactStagingConfig::default())
             .unwrap();
     assert_ne!(s1.artifact_root(), s2.artifact_root());
+    let external = td.path().join("unrelated");
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(external.join("preserve.sdb"), b"original").unwrap();
+    for id in ["op-conc-a", "unrelated", ".", "..", "disk:stream"] {
+        assert!(
+            ArtifactTransportSession::create(td.path(), id, ArtifactStagingConfig::default())
+                .is_err()
+        );
+    }
+    assert_eq!(
+        cleanup_stale_staging_dirs(td.path(), std::time::Duration::ZERO),
+        0
+    );
+    assert_eq!(
+        std::fs::read(external.join("preserve.sdb")).unwrap(),
+        b"original"
+    );
     s1.stage_input_bytes("a", "data.bin", "application/octet-stream", b"AAA")
         .unwrap();
     s2.stage_input_bytes("b", "data.bin", "application/octet-stream", b"BBB")

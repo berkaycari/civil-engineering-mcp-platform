@@ -215,14 +215,14 @@ pub fn sha256_workspace_file_safe(
             norm
         )));
     }
-    let bytes = fs::read(&abs)?;
-    if bytes.is_empty() {
+    let (digest, size) = crate::manifest::compute_file_sha256(&abs)?;
+    if size == 0 {
         return Err(ManifestError::InvalidPath(format!(
             "Artifact file '{}' is empty",
             norm
         )));
     }
-    Ok((norm, hex::encode(Sha256::digest(&bytes))))
+    Ok((norm, digest))
 }
 
 /// A typed node in a cross-artifact project provenance graph.
