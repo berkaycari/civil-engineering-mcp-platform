@@ -1823,6 +1823,11 @@ async fn pr13_mcp_roundtrip_verify_handoff_and_extended_xer_patch_operations() {
     assert!(!err_pre, "pre-handoff verify failed: {pre_res}");
     assert_eq!(pre_res["result"]["execution_mode"], "operator_handoff");
     assert_eq!(pre_res["result"]["status"], "AwaitingOperatorHandoff");
+    assert_eq!(pre_res["result"]["native_scheduling_verified"], false);
+    assert_eq!(
+        pre_res["result"]["exchange_parity"],
+        serde_json::Value::Null
+    );
     assert!(!pre_res["result"]["operator_handoff_steps"]
         .as_array()
         .unwrap()

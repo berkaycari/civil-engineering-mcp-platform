@@ -1005,6 +1005,11 @@ pub struct ScheduleRoundtripVerifyParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleRoundtripVerifyResult {
+    /// File comparison only. Never infer native scheduling from tool success.
+    #[serde(default)]
+    pub exchange_parity: Option<bool>,
+    #[serde(default)]
+    pub native_scheduling_verified: bool,
     pub execution_mode: String,
     pub p6_installed: bool,
     pub status: String,
@@ -1130,6 +1135,8 @@ pub fn handle_schedule_roundtrip_verify(
             execution_mode: "operator_handoff".to_string(),
             p6_installed,
             status: status.to_string(),
+            exchange_parity: Some(report.passed),
+            native_scheduling_verified: false,
             baseline_file: params.baseline_file.clone(),
             baseline_sha256,
             reexported_file: Some(reexp_rel.clone()),
@@ -1143,6 +1150,8 @@ pub fn handle_schedule_roundtrip_verify(
             execution_mode: "operator_handoff".to_string(),
             p6_installed,
             status: "AwaitingOperatorHandoff".to_string(),
+            exchange_parity: None,
+            native_scheduling_verified: false,
             baseline_file: params.baseline_file.clone(),
             baseline_sha256,
             reexported_file: None,
