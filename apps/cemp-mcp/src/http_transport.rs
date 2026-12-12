@@ -17,7 +17,7 @@ use axum::{
 use cemp_adapter_api::McpProfile;
 use futures::Stream;
 use rmcp::model::ClientJsonRpcMessage;
-use rmcp::transport::common::server_side_http::ServerSseMessage;
+use rmcp::transport::common::{http_header::HEADER_SESSION_ID, server_side_http::ServerSseMessage};
 use rmcp::transport::streamable_http_server::{
     session::local::{LocalSessionManager, LocalSessionManagerError},
     session::SessionManager,
@@ -520,9 +520,27 @@ impl BoundHttpServer {
             session_manager: session_manager.clone(),
         };
 
+        let request_sessions = session_manager.clone();
         let mcp_handler = any(move |req: Request| async move {
             let is_post = req.method() == Method::POST;
             let is_delete = req.method() == Method::DELETE;
+            if is_delete {
+                if let Some(session_id) = req
+                    .headers()
+                    .get(HEADER_SESSION_ID)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    // rmcp accepts DELETE even when the session no longer exists.
+                    match request_sessions
+                        .has_session(&session_id.to_owned().into())
+                        .await
+                    {
+                        Ok(false) => return expired_session_response(),
+                        Ok(true) => {}
+                        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    }
+                }
+            }
             let (parts, body) = req.into_parts();
             let req_bytes = match to_bytes(body, 16 * 1024 * 1024).await {
                 Ok(bytes) => bytes,
@@ -536,11 +554,14 @@ impl BoundHttpServer {
                 std::collections::HashMap::new()
             };
             let rebuilt = Request::from_parts(parts, Body::from(req_bytes));
-            let resp = mcp_service.call(rebuilt).await;
-            if !is_post && !is_delete {
-                return resp.into_response();
+            let resp = mcp_service.call(rebuilt).await.into_response();
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                return map_rmcp_session_error(resp).await;
             }
-            enrich_mcp_response(resp.into_response(), &pending_calls).await
+            if !is_post && !is_delete {
+                return resp;
+            }
+            enrich_mcp_response(resp, &pending_calls).await
         });
 
         let app = Router::new()
@@ -652,6 +673,23 @@ pub async fn run_http_server(
     Ok(())
 }
 
+fn expired_session_response() -> Response {
+    (StatusCode::NOT_FOUND, "MCP session not found").into_response()
+}
+
+async fn map_rmcp_session_error(response: Response) -> Response {
+    // rmcp 0.3 reports unknown sessions as 401. MCP clients use 404 to
+    // reinitialize. Bearer failures return before reaching this handler.
+    let (parts, body) = response.into_parts();
+    match to_bytes(body, 1024).await {
+        Ok(bytes) if bytes.as_ref() == b"Unauthorized: Session not found" => {
+            expired_session_response()
+        }
+        Ok(bytes) => Response::from_parts(parts, Body::from(bytes)),
+        Err(error) => body_error(error, true),
+    }
+}
+
 fn body_error(error: axum::Error, outgoing: bool) -> Response {
     use std::error::Error;
     let oversized = error
@@ -759,7 +797,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn secured_router_counts_one_call_after_handshake() {
+    async fn secured_router_recovers_an_expired_session_and_counts_one_call() {
         let workspace = tempfile::tempdir().unwrap();
         let token = generate_http_token();
         let bound = BoundHttpServer::bind(HttpTransportConfig {
@@ -832,19 +870,69 @@ mod tests {
                 .clone()
                 .call(builder.body(Body::from(message.to_string())).unwrap())
         };
-        let initialize = post(
+        let initialize_request = || {
             json!({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {
                     "protocolVersion": "2025-03-26", "capabilities": {},
                     "clientInfo": {"name": "secured-router-regression", "version": "1"}
                 }
-            }),
-            None,
-        )
-        .await
-        .unwrap();
+            })
+        };
+        let original = post(initialize_request(), None).await.unwrap();
+        let expired = original.headers()[HEADER_SESSION_ID].clone();
+        rpc_data(original).await;
+        let session_request = |method: Method, auth: Option<&str>| {
+            request("/mcp", auth)
+                .method(method)
+                .header(HEADER_SESSION_ID, &expired)
+                .header(header::ACCEPT, "text/event-stream")
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            bound
+                .app
+                .clone()
+                .call(session_request(Method::DELETE, Some(&token)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::ACCEPTED
+        );
+        for (method, auth, expected) in [
+            (Method::GET, Some(&*token), StatusCode::NOT_FOUND),
+            (Method::DELETE, Some(&*token), StatusCode::NOT_FOUND),
+            (Method::GET, None, StatusCode::UNAUTHORIZED),
+            (Method::GET, Some("wrong"), StatusCode::UNAUTHORIZED),
+        ] {
+            let response = bound
+                .app
+                .clone()
+                .call(session_request(method, auth))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::UNAUTHORIZED {
+                assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
+            }
+        }
+        let system_info = || {
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "cemp_system_info", "arguments": {}}
+            })
+        };
+        assert_eq!(
+            post(system_info(), Some(&expired)).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        let rejected = health_data(health(Some(&token)).await.unwrap()).await;
+        assert_eq!(rejected.total_tool_calls, 0);
+        assert!(rejected.tool_call_counts.is_empty());
+        let initialize = post(initialize_request(), None).await.unwrap();
         let session = initialize.headers()["mcp-session-id"].clone();
+        assert_ne!(session, expired);
         assert_eq!(
             rpc_data(initialize).await["result"]["protocolVersion"],
             "2025-03-26"
@@ -867,15 +955,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|tool| tool["name"] == "cemp_system_info"));
-        let called = post(
-            json!({
-                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                "params": {"name": "cemp_system_info", "arguments": {}}
-            }),
-            Some(&session),
-        )
-        .await
-        .unwrap();
+        let called = post(system_info(), Some(&session)).await.unwrap();
         assert_eq!(rpc_data(called).await["result"]["isError"], false);
         let after = health_data(health(Some(&token)).await.unwrap()).await;
         assert_eq!(before.pid, after.pid);
