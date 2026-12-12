@@ -43,6 +43,7 @@ rmcp = { workspace = true }
 schemars = "1.0"
 dirs = "6.0"
 axum = "0.8"
+http-body-util = "0.1"
 futures = "0.3"
 http = "1"
 tower = "0.5"

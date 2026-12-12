@@ -273,6 +273,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
+ "http-body-util",
  "reqwest",
  "rmcp",
  "schemars",
@@ -313,9 +314,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror",
  "uuid",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

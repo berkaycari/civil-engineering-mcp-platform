@@ -658,6 +658,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
+ "http-body-util",
  "rmcp",
  "schemars 1.2.3",
  "serde",
