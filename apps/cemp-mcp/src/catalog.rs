@@ -1971,7 +1971,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: None,
-        summary: "Inspect host OS, toolchain, AutoCAD 2027, RFEM 6.16, Excel, Primavera P6, SAP2000, and Python readiness.",
+        summary: "Inspect host and toolchain detection and process-local approval signing availability without exposing credentials.",
         preconditions: &["Pass empty arguments object `{}`."],
         tags: &["core", "system", "host", "discovery", "health", "autocad", "rfem", "excel", "primavera", "sap2000"],
         operations: op_list("cemp_system_info", ToolRiskClass::ReadOnly, &[
@@ -2078,7 +2078,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_dxf_query_entities"),
-        summary: "Inspect a workspace DXF file for `$INSUNITS`, layer counts, supported entity counts, and unsupported entity diagnostics.",
+        summary: "Inspect DXF units, layers and entity counts. Preserve unsupported warnings and group them by type, layer and reason with sample handles.",
         preconditions: &["DXF path must remain strictly inside workspace containment."],
         tags: &["cad", "dxf", "inspect", "layers", "units", "dask"],
         operations: op_list("cemp_dxf_inspect", ToolRiskClass::ReadOnly, &[
@@ -3202,7 +3202,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: true,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_excel_patch_apply"),
-        summary: "Run isolated Windows Office Excel COM `CalculateFullRebuild` and optional PDF export with macros force-disabled.",
+        summary: "Run isolated Excel COM CalculateFullRebuild and optional PDF export with macros disabled. Requires approved=true, no approval_reference.",
         preconditions: &["Windows host with Microsoft Excel (`EXCEL.EXE`) installed and `approved=true`."],
         tags: &["excel", "com", "recalculate", "formulas", "pdf", "export", "manifest"],
         operations: op_list("cemp_excel_com_recalculate_export", ToolRiskClass::ManifestExport, &[
@@ -3791,7 +3791,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_sap2000_results_extract"),
-        summary: "Read-only preview of finished CSI SAP2000 result cases, load combos, lock state, and .sdb SHA-256.",
+        summary: "Preview finished SAP2000 cases, combos, lock state and SDB digest. Eligible locked previews include individual case read batches.",
         preconditions: &["Read-only preview; never extracts or mutates model."],
         tags: &["sap2000", "results", "preview"],
         operations: op_list("cemp_sap2000_results_preview", ToolRiskClass::ReadOnly, &[
@@ -4483,7 +4483,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_schedule_xer_patch_apply"),
-        summary: "Validate P6 exchange readiness for Primavera P6 GUI operator handoff or compare baseline XER/PMXML against a P6-reexported schedule via ID-remap-aware comparator.",
+        summary: "Report P6 operator handoff or compare exchanged files. Exchange parity alone does not verify native scheduling.",
         preconditions: &["Requires existing workspace-relative .xer or .xml baseline file; provide reexported_file after P6 GUI schedule/export to run comparator."],
         tags: &["schedule", "primavera", "p6", "roundtrip", "handoff", "verify", "comparator", "kontrol_et"],
         operations: op_list("cemp_schedule_roundtrip_verify", ToolRiskClass::ReadOnly, &[
@@ -4817,7 +4817,7 @@ pub fn build_platform_tool_catalog() -> Vec<ToolCatalogMetadata> {
         registers_manifest_artifact: false,
         max_verification_level: VerificationLevel::WorkflowVerified,
         paired_tool: Some("cemp_dask_calibration_update"),
-        summary: "Reconcile geometry-based balsa rod/panel mass envelopes, 300-rod/40-sheet stock usage, 1,000 g rules, and optional R04/R05 deltas.",
+        summary: "Estimate balsa mass and aggregate stock usage, compare revisions, and optionally plan homogeneous rod and rectangular panel placement using stock_sizes.",
         preconditions: &["Preserves low/nominal/high estimated bounds when lab weighing is missing."],
         tags: &["dask", "mass", "stock", "reconcile", "compare", "r04", "r05"],
         operations: op_list("cemp_dask_reconcile_mass_and_stock", ToolRiskClass::ReadOnly, &[

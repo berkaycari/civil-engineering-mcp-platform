@@ -75,5 +75,6 @@ Desktop.ini
 /docs/architecture/
 /docs/adr/
 /docs/research/
-/docs/engineering/
+/docs/engineering/*
+!/docs/engineering/CEMP_REAL_WORLD_HARDENING_ROADMAP.md
 /docs/*.md
