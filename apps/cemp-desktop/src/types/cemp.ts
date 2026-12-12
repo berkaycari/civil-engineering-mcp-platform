@@ -39,6 +39,7 @@ export interface ServerStatusSnapshot {
   active_sessions?: AttributedSessionInfo[];
   total_tool_calls?: number;
   tool_call_counts?: ToolCallCount[];
+  stdio_tool_call_counts?: ToolCallCount[];
   verified_tool_count: number | null;
   protocol_version: string | null;
 }

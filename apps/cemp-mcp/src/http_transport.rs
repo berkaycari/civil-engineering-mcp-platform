@@ -6,7 +6,7 @@
 
 use crate::CempServer;
 use axum::{
-    body::{to_bytes, Body},
+    body::{to_bytes, Body, Bytes},
     extract::{Request, State},
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
@@ -26,6 +26,7 @@ use rmcp::transport::streamable_http_server::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
+    convert::Infallible,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
@@ -521,6 +522,7 @@ impl BoundHttpServer {
 
         let mcp_handler = any(move |req: Request| async move {
             let is_post = req.method() == Method::POST;
+            let is_delete = req.method() == Method::DELETE;
             let (parts, body) = req.into_parts();
             let req_bytes = to_bytes(body, 16 * 1024 * 1024).await.unwrap_or_default();
             let pending_calls = if is_post {
@@ -532,10 +534,10 @@ impl BoundHttpServer {
             };
             let rebuilt = Request::from_parts(parts, Body::from(req_bytes));
             let resp = mcp_service.call(rebuilt).await;
-            if !is_post {
+            if !is_post && !is_delete {
                 return resp.into_response();
             }
-            enrich_http_post_response(resp.into_response(), &pending_calls).await
+            enrich_mcp_response(resp.into_response(), &pending_calls).await
         });
 
         let app = Router::new()
@@ -647,7 +649,7 @@ pub async fn run_http_server(
     Ok(())
 }
 
-async fn enrich_http_post_response(
+async fn enrich_mcp_response(
     resp: Response,
     pending_calls: &std::collections::HashMap<String, String>,
 ) -> Response {
@@ -658,9 +660,8 @@ async fn enrich_http_post_response(
         .unwrap_or("")
         .to_ascii_lowercase();
     let (mut parts, body) = resp.into_parts();
-    // We buffer the upstream streaming/chunked body into an exact-length byte buffer, so
-    // hop-by-hop `Transfer-Encoding` (e.g. `chunked` from rmcp SSE responses) MUST be stripped
-    // or Hyper HTTP/1.1 clients fail with `invalid chunk size`.
+    // The rewritten body needs fresh framing. Hyper encodes the outgoing stream
+    // for the negotiated HTTP version without inheriting upstream framing headers.
     parts.headers.remove(header::TRANSFER_ENCODING);
     parts.headers.remove(header::CONTENT_LENGTH);
     let Ok(bytes) = to_bytes(body, 32 * 1024 * 1024).await else {
@@ -708,8 +709,144 @@ async fn enrich_http_post_response(
         bytes.to_vec()
     };
 
-    if let Ok(len_header) = HeaderValue::from_str(&enriched_bytes.len().to_string()) {
-        parts.headers.insert(header::CONTENT_LENGTH, len_header);
+    let chunk = Ok::<_, Infallible>(Bytes::from(enriched_bytes));
+    let body = Body::from_stream(futures::stream::once(std::future::ready(chunk)));
+    Response::from_parts(parts, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn secured_router_counts_one_call_after_handshake() {
+        let workspace = tempfile::tempdir().unwrap();
+        let token = generate_http_token();
+        let bound = BoundHttpServer::bind(HttpTransportConfig {
+            host: DEFAULT_HTTP_HOST.to_owned(),
+            port: 0,
+            workspace: workspace.path().to_owned(),
+            initial_profiles: BTreeSet::from([McpProfile::Core]),
+            auth_token: token.clone(),
+            allow_non_loopback: false,
+            exit_on_stdin_eof: false,
+            ready_file: None,
+        })
+        .await
+        .unwrap();
+        let request = |uri: &str, auth: Option<&str>| {
+            let mut builder = http::Request::builder()
+                .uri(uri)
+                .header(header::HOST, format!("127.0.0.1:{}", bound.readiness.port));
+            if let Some(auth) = auth {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {auth}"));
+            }
+            builder
+        };
+        let health = |auth: Option<&str>| {
+            bound
+                .app
+                .clone()
+                .call(request("/health", auth).body(Body::empty()).unwrap())
+        };
+        for auth in [None, Some("invalid-test-token")] {
+            assert_eq!(
+                health(auth).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        async fn health_data(response: Response) -> HttpHealthResponse {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        async fn rpc_data(response: Response) -> Value {
+            assert_eq!(response.status(), StatusCode::OK);
+            let (parts, body) = response.into_parts();
+            assert!(!parts.headers.contains_key(header::TRANSFER_ENCODING));
+            let bytes = to_bytes(body, 1024 * 1024).await.unwrap();
+            assert!(!parts.headers.contains_key(header::CONTENT_LENGTH));
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let payload = text
+                .lines()
+                .find_map(|line| line.strip_prefix("data:"))
+                .unwrap_or(text);
+            serde_json::from_str(payload).unwrap()
+        }
+
+        let before = health_data(health(Some(&token)).await.unwrap()).await;
+        assert_eq!(before.total_tool_calls, 0);
+        assert!(before.tool_call_counts.is_empty());
+        let post = |message: Value, session: Option<&HeaderValue>| {
+            let mut builder = request("/mcp", Some(&token))
+                .method(Method::POST)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(session) = session {
+                builder = builder
+                    .header("Mcp-Session-Id", session)
+                    .header("MCP-Protocol-Version", "2025-03-26");
+            }
+            bound
+                .app
+                .clone()
+                .call(builder.body(Body::from(message.to_string())).unwrap())
+        };
+        let initialize = post(
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26", "capabilities": {},
+                    "clientInfo": {"name": "secured-router-regression", "version": "1"}
+                }
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+        let session = initialize.headers()["mcp-session-id"].clone();
+        assert_eq!(
+            rpc_data(initialize).await["result"]["protocolVersion"],
+            "2025-03-26"
+        );
+        let notified = post(
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            Some(&session),
+        )
+        .await
+        .unwrap();
+        assert_eq!(notified.status(), StatusCode::ACCEPTED);
+        let listed = post(
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            Some(&session),
+        )
+        .await
+        .unwrap();
+        assert!(rpc_data(listed).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "cemp_system_info"));
+        let called = post(
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "cemp_system_info", "arguments": {}}
+            }),
+            Some(&session),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rpc_data(called).await["result"]["isError"], false);
+        let after = health_data(health(Some(&token)).await.unwrap()).await;
+        assert_eq!(before.pid, after.pid);
+        assert_eq!(after.total_tool_calls, 1);
+        assert_eq!(
+            after.tool_call_counts,
+            [crate::ToolCallCount {
+                tool_name: "cemp_system_info".into(),
+                count: 1
+            }]
+        );
     }
-    Response::from_parts(parts, Body::from(enriched_bytes))
 }

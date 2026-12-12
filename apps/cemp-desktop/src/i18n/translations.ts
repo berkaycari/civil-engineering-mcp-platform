@@ -37,6 +37,7 @@ export interface TranslationDict {
     toolCallsModalTitle: string;
     toolCallsTotalLabel: string;
     toolCallsSessionNote: string;
+    toolCallsStdioNote: string;
     toolCallsEmpty: string;
     closeBtn: string;
     liveFeedLabel: string;
@@ -180,6 +181,7 @@ const TR: TranslationDict = {
     toolCallsModalTitle: "Oturum Tool Çağrıları",
     toolCallsTotalLabel: "Toplam Çağrı",
     toolCallsSessionNote: "CEMP Desktop’ın yönettiği HTTP sunucusundaki çağrıları gösterir. Sunucu durunca sıfırlanır.",
+    toolCallsStdioNote: "Bu sistem kullanıcısının yerel STDIO çağrıları. HTTP sunucusu kapalıyken de birikir.",
     toolCallsEmpty: "Bu oturumda henüz tool çağrılmadı.",
     closeBtn: "Kapat",
     liveFeedLabel: "Canlı Akış",
@@ -325,6 +327,7 @@ const EN: TranslationDict = {
     toolCallsModalTitle: "Session Tool Calls",
     toolCallsTotalLabel: "Total Calls",
     toolCallsSessionNote: "Counts calls to the HTTP server managed by CEMP Desktop. Resets when the server stops.",
+    toolCallsStdioNote: "Local STDIO calls for this system user. Counts accumulate while the HTTP server is stopped.",
     toolCallsEmpty: "No tools have been called in this session yet.",
     closeBtn: "Close",
     liveFeedLabel: "Live Feed",

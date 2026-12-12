@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod desktop_introspection;
 pub mod http_transport;
+pub mod stdio_tool_stats;
 pub mod stdio_transport;
 pub mod structured_output;
 pub mod tools;
@@ -27,7 +28,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,40 +38,43 @@ pub struct ToolCallCount {
 
 #[derive(Debug, Default)]
 pub struct ToolCallStats {
-    total_calls: AtomicU64,
     by_tool: RwLock<BTreeMap<String, u64>>,
 }
 
 impl ToolCallStats {
     pub fn record(&self, tool_name: &str) {
-        self.total_calls.fetch_add(1, Ordering::Relaxed);
         let mut guard = self
             .by_tool
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard.entry(tool_name.to_string()).or_insert(0) += 1;
+        let count = guard.entry(tool_name.to_owned()).or_default();
+        *count = count.saturating_add(1);
     }
 
     pub fn snapshot(&self) -> (u64, Vec<ToolCallCount>) {
-        let total = self.total_calls.load(Ordering::Relaxed);
         let guard = self
             .by_tool
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut counts: Vec<ToolCallCount> = guard
-            .iter()
-            .map(|(tool_name, &count)| ToolCallCount {
-                tool_name: tool_name.clone(),
-                count,
-            })
-            .collect();
-        counts.sort_by(|a, b| {
-            b.count
-                .cmp(&a.count)
-                .then_with(|| a.tool_name.cmp(&b.tool_name))
-        });
-        (total, counts)
+        let total = guard.values().copied().fold(0, u64::saturating_add);
+        (total, sorted_tool_counts(&guard))
     }
+}
+
+fn sorted_tool_counts(by_tool: &BTreeMap<String, u64>) -> Vec<ToolCallCount> {
+    let mut counts: Vec<_> = by_tool
+        .iter()
+        .map(|(tool_name, &count)| ToolCallCount {
+            tool_name: tool_name.clone(),
+            count,
+        })
+        .collect();
+    counts.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.tool_name.cmp(&b.tool_name))
+    });
+    counts
 }
 
 #[derive(Clone)]
@@ -86,6 +89,7 @@ pub struct CempServer {
     pub tool_catalog: Arc<Vec<ToolCatalogMetadata>>,
     pub sap2000_reset_permission: Arc<RwLock<cemp_adapter_api::PermissionContext>>,
     pub tool_call_stats: Arc<ToolCallStats>,
+    stdio_tool_stats: Option<stdio_tool_stats::StdioToolStats>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
@@ -151,7 +155,13 @@ impl CempServer {
             tool_catalog,
             sap2000_reset_permission,
             tool_call_stats: Arc::new(ToolCallStats::default()),
+            stdio_tool_stats: None,
         }
+    }
+
+    pub fn with_stdio_tool_stats(mut self) -> Self {
+        self.stdio_tool_stats = stdio_tool_stats::StdioToolStats::for_stdio();
+        self
     }
 
     /// Updates the host permission context enforced by `cemp_sap2000_reset`.
@@ -190,6 +200,7 @@ impl CempServer {
             tool_catalog: self.tool_catalog.clone(),
             sap2000_reset_permission: self.sap2000_reset_permission.clone(),
             tool_call_stats: self.tool_call_stats.clone(),
+            stdio_tool_stats: self.stdio_tool_stats.clone(),
         }
     }
 
@@ -2925,7 +2936,13 @@ impl ServerHandler for CempServer {
             None
         };
 
-        self.tool_call_stats.record(tool_name.as_ref());
+        if let Some(stats) = self.stdio_tool_stats.clone() {
+            let name = tool_name.clone();
+            // Keep file locking off the Tokio runtime and telemetry failures out of MCP responses.
+            let _ = tokio::task::spawn_blocking(move || stats.record(name.as_ref())).await;
+        } else {
+            self.tool_call_stats.record(tool_name.as_ref());
+        }
         let tcc = ToolCallContext::new(self, request, context);
         let result = self.tool_router.call(tcc).await?;
 

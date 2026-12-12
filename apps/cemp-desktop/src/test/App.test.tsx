@@ -828,23 +828,22 @@ describe("CEMP Desktop Stitch UI", () => {
         { tool_name: "cemp_system_info", count: 3 },
         { tool_name: "cemp_project_init", count: 2 },
       ],
+      stdio_tool_call_counts: [{ tool_name: "cemp_system_info", count: 1 }],
       verified_tool_count: 2,
       protocol_version: "2025-03-26",
     }));
 
     render(<App api={api} />);
 
-    // Stopped state shows dash and no Details button
+    // The HTTP counter has no value while the server is stopped.
     await waitFor(() => {
-      expect(screen.getByTestId("home-total-tool-calls")).toHaveTextContent("—");
+      expect(screen.getByTestId("home-total-tool-calls")).toHaveTextContent("-");
     });
-    expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
-
-    // Start server -> displays total tool calls and enables Details button
     fireEvent.click(screen.getAllByRole("button", { name: "Start" })[0]);
     await waitFor(() => {
       expect(screen.getByTestId("home-total-tool-calls")).toHaveTextContent("5");
     });
+    expect(screen.getByTestId("home-stdio-tool-calls")).toHaveTextContent("1");
 
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     const dialog = await screen.findByRole("dialog", { name: "Session Tool Calls" });
@@ -852,6 +851,9 @@ describe("CEMP Desktop Stitch UI", () => {
     expect(dialog).toHaveTextContent("3");
     expect(dialog).toHaveTextContent("cemp_project_init");
     expect(dialog).toHaveTextContent("2");
+    fireEvent.click(within(dialog).getByRole("button", { name: "STDIO" }));
+    expect(dialog).toHaveTextContent("cemp_system_info");
+    expect(dialog).not.toHaveTextContent("cemp_project_init");
 
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
     await waitFor(() => {
@@ -859,6 +861,26 @@ describe("CEMP Desktop Stitch UI", () => {
         screen.queryByRole("dialog", { name: "Session Tool Calls" })
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("refreshes STDIO counts while the HTTP server is stopped", async () => {
+    const api = createMockApi();
+    const stopped = await api.getServerStatus();
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByTestId("home-stdio-tool-calls")).toHaveTextContent("0"));
+    vi.mocked(api.getServerStatus).mockResolvedValue({
+      ...stopped,
+      stdio_tool_call_counts: [{ tool_name: "cemp_system_info", count: 1 }],
+    });
+    await waitFor(
+      () => expect(screen.getByTestId("home-stdio-tool-calls")).toHaveTextContent("1"),
+      { timeout: 3500 }
+    );
+    expect(screen.getByTestId("home-total-tool-calls")).toHaveTextContent("-");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const dialog = screen.getByRole("dialog", { name: "Session Tool Calls" });
+    expect(within(dialog).getByRole("button", { name: "STDIO" })).toHaveAttribute("aria-pressed", "true");
+    expect(dialog).toHaveTextContent("cemp_system_info");
   });
 });
 

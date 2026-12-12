@@ -163,6 +163,8 @@ async fn streamable_http_security_handshake_tools_list_and_call() {
     let health_json: Value = health_resp.json().await.unwrap();
     assert_eq!(health_json["status"], "ok");
     assert_eq!(health_json["transport"], "streamable_http");
+    assert_eq!(health_json["total_tool_calls"], 0);
+    assert_eq!(health_json["tool_call_counts"], json!([]));
     let expected_total_tools = health_json["total_tool_count"].as_u64().unwrap() as usize;
     assert!(expected_total_tools > 0);
 
@@ -187,6 +189,8 @@ async fn streamable_http_security_handshake_tools_list_and_call() {
         .await
         .unwrap();
     assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(init_resp.headers()["transfer-encoding"], "chunked");
+    assert!(!init_resp.headers().contains_key("content-length"));
     let session_id = init_resp
         .headers()
         .get("mcp-session-id")
@@ -265,6 +269,12 @@ async fn streamable_http_security_handshake_tools_list_and_call() {
         .await
         .unwrap();
     assert_eq!(health_mid["active_sessions"], 1);
+    assert_eq!(health_mid["pid"], health_json["pid"]);
+    assert_eq!(health_mid["total_tool_calls"], 1);
+    assert_eq!(
+        health_mid["tool_call_counts"],
+        json!([{ "tool_name": "cemp_system_info", "count": 1 }])
+    );
     let attrs_mid = health_mid["session_attributions"]
         .as_array()
         .expect("session_attributions array");

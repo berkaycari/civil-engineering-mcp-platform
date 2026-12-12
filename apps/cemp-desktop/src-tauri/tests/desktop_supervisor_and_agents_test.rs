@@ -10,7 +10,7 @@ use cemp_desktop_lib::supervisor::{ServerLifecycleState, ServerSupervisor};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tempfile::TempDir;
 
 fn test_paths(root: &TempDir) -> DesktopPaths {
@@ -34,35 +34,36 @@ fn test_paths(root: &TempDir) -> DesktopPaths {
     }
 }
 
-fn build_cemp_mcp_for_tests() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let exe_name = if cfg!(windows) {
-        "cemp-mcp.exe"
-    } else {
-        "cemp-mcp"
-    };
-    let dbg = repo_root.join("target").join("debug").join(exe_name);
-    if !dbg.is_file() {
+fn live_server_test_paths(root: &TempDir) -> DesktopPaths {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    let binary = BINARY.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.ancestors().nth(3).unwrap();
+        let target = repo_root.join("target");
         let status = std::process::Command::new("cargo")
-            .args(["build", "-p", "cemp-mcp", "--bin", "cemp-mcp"])
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "cemp-mcp",
+                "--bin",
+                "cemp-mcp",
+                "--target-dir",
+            ])
+            .arg(&target)
             .current_dir(repo_root)
             .status()
             .expect("build cemp-mcp binary");
         assert!(status.success(), "cargo build cemp-mcp must succeed");
-        assert!(
-            dbg.is_file(),
-            "built cemp-mcp must exist at {}",
-            dbg.display()
-        );
-    }
-    dbg
+        target
+            .join("debug")
+            .join(format!("cemp-mcp{}", std::env::consts::EXE_SUFFIX))
+    });
+
+    let mut paths = test_paths(root);
+    assert!(binary.is_file(), "MCP test binary must exist");
+    paths.resource_dir = Some(binary.parent().unwrap().to_owned());
+    paths
 }
 
 #[test]
@@ -98,16 +99,46 @@ fn settings_validation_rejects_relative_workspace_and_privileged_port() {
 }
 
 #[tokio::test]
+async fn stopped_supervisor_reads_stdio_counts_without_http_counts() {
+    let root = TempDir::new().unwrap();
+    let paths = test_paths(&root);
+    let logs = DesktopLogStore::new(&paths.log_dir);
+    let file = paths.config_dir.join("stdio-tool-counts.json");
+    let supervisor = ServerSupervisor::new(
+        paths,
+        logs,
+        &DesktopSettings::default(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+    );
+    assert!(supervisor.status().await.stdio_tool_call_counts.is_empty());
+    fs::write(file, br#"{"cemp_system_info":1}"#).unwrap();
+    for _ in 0..2 {
+        let snapshot = supervisor.status().await;
+        assert_eq!(snapshot.state, ServerLifecycleState::Stopped);
+        assert_eq!(snapshot.total_tool_calls, 0);
+        assert!(snapshot.tool_call_counts.is_empty());
+        assert_eq!(
+            snapshot.stdio_tool_call_counts,
+            [cemp_mcp::ToolCallCount {
+                tool_name: "cemp_system_info".into(),
+                count: 1
+            }]
+        );
+    }
+}
+
+#[tokio::test]
 async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigravity_flow() {
-    let _bin = build_cemp_mcp_for_tests();
     let root = TempDir::new().unwrap();
     let workspace = root.path().join("eng-workspace");
     fs::create_dir_all(&workspace).unwrap();
 
-    let paths = test_paths(&root);
+    let paths = live_server_test_paths(&root);
     let logs = DesktopLogStore::new(&paths.log_dir);
     let settings = DesktopSettings {
         workspace_path: workspace.to_string_lossy().to_string(),
+        profiles: vec!["core".to_owned()],
         auto_port: true,
         ..Default::default()
     };
@@ -144,6 +175,7 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
     assert!(endpoint.starts_with("http://127.0.0.1:"));
     assert!(endpoint.ends_with("/mcp"));
     assert!(running.pid.is_some());
+    assert_eq!(running.active_profiles, settings.profiles);
     assert!(
         running.verified_tool_count.unwrap_or(0) >= 5
             && running.verified_tool_count.unwrap_or(0) < 40,
@@ -177,6 +209,85 @@ async fn real_server_supervisor_lifecycle_start_verify_restart_stop_and_antigrav
 
     // Unauthorized connect must be rejected
     let token = supervisor.auth_token().await.unwrap();
+    let baseline = supervisor.status().await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let post = |payload: Value| {
+        client
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&payload)
+    };
+    let init = post(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "desktop-counter-test", "version": "1"}
+        }
+    }))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let session = init.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    cemp_desktop_lib::mcp_client::parse_mcp_http_payload(&init.text().await.unwrap()).unwrap();
+    let session_post = |payload| post(payload).header("Mcp-Session-Id", &session);
+    let notification =
+        session_post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
+    let listed = session_post(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let tools = cemp_desktop_lib::mcp_client::parse_mcp_http_payload(&listed).unwrap();
+    assert!(tools["result"]["tools"].is_array());
+    let called = session_post(json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "cemp_system_info", "arguments": {}}
+    }))
+    .send()
+    .await
+    .unwrap()
+    .text()
+    .await
+    .unwrap();
+    let result = cemp_desktop_lib::mcp_client::parse_mcp_http_payload(&called).unwrap();
+    assert_eq!(result["result"]["isError"], false);
+    let telemetry = supervisor.status().await;
+    assert_eq!(telemetry.pid, baseline.pid);
+    assert_eq!(telemetry.total_tool_calls, baseline.total_tool_calls + 1);
+    assert_eq!(
+        telemetry.tool_call_counts,
+        [cemp_mcp::ToolCallCount {
+            tool_name: "cemp_system_info".into(),
+            count: 1
+        }]
+    );
+    assert!(telemetry.stdio_tool_call_counts.is_empty());
+    client
+        .delete(&endpoint)
+        .bearer_auth(&token)
+        .header("Mcp-Session-Id", &session)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
     let unauth_res = agents::connect_client(
         &agents::ConnectAgentRequest {
             client_id: AgentClientId::Antigravity,
@@ -371,6 +482,7 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
         active_sessions: Vec::new(),
         total_tool_calls: 0,
         tool_call_counts: Vec::new(),
+        stdio_tool_call_counts: Vec::new(),
         verified_tool_count: Some(88),
         protocol_version: Some("2025-03-26".to_string()),
     };
@@ -465,12 +577,11 @@ fn cursor_and_vscode_merge_preserve_unrelated_and_disconnect() {
 
 #[tokio::test]
 async fn unexpected_server_exit_is_detected_and_reported_as_failed() {
-    let _bin = build_cemp_mcp_for_tests();
     let root = TempDir::new().unwrap();
     let workspace = root.path().join("crash-ws");
     fs::create_dir_all(&workspace).unwrap();
 
-    let paths = test_paths(&root);
+    let paths = live_server_test_paths(&root);
     let logs = DesktopLogStore::new(&paths.log_dir);
     let settings = DesktopSettings {
         workspace_path: workspace.to_string_lossy().to_string(),
@@ -488,15 +599,33 @@ async fn unexpected_server_exit_is_detected_and_reported_as_failed() {
     // Simulate unexpected external termination of the managed server process
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .output();
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
+        };
+
+        // SAFETY: The PID is from the running test supervisor. The handle is
+        // checked before use and closed after requesting process termination.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            assert!(
+                !handle.is_null(),
+                "open managed test process: {}",
+                std::io::Error::last_os_error()
+            );
+            let terminated = TerminateProcess(handle, 1);
+            let error = std::io::Error::last_os_error();
+            CloseHandle(handle);
+            assert_ne!(terminated, 0, "terminate managed test process: {error}");
+        }
     }
     #[cfg(unix)]
     {
-        let _ = std::process::Command::new("kill")
+        let status = std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])
-            .output();
+            .status()
+            .expect("signal managed test process");
+        assert!(status.success());
     }
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -602,6 +731,7 @@ fn cli_agents_merge_preserve_unrelated_and_disconnect() {
         active_sessions: Vec::new(),
         total_tool_calls: 0,
         tool_call_counts: Vec::new(),
+        stdio_tool_call_counts: Vec::new(),
         verified_tool_count: Some(88),
         protocol_version: None,
     };
@@ -732,6 +862,7 @@ fn custom_config_path_override_connects_inspects_and_disconnects() {
         active_sessions: Vec::new(),
         total_tool_calls: 0,
         tool_call_counts: Vec::new(),
+        stdio_tool_call_counts: Vec::new(),
         verified_tool_count: Some(10),
         protocol_version: None,
     };
@@ -896,6 +1027,7 @@ fn per_agent_session_attribution_and_stdio_isolation_pr02() {
         verified_tool_count: Some(5),
         total_tool_calls: 0,
         tool_call_counts: Vec::new(),
+        stdio_tool_call_counts: Vec::new(),
         protocol_version: Some("2025-11-25".to_string()),
     };
 

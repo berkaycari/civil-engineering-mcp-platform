@@ -81,17 +81,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   else if (state === "FAILED") statusHeading = t.home.statusFailed;
 
   const activeAgentCount = agents.filter((a) => a.configured).length;
-  const totalToolCalls = serverStatus?.total_tool_calls ?? 0;
-  const toolCallCounts = serverStatus?.tool_call_counts ?? [];
+  const httpTotal = serverStatus?.total_tool_calls ?? 0;
+  const stdioCounts = serverStatus?.stdio_tool_call_counts ?? [];
+  const stdioTotal = stdioCounts.reduce((total, item) => total + item.count, 0);
   const [toolStatsOpen, setToolStatsOpen] = useState(false);
+  const [toolStatsSource, setToolStatsSource] = useState<"HTTP" | "STDIO">("HTTP");
+  const totalToolCalls = toolStatsSource === "HTTP" ? httpTotal : stdioTotal;
+  const toolCallCounts = toolStatsSource === "HTTP" ? serverStatus?.tool_call_counts ?? [] : stdioCounts;
   const recentLogs = logs.slice(-4).reverse();
   const feedDrag = useRef<{ pointerId: number; startX: number; startScroll: number } | null>(null);
-
-  useEffect(() => {
-    if (!isRunning) {
-      setToolStatsOpen(false);
-    }
-  }, [isRunning]);
 
   useEffect(() => {
     if (!toolStatsOpen) return;
@@ -242,14 +240,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <span
               className="font-mono-num text-sm font-semibold"
               style={{ color: "var(--on-surface)" }}
-              data-testid="home-total-tool-calls"
             >
-              {isRunning ? totalToolCalls : "—"}
+              HTTP <span data-testid="home-total-tool-calls">{isRunning ? httpTotal : "-"}</span>
             </span>
-            {isRunning && (
+          </div>
+          <div className="flex items-center justify-center gap-1.5">
+            <span className="font-mono-num text-xs font-semibold" style={{ color: "var(--on-surface)" }}>
+              STDIO <span data-testid="home-stdio-tool-calls">{stdioTotal}</span>
+            </span>
               <button
                 type="button"
-                onClick={() => setToolStatsOpen(true)}
+                onClick={() => {
+                  setToolStatsSource(isRunning ? "HTTP" : "STDIO");
+                  setToolStatsOpen(true);
+                }}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium transition-all active:scale-95 cursor-pointer"
                 style={{
                   backgroundColor: "var(--surface-card)",
@@ -259,7 +263,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <BarChart2 className="w-3 h-3" />
                 <span>{t.home.toolCallsDetailBtn}</span>
               </button>
-            )}
           </div>
         </div>
       </div>
@@ -362,7 +365,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   className="text-[11px] mt-0.5"
                   style={{ color: "var(--outline)" }}
                 >
-                  {t.home.toolCallsSessionNote}
+                  {toolStatsSource === "HTTP" ? t.home.toolCallsSessionNote : t.home.toolCallsStdioNote}
                 </p>
               </div>
               <button
@@ -374,6 +377,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="flex gap-2">
+              {(["HTTP", "STDIO"] as const).map((source) => (
+                <button
+                  key={source}
+                  type="button"
+                  aria-pressed={toolStatsSource === source}
+                  onClick={() => setToolStatsSource(source)}
+                  className="rounded-full px-3 py-1 text-xs cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--surface-low)",
+                    color: toolStatsSource === source ? "var(--primary)" : "var(--on-surface-variant)",
+                  }}
+                >
+                  {source}
+                </button>
+              ))}
             </div>
 
             <div

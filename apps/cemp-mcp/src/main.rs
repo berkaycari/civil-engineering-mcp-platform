@@ -123,7 +123,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
 
             let transport = CempStdioTransport::stdio();
-            let server = CempServer::with_profiles(workspace, initial_profiles);
+            let server =
+                CempServer::with_profiles(workspace, initial_profiles).with_stdio_tool_stats();
             let service = server.serve(transport).await?;
             let ct = service.cancellation_token();
             let mut wait_handle = tokio::spawn(async move { service.waiting().await });

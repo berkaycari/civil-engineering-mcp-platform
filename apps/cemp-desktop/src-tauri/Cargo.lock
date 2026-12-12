@@ -589,6 +589,7 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.20+spec-1.1.0",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -653,6 +654,7 @@ dependencies = [
  "cemp-structural",
  "cemp-units",
  "chrono",
+ "dirs 6.0.0",
  "futures",
  "hex",
  "http",

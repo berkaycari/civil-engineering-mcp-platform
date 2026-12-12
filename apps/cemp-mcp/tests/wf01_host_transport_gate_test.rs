@@ -27,6 +27,12 @@ fn parse_sse_first_json(body: &str) -> Value {
     serde_json::from_str(body).expect("valid JSON body")
 }
 
+async fn read_chunked_body(response: reqwest::Response) -> String {
+    assert_eq!(response.headers()["transfer-encoding"], "chunked");
+    assert!(!response.headers().contains_key("content-length"));
+    response.text().await.expect("decode HTTP/1.1 chunks")
+}
+
 #[tokio::test]
 async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect() {
     let ws = temp_workspace("http_gate");
@@ -50,7 +56,11 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         bound.serve_until(shutdown_rx).await.expect("serve http");
     });
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .http1_only()
+        .no_proxy()
+        .build()
+        .unwrap();
 
     // Session 1: initialize + full 109-tool catalog + profile change + large SAP2000 matrix call
     let init_resp = client
@@ -72,10 +82,6 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .await
         .expect("initialize POST");
     assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
-    assert!(
-        !init_resp.headers().contains_key("transfer-encoding"),
-        "Buffered HTTP POST response must not emit Transfer-Encoding: chunked"
-    );
     let session_1 = init_resp
         .headers()
         .get("mcp-session-id")
@@ -83,9 +89,10 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .to_str()
         .unwrap()
         .to_string();
-    let _ = init_resp.text().await.unwrap();
+    let init_json = parse_sse_first_json(&read_chunked_body(init_resp).await);
+    assert_eq!(init_json["result"]["protocolVersion"], "2025-03-26");
 
-    let _ = client
+    let notification = client
         .post(&endpoint)
         .bearer_auth(&token)
         .header("Mcp-Session-Id", &session_1)
@@ -95,6 +102,8 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .send()
         .await
         .unwrap();
+    assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
+    assert!(read_chunked_body(notification).await.is_empty());
 
     // Large full-catalog tools/list call (109 tools, tens of KB)
     let list_resp = client
@@ -108,9 +117,7 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .await
         .expect("tools/list POST");
     assert_eq!(list_resp.status(), reqwest::StatusCode::OK);
-    assert!(!list_resp.headers().contains_key("transfer-encoding"));
-    assert!(list_resp.headers().contains_key("content-length"));
-    let list_json = parse_sse_first_json(&list_resp.text().await.unwrap());
+    let list_json = parse_sse_first_json(&read_chunked_body(list_resp).await);
     assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 117);
 
     // Large payload tool call: cemp_sap2000_capability_matrix
@@ -133,8 +140,7 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .await
         .expect("cemp_sap2000_capability_matrix POST");
     assert_eq!(sap_resp.status(), reqwest::StatusCode::OK);
-    assert!(!sap_resp.headers().contains_key("transfer-encoding"));
-    let sap_json = parse_sse_first_json(&sap_resp.text().await.unwrap());
+    let sap_json = parse_sse_first_json(&read_chunked_body(sap_resp).await);
     assert_eq!(sap_json["result"]["isError"], Value::Bool(false));
 
     // Profile switch via cemp_capabilities_search
@@ -157,7 +163,7 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .await
         .expect("profile switch POST");
     assert_eq!(prof_resp.status(), reqwest::StatusCode::OK);
-    assert!(!prof_resp.headers().contains_key("transfer-encoding"));
+    assert!(!read_chunked_body(prof_resp).await.is_empty());
 
     let min_list_resp = client
         .post(&endpoint)
@@ -180,7 +186,8 @@ async fn wf01_streamable_http_framing_large_catalog_profile_switch_and_reconnect
         .send()
         .await
         .unwrap();
-    assert!(del_resp.status().is_success());
+    assert_eq!(del_resp.status(), reqwest::StatusCode::ACCEPTED);
+    assert!(read_chunked_body(del_resp).await.is_empty());
 
     let init2 = client
         .post(&endpoint)

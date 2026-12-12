@@ -215,18 +215,19 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
     [api]
   );
 
-  // Poll live server telemetry (uptime, sessions, tool call counts) while running
-  // and automatically refresh agent connection statuses when live sessions change.
+  // STDIO telemetry remains available when the managed HTTP server is stopped.
   useEffect(() => {
     if (serverStatus?.state !== "RUNNING") {
       lastSessionSigRef.current = "";
-      return;
     }
+    let cancelled = false;
     const timer = window.setInterval(() => {
       void api
         .getServerStatus()
         .then((snap) => {
+          if (cancelled) return;
           setServerStatus(snap);
+          if (snap.state !== "RUNNING") return;
           const sessionSig = `${snap.connected_sessions}:${(snap.active_sessions ?? [])
             .map((s) => `${s.session_id}:${s.client_name ?? ""}`)
             .sort()
@@ -238,7 +239,10 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
         })
         .catch(() => {});
     }, 2000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [api, serverStatus?.state, refreshAgentsForCurrentScope]);
 
   // Refresh live server & agent statuses whenever the user opens the Agents tab

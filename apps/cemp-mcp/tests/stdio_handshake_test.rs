@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -11,6 +11,81 @@ fn create_temp_workspace(suffix: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("cemp_stdio_{suffix}_{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&dir).expect("create temp workspace");
     dir
+}
+
+#[test]
+fn stdio_processes_persist_only_tool_names_and_count_each_call_once() {
+    use cemp_mcp::stdio_tool_stats::{StdioToolStats, ENV_STDIO_STATS_DIR};
+
+    let stats_dir = tempfile::tempdir().unwrap();
+    let stats = StdioToolStats::for_desktop(stats_dir.path().to_owned());
+    let run_client = || {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut child = Command::new(cemp_mcp_bin())
+            .args(["--profiles", "core", "--workspace"])
+            .arg(workspace.path())
+            .env(ENV_STDIO_STATS_DIR, stats_dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut request = |message: Value| {
+            writeln!(stdin, "{message}").unwrap();
+            stdin.flush().unwrap();
+            if message.get("id").is_none() {
+                return Value::Null;
+            }
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], message["id"]);
+            reply
+        };
+        let initialized = request(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": { "name": "private-client-marker", "version": "test" }
+            }
+        }));
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "cemp-mcp");
+        request(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let listed = request(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        assert!(listed["result"]["tools"].is_array());
+        let rejected = request(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "cemp_system_info", "arguments": {"private_argument": "ignored"}}
+        }));
+        assert!(rejected["error"].is_object());
+        let response = request(json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "cemp_system_info", "arguments": {}}
+        }));
+        assert_eq!(response["result"]["isError"], false);
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    };
+
+    assert!(stats.snapshot().unwrap().is_empty());
+    run_client();
+    assert_eq!(stats.snapshot().unwrap()[0].count, 1);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(&run_client);
+        let second = scope.spawn(&run_client);
+        first.join().unwrap();
+        second.join().unwrap();
+    });
+    let disk: Value =
+        serde_json::from_slice(&fs::read(stats_dir.path().join("stdio-tool-counts.json")).unwrap())
+            .unwrap();
+    assert_eq!(disk, json!({"cemp_system_info": 3}));
+    let counts = stats.snapshot().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].tool_name, "cemp_system_info");
+    assert_eq!(counts[0].count, 3);
 }
 
 #[test]

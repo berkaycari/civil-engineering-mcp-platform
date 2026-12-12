@@ -12,6 +12,7 @@ use crate::state::{
     TransportPreference,
 };
 use cemp_adapter_api::{prepare_std_command, McpProfile, ProcessContainmentGuard};
+use cemp_mcp::stdio_tool_stats::StdioToolStats;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -60,6 +61,8 @@ pub struct ServerStatusSnapshot {
     pub total_tool_calls: u64,
     #[serde(default)]
     pub tool_call_counts: Vec<cemp_mcp::ToolCallCount>,
+    #[serde(default)]
+    pub stdio_tool_call_counts: Vec<cemp_mcp::ToolCallCount>,
     pub verified_tool_count: Option<usize>,
     pub protocol_version: Option<String>,
 }
@@ -304,6 +307,7 @@ impl ServerSupervisor {
             active_sessions: Vec::new(),
             total_tool_calls: 0,
             tool_call_counts: Vec::new(),
+            stdio_tool_call_counts: Vec::new(),
             verified_tool_count: None,
             protocol_version: None,
         };
@@ -323,6 +327,12 @@ impl ServerSupervisor {
 
     pub async fn status(&self) -> ServerStatusSnapshot {
         let mut snap = self.status.read().await.clone();
+        let stats = StdioToolStats::for_desktop(self.paths.config_dir.clone());
+        snap.stdio_tool_call_counts = tokio::task::spawn_blocking(move || stats.snapshot())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         if snap.state == ServerLifecycleState::Running {
             let guard = self.child.lock().await;
             if let Some(ref handle) = *guard {
