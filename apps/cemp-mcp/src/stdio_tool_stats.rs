@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const ENV_STDIO_STATS_DIR: &str = "CEMP_STDIO_STATS_DIR";
@@ -14,6 +15,29 @@ const MAX_STATS_BYTES: u64 = 64 * 1024;
 #[derive(Clone, Debug)]
 pub struct StdioToolStats {
     directory: PathBuf,
+}
+
+/// Counts visible to one Desktop application lifetime.
+pub struct StdioToolStatsSession {
+    stats: StdioToolStats,
+    baseline: Mutex<Option<BTreeMap<String, u64>>>,
+}
+
+impl StdioToolStatsSession {
+    pub fn snapshot(&self) -> io::Result<Vec<ToolCallCount>> {
+        let mut baseline = self
+            .baseline
+            .lock()
+            .map_err(|_| io::Error::other("STDIO session baseline unavailable"))?;
+        let mut current = self.stats.read()?;
+        // If startup could not read the file, use the first readable snapshot.
+        let baseline = baseline.get_or_insert_with(|| current.clone());
+        current.retain(|name, count| {
+            *count = count.saturating_sub(baseline.get(name).copied().unwrap_or_default());
+            *count > 0
+        });
+        Ok(crate::sorted_tool_counts(&current))
+    }
 }
 
 impl StdioToolStats {
@@ -35,6 +59,14 @@ impl StdioToolStats {
             .filter(|path| path.is_absolute() && path.is_dir())
             .unwrap_or(config_dir);
         Self::new(directory)
+    }
+
+    pub fn begin_session(self) -> StdioToolStatsSession {
+        let baseline = Mutex::new(self.read().ok());
+        StdioToolStatsSession {
+            stats: self,
+            baseline,
+        }
     }
 
     fn new(directory: PathBuf) -> Self {
@@ -77,5 +109,31 @@ impl StdioToolStats {
 
     pub fn snapshot(&self) -> io::Result<Vec<ToolCallCount>> {
         Ok(crate::sorted_tool_counts(&self.read()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_counter_uses_the_first_readable_snapshot_as_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let stats = StdioToolStats::new(dir.path().to_owned());
+        let file = dir.path().join("stdio-tool-counts.json");
+        std::fs::write(&file, b"invalid").unwrap();
+        let session = stats.clone().begin_session();
+        assert!(session.snapshot().is_err());
+
+        std::fs::write(&file, br#"{"cemp_system_info":9}"#).unwrap();
+        assert!(session.snapshot().unwrap().is_empty());
+        stats.record("cemp_system_info").unwrap();
+        assert_eq!(
+            session.snapshot().unwrap(),
+            [ToolCallCount {
+                tool_name: "cemp_system_info".into(),
+                count: 1,
+            }]
+        );
     }
 }

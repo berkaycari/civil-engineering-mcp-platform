@@ -72,6 +72,8 @@ fn stdio_processes_persist_only_tool_names_and_count_each_call_once() {
     assert!(stats.snapshot().unwrap().is_empty());
     run_client();
     assert_eq!(stats.snapshot().unwrap()[0].count, 1);
+    let desktop = stats.clone().begin_session();
+    assert!(desktop.snapshot().unwrap().is_empty());
     std::thread::scope(|scope| {
         let first = scope.spawn(&run_client);
         let second = scope.spawn(&run_client);
@@ -86,6 +88,8 @@ fn stdio_processes_persist_only_tool_names_and_count_each_call_once() {
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].tool_name, "cemp_system_info");
     assert_eq!(counts[0].count, 3);
+    assert_eq!(desktop.snapshot().unwrap()[0].count, 2);
+    assert!(stats.begin_session().snapshot().unwrap().is_empty());
 }
 
 #[test]

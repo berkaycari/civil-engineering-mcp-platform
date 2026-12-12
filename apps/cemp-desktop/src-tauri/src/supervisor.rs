@@ -12,7 +12,7 @@ use crate::state::{
     TransportPreference,
 };
 use cemp_adapter_api::{prepare_std_command, McpProfile, ProcessContainmentGuard};
-use cemp_mcp::stdio_tool_stats::StdioToolStats;
+use cemp_mcp::stdio_tool_stats::{StdioToolStats, StdioToolStatsSession};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -265,6 +265,7 @@ pub type LogCallback = Arc<dyn Fn(crate::state::DesktopLogEntry) + Send + Sync>;
 pub struct ServerSupervisor {
     paths: DesktopPaths,
     logs: DesktopLogStore,
+    stdio_stats: Arc<StdioToolStatsSession>,
     status: Arc<RwLock<ServerStatusSnapshot>>,
     live_tools: Arc<RwLock<Option<Vec<McpHttpToolDefinition>>>>,
     op_lock: Arc<Mutex<()>>,
@@ -283,6 +284,7 @@ impl ServerSupervisor {
         on_log: LogCallback,
     ) -> Self {
         let initial_binary = resolve_cemp_mcp_binary(&paths).ok();
+        let stdio_stats = StdioToolStats::for_desktop(paths.config_dir.clone()).begin_session();
         let initial_snapshot = ServerStatusSnapshot {
             state: ServerLifecycleState::Stopped,
             transport: transport_label(initial_settings.transport_mode),
@@ -315,6 +317,7 @@ impl ServerSupervisor {
         Self {
             paths,
             logs,
+            stdio_stats: Arc::new(stdio_stats),
             status: Arc::new(RwLock::new(initial_snapshot)),
             live_tools: Arc::new(RwLock::new(None)),
             op_lock: Arc::new(Mutex::new(())),
@@ -327,7 +330,7 @@ impl ServerSupervisor {
 
     pub async fn status(&self) -> ServerStatusSnapshot {
         let mut snap = self.status.read().await.clone();
-        let stats = StdioToolStats::for_desktop(self.paths.config_dir.clone());
+        let stats = self.stdio_stats.clone();
         snap.stdio_tool_call_counts = tokio::task::spawn_blocking(move || stats.snapshot())
             .await
             .ok()

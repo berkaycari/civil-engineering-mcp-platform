@@ -99,20 +99,21 @@ fn settings_validation_rejects_relative_workspace_and_privileged_port() {
 }
 
 #[tokio::test]
-async fn stopped_supervisor_reads_stdio_counts_without_http_counts() {
+async fn new_desktop_session_counts_only_new_stdio_calls_with_http_stopped() {
     let root = TempDir::new().unwrap();
     let paths = test_paths(&root);
     let logs = DesktopLogStore::new(&paths.log_dir);
     let file = paths.config_dir.join("stdio-tool-counts.json");
+    fs::write(&file, br#"{"cemp_system_info":9,"cemp_project_list":3}"#).unwrap();
     let supervisor = ServerSupervisor::new(
-        paths,
-        logs,
+        paths.clone(),
+        logs.clone(),
         &DesktopSettings::default(),
         Arc::new(|_| {}),
         Arc::new(|_| {}),
     );
     assert!(supervisor.status().await.stdio_tool_call_counts.is_empty());
-    fs::write(file, br#"{"cemp_system_info":1}"#).unwrap();
+    fs::write(&file, br#"{"cemp_system_info":10,"cemp_project_list":3}"#).unwrap();
     for _ in 0..2 {
         let snapshot = supervisor.status().await;
         assert_eq!(snapshot.state, ServerLifecycleState::Stopped);
@@ -126,6 +127,22 @@ async fn stopped_supervisor_reads_stdio_counts_without_http_counts() {
             }]
         );
     }
+    let next_session = ServerSupervisor::new(
+        paths,
+        logs,
+        &DesktopSettings::default(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+    );
+    assert!(next_session
+        .status()
+        .await
+        .stdio_tool_call_counts
+        .is_empty());
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        br#"{"cemp_system_info":10,"cemp_project_list":3}"#,
+    );
 }
 
 #[tokio::test]
