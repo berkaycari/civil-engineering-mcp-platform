@@ -2,7 +2,7 @@
 
 [package]
 name = "cemp-desktop"
-version = "0.5.7"
+version = "0.5.8"
 edition = "2021"
 authors = ["CEMP Architecture Team"]
 license = "MIT"
