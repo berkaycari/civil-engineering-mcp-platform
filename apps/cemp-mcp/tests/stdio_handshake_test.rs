@@ -75,8 +75,8 @@ fn stdio_processes_persist_only_tool_names_and_count_each_call_once() {
     let desktop = stats.clone().begin_session();
     assert!(desktop.snapshot().unwrap().is_empty());
     std::thread::scope(|scope| {
-        let first = scope.spawn(&run_client);
-        let second = scope.spawn(&run_client);
+        let first = scope.spawn(run_client);
+        let second = scope.spawn(run_client);
         first.join().unwrap();
         second.join().unwrap();
     });

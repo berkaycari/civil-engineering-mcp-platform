@@ -988,6 +988,7 @@ class TestPythonWorkerRuntime(unittest.TestCase):
 class TestExcelInspectPatchAndCom(unittest.TestCase):
     def test_com_rejects_source_replacement_before_host_start(self):
         import zipfile
+
         from cemp_python_worker.excel import com_recalculate_and_export
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "source.xlsx"
@@ -1009,6 +1010,7 @@ class TestExcelInspectPatchAndCom(unittest.TestCase):
 
     def test_formula_audit_counts_missing_and_errors_without_openpyxl(self):
         import zipfile
+
         from cemp_python_worker.excel import _formula_cache_audit
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "audit.xlsx"

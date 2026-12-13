@@ -1009,9 +1009,9 @@ def com_recalculate_and_export(
             cache_audit = _formula_cache_audit(tmp_xlsx)
             backend = probe_excel_backend()
             if backend["openpyxl_available"]:
-                import openpyxl
-
                 from contextlib import ExitStack, closing
+
+                import openpyxl
 
                 # Short-circuiting paired row generators can leave a ZIP member open.
                 # Own both OS handles explicitly before publishing on Windows.
