@@ -10,6 +10,11 @@ export interface TranslationDict {
   topbar: {
     toolsUnit: string;
   };
+  errors: {
+    showDetails: string;
+    hideDetails: string;
+    dismiss: string;
+  };
   home: {
     integrationsLabel: string;
     scanningIntegrations: string;
@@ -155,6 +160,11 @@ const TR: TranslationDict = {
   },
   topbar: {
     toolsUnit: "Araç",
+  },
+  errors: {
+    showDetails: "Uyarı ayrıntılarını göster",
+    hideDetails: "Uyarı ayrıntılarını gizle",
+    dismiss: "Uyarıyı kapat",
   },
   home: {
     integrationsLabel: "Entegrasyonlar",
@@ -303,6 +313,11 @@ const EN: TranslationDict = {
   },
   topbar: {
     toolsUnit: "Tools",
+  },
+  errors: {
+    showDetails: "Show warning details",
+    hideDetails: "Hide warning details",
+    dismiss: "Dismiss warning",
   },
   home: {
     integrationsLabel: "Integrations",

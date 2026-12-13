@@ -619,6 +619,40 @@ describe("CEMP Desktop Stitch UI", () => {
     })));
   });
 
+  it("reveals the full Codex HTTP warning in a dismissible overlay", async () => {
+    const api = createMockApi();
+    const [agent] = await api.detectAgentClients();
+    vi.mocked(api.detectAgentClients).mockResolvedValue([{
+      ...agent, id: "openai_codex", name: "OpenAI Codex", configured: true,
+      configured_transport: "streamable_http", status: "CONNECTED",
+    }]);
+    const warning = "No verified Codex HTTP session for this endpoint. Start a new Codex session and try Use HTTP again. STDIO remains enabled.";
+    vi.mocked(api.connectAgent).mockRejectedValue(warning);
+
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Agents" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use HTTP" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Connect" }));
+
+    const toggle = await screen.findByRole("button", { name: "Show warning details" });
+    const details = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(details).not.toBeVisible();
+
+    fireEvent.click(toggle);
+    const collapse = screen.getByRole("button", { name: "Hide warning details" });
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    expect(details).toBeVisible();
+    expect(details).toHaveClass("absolute");
+    expect(details).toHaveTextContent(warning);
+
+    fireEvent.click(collapse);
+    expect(details).not.toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Show warning details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss warning" }));
+    expect(toggle).not.toBeInTheDocument();
+  });
+
   it("connects and disconnects agent with reassuring notice and shows MCP JSON", async () => {
     const api = createMockApi();
     render(<App api={api} />);
@@ -655,12 +689,13 @@ describe("CEMP Desktop Stitch UI", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Ayarlar" })).toBeInTheDocument();
       expect(screen.getByText("Ana Ekran")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^(Kaydet|Kaydedildi)$/ })).toBeEnabled();
     });
 
     fireEvent.change(screen.getByLabelText("Çalışma Klasörü"), {
       target: { value: "" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Kaydet|Kaydedildi/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^(Kaydet|Kaydedildi)$/ }));
 
     expect(
       screen.getByText("Çalışma klasörü boş olamaz.")

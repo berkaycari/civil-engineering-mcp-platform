@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { version } from "../package.json";
 import { BottomNav } from "./components/BottomNav";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ErrorNotice } from "./components/ErrorNotice";
 import { TopBar } from "./components/TopBar";
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
@@ -381,24 +382,12 @@ export const App: React.FC<AppProps> = ({ api = tauriApi }) => {
 
       <main className="flex flex-1 flex-col pt-16 pb-20 px-4">
         {errorBanner && (
-          <div
-            className="mb-3 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs"
-            style={{
-              backgroundColor: "var(--error-container)",
-              color: "#ffdad6",
-            }}
-          >
-            <span className="truncate" title={errorBanner}>
-              {errorBanner}
-            </span>
-            <button
-              type="button"
-              onClick={() => setErrorBanner(null)}
-              className="text-[11px] underline shrink-0 cursor-pointer"
-            >
-              ×
-            </button>
-          </div>
+          <ErrorNotice
+            key={errorBanner}
+            message={errorBanner}
+            labels={t.errors}
+            onDismiss={() => setErrorBanner(null)}
+          />
         )}
 
         {screen === "home" && (

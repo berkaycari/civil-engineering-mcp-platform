@@ -834,12 +834,25 @@ args = ["--transport", "stdio"]
                 connected_at: String::new(),
                 last_seen_at: String::new(),
             }];
-            assert!(
+            let warning =
                 agents::connect_client(&switch, &paths, &settings, &live, "tok-cli", &logs)
-                    .is_err()
-            );
+                    .expect_err("Gemini session cannot verify the Codex connection");
+            assert!(warning.contains("No verified Codex HTTP session"));
             assert_eq!(std::fs::read_to_string(&codex_cfg).unwrap(), raw);
             live.active_sessions[0].client_name = Some("codex-mcp-client".into());
+
+            let mut wrong_endpoint = raw.parse::<toml_edit::DocumentMut>().unwrap();
+            wrong_endpoint["mcp_servers"]["cemp"]["url"] =
+                toml_edit::value("http://127.0.0.1:9/mcp");
+            let mismatched_config = wrong_endpoint.to_string();
+            fs::write(&codex_cfg, &mismatched_config).unwrap();
+            let warning =
+                agents::connect_client(&switch, &paths, &settings, &live, "tok-cli", &logs)
+                    .expect_err("the Codex entry points to a different endpoint");
+            assert!(warning.contains("selected Codex configuration"));
+            assert_eq!(fs::read_to_string(&codex_cfg).unwrap(), mismatched_config);
+            fs::write(&codex_cfg, &raw).unwrap();
+
             let updated =
                 agents::connect_client(&switch, &paths, &settings, &live, "tok-cli", &logs)
                     .unwrap();

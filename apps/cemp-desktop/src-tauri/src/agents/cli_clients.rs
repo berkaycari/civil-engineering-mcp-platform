@@ -1298,12 +1298,18 @@ fn prefer_verified_http(
     let matches = codex_server(doc, server_name).is_some_and(|server| {
         codex_server_enabled(server) && server.get("url").and_then(Item::as_str) == Some(endpoint)
     });
-    if !matches
-        || !is_server_running_healthy(status)
-        || status.endpoint.as_deref() != Some(endpoint)
-        || super::matching_client_sessions(AgentClientId::OpenaiCodex, status).is_empty()
-    {
-        return Err("No verified Codex HTTP session for this endpoint. Start CEMP before Codex, then reopen Codex. STDIO was preserved.".into());
+    if !matches {
+        return Err(format!(
+            "The selected Codex configuration needs an enabled '{server_name}' HTTP entry for the current CEMP endpoint. STDIO remains enabled."
+        ));
+    }
+    if !is_server_running_healthy(status) || status.endpoint.as_deref() != Some(endpoint) {
+        return Err("Start the CEMP HTTP server for this endpoint, then try Use HTTP again. STDIO remains enabled.".into());
+    }
+    if super::matching_client_sessions(AgentClientId::OpenaiCodex, status).is_empty() {
+        return Err(format!(
+            "No verified Codex HTTP session for this endpoint. Call a tool through '{server_name}' in Codex, then try Use HTTP again. Start a new Codex session if needed. STDIO remains enabled."
+        ));
     }
     let entry = doc
         .get_mut("mcp_servers")
