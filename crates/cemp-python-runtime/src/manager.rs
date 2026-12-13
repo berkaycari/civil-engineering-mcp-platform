@@ -51,6 +51,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const MAX_STDERR_LINES: usize = 200;
+const STARTUP_STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const AUDIT_LOG_CAPACITY: usize = 512;
 
 /// Health state of a managed Python worker.
@@ -485,8 +486,23 @@ impl PythonWorkerProcess {
             .await
         {
             Ok(Ok(())) => Ok(proc),
-            Ok(Err(err)) => {
+            Ok(Err(mut err)) => {
+                // Stdout can reach EOF before the separate stderr reader is scheduled.
+                let stderr_task = if err.code == codes::ERR_PYTHON_WORKER_STARTUP_FAILED {
+                    proc.stderr_task.take()
+                } else {
+                    None
+                };
                 proc.force_kill().await;
+                if let Some(mut task) = stderr_task {
+                    if tokio::time::timeout(STARTUP_STDERR_DRAIN_TIMEOUT, &mut task)
+                        .await
+                        .is_err()
+                    {
+                        task.abort();
+                    }
+                    err.message.push_str(&proc.recent_stderr_summary());
+                }
                 Err(err)
             }
             Err(_) => {
@@ -530,12 +546,11 @@ impl PythonWorkerProcess {
         })?;
 
         let raw_line = self.read_bounded_line().await?.ok_or_else(|| {
-            let stderr_summary = self.recent_stderr_summary();
             PythonRuntimeError::new(
                 codes::ERR_PYTHON_WORKER_STARTUP_FAILED,
                 format!(
-                    "Python worker '{}' closed stdout before WorkerHello{}",
-                    worker_spec.worker_id, stderr_summary
+                    "Python worker '{}' closed stdout before WorkerHello",
+                    worker_spec.worker_id
                 ),
                 true,
                 None,

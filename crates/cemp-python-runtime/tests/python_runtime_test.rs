@@ -591,7 +591,7 @@ time.sleep(5)
     {
         let script = r#"
 import sys
-sys.stderr.write("fatal startup crash\n")
+sys.stderr.write("fatal startup crash, token=startup-test-secret\n")
 sys.exit(17)
 "#;
         let (mgr, _tmp) = run_fault_mode(&interp.canonical_executable, script, |_| {}).await;
@@ -601,6 +601,7 @@ sys.exit(17)
             .unwrap_err();
         assert_eq!(err.code, codes::ERR_PYTHON_WORKER_STARTUP_FAILED);
         assert!(err.message.contains("fatal startup crash"));
+        assert!(!err.message.contains("startup-test-secret"));
     }
 
     // 3. Protocol mismatch in WorkerHello
